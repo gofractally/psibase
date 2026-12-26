@@ -191,9 +191,15 @@ impl Subsystem for Damage {
     fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String> {
         let met = self.met;
         tokio::spawn(async move {
-            if let Some(answer) = node.call(damage_and_meet).await {
-                let _ = met.send(answer);
-            }
+            // The answer is handed to the test on the node's thread, in
+            // the turn that meets the damage. The loop is left in that
+            // same turn, and nothing says a task of the loop's runtime
+            // runs again after it: an answer sent from this task once the
+            // call has returned can be lost with the task.
+            node.call(move |node: &mut Node| {
+                let _ = met.send(damage_and_meet(node));
+            })
+            .await;
             drop(node);
             // The node is to have left its loop long before this; the task
             // goes with the loop's runtime. A node that runs on is ended
@@ -254,7 +260,9 @@ fn a_node_whose_store_fails_leaves_its_loop_and_says_so_once() {
     let log = std::fs::read_to_string(scratch.0.join("node.log")).unwrap_or_default();
 
     // The damage was met, in the loop, and it was the store's failure.
-    let (block, answer) = answers.try_recv().expect("the task ran in the loop");
+    let (block, answer) = answers.try_recv().unwrap_or_else(|none| {
+        panic!("the task did not run in the loop ({none}); the run ended with {code:?}\n{log}")
+    });
     assert_eq!(block, head, "the node ran on the chain that was made");
     let why = "stored state: Missing status row";
     assert_eq!(answer, format!("Err(Other(Storage({why:?})))"), "\n{log}");
