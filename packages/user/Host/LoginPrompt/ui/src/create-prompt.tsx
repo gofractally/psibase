@@ -25,8 +25,10 @@ import {
 import { Progress } from "@shared/shadcn/ui/progress";
 import { Spinner } from "@shared/shadcn/ui/spinner";
 
+import { FailureNote } from "./components/failure-note";
 import { useConnectAccount } from "./hooks/use-connect-account";
 import { useCreateAccount } from "./hooks/use-create-account";
+import { NOT_CREATED, NOT_SIGNED_IN, linesOf } from "./lib/failure";
 import { CALLED_WORDS, leaveField, quietProps } from "./lib/quiet";
 
 export const CreatePrompt = () => {
@@ -80,18 +82,18 @@ export const CreatePrompt = () => {
             console.error(
                 error instanceof Error ? error.message : "Unknown error",
             );
-            let message = "An unknown error occurred";
-            if (
+            // (The page's sentence, and the reason under it as it came: lib/failure.ts. A name that is refused
+            // has the page's own words, as before.)
+            const lines =
                 error instanceof Error &&
                 error.message.includes("Invalid account name")
-            ) {
-                message = "This account name is not available";
-            }
+                    ? ["This account name is not available"]
+                    : linesOf(NOT_CREATED, error);
             createForm.setFieldMeta("account", (prev) => ({
                 ...prev,
                 isTouched: true,
-                errors: [message],
-                errorMap: { onSubmit: message },
+                errors: lines,
+                errorMap: { onSubmit: lines },
             }));
         }
     };
@@ -198,12 +200,29 @@ export const CreatePrompt = () => {
                 />
             )}
 
+            {step === "3_CONFIRM" && connectAccountMutation.isError && (
+                <div className="px-6">
+                    <FailureNote
+                        sentence={NOT_SIGNED_IN}
+                        failure={connectAccountMutation.error}
+                    />
+                </div>
+            )}
+
             {step === "3_CONFIRM" && (
                 <ConfirmKeyStep
                     expectedAccount={createdAccount}
                     onBack={() => setStep("2_SAVE")}
                     onImported={async (account) => {
-                        await connectAccountMutation.mutateAsync(account);
+                        try {
+                            await connectAccountMutation.mutateAsync(account);
+                        } catch (e) {
+                            // (The key was taken: the step does not blame it. Said over the step; the
+                            // prompt is not finished.)
+                            console.error("Login failed");
+                            console.error(e);
+                            return;
+                        }
                         prompt.finished();
                     }}
                 />

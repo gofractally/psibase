@@ -31,8 +31,10 @@ import {
 } from "@shared/shadcn/ui/dialog";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
+import { FailureNote } from "./components/failure-note";
 import { useCanCreateAccount } from "./hooks/use-can-create-account";
 import { useConnectAccount } from "./hooks/use-connect-account";
+import { CHECK_FAILED, NOT_SIGNED_IN, reasonOf } from "./lib/failure";
 import { AuthServices } from "./types";
 
 export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
@@ -44,15 +46,31 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
 
     // modal state
     const [showCannotCreate, setShowCannotCreate] = useState(false);
+    const [showCheckFailed, setShowCheckFailed] = useState(false);
 
     // queries
     const { data: networkName } = useBranding();
-    const { data: canCreate = false, isPending: isPendingCanCreate } =
-        useCanCreateAccount();
+    // (A check that FAILED is not "no account can be created here": lib/failure.ts.)
+    const canCreateQuery = useCanCreateAccount();
+    const checkFailedBecause = reasonOf(canCreateQuery.error);
 
     // mutations
     const importExistingMutation = useImportExisting();
     const connectAccountMutation = useConnectAccount();
+
+    /** What "Create account" does with the check's answer: on to the form, or why not. */
+    const onCanCreate = (canCreate: boolean) => {
+        if (canCreate) navigate("/plugin/web/prompt/create");
+        else setShowCannotCreate(true);
+    };
+
+    const checkAgain = async () => {
+        const again = await canCreateQuery.refetch();
+        // (Failed again: the note stays, with the reason it failed with now.)
+        if (again.isError || again.data === undefined) return;
+        setShowCheckFailed(false);
+        onCanCreate(again.data);
+    };
 
     const handleImportAndLogin = async (account: string, b64: string) => {
         const pemFormatted = b64ToPem(b64);
@@ -62,14 +80,8 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                 account: account,
                 key: pemFormatted,
             });
-            if (isPrompt) {
-                await connectAccountMutation.mutateAsync(account);
-                prompt.finished();
-            } else {
-                navigate(-1);
-            }
         } catch (e) {
-            console.error("Import and login failed");
+            console.error("Import failed");
             console.error(e);
             const message =
                 "Error signing in. Check your private key and try again.";
@@ -79,7 +91,23 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                 errors: [message],
                 errorMap: { onSubmit: message },
             }));
+            return;
         }
+
+        if (!isPrompt) {
+            navigate(-1);
+            return;
+        }
+
+        try {
+            await connectAccountMutation.mutateAsync(account);
+        } catch (e) {
+            // (The key was taken: it is not blamed. Said in the card; the prompt is not finished.)
+            console.error("Login failed");
+            console.error(e);
+            return;
+        }
+        prompt.finished();
     };
 
     const form = useAppForm({
@@ -144,6 +172,12 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                                     Use your {networkName} account
                                 </CardDescription>
                             </div>
+                            {connectAccountMutation.isError && (
+                                <FailureNote
+                                    sentence={NOT_SIGNED_IN}
+                                    failure={connectAccountMutation.error}
+                                />
+                            )}
                             <div className="flex flex-1 flex-col gap-4">
                                 <FieldAccountExisting
                                     form={form}
@@ -198,19 +232,23 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                                     >
                                         Back
                                     </Button>
-                                ) : isPendingCanCreate ? (
+                                ) : canCreateQuery.isPending ? (
                                     <Skeleton className="h-5 w-28" />
                                 ) : (
                                     <Button
                                         type="button"
                                         variant="link"
-                                        onClick={async () => {
-                                            if (canCreate) {
-                                                navigate(
-                                                    "/plugin/web/prompt/create",
-                                                );
+                                        onClick={() => {
+                                            if (
+                                                canCreateQuery.isError ||
+                                                canCreateQuery.data ===
+                                                    undefined
+                                            ) {
+                                                setShowCheckFailed(true);
                                             } else {
-                                                setShowCannotCreate(true);
+                                                onCanCreate(
+                                                    canCreateQuery.data,
+                                                );
                                             }
                                         }}
                                         disabled={isSubmitting}
@@ -246,6 +284,39 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                         <DialogClose asChild>
                             <Button>Okay</Button>
                         </DialogClose>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog
+                open={showCheckFailed}
+                onOpenChange={(open) => !open && setShowCheckFailed(false)}
+            >
+                <DialogContent
+                    {...(checkFailedBecause
+                        ? {}
+                        : { "aria-describedby": undefined })}
+                >
+                    <DialogHeader>
+                        <DialogTitle>{CHECK_FAILED}</DialogTitle>
+                    </DialogHeader>
+                    {checkFailedBecause && (
+                        <DialogDescription className="break-words">
+                            {checkFailedBecause}
+                        </DialogDescription>
+                    )}
+                    <DialogFooter>
+                        <DialogClose asChild>
+                            <Button variant="outline">Close</Button>
+                        </DialogClose>
+                        <Button
+                            onClick={() => void checkAgain()}
+                            disabled={canCreateQuery.isFetching}
+                        >
+                            {canCreateQuery.isFetching
+                                ? "Checking..."
+                                : "Try again"}
+                        </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
