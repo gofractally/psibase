@@ -32,6 +32,8 @@ const connect = serveHost(
             refused: services.refused,
             outside: services.outside,
             appKeys: services.appKeys,
+            // (A worker's own refused making collects only the worker: the memories in the way are its pages'.)
+            makeRoom: services.makeRoom,
             log: (line) => console.debug(`client host (worker): ${line}`),
         });
         // WHAT THIS WORKER ASKS A NODE FOR PROOFS WITH (./signed-page.ts): it sends the request itself, as its user, with
