@@ -293,6 +293,17 @@ pub fn forget_claim_runs() {
     crate::claim_memory::forget();
 }
 
+/// What the token of a claim's run that MADE NO CALL is made over besides
+/// its action (`called` false): the hash of the claim's code, the hash of
+/// the limits for proofs, and that. These are the bytes such a token has
+/// always been, and they do not change. `called` true: the value of a run
+/// that made a call and did not accept, which no check expects. (A run
+/// that made a call and accepted: `claim_memory::calling_context`, a hash
+/// of another form.)
+fn no_call_context(code: &Checksum256, limits: &Checksum256, called: bool) -> Checksum256 {
+    psibase::sha256(&psio::to_pssz(&(*code, *limits, called)))
+}
+
 pub struct BlockContext {
     pub system_context: Rc<SystemContext>,
     pub db: Rc<Database>,
@@ -1118,7 +1129,7 @@ impl BlockContext {
     ) -> Result<Option<Checksum256>> {
         Ok(self
             .claim_code_and_limits(named)?
-            .map(|(code, limits)| psibase::sha256(&psio::to_pssz(&(code, limits, called)))))
+            .map(|(code, limits)| no_call_context(&code, &limits, called)))
     }
 
     /// WHAT THE TOKEN OF A RUN THAT MADE A CALL AND ACCEPTED STANDS FOR
@@ -2263,10 +2274,36 @@ impl BlockContext {
         Ok((traces, result))
     }
 
-    /// The run a token stands for, where it stands for one and this
-    /// process remembers what the run used. V1 to V3 are made whatever the
-    /// token is: they read THIS state, and what the token must equal is
-    /// made from what they find (claims-build.md, 3.2).
+    /// THE RUN A TOKEN STANDS FOR, where it stands for one on THIS state
+    /// and this process remembers the run (claims-build.md, 3.2 and 4.5).
+    /// `None`: the claim is to be RUN. Nothing is accepted or refused here
+    /// by what the process remembers: the memory says which run the token
+    /// may stand for and which codes that run called, and every hash the
+    /// token is then held to is read from this state.
+    ///
+    /// V1 to V3 are made whatever the token is, with the claim's texts.
+    /// Then, in this order:
+    ///
+    /// 1. The process remembers no run under the token (it was started
+    ///    again, the memory started over, the pre-check did not accept,
+    ///    the token is another node's or nobody's): `None`.
+    /// 2. The remembered run made a call: each code it called is looked
+    ///    for on this state by the lookup a run makes for a code it enters
+    ///    (the id is bound AND a copy of that code is held:
+    ///    `claim_memory::held_copy`). One that is not held here, or is
+    ///    other code under the id here: `None`. (A binding is for good and
+    ///    says nothing of whether the code is still there.)
+    /// 3. What the token must equal is made from this state: the hash the
+    ///    claim's id is bound to here and this state's limits for proofs;
+    ///    and for a run that made a call this state's limit of calls open
+    ///    one inside another and the hashes step 2 read. Not the token
+    ///    that was handed: `None`.
+    /// 4. The run, which is then priced as a run made here is, under the
+    ///    pair the transaction is held to (`verify_proofs_asking`).
+    ///
+    /// Step 2 decides nothing by itself: a hash that differs makes a
+    /// context that differs, which step 3 finds. A code that is gone is
+    /// found there by asking for it.
     fn remembered_run(
         &self,
         act: &Action,
@@ -2276,8 +2313,24 @@ impl BlockContext {
             return Ok(None);
         }
         crate::execution_context::check_claimed_code(&self.db, act.service)?;
-        let Some(context) = self.claim_run_context(act.service, false)? else {
+        let Some((code, limits)) = self.claim_code_and_limits(act.service)? else {
             return Ok(None);
+        };
+        let held = |id| crate::claim_memory::held_copy(&self.db, id);
+        let Some(remembered) = crate::claim_memory::recall(token, held)? else {
+            return Ok(None);
+        };
+        let context = match &remembered.called {
+            // A run that made no call: the bytes its token has always
+            // been made over
+            None => no_call_context(&code, &limits, false),
+            Some(called) => {
+                let depth_limit = self
+                    .db
+                    .kv_get_or_default::<ConfigRow, _>(ConfigRow::DB, &nt::config_key())?
+                    .call_depth_limit();
+                crate::claim_memory::calling_context(&code, &limits, depth_limit, called)
+            }
         };
         let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
             success: true,
@@ -2289,18 +2342,10 @@ impl BlockContext {
             return Ok(None);
         }
         // The run is not made again: this node made it, with these
-        // arguments, on this code under these limits, and it made no
-        // call. (The token of a run that made a call is another hash,
-        // and equals nothing made above.)
-        let remembered =
-            crate::claim_memory::recall(token, |id| crate::claim_memory::held_copy(&self.db, id))?;
-        let run = remembered
-            .filter(|remembered| remembered.called.is_none())
-            .map(|remembered| remembered.run);
-        if run.is_some() {
-            crate::claim_memory::count_taken();
-        }
-        Ok(run)
+        // arguments, on this code under these limits, and where it made
+        // a call under this limit of open calls and through these codes.
+        crate::claim_memory::count_taken();
+        Ok(Some(remembered.run))
     }
 
     /// One claim's code run under the budget: given `left`, what the runs
