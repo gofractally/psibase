@@ -15,7 +15,7 @@ export type EraseParts = {
     said: HTMLElement;
 };
 
-export const wireErase = (parts: EraseParts, erase: () => Promise<void>): void => {
+export const wireErase = (parts: EraseParts, erase: () => Promise<unknown>): void => {
     let running = false;
     const asking = (on: boolean) => {
         parts.confirm.hidden = !on;

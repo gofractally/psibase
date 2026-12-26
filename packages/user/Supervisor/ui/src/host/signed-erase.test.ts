@@ -74,10 +74,32 @@ describe("signing out, erasing, and the log of what this browser sent (storage-k
 
     it('"ERASE WHAT THIS BROWSER KEPT" REMOVES IT, of every account: every row, every leave, every note; no other item of localStorage', async () => {
         const { storage, rows, readers } = await browser();
-        await eraseHostKept();
+        // (And it says that nothing of it was left.)
+        expect(await eraseHostKept()).toEqual([]);
         expect(rows()).toEqual([]);
         expect(readers()).toEqual([]);
         expect(storage.names()).toEqual(["another-key"]);
+    });
+
+    it("a note of a transaction not yet a row that cannot be removed: the log is said to be left, and its rows and every leave are erased all the same", async () => {
+        const { storage, rows, readers } = await browser();
+        vi.stubGlobal("localStorage", {
+            ...storage,
+            get length() {
+                return storage.length;
+            },
+            removeItem: () => {
+                throw new Error("refused");
+            },
+        });
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            expect(await eraseHostKept()).toEqual(["signed"]);
+            expect(said.mock.calls.map((call) => call[0])).toEqual(["client host: a transaction noted before its push could not be removed:"]);
+            expect([rows(), readers()]).toEqual([[], []]);
+        } finally {
+            said.mockRestore();
+        }
     });
 
     it("a network that is another chain now removes it too", async () => {
@@ -108,7 +130,8 @@ describe("signing out, erasing, and the log of what this browser sent (storage-k
         vi.stubGlobal("localStorage", storageOf({ [`${HOST_SIGNED_PENDING_PREFIX}n1`]: "{}" }));
         const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
         try {
-            await eraseHostKept();
+            // (And the log is named as what was left.)
+            expect(await eraseHostKept()).toEqual(["signed"]);
             expect(said.mock.calls.map((call) => call[0])).toEqual(["client host: the log of what this browser sent could not be emptied:"]);
             expect((globalThis.localStorage as unknown as { names(): string[] }).names()).toEqual([]);
         } finally {
