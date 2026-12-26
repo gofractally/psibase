@@ -2244,14 +2244,26 @@ state under it (`signature_budget`, `key_signature_budget`, `check_needs_under`,
 `key_check_needs_under`); those that take none state under the default pair
 (`check_need`, `key_check_need`, their plurals).
 
-OPEN, IN THE LIBRARY'S OWN SIGNER: `sign_transaction` and `sign_login`
-(`rust/psibase/src/crypto.rs`) ask `key_check_need`, so they state the pages at the default
-price whatever the head's pair. On a chain whose `setup` is larger that is under what the
-check is charged, and a node refuses the transaction: under the default limit, first at a
-`setup` of 7,795,308 for a K1 key, 8,157,052 for a P-384 key and 14,047,216 for an R1 key
+THE LIBRARY'S OWN SIGNER STATES UNDER THE PAIR IT IS GIVEN. `sign_transaction` (the pair
+of the head it signs for) and `sign_login` (the pair it is handed) take each key's need in
+its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
+`rust/psibase/src/crypto.rs`): what the head states for the same keys. BEFORE, they asked
+`key_check_need` and so stated the pages at the default price whatever the pair, which was
+wrong in two directions. Under a `setup` LARGER than the default it was under what the
+check is charged, and a node refuses such a transaction: under the default limit, first at
+a `setup` of 7,795,308 for a K1 key, 8,157,052 for a P-384 key and 14,047,216 for an R1 key
 (the pattern's rounding lets some later values through; from 7,808,416, 8,160,176 and
-14,060,324 on, every one is over). The library's test
-`a_head_states_the_pages_of_a_check_at_its_own_setup` has these numbers. NOT MENDED.
+14,060,324 on, every one is over). Under a `setup` SMALLER than the default it was over
+what the check needs: nothing was refused, and the sender stated room that no check uses
+(at a `setup` of 300,000 a K1 key's need is 6,825,000, not 7,000,000). Under the default
+pair the two are one number, and what the signer signs there did not move by a byte. The
+library's test `a_head_states_the_pages_of_a_check_at_its_own_setup` has the numbers, and
+`the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup` holds the signer to
+the head's statement past them and pins a header, an id and a proof under the default
+pair. A caller that states its needs itself (`sign_transaction_stating`) is taken at its
+word under every pair. (Which pair a head carries is 4.2, "The head a signer reads": NOT
+BUILT there, `Transact` answers the default pair until its `signingHead` reads the chain's
+row.)
 
 Refused by the two entry points, and no header is made to sign:
 
@@ -2274,10 +2286,11 @@ first: `a_signer_states_by_the_types_of_its_keys_what_their_checks_need`,
 `a_type_of_key_whose_check_is_not_measured_is_refused_by_its_name` and
 `a_need_is_held_in_two_parts_its_units_and_its_pages` (they did not compile);
 `a_head_states_the_pages_of_a_check_at_its_own_setup` (it failed by its assertion, at a
-`setup` of 7,795,308). `under_the_default_pair_every_need_is_what_it_was` pins the needs
-of the default
-pair, and `the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_p384_or_bls_one`
-what is said of the figure here.
+`setup` of 7,795,308); `the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup`
+(by its assertion, at a `setup` of 8,000,000, the first it tries).
+`under_the_default_pair_every_need_is_what_it_was` pins the needs of the default pair, and
+`the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_p384_or_bls_one` what is said
+of the figure here.
 
 WHO HAS TO MOVE. What the figure holds is known for the four checkers that are measured,
 under the default pair: the check of a K1 or of an R1 signature BY THE DEFAULT VERIFIER OF
@@ -3603,14 +3616,18 @@ before: 4.9). Each can change as is said with it.
    which hang on no pair, and the pages, as a count. Under a pair the need is the units
    and each page at that pair's price, and the functions that take a pair, a head's among
    them, state that (3.4, "What holds under a head's pair", with the numbers). The
-   functions that take no pair state the need under the default pair, and the library's
-   own signer still asks one of them: OPEN, there. A signer can state its needs itself
-   (`sign_transaction_stating`).
+   functions that take no pair state the need under the default pair: they are for a
+   chain with the default pair and for the numbers of this text, and no signer of the
+   library asks them. Its own signer takes each key's need under the pair it is given
+   (3.4, "The library's own signer states under the pair it is given"). A signer can
+   state its needs itself (`sign_transaction_stating`).
 
    `check_need(verifier)` is the number under the default pair, and
    `check_need_parts(verifier)` its two parts; `key_check_need(key)`, the number of the
-   default verifier of a key's type, which is what the library's signer states for each
-   key it signs with; `check_needs`, those of several verifiers in their order;
+   default verifier of a key's type under the default pair, and
+   `key_check_need_parts(key)` its two parts, which the library's signer takes under its
+   pair for each key it signs with; `check_needs`, those of several verifiers in their
+   order;
    `signature_budget(pair, verifiers)`, the budget that covers them under that pair. One
    figure for every check (50,000,000, as it was) covers K1 nine times over and R1 five
    times AND DOES NOT COVER BLS, which draws six times it, nor P-384, which draws twice
@@ -3671,9 +3688,10 @@ before: 4.9). Each can change as is said with it.
      `what_the_stored_checkers_use`. Those two tests are NOT RUN HERE: they need a whole
      build.
    - **Who asks the table** (BUILT): the library's signer (`sign_transaction`,
-     `sign_login`, by the type of each key, and with them the `psibase` command line and
-     the load tools), the mining proxy (by the type of its key, through the head it read:
-     `hash_tapos_for_keys`), the library's tester (`Chain::signature_budget(verifiers)`)
+     `sign_login`, by the type of each key and under the pair it is given, and with them
+     the `psibase` command line and the load tools), the mining proxy (by the type of its
+     key, through the head it read: `hash_tapos_for_keys`), the library's tester
+     (`Chain::signature_budget(verifiers)`, under the pair of the chain's own record)
      and the six package tests that state a budget for the keys they sign with (five by
      the account their claims still name; `auth-multi`'s, whose claims name ids, by the
      verifier of each key's type).

@@ -421,12 +421,16 @@ pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
 /// THE FUNCTIONS THAT TAKE NO PAIR STATE THE NEED UNDER THE DEFAULT PAIR
 /// ([`check_need`], [`key_check_need`], their plurals, and the four
 /// `VERIFY_*_NEED`): its pages at 250,000 each. On a chain whose `setup`
-/// is larger a check is charged more for its pages than that holds. OPEN:
-/// the library's own signer (`sign_transaction`, `sign_login`) asks
-/// [`key_check_need`] and counts the budget in the head's pair, so on
-/// such a chain it states less than its check is charged; the test
+/// is larger a check is charged more for its pages than that holds, and
+/// on one whose `setup` is smaller, less (the test
 /// `a_head_states_the_pages_of_a_check_at_its_own_setup` has the first
-/// setups at which that falls short.
+/// setups at which the default page falls short). They are for a chain
+/// with the default pair and for the numbers the text gives. NO SIGNER OF
+/// THIS LIBRARY ASKS THEM: its own signer (`sign_transaction`,
+/// `sign_login`) takes each key's need under the pair it is given
+/// ([`key_check_need_parts`], [`CheckNeed::under`]), which is what a head
+/// states (the test
+/// `the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup`).
 ///
 /// OPEN: a need is of the code a verifier holds today. A verifier whose
 /// code is replaced by costlier code makes transactions that state the old
