@@ -164,9 +164,9 @@ the new sign-in's token was answered. (An earlier take's red step had expected t
 show the old token; the host renews first and never shows it.) NOT covered by that, and open
 as https://github.com/gofractally/psibase/issues/2817: a token made under a key that is then
 REPLACED is still answered as the account. Not run in the browser: WebKit, and the steps
-that need outside hosts. The node program of the run was built on macOS at `6651ee0133` or a
-later commit of this line: the node's sources differ between that commit and this tip only
-in the tester and in tests. No chain has run on the node program written in C++ since a
+that need outside hosts. The node program of the run was built on macOS at `6651ee0133`, an
+earlier commit of this line: the node's sources differ between it and this tip only in the
+tester and in tests. No chain has run on the node program written in C++ since a
 claim names code.
 
 Red on this tip, and known:
