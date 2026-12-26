@@ -206,6 +206,20 @@ fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
     check_deployment_head(db, head).map_err(crate::deployments::own)
 }
 
+/// What stops the reading of the status of a state of this node's own
+/// store, where the state is there: it has no status row, or one that
+/// does not decode or has no head. The node wrote that row at the end of
+/// the block, so it is damage to this node's own state and leaves as the
+/// store's failure ([`Error::Storage`]), as a state that is not the state
+/// of its head does ([`check_own_deployment_head`], whose error is the
+/// store's already and passes as it is).
+fn own_state(error: Error) -> Error {
+    match error {
+        Error::Other(text) => Error::Storage(format!("stored state: {}", &*text)),
+        other => other,
+    }
+}
+
 fn read_status(db: &Database) -> Result<Option<StatusRow>> {
     Ok(db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
 }
@@ -4279,13 +4293,21 @@ impl ForkDb {
 
     /// The status row of a state of this node's own store (`revision`:
     /// what the store has for a block), with the state held to the head
-    /// the row names. A state that fails that is the store's failure
-    /// ([`check_own_deployment_head`]).
+    /// the row names.
+    ///
+    /// A block the store has no state for is a plain refusal: nothing of
+    /// this node's is damaged, and whoever named the block may have named
+    /// one this node never had. A state that IS there was written by this
+    /// node, so damage that shows in it is the store's failure
+    /// ([`Error::Storage`]): no status row, a status row that does not
+    /// decode or has no head ([`own_state`]), and a state that is not the
+    /// state of its head ([`check_own_deployment_head`]).
     fn get_status(&self, revision: Option<ConstRevisionPtr>) -> Result<StatusRow> {
         let Some(revision) = revision else {
             return Err(Error::msg("Missing revision for state signature"));
         };
         self.status_held(revision, check_own_deployment_head)
+            .map_err(own_state)
     }
 
     /// The status row of a state made of another's bytes (a snapshot's
