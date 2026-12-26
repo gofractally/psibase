@@ -56,7 +56,7 @@ import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
 import { accountFor, signedOutHere } from "../sign-in/device";
 import { takenUp } from "../signed-mark";
-import type { ConsentStores, HostTransaction } from "./consent";
+import type { Checked, ConsentStores, HostTransaction } from "./consent";
 import { enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
@@ -110,7 +110,8 @@ export type Legacy = {
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
     /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
+    /** `checked`: THE DOOR'S ANSWER for this transaction, as this frame's own check just gave it. What a role's send hands the dock is held to it (./roles-handed.ts). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -288,12 +289,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
-        await checkSubmit(transaction, page, user, await stores(origin, user), shell);
+        // (THE ANSWER IS KEPT: in a role nothing is signed here, and what the dock is handed is held to it.)
+        const checked = await checkSubmit(transaction, page, user, await stores(origin, user), shell);
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told);
+        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told, checked);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
