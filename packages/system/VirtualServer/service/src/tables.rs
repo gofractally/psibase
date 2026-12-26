@@ -678,6 +678,46 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    /// A REDEMPTION THAT WAS HELD BACK: the first there was. At the start
+    /// of a billed transaction what the pool of freed bytes has accrued
+    /// to its payer becomes the payer's reserved disk, and a claim beyond
+    /// an account's bytes paid for returns to the curve. No transaction
+    /// asks for either, so neither may fail one: where the books of disk
+    /// cannot carry the movement exactly it is not made, the claim stays,
+    /// and the transaction goes on (`tables/disk.rs`: `redeem_at_start`,
+    /// `Disk::deposit_again`).
+    ///
+    /// THAT IT HAPPENED IS KEPT HERE, so that it is not silent: the
+    /// account and the block where it was first seen. Written when a
+    /// movement is held back and there is no such row; never written
+    /// again, and no action removes it. On books that agree there is
+    /// none: nothing reads or writes this table in a transaction whose
+    /// redemption is made.
+    #[table(name = "HeldRedemptionTable", index = 14)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct HeldRedemption {
+        /// The account whose redemption was held back
+        pub account: AccountNumber,
+        /// The block it was held back in
+        pub block: u32,
+    }
+    impl HeldRedemption {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 mod billing_config;

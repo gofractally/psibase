@@ -268,3 +268,98 @@ fn an_excess_claim_that_cannot_return_to_the_curve_stays_and_the_free_goes_throu
     sound("excess held, then returned", &chain, token);
     Ok(())
 }
+
+// THE LOOK BEFORE A REDEMPTION, on figures alone (no chain). A redemption
+// is made exactly where every figure it moves can move exactly
+// (`redemption_moves_exactly`), and held back where one cannot. An account
+// with 1000 bytes paid for and 100 accrued redeems 100: the pool must hold
+// them and so must the sum of all bytes paid for. One with 40 paid for and
+// 100 accrued redeems 40 and has 60 beyond its bytes paid for: with no
+// other account that has paid for a byte the 60 return to the curve, out
+// of the pool and out of the bytes reserved in all, which must both hold
+// them; with another account they are divided, and move no figure that is
+// checked. And the account's own two sums, its reserved bytes and its cost
+// basis, must not pass 64 bits. Each bound is held at the figure and one
+// off it.
+// The row a held redemption is kept in is what the two tests above read
+// by its number and its bytes: 14, and the account and the block, which
+// are stored as 13 bytes.
+// FAULT THIS CATCHES: a look that misses one of the lines the redemption
+// checks (the transaction would fail there, as before); one that holds a
+// redemption back on books that can carry it; a row of another shape than
+// the tests read.
+#[test]
+fn a_redemption_is_held_back_exactly_where_a_figure_could_not_move() {
+    use crate::tables::disk::redemption_moves_exactly as moves;
+    use crate::tables::tables::{DiskAccountRow, DiskPool, HeldRedemption, HeldRedemptionTable};
+    let books = |pool_bytes: u64, sum_paid: u64, reserved: u64| CapacityPricing {
+        reserved,
+        pool: DiskPool {
+            bytes: pool_bytes,
+            sum_paid,
+            figure: 0,
+        },
+        ..Default::default()
+    };
+    let account = |paid: u64, accrued: u64| DiskAccountRow {
+        paid,
+        accrued,
+        cost_in_use: 5000,
+        ..Default::default()
+    };
+
+    // 100 of 1000: the pool and the sum of bytes paid for hold them.
+    let whole = account(1000, 100);
+    assert!(moves(&books(100, 1000, 100), &whole));
+    assert!(!moves(&books(99, 1000, 100), &whole), "the pool is short");
+    assert!(moves(&books(100, 100, 100), &whole));
+    assert!(
+        !moves(&books(100, 99, 100), &whole),
+        "the sum of bytes paid for is short"
+    );
+    // (The bytes reserved in all are not moved by a redemption alone.)
+    assert!(moves(&books(100, 1000, 0), &whole));
+
+    // 40 of 40, and 60 beyond them that return to the curve.
+    let beyond = account(40, 100);
+    assert!(moves(&books(100, 40, 60), &beyond));
+    assert!(
+        !moves(&books(99, 40, 60), &beyond),
+        "the pool is short of the excess"
+    );
+    assert!(
+        !moves(&books(100, 40, 59), &beyond),
+        "the bytes reserved in all are short of the excess"
+    );
+    // With another account that has paid for a byte the 60 are divided.
+    assert!(moves(&books(40, 41, 0), &beyond));
+    assert!(!moves(&books(39, 41, 0), &beyond));
+
+    // The account's own sums.
+    let full = |reserved: u64, cost_basis: u64| DiskAccountRow {
+        reserved,
+        cost_basis,
+        ..account(100, 100)
+    };
+    let agreed = books(100, 100, 100);
+    assert!(moves(&agreed, &full(u64::MAX - 100, 0)));
+    assert!(!moves(&agreed, &full(u64::MAX - 99, 0)), "reserved bytes");
+    // (All of the bytes paid for: all of the cost in use, 5000.)
+    assert!(moves(&agreed, &full(0, u64::MAX - 5000)));
+    assert!(!moves(&agreed, &full(0, u64::MAX - 4999)), "cost basis");
+
+    let row = HeldRedemption {
+        account: ALICE,
+        block: 7,
+    };
+    assert_eq!(HeldRedemptionTable::TABLE_INDEX, HELD_TABLE);
+    let stored = psio::to_pssz(&row);
+    assert_eq!(stored.len(), 13);
+    assert_eq!(
+        psio::from_pssz::<Held>(&stored).unwrap(),
+        Held {
+            account: ALICE,
+            block: 7
+        }
+    );
+}

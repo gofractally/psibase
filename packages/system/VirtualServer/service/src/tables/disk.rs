@@ -293,6 +293,12 @@ impl DiskPool {
     /// to an account, and all accounts' accrued bytes together are never
     /// more than the pool's, each share being rounded down, `divide`
     /// and `accrues`.)
+    ///
+    /// BOTH CALLERS LOOK FIRST, and do not come here for more than the
+    /// pool has: no transaction asks for a redemption or for the return
+    /// of an excess, so neither may fail one (`redeem_at_start`,
+    /// `Disk::deposit_again`). The check stays for a caller that did
+    /// not look.
     fn take(&mut self, bytes: u64) {
         self.bytes = sub_or_fail(self.bytes, bytes, WHAT);
     }
@@ -674,6 +680,16 @@ impl Disk {
     /// ACCRUED BEYOND BYTES PAID FOR: the difference is deposited again
     /// and divided among the others. With no other account that has paid
     /// for a byte, it returns to the curve.
+    ///
+    /// THAT RETURN MAY NOT FAIL A TRANSACTION: none asks for it. It
+    /// follows a movement of the account's bytes paid for that some
+    /// transaction did ask for (a free, a use), or the redemption at a
+    /// transaction's start. Where the pool, or the bytes reserved in
+    /// all, do not hold the excess, NOTHING OF IT MOVES: the account
+    /// keeps what has accrued to it, beyond its bytes paid for as it is,
+    /// and that a movement was held back is kept (`held_back`). On books
+    /// that agree both hold it: the excess is accrued bytes, which are
+    /// of the pool's, and the pool's are counted with the reserved.
     fn deposit_again(&mut self, account: AccountNumber) {
         let row = self.account(account).clone();
         if row.accrued <= row.paid {
@@ -684,6 +700,10 @@ impl Disk {
         // `paid_changes`. Checked all the same.)
         let others = sub_or_fail(self.pool().sum_paid, row.paid, WHAT);
         if others == 0 {
+            if self.pool().bytes < excess || self.pricing.reserved < excess {
+                held_back(account);
+                return;
+            }
             self.pool().take(excess);
             // (The pool's bytes are counted with the reserved, `to_pool`,
             // and the excess is of them.)
@@ -706,6 +726,11 @@ impl Disk {
     /// off its bytes paid for, AS A FREE OF x OF ITS OWN BYTES IS, the
     /// bytes coming from the pool: at the account's own average cost in
     /// use. No tokens move and the curve is not touched. Returns x.
+    ///
+    /// EVERY FIGURE MOVES EXACTLY OR THE TRANSACTION FAILS, here and in
+    /// what this calls. So its caller looks first whether each can
+    /// (`redemption_moves_exactly`, which follows these lines one by
+    /// one) and does not call where one cannot: `redeem_at_start`.
     pub fn redeem(&mut self, account: AccountNumber) -> u64 {
         let pool = self.pool().clone();
         let row = self.account(account);
@@ -1040,6 +1065,18 @@ impl PartialEq for CapacityPricing {
 /// bytes paid for costs one more, the capacity pricing row, which holds
 /// the pool. Only when there is something to redeem is that row written;
 /// the account's row is written at settlement, with its fuel.
+///
+/// IT MAY NOT FAIL THE TRANSACTION, AND IT IS NOT HELD AT A BOUND EITHER.
+/// No transaction asks for a redemption, and this is the start of every
+/// one an account with a claim pays for: a figure that could not move
+/// would refuse them all, the one that mends the books among them. So
+/// where the books of disk cannot carry the redemption exactly
+/// (`redemption_moves_exactly`) NOTHING IS REDEEMED in this transaction
+/// and nothing of the books is written: the pool, the bytes reserved in
+/// all and the account's figures are what they were, and the claim
+/// stays. That it was held back is kept, once (`held_back`). What a
+/// transaction itself asks for (`buy_disk`, `sell_disk`, the bytes its
+/// own actions store or remove) still fails in words on such books.
 pub fn redeem_at_start(account: AccountNumber) {
     let row = account::get(account);
     if row.paid == 0 {
@@ -1051,9 +1088,88 @@ pub fn redeem_at_start(account: AccountNumber) {
     if row.accrued_at(&pricing.pool).min(row.paid) == 0 {
         return;
     }
+    if !redemption_moves_exactly(&pricing, &row) {
+        held_back(account);
+        return;
+    }
     let mut disk = Disk::open(pricing, false);
     disk.redeem(account);
     disk.close();
+}
+
+/// WHETHER THE REDEMPTION OF `row`'S CLAIM MOVES EVERY FIGURE EXACTLY, on
+/// the books as `pricing` has them: what `Disk::redeem` and what it calls
+/// would check, in their order, on the same figures, changing nothing.
+/// False where one of their checked lines would fail the transaction.
+///
+/// ON BOOKS THAT AGREE IT IS TRUE, but for the last line: the pool holds
+/// what has accrued to all accounts, the sum of bytes paid for holds the
+/// account's, and the bytes reserved in all hold the pool's. The last
+/// line is the two sums no reading bounds (an account's reserved bytes
+/// and its cost basis, each a 64-bit figure that only grows here).
+///
+/// (Two more sums are on that road and cannot fail at a transaction's
+/// start, so they are not asked here: the transaction's tally of bytes
+/// redeemed, and what it collected for the fee receiver, where the
+/// returned excess adds what the curve released. Both start a
+/// transaction at nothing, and each addend is one 64-bit figure.)
+pub fn redemption_moves_exactly(pricing: &CapacityPricing, row: &DiskAccountRow) -> bool {
+    let pool = &pricing.pool;
+    let accrued = row.accrued_at(pool);
+    let x = accrued.min(row.paid);
+    // `redeem`: the pool gives x (`DiskPool::take`).
+    let Some(pool_bytes) = pool.bytes.checked_sub(x) else {
+        return false;
+    };
+    // `paid_changes`: the account's bytes paid for fall by x, which is at
+    // most what they are, and the sum of all bytes paid for follows.
+    let paid = row.paid - x;
+    let Some(sum_paid) = pool.sum_paid.checked_sub(x) else {
+        return false;
+    };
+    // `deposit_again`: what is still accrued beyond the bytes paid for
+    // that remain. With no other account that has paid for a byte it
+    // returns to the curve, out of the pool and out of the bytes
+    // reserved in all.
+    let left = accrued - x;
+    if left > paid {
+        let excess = left - paid;
+        let Some(others) = sum_paid.checked_sub(paid) else {
+            return false;
+        };
+        if others == 0 && (pool_bytes < excess || pricing.reserved < excess) {
+            return false;
+        }
+    }
+    // `credit`: x joins the account's reserved bytes, and their share of
+    // its cost in use joins its cost basis.
+    let share = in_use_share(x, row.paid, row.cost_in_use);
+    row.reserved.checked_add(x).is_some() && row.cost_basis.checked_add(share).is_some()
+}
+
+/// A MOVEMENT NO TRANSACTION ASKED FOR WAS HELD BACK for `account`: its
+/// redemption at a transaction's start, or the return of its excess claim
+/// to the curve. THE FIRST IS KEPT, the account and the block, in a row of
+/// its own that the service's query answers (`heldRedemption`): there is a
+/// fault in the books of disk, which no reading of this code produces,
+/// and it must not be silent. Nothing is written when the row is there.
+///
+/// [DB READ] One, of a table nothing else reads, and only on this road:
+/// a transaction whose redemption is made does not come here.
+/// [DB WRITE] One new row, once: a key of 11 bytes and a value of 13.
+/// The system's own both times it can be written: `Transact` brackets
+/// `setBillableAcc` as the system's, and settlement is the system's.
+fn held_back(account: AccountNumber) {
+    let table = crate::db::write::<HeldRedemptionTable, _>();
+    if table.get_index_pk().get(&()).is_some() {
+        return;
+    }
+    table
+        .put(&HeldRedemption {
+            account,
+            block: crate::db::current_block(),
+        })
+        .unwrap();
 }
 
 /// `buy_disk`.
