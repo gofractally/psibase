@@ -30,13 +30,34 @@ pub mod live;
 
 pub const SERVICE: &str = "auth-multi";
 
-/// One member: an account, or a key (`key_service` and `key` set).
+/// One member: an account, or a key (`checker` and `key` set).
+///
+/// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME. `checker` is the id of the
+/// code that checks the key's signatures, as the record holds it: what a
+/// claim for the key names. A page that hands a record back
+/// (`propose_set_record`) hands back, for a key that stays, the 8 bytes it
+/// read here, and for a new key the 8 bytes of the code the key type's
+/// checker holds now.
+///
+/// ONE STRUCT, BOTH WAYS, AND ONE MEMBER THAT GOES ONE WAY ONLY.
+/// `checker_account` is a name TO SHOW. `record` answers it. A page does
+/// not hand it back: it may be left out of a member that is handed in
+/// (which is why it is optional: a host reads a member that is left out
+/// only where it is optional), and whatever is there is not read, not
+/// compared and never made into an id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Member {
     /// Empty for a key.
     pub account: String,
-    /// The service that verifies the key's signatures; empty for an account.
-    pub key_service: String,
+    /// The id of the code that checks the key's signatures: 8 bytes;
+    /// empty for an account.
+    pub checker: Vec<u8>,
+    /// FOR SHOWING ONLY. In what `record` answers it is always there: the
+    /// name of the checker account of this chain that holds the code of
+    /// `checker` now; empty where no checker account holds that code any
+    /// more, and for an account. In a member that is handed in it is left
+    /// out, and is ignored where it is not.
+    pub checker_account: Option<String>,
     pub key: Vec<u8>,
     /// `view`, `propose` or `approve`.
     pub level: String,
