@@ -209,6 +209,32 @@ pub mod claim_gas {
     /// p384_or_bls_one` holds these words to the runs measured.)
     pub const SIGNATURE_CHECK: u64 = 50_000_000;
 
+    /// PROVISIONAL, AND SET AGAIN AFTER THE WEIGHTS OF A RUN'S COUNT CHANGE:
+    /// the processor time one unit of a transaction's STATED proof gas is
+    /// billed as, in picoseconds, on a chain that has not set a rate of
+    /// its own (the billing service's action `cpu_proof_rate`). It is the
+    /// price recommended, not one that is settled, and it may change. 80
+    /// picoseconds is what a unit took in the costliest standard checker
+    /// on the slower of the two measured hosts
+    /// (doc/consensus/claims-build.md, 4.1, "The numbers": 0.080 ns).
+    pub const DEFAULT_PICOSECONDS_A_UNIT: u64 = 80;
+
+    /// THE PROCESSOR TIME A TRANSACTION IS BILLED, in nanoseconds: what its
+    /// own run took and what its stated proof gas stands for at
+    /// `picoseconds_a_unit` (doc/consensus/claims-build.md, 4.7). The
+    /// product is taken in 128 bits and rounded UP to a nanosecond, so
+    /// stated gas above 0 is never billed as nothing at a rate above 0; a
+    /// sum that does not fit 64 bits is the largest number that does. A
+    /// rate of 0 bills nothing for proofs.
+    ///
+    /// The billing service (`vserver`, which has one build) calls this and
+    /// nothing else does: it is no rule between two node programs, and it
+    /// has no twin in C++.
+    pub fn billed_time(nanoseconds: u64, proof_gas: u64, picoseconds_a_unit: u64) -> u64 {
+        let proofs = (proof_gas as u128 * picoseconds_a_unit as u128).div_ceil(1000);
+        u64::try_from(nanoseconds as u128 + proofs).unwrap_or(u64::MAX)
+    }
+
     /// The pattern a signer states for a transaction whose claims' runs
     /// need `needs` beyond their setups: the smallest that covers every
     /// setup and every need. `None` where the chain's whole limit does not.
