@@ -44,6 +44,7 @@ use psinode_native::state_deltas::StateDeltas;
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Error;
+use psinode_storage::layout::{self, BlockPart};
 use psinode_storage::{DatabaseConfig, OpenMode};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1467,79 +1468,265 @@ fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
     check(&node, &fourth, "the node goes on, with the row mended");
 }
 
-/// A STORED STATE THAT FAILS THE HEAD CHECK UNDER A RUNNING NODE STOPS THE
-/// NODE; IT IS NOT LAID TO WHOEVER MADE THE NODE LOOK. The root row of the
-/// stored state of a block is changed under a node that runs. A peer's
-/// signature of that block's state, and the checksum of it that a commit
-/// has the node sign, each end with the store's error and are named as
-/// what the store failed under, which is what a node stops on. Neither
-/// is a refusal of what the peer sent.
-#[test]
-fn a_damaged_stored_state_met_while_running_is_the_stores_failure() {
-    let signature = StateSignature {
+/// One way the stored state of a block is damaged: the row of the `native`
+/// database, what is put for it (`None`: the row is removed), and how the
+/// store's failure begins.
+struct Damaged {
+    how: &'static str,
+    key: Vec<u8>,
+    value: Option<Vec<u8>>,
+    why: &'static str,
+}
+
+/// The damage that shows where a node reads the status of a state it
+/// holds: to the root row of the tree, and to the status row.
+fn damaged(node: &Node) -> Vec<Damaged> {
+    let native = node.native();
+    let root = native[&root_row()].clone();
+    assert_eq!(root.len(), 41, "the root row is a link");
+    let mut changed = root.clone();
+    changed[40] ^= 1;
+    let status_key = psio::to_key(&psibase::status_key());
+    let status = native[&status_key].clone();
+    let mut no_head: StatusRow = psio::from_pssz(&status).unwrap();
+    assert!(no_head.head.is_some());
+    no_head.head = None;
+    let cut = status[..3].to_vec();
+    assert!(psio::from_pssz::<StatusRow>(&cut).is_err());
+    let tree = "deployment tree: ";
+    let state = "stored state: ";
+    fn case(how: &'static str, key: &[u8], value: Option<Vec<u8>>, why: &'static str) -> Damaged {
+        Damaged {
+            how,
+            key: key.to_vec(),
+            value,
+            why,
+        }
+    }
+    vec![
+        case("the root row, changed", &root_row(), Some(changed), tree),
+        case(
+            "the root row, cut short",
+            &root_row(),
+            Some(root[..40].to_vec()),
+            tree,
+        ),
+        case("the root row, removed", &root_row(), None, tree),
+        case("the status row, removed", &status_key, None, state),
+        case(
+            "the status row, with no head",
+            &status_key,
+            Some(psio::to_pssz(&no_head)),
+            state,
+        ),
+        case("the status row, cut short", &status_key, Some(cut), state),
+    ]
+}
+
+impl Node {
+    /// Puts (or removes) this row of the `native` database in the stored
+    /// state of the head, under the node while it runs and through the
+    /// storage interface alone, in the head's entry of the fork database:
+    /// damage done to the store of a running node. (The node's own
+    /// interface does not store a state whose status row it cannot read:
+    /// it reads the row when the state becomes a revision.) What the node
+    /// holds in memory of its head is as it was.
+    fn damage_stored_head(&self, damage: &Damaged) {
+        let writer = self.db.writer().clone();
+        let entry = layout::block_part_key(&self.head(), BlockPart::Objective);
+        let mut row = vec![DbId::Native as u32 as u8];
+        row.extend_from_slice(&damage.key);
+        writer
+            .edit_top_root(false, |top| {
+                let mut objective = writer.get_tree(top, &entry)?.expect("the head's state");
+                match &damage.value {
+                    Some(value) => writer.upsert(&mut objective, &row, value)?,
+                    None => writer.remove(&mut objective, &row)?,
+                }
+                writer.upsert_tree(top, &entry, &objective)?;
+                Ok::<_, psinode_storage::Error>(())
+            })
+            .unwrap();
+    }
+}
+
+/// A node at its third block, which has two leaves.
+fn at_third_block(name: &str) -> Node {
+    let mut node = Node::new(name);
+    node.produce(Vec::new());
+    let third = node.produce(vec![script(
+        1,
+        &[put_code(named("alice"), [0x11; 32], 0, 1)],
+    )]);
+    assert_eq!(node.head(), id_of(&third));
+    node
+}
+
+fn a_state_signature() -> StateSignature {
+    StateSignature {
         account: "prod".parse().unwrap(),
         claim: Claim::default(),
         rawData: Vec::new(),
-    };
-    let checksum = StateChecksum {
+    }
+}
+
+fn a_state_checksum() -> StateChecksum {
+    StateChecksum {
         serviceRoot: [0x51; 32],
         nativeRoot: [0x52; 32],
         eventsRoots: None,
         headDelta: None,
-    };
-    for by_signature in [true, false] {
-        let mut node = Node::new(if by_signature {
-            "running-signature"
-        } else {
-            "running-checksum"
-        });
-        node.produce(Vec::new());
-        let third = node.produce(vec![script(
-            1,
-            &[put_code(named("alice"), [0x11; 32], 0, 1)],
-        )]);
-        let head = id_of(&third);
-        let mut changed = node.native()[&root_row()].clone();
-        changed[40] ^= 1;
-        {
-            let writer = node.db.writer().clone();
-            let database = Database::new(node.shared.clone(), node.db.get_head_revision());
-            let writing = database.start_write(writer.clone()).unwrap();
-            database
-                .kv_put_raw(DbId::Native, &root_row(), &changed)
-                .unwrap();
-            writing.write_revision(&head).unwrap();
-        }
+    }
+}
+
+/// A STORED STATE THAT IS THERE AND IS DAMAGED, MET UNDER A RUNNING NODE,
+/// IS THE STORE'S FAILURE. The stored state of a block is damaged under a
+/// node that runs, in each way that shows where the node reads the state's
+/// status: the root row of its tree changed, cut short or removed (the
+/// state is not the state of its head), and its status row removed, left
+/// with no head, or cut short so that it does not decode. A peer's
+/// signature of that block's state, and the checksum of it that a commit
+/// has the node sign, each end with the store's error and are named as
+/// what the store failed under, which is what a node stops on. The fork
+/// database rejects nothing for it.
+#[test]
+fn a_damaged_stored_state_met_while_running_is_the_stores_failure() {
+    let cases = damaged(&at_third_block("running")).len();
+    assert_eq!(cases, 6);
+    // Every case that is not as it should be, so that one run names them
+    // all.
+    let mut wrong = Vec::new();
+    for (case, by_signature) in (0..cases).flat_map(|case| [(case, true), (case, false)]) {
+        let mut node = at_third_block(&format!("running-{case}-{by_signature}"));
+        let head = node.head();
+        let damage = damaged(&node).swap_remove(case);
+        node.damage_stored_head(&damage);
         assert_eq!(node.db.store_failed(), None);
         let (error, said) = if by_signature {
-            let result = node.db.on_state_signature(&head, &checksum, &signature);
+            let result =
+                node.db
+                    .on_state_signature(&head, &a_state_checksum(), &a_state_signature());
             let Err(ForkError::Other(error)) = result else {
-                panic!("a signature: {result:?}");
+                panic!("{}, a signature: {result:?}", damage.how);
             };
             (error, ": the signature of its state was not checked")
         } else {
-            let result = node.db.on_state_checksum(&head, &checksum);
+            let result = node.db.on_state_checksum(&head, &a_state_checksum());
             let Err(ForkError::Other(error)) = result else {
-                panic!("a checksum: {result:?}");
+                panic!("{}, a checksum: {result:?}", damage.how);
             };
             (error, ": its state was not signed")
         };
-        assert!(matches!(error, Error::Storage(_)), "{said}: {error:?}");
-        let (what, why) = node
-            .db
-            .store_failed()
-            .cloned()
-            .expect("what the store failed under");
-        assert!(
-            what.starts_with("block 3 ") && what.ends_with(said),
-            "{what}"
+        let recorded = node.db.store_failed().cloned();
+        let right = matches!(error, Error::Storage(_))
+            && error.to_string().starts_with(damage.why)
+            && recorded.as_ref().is_some_and(|(what, why)| {
+                what.starts_with("block 3 ") && what.ends_with(said) && *why == error.to_string()
+            })
+            && node.db.last_rejected.is_none();
+        if !right {
+            wrong.push(format!(
+                "{}{said}: {error:?}, named as what the store failed under: {recorded:?}",
+                damage.how
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// WHAT READS A STORED STATE FOR A PEER GIVES THE STORE'S ERROR ON A
+/// DAMAGED ONE. A peer that asks to be brought up by a snapshot is
+/// answered from two readers of a stored state's status: the newest state
+/// whose checksum this node has (`get_last_snapshot_id`) and the next
+/// header a light validator needs (`get_next_light_header_num`). On each
+/// kind of damage both end with the store's error, in the same words as
+/// where a signature or a commit meets it. They hold the fork database to
+/// read only, so nothing is named as what the store failed under.
+///
+/// The third reader of the same function, `delta_attest_changes_at_head`,
+/// reads the state of the head that the node holds in memory. Damage done
+/// to the store under a running node does not reach that state, so it
+/// answers as it did before the damage.
+#[test]
+fn what_reads_a_damaged_stored_state_for_a_peer_gives_the_stores_error() {
+    let cases = damaged(&at_third_block("readers")).len();
+    assert_eq!(cases, 6);
+    // Every case that is not as it should be, so that one run names them
+    // all.
+    let mut wrong = Vec::new();
+    for case in 0..cases {
+        let mut node = at_third_block(&format!("readers-{case}"));
+        let head = node.head();
+        // The node has the checksum of the state of its head: a state it
+        // looks at when it is asked for a snapshot.
+        node.db
+            .on_state_checksum(&head, &a_state_checksum())
+            .unwrap();
+        node.db.get_last_snapshot_id().unwrap();
+        node.db.get_next_light_header_num(3, &head).unwrap();
+        let at_head = node.db.delta_attest_changes_at_head().unwrap();
+
+        let damage = damaged(&node).swap_remove(case);
+        node.damage_stored_head(&damage);
+        let readers = [
+            (
+                "the last snapshot",
+                node.db.get_last_snapshot_id().map(|_| ()),
+            ),
+            (
+                "the next header",
+                node.db.get_next_light_header_num(3, &head).map(|_| ()),
+            ),
+        ];
+        for (reader, result) in readers {
+            let right = matches!(&result, Err(error @ Error::Storage(_))
+                if error.to_string().starts_with(damage.why));
+            if !right {
+                wrong.push(format!("{}, {reader}: {result:?}", damage.how));
+            }
+        }
+        assert_eq!(
+            node.db.delta_attest_changes_at_head(),
+            Ok(at_head),
+            "{}: the head in memory",
+            damage.how
         );
-        assert!(why.starts_with("deployment tree: "), "{said}: {why}");
-        assert!(
-            node.db.last_rejected.is_none(),
-            "{said}: nothing is rejected"
+        assert_eq!(node.db.store_failed(), None, "{}", damage.how);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A STATE THE STORE DOES NOT HOLD IS NOT THE STORE'S FAILURE. A peer's
+/// signature of the state of a block this node never had, and a checksum
+/// for such a block, are refused in plain words: no state of this node's
+/// is damaged, nothing is named as what the store failed under, and the
+/// node does not stop for it.
+#[test]
+fn a_state_the_store_does_not_hold_is_refused_and_is_not_the_stores_failure() {
+    let mut node = at_third_block("no-state");
+    let mut never_held = node.head();
+    never_held[..4].copy_from_slice(&9u32.to_be_bytes());
+    let results = [
+        node.db
+            .on_state_signature(&never_held, &a_state_checksum(), &a_state_signature())
+            .map(|_| ()),
+        node.db
+            .on_state_checksum(&never_held, &a_state_checksum())
+            .map(|_| ()),
+    ];
+    for (result, how) in results.into_iter().zip(["a signature", "a checksum"]) {
+        let Err(ForkError::Other(error)) = result else {
+            panic!("{how}: {result:?}");
+        };
+        assert!(matches!(error, Error::Other(_)), "{how}: {error:?}");
+        assert_eq!(
+            error.to_string(),
+            "Missing revision for state signature",
+            "{how}"
         );
     }
+    assert_eq!(node.db.store_failed(), None);
+    assert!(node.db.last_rejected.is_none());
 }
 
 // ── What the end of a block looks at, and what it costs ─────────────────────
