@@ -14,6 +14,21 @@ You are working inside the PsiDE editor in a Home iframe or offline. TypeScript 
 - For a service call, use `dependencies` with `action` set to `list`, then `bindings` with the account and `language` set to `rust` or `cpp`. Supply a returned `path` to read code. Use `offset` for longer files. After writing the manifest, use `add` with the account and required methods to pin a contract. Only `update` an existing pin intentionally. Never hand-edit `dependencies.lock` or generated interfaces. Use `check` against the selected network or SDK. Report incompatible or unverified dependencies.
 - Build early. Use `scope` set to `artifacts` to inspect generated schemas after success. Run `typecheck` for frontend and generated PQL types, then `test` for supported scenarios. `verify` cleanly rebuilds the draft for a byte comparison. Distinguish local reproducibility from agreement with a published release. Read failures before editing again.
 
+## TypeScript
+
+- Write new application code in strict TypeScript or TSX. Use the SDK's inter-app declarations and generated PQL types. Narrow unknown data before use. Fix diagnostics at their source and preserve the contracts of existing plugins.
+- Check pinned schemas, account names, permission prompts, units and error cases before choosing an action. Read the network docs and the matching project dependency. If an action or field is missing, inspect the schema and propose an updated pin. Never guess a method or infer authorization from a matching type.
+- When declared by this project, use `import type { Methods } from "@psibase/appstore"` and select only the intents your UI needs with `Pick<Methods, ...>`. The SDK derives these signatures from `deps/appstore/client-api.json`. Use `Client` and `Service` only when that dependency provides them. Type-only imports provide no transport or authority. Route calls through the client plugin, Home permissions or the service entry point. Keep reads on typed live queries and validate external JSON at runtime.
+- Avoid `any`, double casts and diagnostic suppression. Narrow `unknown` and handle optional results explicitly. A clean rebuild demonstrates repeatability. Also inspect how many application files `typecheck` covered, run negative tests and validate errors in the UI.
+- Optimize by reusing shared live subscriptions, limiting fields to what the view renders, and importing types with `import type`. Keep network and compiler work outside render functions. Prefer a focused language query while editing, then check the entire project.
+- Use `intellisense` in the editor or CLI to inspect the same draft. Ask for `hover`, `definition`, `references`, `completions` or `diagnostics` and supply a project-relative `path`. Select a symbol with a one-based `line` and `column`, or a zero-based UTF-16 `offset`. Diagnostics accepts a path alone. Build first for the latest service and client schema.
+- A `rename` request with `newName` previews edits. Read every location, then use `apply_patch` for the intended source changes. Leave generated files untouched. Run `typecheck`, tests and a clean `verify`.
+- Example CLI command with the trusted SDK selected
+
+  ```sh
+  clpsi pside agent --project ./my-app --tool intellisense --query '{"kind":"hover","path":"ui/main.tsx","line":4,"column":8}'
+  ```
+
 ## Debugging Rust and C++
 
 - Find the actual source path, export and one-based line with `exec_command`. For example, to stop in a standalone function, send `{"tool":"debug","action":"launch","path":"services/examples.rs","method":"tables","args":"[13,6]","breakpoints":[{"path":"services/examples.rs","line":11}]}`. Omit breakpoints to stop at entry. For C++, use the actual .cpp path and C export name. Check the resolved line.

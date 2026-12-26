@@ -1,3 +1,4 @@
+import { languageQuery } from "./ai-tools.mjs";
 import { buildThreads } from "./build-jobs.mjs";
 import { compileScope } from "./ai-workspace.mjs";
 import { decodeChecks, inPreview } from "./prompt.mjs";
@@ -6,7 +7,7 @@ import { decodeChecks, inPreview } from "./prompt.mjs";
 // approve edits, read a publication or treat a model-provided bundle as trusted.
 export async function inspectDraft(
   files,
-  { typecheck, verifyDraft, artifacts },
+  { typecheck, verifyDraft, intellisense, artifacts },
   progress = () => {},
 ) {
   const { checkPinned, toolchain } = await import("./pinned.mjs");
@@ -19,6 +20,12 @@ export async function inspectDraft(
       { sdk, clean },
     );
   };
+  if (intellisense !== undefined) {
+    const request = languageQuery(files, intellisense);
+    const { languageSession } = await import("./typecheck.mjs");
+    const session = await languageSession(files, artifacts);
+    return session.query(request);
+  }
   if (typecheck) {
     const { checkTypes } = await import("./typecheck.mjs");
     return checkTypes(files, artifacts, () => build());
@@ -89,6 +96,7 @@ export async function checkDraft(
     progress = () => {},
     typecheck = false,
     verifyDraft = false,
+    intellisense,
     artifacts,
   } = {},
 ) {
@@ -132,7 +140,7 @@ export async function checkDraft(
           worker = null;
           if (data.error) return fail(data.error);
           const result = data.result;
-          if (typecheck || verifyDraft) return resolve(result);
+          if (typecheck || verifyDraft || intellisense !== undefined) return resolve(result);
           if (!(result?.files instanceof Map))
             return fail("Invalid draft build result.");
           const warning = compileScope(snapshot, result.files);
@@ -215,11 +223,12 @@ export async function checkDraft(
         seq,
         files: snapshot,
         buildThreads: buildThreads(),
-        runServiceChecks: !typecheck && !verifyDraft,
+        runServiceChecks: !typecheck && !verifyDraft && intellisense === undefined,
+        intellisense,
         typecheck,
         verifyDraft,
         artifacts:
-          typecheck && artifacts
+          (typecheck || intellisense !== undefined) && artifacts
             ? new Map(
                 [...artifacts].filter(([path]) => path.startsWith("schema/")),
               )

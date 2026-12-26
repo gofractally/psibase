@@ -81,7 +81,7 @@ All four cloud providers and compatible local chat endpoints receive function sc
 - `read_file` returns numbered lines. In the agent loop, use `scope` set to `checkout` or `artifacts` to inspect those snapshots. Editing invalidates previous build outputs.
 - `apply_patch` accepts exact multi-file patches with Add, Update, Delete and Move sections. If any hunk fails, the draft stays unchanged. An edit cannot replace the SDK lock, injected policy, existing tests or dependency pins.
 - `dependencies` lists, checks and reads pinned interfaces and generated Rust or C++ files. Only a draft accepts add, update or remove. A model cannot choose a different network in a tool call. An unavailable target is reported separately from a compatible interface.
-- Select **Check TypeScript** in the assistant for local, strict diagnostics without sending a model request. The optional checker loads on demand, uses the SDK declarations and prepares PQL modules with the same generator as the build. A missing PQL schema may trigger a build. It ignores project compiler plugins, `tsconfig.json` and local packages. It emits nothing and makes no release decision. Standalone numeric Wasm imports have generic signatures, so test those functions separately.
+- Select **Check TypeScript** in the assistant for local, strict diagnostics without sending a model request. The shared checker loads on demand, uses the SDK declarations and prepares PQL modules with the same generator as the build. A missing PQL schema may trigger a build. It ignores project compiler plugins, `tsconfig.json` and local packages. It emits nothing and makes no release decision. Standalone numeric Wasm imports have generic signatures, so test those functions separately.
 - `verify` checks local reproducibility against the last successful draft build. Without a previous build it compares two clean builds. Use the regular **Verify** workflow to compare an installed or published bundle with its source.
 
 ## Use the same tools from clpsi
@@ -105,7 +105,7 @@ From this PsiDE folder with Node 22.13+ and the included compatible clpsi binary
 
 For a single patch, pass `--tool apply_patch --query "$(cat edit.patch)" --project DIR --output NEW_DIR`. Choose a new output directory outside the source. The CLI exposes single Git reads as `git-status`, `git-diff`, `git-branches`, `git-log` and `git-show`. Git writes and dependency edits in the agent loop stay in the reviewed copy. Add `--network https://your-network` to query that catalog. Without this option the SDK catalog is used. The shared JavaScript module handles host calls and model requests. The pinned Wasm tools execute compilation and sandbox services.
 
-SDK maintainers can regenerate the optional compiler and declarations with `node prepare-typecheck.mjs PATH_TO_PSIBASE` after preparing SDK dependencies and building CommonApi and PSIO. The workspace pins the compiler version. Publish the three files under `sdk/typecheck/` together.
+SDK maintainers can regenerate the compiler and declarations with `node prepare-typecheck.mjs PATH_TO_PSIBASE` after preparing SDK dependencies and building CommonApi and PSIO. The workspace pins the compiler version. Publish the three files under `sdk/typecheck/` together.
 
 ## Standalone editor
 

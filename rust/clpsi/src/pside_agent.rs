@@ -24,6 +24,7 @@ use std::{
   clpsi pside agent --project ./my-app --tool exec_command --query 'rg --files -g *.rs | head'
   clpsi pside agent --project ./my-app --tool dependencies --action check
   clpsi pside agent --project ./my-app --tool typecheck
+  clpsi pside agent --project ./my-app --tool intellisense --query '{\"kind\":\"hover\",\"path\":\"ui/main.tsx\",\"offset\":18}'
   clpsi pside agent --project ./my-app --tool verify
   clpsi pside agent --tool tools
   clpsi pside agent --project ./my-app --tool sed --path ui/main.tsx --line 20 --lines 8
@@ -61,7 +62,7 @@ struct Args {
     model: Option<String>,
     /// Run a single SDK tool without a model.
     #[arg(long, value_parser = ["list", "ls", "find", "tree", "search", "grep", "rg",
-        "exec_command", "apply_patch", "read_file", "tools", "dependencies", "typecheck", "verify",
+        "exec_command", "apply_patch", "read_file", "tools", "dependencies", "typecheck", "intellisense", "verify",
         "read", "cat", "head", "tail", "sed", "api", "apps", "example", "docs", "skill", "build", "test",
         "chain", "debug", "git-status", "git-diff", "git-log", "git-show", "git-branches"])]
     tool: Option<String>,
@@ -86,7 +87,7 @@ struct Args {
     /// App account to inspect.
     #[arg(long, value_name = "NAME")]
     account: Option<String>,
-    /// Text to look up.
+    /// Search text or an IntelliSense request encoded as JSON.
     #[arg(long, visible_alias = "pattern", value_name = "TEXT")]
     query: Option<String>,
     /// Start at this offset.
@@ -104,6 +105,12 @@ struct Args {
 
 impl Args {
     fn validate(&self) -> Result<()> {
+        if self.tool.as_deref() == Some("intellisense") {
+            ensure!(
+                self.project.is_some() && self.query.is_some(),
+                "supply --project and a JSON --query for intellisense"
+            );
+        }
         if self.tool.as_deref() == Some("apply_patch") {
             ensure!(
                 self.output.is_some() && self.project.is_some() && self.query.is_some(),
@@ -371,7 +378,7 @@ fn agent(args: Args) -> Result<()> {
     }
     if matches!(
         args.tool.as_deref(),
-        None | Some("chain" | "debug" | "build" | "test" | "typecheck")
+        None | Some("chain" | "debug" | "build" | "test" | "typecheck" | "intellisense")
     ) {
         if let Err(e) = build::allow_cache(&mut cmd, &sdk, project.as_deref()) {
             eprintln!("Compiler cache unavailable ({e}). Building clean.");
@@ -450,6 +457,30 @@ pub(super) fn run(words: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intellisense_query_requires_a_snapshot_and_cannot_write() {
+        let args = |argv: &[&str]| {
+            Args::try_parse_from(
+                ["agent", "--sdk", "/sdk", "--tool", "intellisense"]
+                    .into_iter()
+                    .chain(argv.iter().copied()),
+            )
+            .unwrap()
+        };
+        let query = r#"{"kind":"definition","path":"ui/main.tsx","offset":18}"#;
+        assert!(args(&["--query", query]).validate().is_err());
+        assert!(args(&["--project", "demo"]).validate().is_err());
+        let flags = ["--project", "demo", "--query", query];
+        let read = args(&flags);
+        read.validate().unwrap();
+        let mut command = Command::new("node");
+        read.forward(&mut command);
+        assert!(command.get_args().any(|v| v == query));
+        assert!(args(&[flags.as_slice(), &["--output", "copy"]].concat())
+            .validate()
+            .is_err());
+    }
 
     #[test]
     fn snapshot_tools_keep_writes_in_a_new_draft() {

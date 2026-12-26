@@ -1,4 +1,5 @@
 {
   "name": "__ACCOUNT__",
+  "typescript": "strict",
   "entry": "src/main.tsx"
 }

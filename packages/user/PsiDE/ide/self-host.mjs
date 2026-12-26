@@ -1,3 +1,4 @@
+import { emitModule } from "./typecheck.mjs";
 // Build recipes here are trusted SDK code. Snapshot files are data only.
 // Repository-supplied JS, build scripts and compiler plugins never run.
 import { checkSDK } from "./provenance.mjs";
@@ -13,7 +14,7 @@ export function validateHost(files, manifest, config) {
   const spec = manifest.selfHost;
   if (spec?.format !== 1 || !apps.includes(spec.app) ||
       Object.keys(spec).some(k => !["app","format"].includes(k)) ||
-      Object.keys(manifest).some(k => !["name","entry","selfHost"].includes(k)))
+      Object.keys(manifest).some(k => !["name","entry","selfHost","typescript"].includes(k)))
     throw Error("Unsupported self-hosted project.");
   if (!files.has("pside.lock")) throw Error("A self-hosted project requires its exact SDK lock.");
   if (!files.has("ui/index.html") || !manifest.entry.startsWith("ui/") ||
@@ -79,7 +80,16 @@ export async function buildHosted(source, manifest, log = () => {}) {
   for (const [name, bytes] of source) {
     if (name.startsWith("release/") && name !== "release/appstore/developer.json")
       add(name.slice(8), bytes);
-    if (app !== "appstore" && name.startsWith("ui/")) add("site/" + name.slice(3), bytes);
+    if (app !== "appstore" && name.startsWith("ui/")) {
+      const path = name.slice(3);
+      // Examples and templates are source assets belonging to other projects.
+      if (app === "pside" && /^(examples|templates)\//.test(path)) add("site/" + path, bytes);
+      else if (/\.d\.[cm]?ts$/.test(path)) continue;
+      else if (/\.(?:mts|tsx?)$/.test(path)) {
+        const dest = path.replace(/\.mts$/, ".mjs").replace(/\.tsx?$/, ".js");
+        add("site/" + dest, await emitModule(name, bytes));
+      } else add("site/" + path, bytes);
+    }
   }
   const snapshot = await releaseIdentity(source);
   add("appstore/developer.json", json({...doc,snapshot}));
@@ -96,8 +106,11 @@ export async function buildHosted(source, manifest, log = () => {}) {
     // Compile the typed page queries against this build's client schema.
     for (const [path, bytes] of await buildAppStoreUI(source, artifacts, log)) add(path, bytes);
     add("site/_spa", new Uint8Array());
-    for (const file of ["approve.html", "approve.css", "approve.js"])
+    for (const file of ["approve.html", "approve.css"])
       add("site/" + file, get("approval/" + file));
+    add("site/approve.js", source.has("approval/approve.ts")
+      ? await emitModule("approval/approve.ts", get("approval/approve.ts"))
+      : get("approval/approve.js"));
   } else {
     const { buildAppRust } = await import("./app-rust.mjs");
     artifacts = await buildAppRust(app, source, log, account);

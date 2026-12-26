@@ -59,7 +59,7 @@ export async function exportAppStoreUI(packagesDirectory) {
     await copy("src/" + path, join(root, "src", path));
   }
   for (const path of shared) await copy("shared/" + path, join(packagesDirectory, "shared-ui", path));
-  for (const path of ["developer.mjs", "developer-reader.mjs", "service-api.mjs", "annotations.mjs", "store-read.mjs"])
+  for (const path of ["developer.mjs", "developer.d.mts", "developer-reader.mjs", "developer-reader.d.mts", "service-api.mjs", "annotations.mjs", "store-read.mjs"])
     await copy("reader/" + path, join(packagesDirectory, "user/PsiDE/ide", path));
   await copy("common/preferences.ts", join(packagesDirectory,"user/CommonApi/common/packages/common-lib/src/preferences.ts"));
   return files;

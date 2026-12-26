@@ -303,7 +303,7 @@ async function bundleUI(app,account,modules) {
             disabled as bytes, disabled as PsszSchema, disabled as psszEvolvesFrom,
             disabled as psszEquivalent};`;
         if(name==="unavailable")return "export const unavailable=true;";
-        if(name==="install.mjs")return "export async function installOffline(){return false;}";
+        if(name==="install.mjs"||name==="install.js")return "export async function installOffline(){return false;}";
         if(name==="self-preview.mjs")return "export function selfPreview(){}";
         const bytes=modules.get(name);
         if(!(bytes instanceof Uint8Array))throw Error("Missing preview module.");

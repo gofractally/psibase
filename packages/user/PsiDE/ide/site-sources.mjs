@@ -85,7 +85,8 @@ export const siteSources = [
   "interface-bindings.mjs",
   "project-libraries.mjs",
   "ai-tools.mjs",
-  "typecheck.mjs",
+  "typecheck.mjs", "appstore-types.mjs", "typed-interfaces.mjs",
+  "intellisense.mjs", "intellisense-worker.mjs",
   "native-profile.mjs",
   "cargo-driver.mjs",
   "macro-host.mjs",
@@ -101,3 +102,8 @@ export const siteSources = [
   "schema.mjs",
   "provenance.mjs",
 ];
+
+// Standalone source archives carry the typed sources. The bootstrap site and
+// installed PWA expose emitted modules at their stable runtime addresses.
+export const editorSources = new Map(["desk","worker","intellisense","intellisense-worker","git-app","ai-client","developer-view","github-open","git-panel","verify-panel"].map(stem=>[stem+".mjs",stem+".mts"]));
+export const editorContracts = ["git.d.mts","home-shell.d.mts","typecheck.d.mts","worker-runtime.d.ts","git-runtime.d.ts","git-exchange.d.mts","developer.d.mts","developer-reader.d.mts"];

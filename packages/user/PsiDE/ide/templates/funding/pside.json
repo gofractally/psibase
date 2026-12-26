@@ -1,5 +1,6 @@
 {
   "name": "Common Good",
+  "typescript": "strict",
   "entry": "ui/main.tsx",
   "queries": "ui/queries",
   "schema": "schema/schema.bin",

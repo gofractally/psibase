@@ -107,3 +107,33 @@ the accuracy of prose or whether a code example works.
 ```sh
 node test/check-release-reference.mjs ../git-release ../github-release
 ```
+
+## Maintain TypeScript support
+
+Clone the independent app repositories for an application build. The
+platform export script also supports bootstrapping from the platform tree.
+In PsiDE, edit the paired `.mts` files listed by `editorSources`. Run
+`node emit-editor.mjs` to refresh the directly served development modules
+and `node emit-editor.mjs --check` to check for drift. Only the TypeScript
+originals and their declaration files go in the independent source snapshot.
+
+The SDK pins the compiler and declarations. A maintainer refreshing the web
+toolchain can run these commands in a prepared platform checkout. Supply an
+already verified App Store folder containing the compiled client schema.
+The store declaration pack supplies its dependency types and an offline
+schema for pre-build editing. Builds always prepare queries against their
+actual generated schemas.
+
+```sh
+node prepare-typecheck.mjs ../../../..
+node prepare-appstore-types.mjs ../../../.. /path/to/verified/appstore-release
+node emit-editor.mjs
+node lock-sdk.mjs
+node lock-self.mjs
+node --test test/strict-contracts.test.mjs test/ai-intellisense.test.mjs
+```
+
+Review the new lock digests, update each affected project and template,
+and regenerate the inventory with `node source-setup.mjs --print-manifest`.
+Rebuild and verify every affected snapshot. Check the App Store release with
+`node test/appstore-types.mjs /path/to/appstore-release`.

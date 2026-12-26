@@ -9,6 +9,8 @@ const read = async (name) => new Uint8Array(await readFile(join(home, name)));
 const content = new Map();
 for (const path of [
   "engine.mjs",
+  "typecheck.mjs", "typed-interfaces.mjs",
+  "sdk/typecheck/compiler.mjs", "sdk/typecheck/declarations.json",
   "interface-project.mjs",
   "interface-bindings.mjs",
   "interface-compat.mjs",

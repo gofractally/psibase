@@ -52,6 +52,7 @@ const toolNames = [
   "read_file",
   "dependencies",
   "typecheck",
+  "intellisense",
   "verify",
   "tools",
   "build",
@@ -167,7 +168,7 @@ export async function main(argv) {
       );
   async function check(tree, options = {}) {
     try {
-      if (options.typecheck || options.verifyDraft) {
+      if (options.typecheck || options.verifyDraft || options.intellisense !== undefined) {
         const { inspectDraft } = await import("./ai-check.mjs");
         return await inspectDraft(tree, options, log);
       }
@@ -280,8 +281,17 @@ export async function main(argv) {
     await createTree(resolve(v.output), draft);
     return output({ message: "Patched a new draft.", output: v.output });
   }
-  if (["test", "build", "typecheck", "verify"].includes(v.tool)) {
+  if (["test", "build", "typecheck", "verify", "intellisense"].includes(v.tool)) {
+    let intellisense;
+    if (v.tool === "intellisense") {
+      try {
+        intellisense = JSON.parse(v.query);
+      } catch {
+        throw Error('Use --query with JSON such as {"kind":"diagnostics","path":"ui/main.tsx"}.');
+      }
+    }
     const report = await check(project, {
+      intellisense,
       typecheck: v.tool === "typecheck",
       verifyDraft: v.tool === "verify",
     });

@@ -3,8 +3,8 @@
   "algorithm": "sha256",
   "files": {
     "bin/clpsi": {
-      "bytes": 21267568,
-      "sha256": "230fd29de9d8d92e24fae5d77f646dd8462ade80ef9ad1614f32157ed83ce8fd"
+      "bytes": 21267632,
+      "sha256": "427fc3b42cf17f0daa17ae1cf9324cbadcf04ff6b9ebb7a94ec1305d882f0c9c"
     },
     "bin/vault.wasm": {
       "bytes": 710617,
@@ -59,12 +59,12 @@
       "sha256": "8a2bc8feba5372b20e960e7ce885247e0eaed48d7d04e806ddc92030e436dc16"
     },
     "sdk/cargo-inputs.json": {
-      "bytes": 2397,
-      "sha256": "aa901d73698e2dadd367f56d599a10c1dd9d88662e258367cdb0f62ccd4dc705"
+      "bytes": 2511,
+      "sha256": "49ff3afbae27c3a13932d386bdf68985297bfc821aa373c4bd154170328eb90b"
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "c8ec28502e2ff1b3e759ba47ed9e24ad366ea6f2bfb899ce780abb0028c4df32"
+      "sha256": "2f7709e9217b378cf1d6c474bd748acd25fb1845557345fb439ffe0b52816197"
     },
     "sdk/cargo/app-rust.json": {
       "bytes": 12853,
@@ -1479,12 +1479,12 @@
       "sha256": "d719e7a6fb7f183f04328670c7f9c2558562a5841a26254aeca2d8bcb1a960c9"
     },
     "sdk/cpp-inputs.json": {
-      "bytes": 1671,
-      "sha256": "885270a4d109a34a922b78f23bdab1744ee4a46c969f156f7bee940ee6632e52"
+      "bytes": 1785,
+      "sha256": "2c0349637ee73010dca8fa5614bfafc9c81fc1aefbca45116af2773efa850d5d"
     },
     "sdk/cpp.lock": {
       "bytes": 159,
-      "sha256": "ea70951d579e564958fc3f95b4c1a8a161098737d94af6a1560d8ba2af7af367"
+      "sha256": "cdaa08fc593820a091a99c0061d8d8b1479a723763300df75d2ff1901e9e7fd5"
     },
     "sdk/cpp/clang.wasm": {
       "bytes": 45316783,
@@ -1739,12 +1739,12 @@
       "sha256": "f8164ec9bb823b0cd53fe97312acc2ee2c1064a6e2658d42b3b4237efcbbea11"
     },
     "sdk/rust-inputs.json": {
-      "bytes": 1850,
-      "sha256": "48ea51ca43df24d2451aa1d52eb2154a8f9b12234b508a282d40ff6068cc850a"
+      "bytes": 1964,
+      "sha256": "08b3e415f619cf0564c256d902fd4b5e3096b47b4730f2a82dd8c574742b5fd9"
     },
     "sdk/rust.lock": {
       "bytes": 160,
-      "sha256": "74fe79ffe6c3d473ceca423654d1cc0b5a44c7741861f6e1cda934797c45c7e3"
+      "sha256": "d5d35be20bcf84cf7aaea05860ca14c37a4fb561d560a3eb927bfd195b2c24f7"
     },
     "sdk/rust/fs.mjs": {
       "bytes": 3768,
@@ -1779,16 +1779,16 @@
       "sha256": "e474ff20827c5a930ecef9576dc856c90cad6b6c326647d34523dbf71432d84b"
     },
     "sdk/self-assets.json": {
-      "bytes": 79685,
-      "sha256": "bda8767807c81c37a359682c29d8d2ae651a8e83da0dd444cc28f5a86058f501"
+      "bytes": 79822,
+      "sha256": "543a8f1837fa0330702ab98ba49775cc3060d3cab0aca8ed8054c465389d4057"
     },
     "sdk/self-inputs.json": {
-      "bytes": 2857,
-      "sha256": "61e1319e92a2081240846f99d3d68ab72eb32d421d0580e688fe83adb7e79797"
+      "bytes": 3028,
+      "sha256": "fb358c25ac5957fe9291a9bb1de777022263921ada01caabfe835a6ba6533f3b"
     },
     "sdk/self.lock": {
       "bytes": 160,
-      "sha256": "63ada39ed6c5eb44e31d98dc57dbb74386857e04fbd1576dcafb1c82ef0a1454"
+      "sha256": "783a704fef46aa4bb8cc58ddcb1b98ebee40281eb8b10d6ed967ba0b9eb15b6a"
     },
     "sdk/store-rust/0749defa56d3ccd8fd2cbc83cece77d3c1100120d06575ecebdb95768a59329d": {
       "bytes": 5173014,
@@ -1809,6 +1809,10 @@
     "sdk/store-rust/manifest.json": {
       "bytes": 3125,
       "sha256": "47a0f9d3b506b72b3d67e3d94662f35b86d924bbd1130936a172648fa1319ec3"
+    },
+    "sdk/store/declarations.json": {
+      "bytes": 559223,
+      "sha256": "258c1b65f8a4274eec16964b137475447855cbd4927f8a7b70daed8c2fcfcba8"
     },
     "sdk/store/deps.json": {
       "bytes": 474104,
@@ -1859,12 +1863,12 @@
       "sha256": "4531e48248685cf2912a7e8107f2611ff40b4997b673e6e69379ba5cdd6d079a"
     },
     "sdk/web-inputs.json": {
-      "bytes": 1524,
-      "sha256": "a480245c2ecde78520feb8b47d149b3ebeddf4d1837dce3fa6395411fc7c0b1a"
+      "bytes": 1638,
+      "sha256": "ebf60171ccee7e5ef44a1ff1ee7bf3bc76d5fbcec08db91881da3fb6c7e54352"
     },
     "sdk/web.lock": {
       "bytes": 159,
-      "sha256": "67f5418eeef30d26400a765e36cf453b77657a7cc4ce19fa1e2b16774929f097"
+      "sha256": "fbfc4fdf4b44c2a86ce5a66f87bd4f197e2ea124fc7e6811cc787176e2a508ff"
     },
     "test/native-ticket-reference/release/cli/cli.wasm": {
       "bytes": 390288,

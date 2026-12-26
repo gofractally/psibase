@@ -11,7 +11,7 @@ const read = key => readFile(join(home, safePath(key)));
 const put = (key,value) => writeFile(join(home,key),JSON.stringify(value,null,2)+"\n");
 const drivers = new Set([
   "sdk/self-assets.json", "sdk/brotli.wasm", "sdk/brotli.mjs", "sdk/cargo/app-rust.json",
-  "appstore-rust.mjs", "appstore-web.mjs", "sdk/store-rust/manifest.json",
+  "appstore-rust.mjs", "appstore-web.mjs", "appstore-types.mjs", "sdk/store/declarations.json", "sdk/store-rust/manifest.json",
   "sdk/store/deps.json", "sdk/store/style.mjs", "sdk/account-codec.mjs", "sdk/live-host.mjs",
   "app-rust.mjs", "app-live.mjs", "client-schema.mjs", "self-host.mjs", "self-assets.mjs", "provenance.mjs", "release-git.mjs",
   "files.mjs", "git.mjs", "project.mjs", "verify.mjs",

@@ -599,6 +599,7 @@ ${extra}
 {"tool":"ls"} lists this project. Use rg with query, read with path and optional character offset, cat/head/tail/sed with path, line and lines.
 {"tool":"exec_command","cmd":"rg -n 'transfer|buy' -g '*.rs' | head -n 20"} inspects the snapshot. Use pwd, ls, tree, find -name, rg --files, grep, cat, nl, sed -n '1,80p', head, tail, wc -l, git status/diff/log/show/branch. No shell. Paths and workdir are relative. rg supports literal alternatives, anchors and -w. Use -F for punctuation. read_file takes path, line and lines. After build, read generated files with scope "artifacts". Use {"tool":"typecheck"} for strict TypeScript diagnostics. {"tool":"verify"} compares the last successful build to a clean rebuild, or two clean builds if needed.
 {"tool":"apply_patch","patch":"*** Begin Patch\\n*** Update File: ui/main.tsx\\n@@\\n-old line\\n+new line\\n*** End Patch"} applies exact lines atomically in the draft. Use a space for context. Add File uses + lines. Delete File and Move to are supported. Supply account for a new project. Review with git diff, test and finish.
+{"tool":"intellisense","kind":"definition","path":"ui/main.tsx","line":8,"column":5} queries TypeScript. Use one-based positions or a zero-based UTF-16 offset. Other kinds are diagnostics, hover, references, completions and rename. For rename supply newName and review proposed edits before apply_patch. Run typecheck after edits.
 {"tool":"dependencies","action":"list"} shows locked dependencies. Use check or bindings with account, language and optional path. For an authorized draft edit, use add, update or remove with account and optional methods. On add/update supply a short reason to declare the dependency for review in psibase.json. Never edit the lock directly.
 {"tool":"change","account":"your-account","message":"Summary","edits":[{"path":"path","content":"entire new file"},{"path":"existing","find":"unique exact text","replace":"new text"}]}. This builds and tests, then finishes on success. Use tool "write" with the same arguments to save without finishing. "test" builds the draft. You can correct diagnostics. "answer" with "message" is for questions only. Produce valid compact JSON, escaping newlines. At most 4096 output tokens per call.
 For web-only apps start with an empty project. Choose a lowercase account on your first write. PsiDE supplies psibase.json, ui/_csp and pside.lock only. These three files are managed by PsiDE and cannot be edited. Author pside.json with name and entry (relative TSX path), ui/index.html with root div and module script src pointing to the entry from /, and all implementation files. Import CSS locally. React, react-dom/client and @psibase/common-lib are installed. The SDK only exports these lucide-react icons: ArrowLeft ArrowUpRight CalendarDays CalendarPlus Camera Check CheckCircle2 ChevronRight MapPin Plus QrCode ScanLine Search Send Tag Ticket TicketCheck Trash2 UserCircle2 UserPlus WifiOff X XCircle. No npm downloads. UI checks are a JSON array of arrays. On change use the top-level field "checks":[["","#id","exact text"],["#button","#id","updated text"]]. The IDE appends to tests/ui.json. Never edit existing tests directly. A web build only bundles the frontend. Simply declaring a plugin component or writing Rust does not compile it. Service and plugin builds require one of the SDK's pinned Cargo profiles. Disclose any unmet requirements in your message. The test sandbox is offline. Never fake production capabilities.
@@ -1111,6 +1112,16 @@ export async function runAgent({
       }
       if (a.tool === "change" && !a.edits?.length && !a.checks?.length)
         throw Error("Include source edits or new checks.");
+      if (a.tool === "intellisense") {
+        const { tool, ...intellisense } = a;
+        const report = await check(current, { intellisense, artifacts });
+        signal.throwIfAborted();
+        const result = compact(report);
+        if (!clean(result)) throw Error("TypeScript output may contain credentials. Details withheld.");
+        events.push({ request: a, result: clip(result, 11000), failed: !report.ok });
+        progress(clip("TypeScript · " + report.message, 220));
+        continue;
+      }
       if (a.tool === "typecheck" || a.tool === "verify") {
         const report = await check(current, {
           typecheck: a.tool === "typecheck",

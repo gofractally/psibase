@@ -254,3 +254,42 @@ The parity test installs the rebuilt service modules into separate test runtimes
 ### Refresh the offline API data
 
 With a trusted Psibase checkout and its package mirror, run `node prepare-accounts.mjs` and `node prepare-client-api.mjs ../psibase`. Set `PSIBASE_PACKAGE_DIR` to the installed package mirror. The maintainer tools use the local package index and pinned client identities. Review changes to `prepare-client-api.lock.json` before running any changed plugins. The editor reads static data from `sdk/accounts.json` and `sdk/client-api.json`. Check the result with `node --test test/account-api.test.mjs test/client-api.test.mjs` and `node test/account-browser.mjs`.
+
+## TypeScript and IntelliSense
+
+Open a TypeScript file. **Ctrl+Space** offers completions. Point at a symbol or use **Ctrl+I** for its type and documentation. **F12** follows a definition, **Shift+F12** finds references and **F2** previews a rename. Review the edits before applying them. The shortcuts work with standard editing and Vim. The language service runs in a worker on this device.
+
+Build and Verify enforce `"typescript": "strict"` in this project's `pside.json`. The editor, compiler worker, Git and AI adapters, and release explorer have TypeScript sources. Shared runtime libraries use ES modules. Templates and examples are projects in their own right. Open them separately to check them against their own schemas. Editor builds use the pinned compiler without running scripts from the checkout.
+
+### Typed inter-app calls
+
+Keep the exact client contract under `deps/<account>/client-api.json`. Use `import type` for the generated client methods. The SDK checks a project's own pinned client contract against the compiled plugin. For example, PsiDE checks that Git's signing payload and response still match the adapter it calls.
+
+```ts
+import type { Methods } from "@psibase/github";
+type Authorization = Methods["authorize"]["args"];
+const request: Authorization = { repo: "gofractally/pside", write: false };
+```
+
+For service calls, pin the service through **Dependencies**. Use the generated `Service` interface inside an authorized adapter. The Tokens service requires a token ID, structured addresses, an integer quantity in base units, a memo, data, flags and terms. Let the caller provide the authorized arguments and policy for the transfer.
+
+```ts
+import type { Service } from "@psibase/tokens";
+type Transfer = Parameters<Service["transfer"]>[0];
+
+export function transfer(tokens: Pick<Service, "transfer">, args: Transfer) {
+  return tokens.transfer(args);
+}
+```
+
+The type import generates no runtime code or permissions. A client plugin still requests the operation through the normal authorization flow. Validate untrusted input at runtime and test rejected permissions as well as success.
+
+### Agent tools
+
+Use `typecheck` for project diagnostics and `intellisense` for symbol queries. Positions accept one-based line and column or a zero-based UTF-16 offset. Rename returns proposed edits for review. On the command line, point `SDK` at a prepared installation and run these commands from this project.
+
+```sh
+"$SDK/bin/clpsi" pside agent --sdk "$SDK" --project . --tool typecheck
+"$SDK/bin/clpsi" pside agent --sdk "$SDK" --project . --tool intellisense \
+  --query '{"kind":"diagnostics","path":"ui/desk.mts"}'
+```

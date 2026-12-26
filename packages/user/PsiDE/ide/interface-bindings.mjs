@@ -430,7 +430,8 @@ export function generateBindings(schemaBytes,{vectors=false}={}) {
       const c=result.cpp+" "+local(name)+"("+args.map(a=>a.type.cpp+" "+local(a.name)).join(", ")+");";
       const r=(group==="actions"?"#[action]\n    fn ":"#[event("+group+")]\n    pub fn ")+rustName(name)+"("+args.map(a=>rustName(a.name)+": "+a.type.rs).join(", ")+")"+(action.result?" -> "+result.rs:"")+" { unimplemented!() }";
       const t=name+"("+args.map(a=>a.name+": "+a.type.ts).join(", ")+"): "+result.ts+";";
-      (group==="actions"?actions:events).push({group,name,c,r,t,reflection:"method("+reflectArgs.join(", ")+")"});
+      const named = name+"("+(args.length?"args: { "+args.map(a=>a.name+": "+a.type.ts).join("; ")+" }":"")+"): Promise<"+result.ts+">;";
+      (group==="actions"?actions:events).push({group,name,c,r,t,named,reflection:"method("+reflectArgs.join(", ")+")"});
     }
   }
   const eventDefs=[],eventReflect=[];
@@ -461,7 +462,9 @@ export function generateBindings(schemaBytes,{vectors=false}={}) {
   const tsSource=[
     "// TypeScript declarations for decoded PSIO calls.",
     ...ts,"export interface "+title+"Actions {",
-    ...actions.map(a=>"  "+a.t),"}",""
+    ...actions.map(a=>"  "+a.t),"}","",
+    "/** Named service operations for an authorized adapter. No signing authority is implied. */",
+    "export interface Service {",...actions.map(a=>"  "+a.named),"}",""
   ].join("\n");
   const cargo='[package]\nname = "pside-'+stem+'"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n\n[dependencies]\npsibase.workspace = true\npsio.workspace = true\nserde.workspace = true\n';
   const files = new Map([

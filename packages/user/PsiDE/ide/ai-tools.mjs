@@ -134,6 +134,22 @@ export const agentTools = [
     {},
   ),
   tool(
+    "intellisense",
+    "Inspect the current draft with the editor's TypeScript service. Use a UTF-16 offset (zero-based) or line and column (one-based). Rename returns proposed edits only. Use apply_patch to change files.",
+    {
+      kind: {
+        type: "string",
+        enum: ["diagnostics", "hover", "definition", "references", "completions", "rename"],
+      },
+      path: text,
+      offset: { type: "integer", minimum: 0 },
+      line: { type: "integer", minimum: 1 },
+      column: { type: "integer", minimum: 1 },
+      newName: text,
+    },
+    ["kind", "path"],
+  ),
+  tool(
     "typecheck",
     "Run the pinned TypeScript checker on the project, including prepared PQL types. No emit.",
     {},
@@ -318,6 +334,39 @@ export function functionReply(name, args, tools = agentTools) {
     ...data,
     tool: name === "git" ? "git " + data.action : name,
   });
+}
+
+// Provider function calls, raw model JSON and the CLI use one validation
+// path. Only the current snapshot can supply text for position conversion.
+export function languageQuery(files, request) {
+  const json = functionReply("intellisense", JSON.stringify(request));
+  if (!json) throw Error("Invalid intellisense request. Supply kind and project path.");
+  const { kind, path, offset, line, column, newName } = JSON.parse(json);
+  if (!/\.(?:tsx?|[cm]ts)$/.test(safePath(path)) || sensitiveInput(path))
+    throw Error("Choose a TypeScript project file.");
+  if (kind === "rename" ? !newName || newName.length > 256 : newName !== undefined)
+    throw Error("Supply newName only for a rename preview.");
+  let position = offset;
+  if (line !== undefined || column !== undefined) {
+    if (offset !== undefined || !line || !column)
+      throw Error("Choose either offset or a line and column.");
+    const bytes = files.get(path);
+    if (!bytes) throw Error("Use an offset for a generated file.");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    let start = 0;
+    for (let row = 1; row < line; row++) {
+      start = text.indexOf("\n", start) + 1;
+      if (!start) throw Error("Line outside the project file.");
+    }
+    const end = text.indexOf("\n", start);
+    let limit = end < 0 ? text.length : end;
+    if (text[limit - 1] === "\r") limit--;
+    position = start + column - 1;
+    if (position > limit) throw Error("Column outside the project file.");
+  }
+  if (position === undefined && kind !== "diagnostics")
+    throw Error("Supply a UTF-16 offset or a line and column.");
+  return { kind, path, offset: position ?? 0, newName };
 }
 
 const fail = (message) => {

@@ -1,5 +1,6 @@
 {
   "name": "__ACCOUNT__",
+  "typescript": "strict",
   "entry": "ui/__APP__.tsx",
   "cpp": "services/__MODULE__.cpp",
   "artifacts": [

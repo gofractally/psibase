@@ -21,7 +21,7 @@ export function safePath(name) {
   return name;
 }
 export function textFile(name) {
-  return /\.(?:cpp|hpp|rs|json|lock|css|html|js|mjs|ts|jsx|tsx|graphql|md|svg|toml|txt)$|\/(?:_csp|_spa)$/.test(
+  return /\.(?:cpp|hpp|rs|json|lock|css|html|js|mjs|mts|ts|jsx|tsx|graphql|md|svg|toml|txt)$|\/(?:_csp|_spa)$/.test(
     name,
   );
 }

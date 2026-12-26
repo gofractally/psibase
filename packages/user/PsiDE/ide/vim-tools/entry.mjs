@@ -35,11 +35,12 @@ function language(path) {
     case "js":
     case "mjs":
     case "jsx":
+    case "mts":
     case "ts":
     case "tsx":
       return javascript({
         jsx: ext.endsWith("x"),
-        typescript: ext.startsWith("ts"),
+        typescript: ext.startsWith("ts") || ext === "mts",
       });
     case "rs":
       return rust();
@@ -85,6 +86,7 @@ export function mount({
   run,
 }) {
   const marks = new Compartment();
+  const issues = new Compartment();
   const view = new EditorView({
     parent,
     doc: source.value,
@@ -92,6 +94,7 @@ export function mount({
     extensions: [
       vim({ status: true }),
       marks.of([]),
+      issues.of([]),
       lineNumbers({
         domEventHandlers: {
           mousedown(view, range, event) {
@@ -141,6 +144,23 @@ export function mount({
   view.dispatch({ effects: EditorView.scrollIntoView(source.selectionStart) });
   return {
     focus: () => view.focus(),
+    cursor: () => view.state.selection.main.head,
+    point: (offset) => view.coordsAtPos(offset),
+    offset: (x, y) => view.posAtCoords({x, y}),
+    insert(from, to, insert) {
+      view.dispatch({
+        changes: {from, to, insert},
+        selection: {anchor: from + insert.length},
+        scrollIntoView: true,
+      });
+    },
+    problems(spans) {
+      const underline = Decoration.mark({class: "ts-issue"});
+      const ranges = spans.map(({from, to}) => underline.range(from, to));
+      view.dispatch({effects: issues.reconfigure(EditorView.decorations.of(
+        Decoration.set(ranges, true),
+      ))});
+    },
     reveal(offset) {
       view.dispatch({
         selection: { anchor: offset },

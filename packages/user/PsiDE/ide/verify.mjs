@@ -44,6 +44,7 @@ const fields = new Set([
   "components",
   "implementation",
   "selfHost",
+  "typescript",
 ]);
 const schemaFiles = new Set(schemaNames);
 const equal = (a, b) =>
@@ -187,6 +188,10 @@ function recipe(project) {
     return p;
   };
   input("entry");
+  if (m.typescript !== undefined) {
+    check(m.typescript === "strict", "Unsupported TypeScript policy.");
+    check(/\.(?:tsx?|mts)$/.test(m.entry) && !/\.d\.m?ts$/.test(m.entry), "Strict projects require a TypeScript entry point.");
+  }
   if (m.rust !== undefined) input("rust");
   if (m.cpp !== undefined) input("cpp");
   if (m.queries !== undefined) {
@@ -294,6 +299,18 @@ function recipe(project) {
 // Shared by publication and independent verification. Artifact names are
 // literal outputs. Compilers accept source text only and a fixed SDK.
 async function compile(project, manifest, log, previewCache, cache) {
+  const built = await emit(project, manifest, log, previewCache, cache);
+  if (manifest.typescript === "strict") {
+    // Use actual output schemas, including those extracted from this build.
+    // Checking here also covers Clean Verify, previews and agent builds.
+    const { checkTypes } = await import("./typecheck.mjs");
+    const result = await checkTypes(project, built.files);
+    log(result.message);
+    if (!result.ok) throw Error(result.message);
+  }
+  return built;
+}
+async function emit(project, manifest, log, previewCache, cache) {
   if (manifest.selfHost !== undefined) {
     const { buildHosted } = await import("./self-host.mjs");
     const result = await buildHosted(project, manifest, log);

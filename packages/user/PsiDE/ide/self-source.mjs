@@ -4,7 +4,7 @@
 import { join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { createTree, home, readTree } from "./host.mjs";
-import { siteSources } from "./site-sources.mjs";
+import { siteSources, editorSources, editorContracts } from "./site-sources.mjs";
 import { validateHost } from "./self-host.mjs";
 import { safePath } from "./files.mjs";
 const [app, destination, historyFile] = process.argv.slice(2);
@@ -26,7 +26,8 @@ async function tree(path, prefix) {
     insert(prefix + "/" + key, bytes);
 }
 const manifest = {
-  name: app === "appstore" ? "App Store" : name, entry: app === "appstore" ? "ui/src/main.tsx" : app === "pside" ? "ui/desk.mjs" : "ui/app.js",
+  name: app === "appstore" ? "App Store" : name, entry: app === "appstore" ? "ui/src/main.tsx" : app === "pside" ? "ui/desk.mts" : "ui/app.js",
+  ...(["pside","appstore"].includes(app) ? {typescript:"strict"} : {}),
   selfHost: {format:1, app},
 };
 insert("pside.json", json(manifest));
@@ -73,7 +74,7 @@ if (app === "appstore") {
   await tree(join(folder, "test-chain/src"), "test-chain/src");
   await tree(join(home, "listing"), "release/appstore");
   await file("release/appstore/img/icon.svg", join(home, "mark.svg"));
-  for (const path of [...siteSources, "offline-panel.mjs"])
+  for (const path of [...siteSources.map(p => editorSources.get(p) ?? p), ...editorContracts, "offline-panel.mjs"])
     await file("ui/" + path, join(home, path));
   await file("offline-worker.js", join(home, "offline-worker.js"));
   const examples = JSON.parse(await readFile(join(home, "examples/index.json"), "utf8"));

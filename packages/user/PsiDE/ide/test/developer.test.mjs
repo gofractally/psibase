@@ -84,6 +84,23 @@ test("retargets only the fork's own host and service guards",async()=>{
   }
 });
 
+test("fork keeps typed Home sessions and local repository namespaces on the new account", async () => {
+  for (const [role, file, before, after] of [
+    ["git","app.ts",'location.hostname.startsWith("git."); home.hostname.slice(4)', 'location.hostname.startsWith("mygit."); home.hostname.slice(6)'],
+    ["git","install.ts",'home.hostname.slice(4)', 'home.hostname.slice(6)'],
+    ["github","catalog.ts",'state.service === "github"; import type {Methods} from "@psibase/github"', 'state.service === "mygithub"; import type {Methods} from "@psibase/github"'],
+    ["github","clone.ts",'path.textContent = "Local copy · github/" + input.value', 'path.textContent = "Local copy · mygithub/" + input.value'],
+    ["pside","git-app.mts",'service !== "pside"; result?.name !== "pside/" + name; dock.open("git", "/")', 'service !== "mypside"; result?.name !== "mypside/" + name; dock.open("git", "/")'],
+    ["pside","index.html",'<label>pside/<input id="git-create-name">', '<label>mypside/<input id="git-create-name">'],
+  ]) {
+    const path = "ui/" + file;
+    const release = published(role, {["source/"+path]: data.encode(before)});
+    const {files} = await forkRelease(release, "my" + role);
+    assert.equal(decode.decode(files.get(path)), after);
+    assert.equal(decode.decode(release.source.get(path)), before);
+  }
+});
+
 import {releaseMethods, releaseTypes} from "../developer-reader.mjs";
 test("release API combines raw service ABI, documentation, queries and clients",()=>{
   const ref = name => ({value:{Type:{type:name}}});

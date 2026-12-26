@@ -2714,3 +2714,82 @@ p.debug-hint {margin:8px 0 0}
   #op-list button { align-items: start; flex-direction: column; gap: 5px; }
   #op-dialog #op-branch { max-width: 76%; }
 }
+
+/* Local TypeScript tools stay with the edit buffer in both key modes. */
+#ts-tools:not([hidden]) {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:1px;
+  padding:3px 8px;
+  border-top:1px solid var(--edge);
+  background:#151c23;
+}
+article.show-api > #ts-tools:not([hidden]) {display:none}
+#ts-tools button {
+  border:0;
+  padding:5px 7px;
+  font:550 11px/15px system-ui;
+  background:transparent;
+  color:#b9cbde;
+}
+#ts-tools button:hover {background:#263442;color:#f0f5ff}
+#ts-tools #ts-diagnostics {margin-right:auto;color:var(--muted)}
+#ts-tools #ts-diagnostics[data-state="ok"] {color:var(--accent)}
+#ts-tools #ts-diagnostics[data-state="error"] {color:#ffada4;background:#372329}
+#ts-marks {
+  position:absolute;
+  top:0;left:56px;
+  width:calc(100% - 56px);height:100%;
+  pointer-events:none;
+  padding:18px 20px 120px 0;
+  color:transparent;
+  overflow:hidden;
+}
+.ts-issue {text-decoration:underline wavy #ff857b;text-underline-offset:3px}
+.ts-popover {
+  position:absolute;
+  z-index:8;
+  width:max-content;
+  max-width:min(434px,calc(100% - 12px));
+  max-height:min(282px,calc(100% - 10px));
+  background:#19232e;
+  color:var(--text);
+  border:1px solid #465666;
+  border-radius:8px;
+  box-shadow:0 7px 28px #050b12a6;
+  overflow:auto;
+  overscroll-behavior:contain;
+  overflow-wrap:anywhere;
+  font:13px/1.52 system-ui;
+  padding:4px;
+}
+.ts-popover > strong,.ts-popover > code,.ts-popover .ts-notice {
+  display:block;
+  padding:5px 8px;
+  white-space:pre-wrap;
+}
+.ts-popover > code,.ts-popover button code {
+  color:#a5efce;
+  font:12px/1.5 Menlo,monospace;
+  text-align:left;
+}
+.ts-popover > strong {font-size:12px;color:#b3c7d8}
+.ts-popover form,.ts-popover .ts-confirm {display:flex;gap:6px;padding:4px;justify-content:flex-end}
+.ts-popover form input {min-width:0;cursor:text;background:#0c131a}
+.ts-popover .ts-location,.ts-popover .ts-suggestion {
+  border:0;
+  border-radius:4px;
+  width:100%;
+  justify-content:space-between;
+  padding:5px 9px;
+  min-width:min(255px,100%);
+  background:none;
+}
+.ts-popover .ts-location {display:block;text-align:left}
+.ts-popover .ts-location span {display:block;margin-top:3px;font:12px/1.4 system-ui}
+.ts-popover .ts-suggestion small {color:#a7b9c9;margin-left:16px}
+.ts-popover button[aria-selected="true"],.ts-popover button:hover {background:#2c455b}
+.ts-popover .primary:hover {background:#b9ffdf}
+.ts-popover[data-mode="completions"] {min-width:min(235px,calc(100% - 12px))}
+@media (max-width:560px) {#ts-tools button {padding:4px 5px}}
