@@ -324,7 +324,7 @@ export async function decide(request: Decision, getKey: Key, store = stored) {
             invalid("Enter a valid credential without spaces.");
         if (
             policy.origin === "https://api.github.com" &&
-            app === "pside" &&
+            (app === "pside" || app === "github") &&
             name.startsWith("github-") &&
             !/^github_pat_[a-zA-Z0-9_]{1,256}$/.test(secret)
         )
