@@ -490,8 +490,9 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
     // no name's spelling is one, and 1 to 255 have a text all the same)
     // and has no leaf. Such a number is not looked at: its rows are not
     // read. The write checks refuse a code row and a row of code entries
-    // of one, so what notes one here is the removal of a row that is not
-    // there.
+    // of one, so on a state that blocks and state deltas made, what notes
+    // one here is the removal of a row that is not there. (A snapshot's
+    // rows are held only by the signed hash of the whole state.)
     let is_account = |account: &u64| AccountNumber::new(*account).base().value != 0;
     for account in accounts.iter().copied().filter(is_account) {
         candidates += 1;

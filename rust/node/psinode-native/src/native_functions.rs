@@ -361,14 +361,18 @@ pub(crate) fn check_verify_code_version(flags: u64, vm_version: u8) -> Result<()
 /// the numbers 0 to 255. The primary is the number with its lowest 8 bits
 /// made zero (`AccountNumber::base`). No name's spelling is one of these
 /// numbers; 1 to 255 have a text all the same, the sub-numbers of the
-/// null primary (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). No code row
-/// is of one: a put of one in a block is refused ([`verify_code_row`]),
-/// and so is a row of one in a state delta
-/// ([`verify_native_row_of_delta`]), each after the row's key is held to
-/// its account. The row of code entries of such a number is refused by
-/// the library's check of that row
-/// (`psibase::CodeEntriesRow::canonical`). So no state holds either row
-/// for one, and the deployment tree has no leaf for one.
+/// null primary (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). No block
+/// and no state delta leaves a code row of one: a put of one in a block
+/// is refused ([`verify_code_row`]), and so is a row of one in a state
+/// delta ([`verify_native_row_of_delta`]), each after the row's key is
+/// held to its account. The row of code entries of such a number is
+/// refused in both by the library's check of that row
+/// (`psibase::CodeEntriesRow::canonical`). A snapshot's rows are NOT held
+/// one by one: the signed hash of the whole state stands for them
+/// (gofractally/psibase#3379), so it is by that hash alone that a state
+/// taken from a snapshot holds neither row. Whatever rows such a number
+/// has, the deployment tree has no leaf for it
+/// (`psibase::deployments::Leaf::of_rows`).
 ///
 /// (A node's own services, the code rows of `nativeSubjective`, are not
 /// held to this: they are in no block and no rule between nodes is about

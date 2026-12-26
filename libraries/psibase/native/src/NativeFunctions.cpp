@@ -389,9 +389,11 @@ namespace psibase
       // numbers 0 to 255. The primary is the number with its lowest 8 bits made zero
       // (AccountNumber::base). No name's spelling is one of these numbers; 1 to 255 have
       // a text all the same, the sub-numbers of the null primary (#aaaaaaaaaaaaa+1 to
-      // #aaaaaaaaaaaaa+255). No code row is of one: a put of one in a block is refused
-      // (verifyCodeRow), and so is a row of one in a state delta
-      // (verifyNativeRowOfDelta), each after the row's key is held to its account.
+      // #aaaaaaaaaaaaa+255). No block and no state delta leaves a code row of one: a put
+      // of one in a block is refused (verifyCodeRow), and so is a row of one in a state
+      // delta (verifyNativeRowOfDelta), each after the row's key is held to its account.
+      // A snapshot's rows are not held one by one: the signed hash of the whole state
+      // stands for them (gofractally/psibase#3379).
       // `value` is a CodeRow whose format was checked.
       //
       // (A node's own services, verifySubjectiveCodeRow as a put to nativeSubjective

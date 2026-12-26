@@ -231,6 +231,17 @@ fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
 /// store's failure ([`Error::Storage`]), as a state that is not the state
 /// of its head does ([`check_own_deployment_head`], whose error is the
 /// store's already and passes as it is).
+///
+/// EVERY plain error of that reading is turned, whatever its cause: also
+/// one the database gives for what was ASKED of it (a session that is not
+/// open, a key that may not be read), which is the doing of the one who
+/// asked and no damage. The match is not made narrower by the cause,
+/// because a row that does not decode comes with that same cause
+/// (`Database::kv_get`). So this is right only for a reading that cannot
+/// be refused for what it asks. The one today, [`ForkDb::get_status`],
+/// opens its own read session and reads the one key the node names; a
+/// reading that takes a key or a session from somebody else must not
+/// pass its errors through here.
 fn own_state(error: Error) -> Error {
     match error {
         Error::Other(text) => Error::Storage(format!("stored state: {}", &*text)),
@@ -1939,8 +1950,15 @@ impl ForkDb {
                 // one that holds a root row is damaged, and the end of
                 // the first block stops on it with the store's failure
                 // (`deployments::finish`: its tree is not the tree with no
-                // leaf). A store whose head lost its status row comes
-                // here too, and is taken for one with no chain.)
+                // leaf), where the first block reaches its end. A store
+                // whose head lost its status row comes here too and is
+                // taken for one with no chain, with every other row of
+                // the chain it had: it is NOT told from an empty store
+                // here, and the chain's first block does not reach its
+                // end on it. What such a node does, by blocks, by state
+                // deltas and by a snapshot, is in the list "WHAT A NODE
+                // DOES NOT TELL FROM ANOTHER'S FAULT TODAY" of
+                // tests/deployment_root.rs.)
                 let mut state = BlockHeaderState::initial();
                 state.revision = Some(head_revision);
                 this.head = *state.block_id();
