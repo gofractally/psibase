@@ -81,6 +81,25 @@
 //! Approve members that are accounts, and two approvals brought by
 //! transactions that carried the same one key count once.
 //!
+//! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
+//! (doc/consensus/claims-build.md, 3.3), in the action and in the record
+//! alike: its 8 bytes are the first 8 bytes of the hash of the code that
+//! checks the key, never a checker account's number. A transaction's
+//! claim counts for the key where the two are equal.
+//!
+//! - A key that comes into a record (`setRecord`; `setDefiner` giving the
+//!   members back) and is in the stored record already, with the same 8
+//!   bytes and the same key, is KEPT AS IT IS, whatever its checker's
+//!   account holds by then.
+//! - Any other key is NEW: it must be of a type the table of verifiers
+//!   knows and name the code that a verifier allowed for that type holds
+//!   now, and this service then holds that code at `setcode`, so the key
+//!   goes on being checked by it whatever the verifier's account is given
+//!   later (`settle_keys`). The service never lets go of code it holds.
+//! - A key in a DEFINER's answer was never settled here: it counts only
+//!   while its id is that of the code a verifier allowed for its type
+//!   holds (`claims_meet`).
+//!
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
 //! account's auth service (`accounts::setAuthServ`) or anything sent
 //! through `transact::runAs` needs the record's control rule: `control`
@@ -535,8 +554,9 @@ pub mod tables {
     )]
     pub struct Member {
         pub account: Option<AccountNumber>,
-        /// The claim a transaction carries for this key: the verifier
-        /// service and the public key. A key is always Approve.
+        /// The claim a transaction carries for this key: the id of the
+        /// code that checks it (the 8 bytes of `service`) and the public
+        /// key. A key is always Approve.
         pub key: Option<Claim>,
         /// 1 view, 2 propose, 3 approve.
         pub level: u8,
@@ -1071,6 +1091,7 @@ pub mod service {
     const NOT_CONTROLLED: &str = "account is not controlled by auth-multi";
     const NEEDS_CONTROL: &str = "changing who controls the account needs its control rule";
     const DEFINED: &str = "only the definer of this account's members may change them";
+    const NEW_KEY: &str = "a new key must name the code a verifier allowed for its type holds now";
 
     // What the direct path keeps while it asks: the accounts being asked
     // about (outermost first) and how many questions the outermost check
@@ -1174,9 +1195,11 @@ pub mod service {
 
     /// Whether `claims` satisfy at least `needed` Approve members of
     /// `set`, each by a claim of its own. `account` is whose set it is.
+    /// `defined`: the set is a definer's answer, not the stored members.
     fn claims_meet(
         account: AccountNumber,
         set: &MemberSet,
+        defined: bool,
         needed: usize,
         flags: u32,
         action: &ServiceMethod,
@@ -1208,7 +1231,15 @@ pub mod service {
             &mut |member, claim| {
                 let (member, claim) = (approvers[member], &claims[claim]);
                 if let Some(key) = &member.key {
-                    return key == claim;
+                    // The claim is the member's where the two are equal:
+                    // the same 8 bytes and the same key. A stored key was
+                    // settled when it came into the record (`settle_keys`).
+                    // A definer's key never was: it counts only under the
+                    // id of the code a verifier allowed for its type holds
+                    // now (asked for a claim that equals it, not before).
+                    return key == claim
+                        && (!defined
+                            || is_current_checker(claimed_code_id(claim), &claim.rawData));
                 }
                 let Some(member) = member.account else {
                     return false;
@@ -1341,6 +1372,7 @@ pub mod service {
         claims_meet(
             record.account,
             &set,
+            record.definer.is_some(),
             set.control as usize,
             0,
             &ServiceMethod {
@@ -1398,6 +1430,39 @@ pub mod service {
             control >= needed && control as usize <= approvers,
             "the control rule is from the approvals needed to the number of approvers",
         );
+    }
+
+    /// SETTLES THE KEYS THAT COME INTO A RECORD (`members`) against the
+    /// members it has stored (`stored`), by the rule of
+    /// doc/consensus/claims-build.md, 3.3.
+    ///
+    /// A key that is stored already, with the same 8 bytes and the same
+    /// key, is kept as it is: it names the code it was settled with, which
+    /// this service holds, whatever its verifier's account holds by now.
+    ///
+    /// Any other key is new. It must name the code that a verifier allowed
+    /// for its type holds now (so a key of a type the table of verifiers
+    /// does not know is refused, and so is the number of a verifier's
+    /// account, which names no code). This service then holds that code
+    /// (`setcode::holdCode`): it stays stored when the verifier's account
+    /// is given other code, and the key goes on being checked by it.
+    fn settle_keys(stored: &[Member], members: &[Member]) {
+        for key in members.iter().filter_map(|member| member.key.as_ref()) {
+            if stored.iter().any(|member| member.key.as_ref() == Some(key)) {
+                continue;
+            }
+            let id = claimed_code_id(key);
+            check(is_current_checker(id, &key.rawData), NEW_KEY);
+            // (the code row to hold: that of the verifier which holds it)
+            let Some(code) = allowed_verifiers(&key.rawData)
+                .iter()
+                .filter_map(|verifier| checker_code(*verifier))
+                .find(|code| code_id(&code.codeHash) == id)
+            else {
+                abort_message(NEW_KEY)
+            };
+            hold_checker_code(&code);
+        }
     }
 
     /// Tells the registry who may act as `account` now, and emits the
@@ -1871,6 +1936,14 @@ pub mod service {
             (MIN_LIFETIME..=MAX_LIFETIME).contains(&lifetime),
             "the lifetime is out of bounds",
         );
+        // A KEY THAT IS NOT IN THE STORED RECORD NAMES THE CODE A VERIFIER
+        // OF ITS TYPE HOLDS NOW, and that code is held from here.
+        settle_keys(
+            existing
+                .as_ref()
+                .map_or(&[][..], |record| &record.members[..]),
+            &members,
+        );
         let record = Record {
             account,
             members,
@@ -1927,6 +2000,10 @@ pub mod service {
             None => {
                 let set = read::set_of(&record);
                 validate(account, &set.members, set.needed, set.control);
+                // The answer becomes the stored list by the rule of
+                // `setRecord`. No members are stored while a definer is
+                // named, so every key of its answer is a new key.
+                settle_keys(&record.members, &set.members);
                 record.members = set.members;
                 record.needed = set.needed;
                 record.control = set.control;
@@ -1984,7 +2061,15 @@ pub mod service {
         } else {
             set.needed
         };
-        claims_meet(sender, &set, needed as usize, flags, &action, &claims)
+        claims_meet(
+            sender,
+            &set,
+            record.definer.is_some(),
+            needed as usize,
+            flags,
+            &action,
+            &claims,
+        )
     }
 
     #[action]
