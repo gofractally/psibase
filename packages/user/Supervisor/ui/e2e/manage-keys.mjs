@@ -71,12 +71,14 @@
 // step is walked as it is: a line that says which of an account's keys a
 // vault keeps says the number the chain had for that key, read by the walk,
 // with those two steps and without them.
-// PLANTS=1: the planted faults are held too. The holds of the steps in Home
-// and at the wallet's own address are each made with a planted fault, a
-// wrong expectation, which is then compared at the same line and must turn
-// it red; the walk says so of each and goes on, and ends well only if every
-// one of them was red. What is right is held first at every line, so such
-// a run is the walk as well.
+// PLANTS=1: THE WRONG-EXPECTATION LINES. The holds of the steps in Home and
+// at the wallet's own address are each made with a wrong expectation, which
+// is then compared at the same line and must turn it red; the walk says so
+// of each, with what was read there, and goes on, and ends well only if
+// every one of them was red. What is right is held first at every line, so
+// such a run is the walk as well. It shows which hold lines a run reached
+// and what was read at each; it does NOT show that a fault of the pages
+// would be seen (that is with the pages' own unit tests): see `hold`.
 // PLAYWRIGHT_CORE and PSIBASE_CA: as signin-lib.mjs takes them.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -141,38 +143,56 @@ openOn(OPEN_CHECKS);
 /** Whether the open check's press was made in this run. */
 let pressedAtOwnAddress = false;
 
-// THE PLANTED FAULTS. The holds of the steps in Home and at the wallet's own address that a fault of the pages would
-// turn on (whose passkey a round asks for, what a round's address asks, what the vault keeps after a round that was
-// left, where the tab is taken, how often the passkey is asked for) are made by `hold`, each with what was READ, what
-// is held, and a planted fault: a wrong expectation. PLANTS=1 holds that too, in the same comparison at the same line,
-// which must then turn red; the walk says so of each and goes on. Such a walk ends well only if every planted fault
-// turned its line red (`plantedEnd`). It is the walk as it is otherwise: what is right is held first at every line.
-// (As the terminal's walk does: rust/clpsi tests/new_form_walk.py `hold`.)
+// THE WRONG-EXPECTATION LINES. The holds of the steps in Home and at the wallet's own address that a fault of the
+// pages would turn on (whose passkey a round asks for, what a round's address asks, what the vault keeps after a
+// round that was left, where the tab is taken, how often the passkey is asked for) are made by `hold`, each with
+// what was READ, what is held, and a wrong expectation. PLANTS=1 holds that too, in the same comparison at the same
+// line, which must then turn red; the walk says so of each and goes on. Such a walk ends well only if every wrong
+// expectation turned its line red (`wrongEnd`). It is the walk as it is otherwise: what is right is held first at
+// every line. (The form of the terminal's walk: rust/clpsi tests/new_form_walk.py `hold`.)
+// WHAT THAT SHOWS, AND WHAT NOT. With the comparison `same`, a line that held what is right is red for every other
+// expectation BY CONSTRUCTION: it can never come out NOT RED. So such a run shows which hold lines the run REACHED and
+// what was read at each; of a comparison of its own (`holds`) that it tells the two answers apart; and the open
+// check's two judgements, which are real. It does NOT show that a fault of the pages would be seen at these lines:
+// that is with the pages' own unit tests. A failing line says what was read and what is held, with PLANTS or without.
 const PLANTS = process.env.PLANTS === "1";
-/** Each planted fault that was held: its line, in words, and whether it turned red. */
-const planted = [];
+/** Each wrong expectation that was held: its line, in words, and whether it turned red. */
+const wrong = [];
+/**
+ * THE HOLD LINES A WHOLE WALK MAKES: each line of `hold` and each of `heldOpen` that held counts one, with PLANTS and
+ * without, and a walk that came to its last step with TERMINAL=0 and the open check's press made has made
+ * HOLDS_WHOLE of them (the number the first whole run with PLANTS=1 printed line by line). Another number at the
+ * walk's end is a line that holds something and was NOT REACHED, or one made twice: the walk fails there, saying
+ * both numbers (`holdsEnd`). `offRoad`: lines this run's road did not pass where the road itself is told and not
+ * held; they are said and count as passed.
+ */
+const HOLDS_WHOLE = 72;
+let holdsMade = 0;
+let offRoad = 0;
 /** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
 const same = (found, expected) => JSON.stringify(found) === JSON.stringify(expected);
 /**
  * HELD: `found`, what was read, is what is `wanted`, or the step fails here, saying both (`what`: of what, in words,
- * with whatever tells a reader where the tab was). `fault` is the planted fault of this line (above). `holds`: the
- * comparison, where it is not `same`.
+ * with whatever tells a reader where the tab was). `fault` is the wrong expectation of this line (above). `holds`:
+ * the comparison, where it is not `same`.
  */
 const hold = (what, found, wanted, fault, holds = same) => {
     if (!holds(found, wanted)) throw new Error(`${what}: found ${JSON.stringify(found)}, where ${JSON.stringify(wanted)} is held`);
+    holdsMade += 1;
     if (!PLANTS) return;
     const red = !holds(found, fault);
-    planted.push({ what, red });
-    console.log(`     PLANTED FAULT, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${red ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
+    wrong.push({ what, red });
+    console.log(`     WRONG EXPECTATION, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${red ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
 };
 /**
- * `held` (signin-lib.mjs), for a check on the walk's list of open ones, WITH ITS TWO PLANTED FAULTS, each judged by
- * a list of its own (open-lines.mjs `openLines`), which leaves the run's list as it is: the same failure against a
+ * `held` (signin-lib.mjs), for a check on the walk's list of open ones, WITH ITS TWO WRONG LISTS, each judged by a
+ * list of its own (open-lines.mjs `openLines`), which leaves the run's list as it is: the same failure against a
  * list that names other words (`otherWords`), which must not come back open ("NOT AS LISTED"); and the check as if
  * it held, against the walk's own list, which must not come back open either ("NO LONGER OPEN").
  */
 const heldOpen = (id, ok, what, otherWords) => {
     held(id, ok, what);
+    holdsMade += 1;
     if (!PLANTS) return;
     const tried = [
         [`the open check ${id}, failing as it does, against a list that says ${otherWords.map(String).join(", ")}`, openLines({ [id]: { ...OPEN_CHECKS[id], says: otherWords } }).judge(id, ok ? [] : [what])],
@@ -180,21 +200,32 @@ const heldOpen = (id, ok, what, otherWords) => {
     ];
     for (const [plant, judged] of tried) {
         const red = !judged.open;
-        planted.push({ what: plant, red });
-        console.log(`     PLANTED FAULT, ${plant}: ${red ? `RED at this line, as it must be ("${(judged.fails[0] ?? "").slice(0, 40)}...")` : "NOT RED: THIS LINE HOLDS NOTHING"}`);
+        wrong.push({ what: plant, red });
+        console.log(`     WRONG EXPECTATION, ${plant}: ${red ? `RED at this line, as it must be ("${(judged.fails[0] ?? "").slice(0, 40)}...")` : "NOT RED: THIS LINE HOLDS NOTHING"}`);
     }
 };
 /**
- * For the walk's end with PLANTS=1: every planted fault that was held, RED or NOT RED, and whether the run ends well
- * for them (at least one was held, and each turned its line red). Gives the lines, and whether it does.
+ * For the walk's end with PLANTS=1: every wrong expectation that was held, RED or NOT RED, and whether the run ends
+ * well for them (at least one was held, and each turned its line red). Gives the lines, and whether it does.
  */
-const plantedEnd = () => {
+const wrongEnd = () => {
     if (!PLANTS) return { lines: "", well: true };
-    const well = planted.length > 0 && planted.every((p) => p.red);
+    const well = wrong.length > 0 && wrong.every((p) => p.red);
     return {
-        lines: `\nTHE PLANTED FAULTS (PLANTS=1): ${planted.length} were held, each in place of what is right, at its own line:${planted.map((p) => `\n   ${p.red ? "RED    " : "NOT RED"} ${p.what}`).join("")}\n${well ? "EVERY PLANTED FAULT TURNED ITS LINE RED." : "NOT EVERY PLANTED FAULT WAS REACHED AND RED: see above."}`,
+        lines: `\nTHE WRONG-EXPECTATION LINES (PLANTS=1): ${wrong.length} were held, each in place of what is right, at its own line:${wrong.map((p) => `\n   ${p.red ? "RED    " : "NOT RED"} ${p.what}`).join("")}\n${well ? "EVERY WRONG EXPECTATION TURNED ITS LINE RED." : "NOT EVERY WRONG EXPECTATION WAS REACHED AND RED: see above."}`,
         well,
     };
+};
+/**
+ * For the end of a WHOLE walk: how many hold lines it made, held against HOLDS_WHOLE where the road is the one that
+ * number was read on (TERMINAL=0, the open check's press made). On another road the number is said and not held.
+ * Gives the line, and whether the run ends well for it.
+ */
+const holdsEnd = () => {
+    const made = `\nTHE HOLD LINES: ${holdsMade} were made${offRoad ? `, and ${offRoad} more were not on this run's road, which is told and not held` : ""}`;
+    if (TERMINAL || !pressedAtOwnAddress) return { line: `${made}. The count is not held in this run (${TERMINAL ? "the terminal's steps were walked: no run has read the number on that road" : "the open check's press was not made"}).`, well: true };
+    const well = holdsMade + offRoad === HOLDS_WHOLE;
+    return { line: `${made}: ${well ? "as many as a whole walk makes." : `A WHOLE WALK MAKES ${HOLDS_WHOLE}. A LINE THAT HOLDS SOMETHING WAS NOT REACHED, OR ONE WAS MADE TWICE.`}`, well };
 };
 /**
  * THE OPEN CHECK'S PRESS WAS NOT MADE IN THIS RUN: the run was stopped before that step (LAST_STEP), or the wallet's
@@ -218,13 +249,15 @@ const step = async (p, label, fn) => {
     process.exit(0);
 };
 /**
- * The walk's end (signin-lib.mjs `done`: the count, the note, the browser closed), with the planted faults' lines
- * where PLANTS=1; such a run fails where one of them was not red, or none was held.
+ * The walk's end (signin-lib.mjs `done`: the count, the note, the browser closed), with the wrong-expectation lines
+ * where PLANTS=1; such a run fails where one of them was not red, or none was held. `whole`: the walk came to its
+ * last step, and the number of hold lines it made is said and held too (`holdsEnd`).
  */
-const finish = async (note) => {
-    const end = plantedEnd();
-    await done(`${note}${end.lines}`);
-    if (!end.well) process.exit(1);
+const finish = async (note, whole = false) => {
+    const end = wrongEnd();
+    const count = whole ? holdsEnd() : { line: "", well: true };
+    await done(`${note}${count.line}${end.lines}`);
+    if (!end.well || !count.well) process.exit(1);
 };
 
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
@@ -973,7 +1006,7 @@ const toThePasskey = async (p, what) => {
 const roundAsked = (p, why) => {
     const first = p.visited.map((u) => new URL(u)).find((u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html");
     const asked = first ? Object.fromEntries(first.searchParams) : {};
-    // (Planted: the dock's quiet look, which mends nothing; and the dock's other cause.)
+    // (Wrong expectation: the dock's quiet look, which mends nothing; and the dock's other cause.)
     hold(
         `what the round's address asks of the sign-in page (the tab went by ${wayOf(p) || "nowhere"})`,
         first ? { app: asked.app ?? null, path: asked.path ?? null, refresh: asked.refresh ?? null, asked: asked.asked ?? null } : "the tab was never at the sign-in page",
@@ -992,7 +1025,7 @@ const roundAsked = (p, why) => {
 const reloggedAs = (p, name) => {
     const own = p.visited.map((u) => new URL(u)).filter((u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html" && u.searchParams.has("relogin"));
     const names = [...new Set(own.map((u) => spelled(u.searchParams.get("relogin"))))];
-    // (Planted: another account of the network, as a note of the supervisor's frame can name one.)
+    // (Wrong expectation: another account of the network, as a note of the supervisor's frame can name one.)
     hold(`the accounts the sign-in page logs in again, by its own address (\`relogin\`), where the dock is entered as ${name}`, names, [name], [name === A ? B : A]);
     return own[0].href;
 };
@@ -1005,7 +1038,7 @@ const reloggedAs = (p, name) => {
 const unlocksFor = (p, name) => {
     const hop = p.visited.map((u) => new URL(u)).find((u) => u.host === `vault.${root}` && u.pathname === "/passkey.html");
     const asked = hop?.searchParams;
-    // (Planted: the vault of another account of the network, as a note of the supervisor's frame can name one; and a
+    // (Wrong expectation: the vault of another account of the network, as a note of the supervisor's frame can name one; and a
     // way back to Home's front page, which loses the place the tab was at.)
     hold(
         `what the vault's page was opened to do, and for whom, where the dock is entered as ${name} (the tab went by ${wayOf(p) || "nowhere"})`,
@@ -1048,7 +1081,7 @@ const doneAgainInHome = async (p) => {
     p.visited.length = 0;
     await page.click('form button[type="submit"]');
     const came = await afterSend(p, page);
-    // (Planted: Home's note again, as where the round mended nothing; the passkey asked for once more; the tab taken
+    // (Wrong expectation: Home's note again, as where the round mended nothing; the passkey asked for once more; the tab taken
     // to the sign-in page; and Home's mark for the account kept.)
     hold(`what came of "Send" in Home, done again (${JSON.stringify(came).slice(0, 300)})`, Object.keys(came)[0], "sent", "note");
     hold(`how often the passkey was asked for, the transfer done again`, prompts(p).get, 0, 1);
@@ -1210,7 +1243,7 @@ const NO_KEY = {
     unmended: async (p) => {
         const now = await chainKey(p, C);
         const kept = await vaultKeys(p);
-        // (Planted: the vault keeps the present key, as where the round that was left had mended it all the same.)
+        // (Wrong expectation: the vault keeps the present key, as where the round that was left had mended it all the same.)
         hold(
             `the keys the vault keeps where nothing was mended, each as the one on the chain or an older one (#${now.seq} is on the chain; the vault keeps ${JSON.stringify(kept)})`,
             kept.map((k) => (xOf(k.id) === xOf(now.key) ? "the present key" : "an older key")),
@@ -1227,7 +1260,7 @@ const LOCKED = {
     heldFor: (p) => unlocksFor(p, C),
     unmended: async (p) => {
         const says = await vaultSays(p, C);
-        // (Planted: the vault unlocked, as where the round that was left had opened it all the same.)
+        // (Wrong expectation: the vault unlocked, as where the round that was left had opened it all the same.)
         hold(`what the vault's own page says of ${C}'s vault where the round was left`, says, "Locked", "Unlocked");
         return `the vault's own page still says "${says}"`;
     },
@@ -1251,7 +1284,7 @@ const TOLD = "TOLD (a locked vault's second ask speaks of no key: wording, on th
  */
 const oneNote = (note) => {
     const { said, presses, cover } = note;
-    // (Planted: a second press beside the one that makes the round; and the wallet's page left uncovered under the note.)
+    // (Wrong expectation: a second press beside the one that makes the round; and the wallet's page left uncovered under the note.)
     hold(`the presses of Home's note, each by what it does (${JSON.stringify(presses)})`, presses.map((b) => b.does), ["key-round"], ["key-round", "accounts"]);
     hold(`whether Home's cover is over the wallet's page while its note is up`, cover, true, false);
     return { said, press: presses[0].says };
@@ -1277,7 +1310,7 @@ const takenAndLeft = async (p, cause, what, before = async () => {}) => {
     const tab = p.page;
     const page = await sendFormInHome(p);
     const taken = await keyMarks(tab);
-    // (Planted, in turn: the tab keeps the account as taken before anything was pressed, so that it would be taken
+    // (Wrong expectations, in turn: the tab keeps the account as taken before anything was pressed, so that it would be taken
     // nowhere; the sign-in pages' own mark names the account, which stopped the next arrival before
     // gofractally/psibase#3359; the tab stands at Home's front page; and, after the round was left, the tab does not
     // keep the account as taken, so that the next transfer would take it away again.)
@@ -1698,7 +1731,7 @@ await step(c, `the transfer again, in Home, after the round that was left with t
     c.visited.length = 0;
     await page.click('form button[type="submit"]');
     const came = await afterSend(c, page);
-    // (Planted, in turn: the tab taken away a second time; the passkey asked for; and the tab taken to the sign-in
+    // (Wrong expectations, in turn: the tab taken away a second time; the passkey asked for; and the tab taken to the sign-in
     // page and standing there.)
     hold(`what came of "Send" in Home after the round that was left with the vault locked (${JSON.stringify(came).slice(0, 300)})`, Object.keys(came)[0], "note", "left");
     const note = oneNote(came.note);
@@ -1713,7 +1746,7 @@ await step(c, `that note's ONE press, and the person goes through with it: the t
     const tab = c.page;
     const page = appIn(tab, wallet, root).asPage();
     const up = await homeNote(tab);
-    // (Planted: no note is up, as where it had gone with the address typed again.)
+    // (Wrong expectation: no note is up, as where it had gone with the address typed again.)
     hold(`how many notes of Home's are over the wallet before the press (the tab is at ${tab.url().slice(0, 200)})`, up ? 1 : 0, 1, 0);
     const note = oneNote(up);
     const stood = `BEFORE THE PRESS ${keepsSaid(await signInKeeps(tab))}`;
@@ -1734,7 +1767,7 @@ await step(c, `that note's ONE press, and the person goes through with it: the t
     const atPasskey = (u) => u.host === `vault.${root}` && u.pathname === "/passkey.html";
     // NOWHERE ELSE: from the press to the round's end the tab was at the sign-in page and at the vault's passkey page.
     const elsewhere = went.filter((u) => !atSignIn(u) && !atPasskey(u) && u.host !== `home.${root}`);
-    // (Planted, in turn: the tab taken to the vault's front page on the way; the round never at a passkey page; the
+    // (Wrong expectations, in turn: the tab taken to the vault's front page on the way; the round never at a passkey page; the
     // dock's quiet look, which mends nothing; the round made for another account of the network, as a note of the
     // supervisor's frame can name one; and the passkey asked for a second time.)
     hold(`the addresses the press took the tab to that are not the sign-in page's, the vault's passkey page's or Home's (by way of ${way})`, elsewhere.map((u) => u.href.slice(0, 160)), [], [`${S}://vault.${root}/`]);
@@ -1764,14 +1797,14 @@ await step(c, `that note's ONE press, and the person goes through with it: the t
     let button = "";
     if (end) {
         button = await words(end.go);
-        // (Planted: an end screen with no button to go back by. The button's words are told, not held: `holds` asks
+        // (Wrong expectation: an end screen with no button to go back by. The button's words are told, not held: `holds` asks
         // only whether it has any.)
         hold(`whether the round's end, on ${end.at}, shows a button with words to go back by (the tab is at ${tab.url().slice(0, 200)}; the button says "${button}")`, button, true, false, (found, expected) => (found !== "") === expected);
         await tab.click(end.go);
-    }
+    } else offRoad += 1; // (No end screen: told below and not held, so the button's line is not on this run's road.)
     await page.waitForURL((u) => u.host === `${wallet}.${root}` && u.pathname === "/send", { timeout: T });
     const back = new URL(tab.url());
-    // (Planted: the way back ends at Home's front page, the place lost; and Home's note is over the wallet again.)
+    // (Wrong expectation: the way back ends at Home's front page, the place lost; and Home's note is over the wallet again.)
     hold(`where the way back ended (${back.href.slice(0, 200)})`, { inHome: atHome(tab), place: `${back.pathname}${back.search}` }, { inHome: true, place: SEND_PLACE }, { inHome: true, place: "/" });
     const after = await homeNote(tab);
     hold(`how many notes of Home's are over the wallet, back in Home after the round (${JSON.stringify(after ?? null).slice(0, 200)})`, after ? 1 : 0, 0, 1);
@@ -1827,7 +1860,7 @@ await step(c, `the signing key is replaced on the other device a fourth time: th
     await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
     const now = await chainKey(d, C);
     const kept = await vaultKeys(c);
-    // (Planted: the first browser's vault keeps the key that is on the chain, as where nothing had been replaced.)
+    // (Wrong expectation: the first browser's vault keeps the key that is on the chain, as where nothing had been replaced.)
     hold(
         `the number of the signing key on the chain, and the keys the first browser's vault keeps, each as that one or an older one (it keeps ${JSON.stringify(kept)})`,
         { onChain: String(now.seq), kept: kept.map((k) => (xOf(k.id) === xOf(now.key) ? "the present key" : "an older key")) },
@@ -1849,7 +1882,7 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
     if (!entered)
         return `TOLD (how the wallet is entered at its own address is not held): the wallet's Send form did not come up there, and NOTHING WAS PRESSED: the tab is at ${tab.url().slice(0, 200)}, having gone by ${wayOf(c)}, and shows "${(await text(tab)).slice(0, 300)}"; the passkey: ${JSON.stringify(hopped(c))}; nothing was typed; ${await NO_KEY.unmended(c)}. ${openNotReached()}`;
     const stood = new URL(tab.url());
-    // (Planted, in turn: the wallet's Send form in Home's frame, where the dock leads; and the passkey asked for as
+    // (Wrong expectations, in turn: the wallet's Send form in Home's frame, where the dock leads; and the passkey asked for as
     // the page came up, on the vault's page, which nobody pressed for.)
     hold(`where the tab is with the wallet's Send form up`, { host: stood.host, path: stood.pathname }, { host: `${wallet}.${root}`, path: "/send" }, { host: `home.${root}`, path: SEND_PLACE });
     const came = hopped(c);
@@ -1879,16 +1912,16 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
             await tab.waitForTimeout(200);
         }
     }
-    // (Planted: the transfer sent, with a key that was replaced.)
+    // (Wrong expectation: the transfer sent, with a key that was replaced.)
     hold(`whether the transfer pressed in the wallet at its own address, with a replaced key in this browser's vault, was sent (the tab is at ${tab.url().slice(0, 200)})`, sent ? "sent: the page went on to the token's own screen" : "not sent", "not sent", "sent: the page went on to the token's own screen");
     // LED TO THE PASSKEY AND BROUGHT BACK to this page (gofractally/psibase#2905 decides who leads). It is open: the
     // person is left on the wallet's page. The day the press leads on, this check holds, which is a failure here
     // ("NO LONGER OPEN"), and the round it leads through is walked from then on.
-    // (Planted: a list that says the page went on to another place of the wallet's; and the check as if it held.)
+    // (Wrong expectation: a list that says the page went on to another place of the wallet's; and the check as if it held.)
     pressedAtOwnAddress = true;
     heldOpen(LED_AT_OWN_ADDRESS, !!left, `pressed "Send" in the wallet at its own address with a replaced key of ${C} in the vault: led nowhere, the page is still ${new URL(tab.url()).pathname}`, [/: led nowhere, the page is still \/$/]);
     const did = hopped(c);
-    // (Planted: the passkey asked for after the press with the tab still at the wallet, out of the person's sight.)
+    // (Wrong expectation: the passkey asked for after the press with the tab still at the wallet, out of the person's sight.)
     hold(`the passkey in the 20 s after "Send", the tab still at the wallet: how often asked for, how often made, how often the tab was at the vault's passkey page`, { get: did.get, create: did.create, hops: did.hops }, { get: 0, create: 0, hops: 0 }, { get: 1, create: 0, hops: 0 });
     const still = (await text(tab)).includes("Could not send");
     return `the wallet's Send page came up at its own address by way of ${way}, with the passkey not asked for; the transfer was NOT SENT, and the passkey was not asked for after the press; ${await NO_KEY.unmended(c)}. TOLD AS FOUND, WHAT THE WALLET'S PAGE SAID OF IT: ${said ? `"${said.words}", first read ${said.after} ms after "Send"; 20 s after the press ${still ? "it still says so" : "it no longer says so"}` : "nothing, in the 20 s after the press"}`;
@@ -1919,4 +1952,4 @@ await step(a, "signing out of the browser removes every key the vault kept for i
 // (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
 // (And the steps that were not walked are said again here: the count above it is of the steps that were run.)
 // (And what the walk does not reach at an app's own address, each line with the unit test that holds it.)
-await finish(`accounts: ${A}, ${B}${TERMINAL ? "" : "\nNOT WALKED: 2 steps, which hand a key to a terminal (TERMINAL=0)."}${NOT_REACHED.map((line) => `\nNOT REACHED: ${line}.`).join("")}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`);
+await finish(`accounts: ${A}, ${B}${TERMINAL ? "" : "\nNOT WALKED: 2 steps, which hand a key to a terminal (TERMINAL=0)."}${NOT_REACHED.map((line) => `\nNOT REACHED: ${line}.`).join("")}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`, true);
