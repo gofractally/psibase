@@ -626,6 +626,15 @@ namespace psibase
       /// `signTransaction` and `signLogin` form their claims here, and a
       /// test that builds a transaction by hand takes its claims from here.
       ///
+      /// IT IS THE DEFAULT CHECKER'S ID AS IT IS NOW, not the id a key was
+      /// stored with. For a key stored before the checker's account was
+      /// given other code, or stored with another checker (`verify-br1`),
+      /// the account's record holds another id than this claim names: the
+      /// auth service does not take the claim, and the transaction is
+      /// refused with `Authorization for ... failed` (a sign-in with
+      /// `Login failed`), which names no id. A test that means such a key
+      /// forms its claim from the id in the record.
+      ///
       /// Aborts where no verify service takes the key, or the checker's
       /// account holds no code on this chain. The twin of the Rust tester's
       /// `Chain::key_claim`.

@@ -1628,6 +1628,14 @@ and the node's own keys ("Who moves to it"), which are C++ services. A
 hard-fork addition: one more value of `call`'s `flags`. No new call of the node and no new
 byte of a transaction or a row.
 
+What a comparison of the two testers shows until then (`rust/node/psitest/compare.py`).
+The node program written in C++ lacks the flag's value AND the rule of 3.2: it still
+reads a claim's 8 bytes as an account. Until it has that rule, every case that pushes a
+transaction signed by a key passes on the Rust tester and not on the other, and a
+comparison run of such cases shows only that lack: they are not listed by name. The
+cases `RUST_ONLY` names for this are those about the DOORS (a service that has a
+checker's code asked) and the library's function.
+
 **Why it is needed.** A key is stored with the id of its checker's code (3.3), and that code
 need not be what any account holds now. A service that has a signature to check for itself
 (a sign-in, a sign-up, a node's own question to a key, a producer's proof that it holds its
@@ -2064,8 +2072,9 @@ code each names by id". What it holds, and whose rule each part is:
   where the door as it was called the account and signed the request in;
 - stored code that says yes to whoever asks, under another account's claim: refused by
   the auth service. With code that answers `true` this shows nothing of the ORDER (the
-  request is refused under either); the order is held by the variant whose code aborts
-  in its own words, which are not what the request is answered with;
+  request is refused under either); the order is held by the two variants whose code
+  says no, by answering `false` and by aborting: asked first, either would be the door's
+  refusal of the proof (500) and not the auth service's `Login failed` (400);
 - a changed signature; every claim's code asked; an id no code has and the zero id; an
   account on `auth-any`, taken only for the one byte `01`;
 - the cap: 16 claims taken, 17 refused in the cap's words, for an account on `auth-any`
