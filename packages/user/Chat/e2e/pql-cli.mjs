@@ -37,6 +37,6 @@ const schemaAnswer = await fetch(`${origin}/pql-schema`, { headers: auth });
 if (!schemaAnswer.ok) throw new Error(`${origin}/pql-schema: ${schemaAnswer.status}`);
 const schema = psio.loadSchema(new Uint8Array(await schemaAnswer.arrayBuffer()));
 const made = psio.compileQuery(schema, query, { handlers });
-const answer = await fetch(`${origin}/pql`, { method: "POST", headers: { "Content-Type": "application/octet-stream", ...auth }, body: made.request });
+const answer = await fetch(`${origin}/pql`, { method: "POST", headers: { "Content-Type": "application/x-pql", ...auth }, body: made.request });
 if (!answer.ok) throw new Error(`${origin}/pql: ${answer.status} ${(await answer.text()).slice(0, 300)}`);
 process.stdout.write(psio.readAnswer(schema, made, new Uint8Array(await answer.arrayBuffer()), { handlers, plain: true }));
