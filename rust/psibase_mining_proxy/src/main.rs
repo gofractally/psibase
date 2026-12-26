@@ -122,8 +122,8 @@ impl Node {
         // key type's checker account holds now. Read from the node each
         // time, as the head is (doc/consensus/claims-build.md, 3.4).
         let public: Vec<Vec<u8>> = self.key.iter().map(|key| key.public_key()).collect();
-        let claims =
-            psibase::get_key_claims(&self.root, &self.client, &public, &[self.sender]).await?;
+        let signs_for = psibase::SignsFor::of_accounts(&[self.sender], &[]);
+        let claims = psibase::get_key_claims(&self.root, &self.client, &public, &signs_for).await?;
         let head = self.head().await?;
         let tapos = head
             .hash_tapos_for(claims.len())

@@ -601,7 +601,8 @@ async fn push_actions(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
         }
-        let keys = match psibase::get_checked_keys(api, client, keys, accounts).await {
+        let signs_for = psibase::SignsFor::of_accounts(accounts, &[]);
+        let keys = match psibase::get_checked_keys(api, client, keys, &signs_for).await {
             Ok(keys) => keys,
             Err(e) => {
                 last = format!("the keys' checkers: {e:#}");
@@ -883,7 +884,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     // its claim names, replaced every second. The id is the one stored
     // with the key in the record of the first account: `setup` made them
     // all together, with one key (doc/consensus/claims-build.md, 3.4).
-    let keys_of = vec![account_name(0).number()];
+    let keys_of = psibase::SignsFor::of_accounts(&[account_name(0).number()], &[]);
     let sign = vec![args.sign.clone()];
     let head = Arc::new(std::sync::RwLock::new((
         get_head(&http, &args.node.api).await?,

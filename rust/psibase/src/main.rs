@@ -126,8 +126,18 @@ struct SigArgs {
 
     /// An account whose key a --sign key is, where it is not a sender: the
     /// account that owns the sender (e.g. the producer's account, whose
-    /// key authorizes `root`). Its record is read for the checker stored
-    /// with the key, as the senders' records are (repeatable).
+    /// key authorizes `root`). Repeatable.
+    ///
+    /// Its record is read for the checker stored with the key, and for a
+    /// key it holds it decides: the senders' records are not looked at
+    /// for that key. Two accounts named here that hold one key under
+    /// different checkers cannot be signed for in one transaction; without
+    /// this option the same holds among the senders.
+    ///
+    /// A record auth-sig still holds for an account that has since chosen
+    /// another auth service is read like any other. The records of
+    /// auth-multi (the member keys of a shared account) are not read by
+    /// this tool, and this option does not reach them.
     #[clap(long, value_name = "ACCOUNT")]
     #[arg(value_parser = AccountNumber::from_exact)]
     key_of: Vec<AccountNumber>,
@@ -667,8 +677,9 @@ struct LoginArgs {
     sign: Vec<AnyPrivateKey>,
 
     /// An account whose key a --sign key is, where it is not the account
-    /// logging in but one that owns it (repeatable): see the same option
-    /// of the commands that push transactions
+    /// logging in but one that owns it (repeatable). For a key it holds
+    /// its record decides. Records of auth-multi are not read: see the
+    /// same option of the commands that push transactions.
     #[clap(long, value_name = "ACCOUNT")]
     #[arg(value_parser = AccountNumber::from_exact)]
     key_of: Vec<AccountNumber>,
@@ -817,23 +828,6 @@ fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
     TURN.get_or_init(Default::default)
 }
 
-/// The accounts whose stored keys are read for a transaction of `actions`
-/// (`psibase::get_checked_keys`): its senders, in their order, then the
-/// accounts named with --key-of; each once.
-fn accounts_that_sign(actions: &[Action], key_of: &[AccountNumber]) -> Vec<AccountNumber> {
-    let mut accounts = Vec::new();
-    for account in actions
-        .iter()
-        .map(|action| action.sender)
-        .chain(key_of.iter().copied())
-    {
-        if !accounts.contains(&account) {
-            accounts.push(account);
-        }
-    }
-    accounts
-}
-
 /// Signs `actions` as one transaction against the node's head, read at
 /// this moment, and pushes it to the same node (gofractally/psibase#2512).
 /// Hash mode unless `--sequenced` was given or a key is a device's
@@ -843,8 +837,10 @@ fn accounts_that_sign(actions: &[Action], key_of: &[AccountNumber]) -> Vec<Accou
 ///
 /// Each key's claim names the id of the code that checks it, read from
 /// the same node at the same moment (doc/consensus/claims-build.md, 3.4):
-/// the id stored with the key for a sender or a --key-of account, else
-/// the id of the code the key type's checker account holds now.
+/// the id stored with the key for a --key-of account or, where none of
+/// those holds the key, for a sender (`psibase::SignsFor`); else the id
+/// of the code the key type's checker account holds now. A refused push
+/// names a key that signed as a key no account holds.
 async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
     base_url: &Url,
     client: &reqwest::Client,
@@ -860,12 +856,12 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
         ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
         ReplayMode::Hash => None,
     };
-    let accounts = accounts_that_sign(&actions, &sig_args.key_of);
+    let signs_for = psibase::SignsFor::of_actions(&actions, &sig_args.key_of);
     push_at_head(
         base_url,
         client,
         &sig_args.sign,
-        &accounts,
+        &signs_for,
         |head, keys| {
             Ok(sign_transaction(
                 head.transaction(mode, actions.clone()),
@@ -3846,9 +3842,9 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
     // A login is signed with the keys the account would sign a
     // transaction with: each claim names the id read for its key, from
     // the account's record first.
-    let accounts = accounts_that_sign(&actions, &args.key_of);
+    let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of);
     let keys =
-        psibase::get_checked_keys(&args.node_args.api, &client, &args.sign, &accounts).await?;
+        psibase::get_checked_keys(&args.node_args.api, &client, &args.sign, &signs_for).await?;
     // A login names no block. The chain's current pair, which its budget
     // is counted in, is read from the node it is sent to.
     let pair = psibase::get_signing_head(&args.node_args.api, client.clone())
@@ -4068,39 +4064,8 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
 
 #[cfg(test)]
 mod signing_tests {
-    use super::{accounts_that_sign, BasicArgs};
+    use super::BasicArgs;
     use clap::Parser;
-    use psibase::{login_action, AccountNumber};
-
-    fn account(name: &str) -> AccountNumber {
-        AccountNumber::from_exact(name).unwrap()
-    }
-
-    /// Whose records a tool reads for the ids its claims name: every
-    /// sender of the transaction, and the accounts the person named.
-    #[test]
-    fn the_records_read_are_the_senders_and_the_accounts_named_each_once() {
-        let from = |sender: &str| login_action(account(sender), account("tokens"), "x", 0);
-        let actions = [from("root"), from("alice"), from("root"), from("bob")];
-        assert_eq!(
-            accounts_that_sign(&actions, &[]),
-            [account("root"), account("alice"), account("bob")]
-        );
-        assert_eq!(
-            accounts_that_sign(&actions, &[account("prod"), account("alice")]),
-            [
-                account("root"),
-                account("alice"),
-                account("bob"),
-                account("prod")
-            ]
-        );
-        assert_eq!(
-            accounts_that_sign(&[], &[account("prod")]),
-            [account("prod")]
-        );
-        assert!(accounts_that_sign(&[], &[]).is_empty());
-    }
 
     /// `--key-of` is taken by a command that pushes and by `login`, as
     /// often as it is given; `VERIFIER=KEY` is no key to sign with.

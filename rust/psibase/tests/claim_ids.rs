@@ -13,11 +13,12 @@
 #![cfg(not(target_family = "wasm"))]
 
 use psibase::{
-    checkers_of_reply, claim_gas, claimed_code_id, generate_k1_private_key, key_type, login_action,
-    sign_login, sign_transaction, stored_checker, wif_encode, AccountNumber, AnyPrivateKey,
-    Checker, Checkers, ClaimIds, CodeId, KeyType, NoChecker, NotCheckers, SigningHead, StoredKey,
-    StoredKeys, StoredKeysQuery, TimePointSec, Transaction, VERIFY_384, VERIFY_BR1, VERIFY_K1,
-    VERIFY_R1,
+    checkers_of_reply, claim_gas, claimed_code_id, failed_push, generate_k1_private_key,
+    key_ending, key_of_hint, key_type, login_action, public_key_pem, sign_login, sign_transaction,
+    stored_checker, wif_encode, AccountNumber, Action, AnyPrivateKey, Checker, Checkers, ClaimIds,
+    CodeId, KeyType, MethodNumber, NoChecker, NotCheckers, RoleOrder, SigningHead, SignsFor,
+    StoredKey, StoredKeys, StoredKeysQuery, TimePointSec, Transaction, VERIFY_384, VERIFY_BR1,
+    VERIFY_K1, VERIFY_R1,
 };
 use std::str::FromStr;
 
@@ -359,39 +360,21 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
         Ok(K1_CODE)
     );
 
-    // One key stored twice in a record with two ids: as the owner key
-    // first, then as the active key, then as a replaced owner key.
-    let twice = record(
-        "bob",
-        stored(&owner, OLD),
-        stored(&owner, K1_CODE),
-        vec![stored(&owner, OLDER), stored(&active, OLDER)],
-    );
-    assert_eq!(twice.checker_of(&owner), Some(OLD));
-    let twice = record(
-        "bob",
-        stored(&other, OLD),
-        stored(&active, K1_CODE),
-        vec![stored(&active, OLDER), stored(&prior, OLDER)],
-    );
-    assert_eq!(twice.checker_of(&active), Some(K1_CODE));
-    assert_eq!(twice.checker_of(&prior), Some(OLDER));
-    assert_eq!(twice.checker_of(&owner), None);
-
     // Two accounts sign with one key. Stored with one id for both: that
     // id. With two: one claim cannot count for both, and nothing is
     // guessed.
     let carol = record("carol", stored(&owner, OLD), stored(&other, OLD), vec![]);
+    let any = RoleOrder::ActiveFirst;
     assert_eq!(
-        stored_checker(&owner, &[alice.clone(), carol.clone()]),
+        stored_checker(&owner, &[alice.clone(), carol.clone()], any),
         Ok(Some(OLD))
     );
     assert_eq!(
-        stored_checker(&prior, &[alice.clone(), carol.clone()]),
+        stored_checker(&prior, &[alice.clone(), carol.clone()], any),
         Ok(Some(OLDER))
     );
     assert_eq!(
-        stored_checker(&r1_key(9), &[alice.clone(), carol.clone()]),
+        stored_checker(&r1_key(9), &[alice.clone(), carol.clone()], any),
         Ok(None)
     );
     let dave = record("dave", stored(&owner, K1_CODE), stored(&other, OLD), vec![]);
@@ -400,7 +383,7 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
         second: account("dave"),
     };
     assert_eq!(
-        stored_checker(&owner, &[alice.clone(), carol, dave.clone()]),
+        stored_checker(&owner, &[alice.clone(), carol, dave.clone()], any),
         Err(refusal)
     );
     assert_eq!(
@@ -411,6 +394,164 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
         refusal.to_string().contains("`alice` and `dave`"),
         "{refusal}"
     );
+}
+
+/// An action of `service` named `method`, sent by `sender`.
+fn action(sender: &str, service: &str, method: &str) -> Action {
+    Action {
+        sender: account(sender),
+        service: account(service),
+        method: MethodNumber::from(method),
+        rawData: vec![].into(),
+    }
+}
+
+/// One record can hold a key twice, in two roles, under two ids: the key
+/// was stored again after its checker's account was given other code. A
+/// claim names one id, and `auth-sig` counts it only for the roles stored
+/// under that id. So which id a signer takes follows what the transaction
+/// does.
+#[test]
+fn a_key_one_record_holds_under_two_ids_takes_the_id_its_transaction_can_use() {
+    let (key, other) = (k1_key(1), k1_key(2));
+    // The active key, and a replaced owner key still in its window
+    let both = record(
+        "bob",
+        stored(&other, OLD),
+        stored(&key, K1_CODE),
+        vec![stored(&other, K1_CODE), stored(&key, OLDER)],
+    );
+    // An action the active key may send: the id of the active role. A
+    // replaced owner key sends none of those.
+    assert_eq!(both.checker_of(&key, RoleOrder::ActiveFirst), Some(K1_CODE));
+    // `pause`, `freeze`, `proposeRecovery`: the id of the replaced owner's
+    // role, as the service looks at the roles. The active key sends none
+    // of the three.
+    assert_eq!(both.checker_of(&key, RoleOrder::ReplacedFirst), Some(OLDER));
+    // The owner key's id first, whatever the transaction does
+    for order in [RoleOrder::ActiveFirst, RoleOrder::ReplacedFirst] {
+        assert_eq!(both.checker_of(&other, order), Some(OLD));
+        assert_eq!(both.checker_of(&k1_key(3), order), None);
+    }
+
+    // Which transactions are of the second kind: those whose actions are
+    // ONLY the three, of `auth-sig`.
+    let owners = |method: &str| action("bob", "auth-sig", method);
+    for only in [
+        vec![owners("freeze")],
+        vec![owners("pause")],
+        vec![owners("proposeRecovery")],
+        vec![owners("pause"), owners("freeze")],
+    ] {
+        assert_eq!(RoleOrder::of_actions(&only), RoleOrder::ReplacedFirst);
+    }
+    for ordinary in [
+        vec![],
+        vec![action("bob", "tokens", "credit")],
+        // one of the three beside another action
+        vec![owners("freeze"), action("bob", "tokens", "credit")],
+        // another action of `auth-sig`
+        vec![owners("setActive")],
+        vec![owners("requestOwnerChange")],
+        // an action of that name of another service
+        vec![action("bob", "tokens", "freeze")],
+    ] {
+        assert_eq!(RoleOrder::of_actions(&ordinary), RoleOrder::ActiveFirst);
+    }
+
+    // And so the id of the claim: read for the transaction that is formed
+    let ids = |actions: &[Action]| {
+        ClaimIds::of(
+            &SignsFor::of_actions(actions, &[]),
+            vec![both.clone()],
+            Checkers::default(),
+        )
+        .checker_of(&key)
+    };
+    assert_eq!(ids(&[owners("freeze")]), Ok(OLDER));
+    assert_eq!(ids(&[action("bob", "tokens", "credit")]), Ok(K1_CODE));
+    assert_eq!(
+        ids(&[owners("freeze"), action("bob", "tokens", "credit")]),
+        Ok(K1_CODE)
+    );
+}
+
+/// Whose records are read, and whose decides. An account a person named
+/// as the holder of a key decides for that key; the senders' records are
+/// looked at only for a key no named account holds.
+#[test]
+fn an_account_named_as_a_keys_holder_decides_before_the_senders() {
+    let sent_by = |sender: &str| action(sender, "tokens", "credit");
+    let named = |names: &[&str]| names.iter().map(|name| account(name)).collect::<Vec<_>>();
+
+    // The records asked: the accounts named, then the senders; each once
+    let actions = [
+        sent_by("root"),
+        sent_by("alice"),
+        sent_by("root"),
+        sent_by("bob"),
+    ];
+    assert_eq!(
+        SignsFor::of_actions(&actions, &[]).accounts(),
+        named(&["root", "alice", "bob"])
+    );
+    let signs_for = SignsFor::of_actions(&actions, &named(&["prod", "alice", "prod"]));
+    assert_eq!(signs_for.named, named(&["prod", "alice"]));
+    assert_eq!(signs_for.senders, named(&["root", "bob"]));
+    assert_eq!(
+        signs_for.accounts(),
+        named(&["prod", "alice", "root", "bob"])
+    );
+    assert_eq!(
+        SignsFor::of_actions(&[], &named(&["prod"])).accounts(),
+        named(&["prod"])
+    );
+    assert!(SignsFor::of_actions(&[], &[]).accounts().is_empty());
+    assert_eq!(
+        SignsFor::of_accounts(&named(&["alice", "bob", "alice"]), &named(&["bob"])),
+        SignsFor {
+            named: named(&["bob"]),
+            senders: named(&["alice"]),
+            order: RoleOrder::ActiveFirst,
+        }
+    );
+
+    // `sam` left `auth-sig` for an owner, `olga`; `auth-sig` still holds
+    // sam's record, with the key under code its checker no longer holds.
+    let (key, other) = (k1_key(1), k1_key(2));
+    let sam = record("sam", stored(&key, OLD), stored(&key, OLD), vec![]);
+    let olga = record("olga", stored(&key, K1_CODE), stored(&key, K1_CODE), vec![]);
+    let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
+    let read = |senders: &[&str], names: &[&str], key: &[u8]| {
+        let actions: Vec<Action> = senders.iter().map(|sender| sent_by(sender)).collect();
+        ClaimIds::of(
+            &SignsFor::of_actions(&actions, &named(names)),
+            vec![sam.clone(), olga.clone()],
+            now.clone(),
+        )
+        .checker_of(key)
+    };
+    // Named: olga's record decides, and sam's is not held against it
+    assert_eq!(read(&["sam"], &["olga"], &key), Ok(K1_CODE));
+    assert_eq!(read(&["sam", "olga"], &["olga"], &key), Ok(K1_CODE));
+    assert_eq!(read(&["sam"], &["sam"], &key), Ok(OLD));
+    // Not named: the sender's own record, as it is
+    assert_eq!(read(&["sam"], &[], &key), Ok(OLD));
+    // A named account that does not hold the key decides nothing for it
+    assert_eq!(read(&["sam"], &["bob"], &key), Ok(OLD));
+    // A record that was read for neither group is not looked at
+    assert_eq!(read(&["bob"], &[], &key), Ok(K1_CODE));
+    assert_eq!(read(&["bob"], &[], &other), Ok(K1_CODE));
+    // Two of ONE group that hold the key under different ids: one claim
+    // cannot count for both, among the named and among the senders
+    let two = |first: &str, second: &str| {
+        Err(NoChecker::StoredWithTwoIds {
+            first: account(first),
+            second: account(second),
+        })
+    };
+    assert_eq!(read(&["bob"], &["olga", "sam"], &key), two("olga", "sam"));
+    assert_eq!(read(&["sam", "olga"], &[], &key), two("sam", "olga"));
 }
 
 fn a_key() -> AnyPrivateKey {
@@ -520,6 +661,50 @@ fn a_key_that_signs_is_given_alone() {
     assert!(!refusal.contains(&wif), "{refusal}");
 }
 
+/// A push that a node refused says which key signed as a key no account
+/// holds, in one line, with the option that names its account. A key
+/// whose id came from a record is not spoken of.
+#[test]
+fn a_key_that_signed_as_no_accounts_key_is_named_with_the_option() {
+    let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
+    let (alices, prods) = (a_key(), a_key());
+    let stored_key = stored(&alices.public_key(), OLD);
+    let alice = record("alice", stored_key.clone(), stored_key, vec![]);
+    let ids = ClaimIds::new(now, vec![alice]);
+
+    // The ending is the end of what `psibase key public` prints
+    let ending = key_ending(&prods.public_key());
+    assert_eq!(ending.chars().count(), 8);
+    assert!(
+        public_key_pem(&prods.public_key()).contains(&format!("{ending}\n-----END PUBLIC KEY")),
+        "{ending}"
+    );
+
+    let keys = ids.keys(&[alices.clone(), prods.clone()]).unwrap();
+    assert_eq!(
+        keys.iter()
+            .map(|key| key.from_the_list())
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    let hint = key_of_hint(&keys).unwrap();
+    assert!(hint.contains(&format!("`...{ending}`")), "{hint}");
+    assert!(hint.contains("--key-of ACCOUNT"), "{hint}");
+    assert!(!hint.contains(&key_ending(&alices.public_key())), "{hint}");
+    assert!(!hint.contains('\n'), "{hint}: more than one line");
+    assert_eq!(
+        failed_push(&keys),
+        format!("Failed to push transaction\n{hint}")
+    );
+
+    // Every key's id came from a record: nothing is added
+    let keys = ids.keys(std::slice::from_ref(&alices)).unwrap();
+    assert_eq!(key_of_hint(&keys), None);
+    assert_eq!(failed_push(&keys), "Failed to push transaction");
+    // A key given its id by hand (a test, a program) is not one of the list
+    assert_eq!(key_of_hint(&[prods.checked_by(OLD)]), None);
+}
+
 // ------------------------------------- the record, read from auth-sig by pql
 
 /// Bytes as a C++ query service answers them (psio's `hex`).
@@ -575,6 +760,9 @@ auth_sig!(by_id, checker: Id);
 auth_sig!(by_account, verifier: AccountNumber);
 // An id in text
 auth_sig!(id_in_text, checker: String);
+// A number where the id is, and the checker's account under the id's name
+auth_sig!(id_as_number, checker: u64);
+auth_sig!(account_as_checker, checker: AccountNumber);
 // Bytes of any length where the id is
 auth_sig!(any_bytes, checker: Bytes);
 
@@ -696,9 +884,37 @@ fn a_service_that_does_not_answer_a_keys_checker_as_an_id_is_not_read() {
     // The form of before: the checker's account under `verifier`
     let words = refused(&published::<by_account::Query>());
     assert!(words.contains("`key`, `checker`"), "{words}");
-    // An id in text is not parsed
-    let words = refused(&published::<id_in_text::Query>());
-    assert!(words.contains("never from text"), "{words}");
+    // Under the id's own name, what is no id: text is not parsed, a
+    // number is not taken for 8 bytes, an account's name or number is not
+    // an id. Each is refused for what `checker` is answered as.
+    let not_bytes = |published: &[u8]| match StoredKeysQuery::of_schema(published) {
+        Ok(_) => "read".to_string(),
+        Err(e) => {
+            let words = e.to_string();
+            let reason = words.contains("does not answer `owner { checker }` as bytes")
+                && words.contains("never from text, a number or an account");
+            if reason {
+                "refused as no bytes".to_string()
+            } else {
+                words
+            }
+        }
+    };
+    assert_eq!(
+        [
+            ("text", not_bytes(&published::<id_in_text::Query>())),
+            ("a number", not_bytes(&published::<id_as_number::Query>())),
+            (
+                "an account",
+                not_bytes(&published::<account_as_checker::Query>())
+            ),
+        ],
+        [
+            ("text", "refused as no bytes".to_string()),
+            ("a number", "refused as no bytes".to_string()),
+            ("an account", "refused as no bytes".to_string()),
+        ]
+    );
     // Not a schema
     refused(b"");
     refused(b"<html>404</html>");

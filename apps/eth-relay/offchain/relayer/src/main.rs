@@ -350,13 +350,8 @@ async fn main() -> anyhow::Result<()> {
     // one the key type's checker account holds now. Read from the node now
     // (doc/consensus/claims-build.md, 3.4).
     let public: Vec<Vec<u8>> = keys.iter().map(|k| k.public_key()).collect();
-    let mut senders: Vec<AccountNumber> = vec![];
-    for action in &actions {
-        if !senders.contains(&action.sender) {
-            senders.push(action.sender);
-        }
-    }
-    let mut claims = get_key_claims(&base, &client, &public, &senders).await?;
+    let signs_for = SignsFor::of_actions(&actions, &[]);
+    let mut claims = get_key_claims(&base, &client, &public, &signs_for).await?;
     let mut extra = vec![];
     for witness in bundle.witnesses {
         let f = witness.check().map_err(anyhow::Error::msg)?;

@@ -455,7 +455,9 @@ struct SigArgs {
     sign: Vec<String>,
 
     /// An account a signing key is a key of, besides the sender
-    /// (`psibase`'s `--key-of`; may be given more than once)
+    /// (`psibase`'s `--key-of`; may be given more than once). For a key it
+    /// holds its record decides, before the senders'. Records of
+    /// auth-multi (a shared account's member keys) are not read.
     #[clap(long, value_name = "ACCOUNT")]
     #[arg(value_parser = AccountNumber::from_exact)]
     key_of: Vec<AccountNumber>,
