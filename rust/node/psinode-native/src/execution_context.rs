@@ -12,8 +12,8 @@ use crate::transaction_context::TransactionContext;
 use psibase as nt;
 use psibase::{AccountNumber, CodeByHashRow, CodeRow, DbId, VMOptions};
 use psizam::engine::{
-    CodeKey, Compiled, EntryPoint, HostContext, Instance, InstanceLimits, ObtainError, Scope,
-    NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
+    native_bytes_per_budget, service_native_stack_bytes, CodeKey, Compiled, EntryPoint,
+    HostContext, Instance, InstanceLimits, ObtainError, Scope,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -122,9 +122,14 @@ impl ExecutionContext {
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
+        // What the engine of this code's version is given for a byte of
+        // budget, and its native stack: 16 and 256 MiB, or 18 and 288 MiB
+        // where the code may make tail calls
+        // (doc/consensus/tail-calls.md, section 5).
+        let tail_calls = psizam::admission::admits_tail_calls(code.vmVersion);
         check_as(
-            u64::from(options.max_stack_bytes) * NATIVE_BYTES_PER_BUDGET
-                <= SERVICE_NATIVE_STACK_BYTES,
+            u64::from(options.max_stack_bytes) * native_bytes_per_budget(tail_calls)
+                <= service_native_stack_bytes(tail_calls),
             Cause::Node,
             "max_stack_bytes is larger than the wasmtime engine's native stack allows",
         )?;

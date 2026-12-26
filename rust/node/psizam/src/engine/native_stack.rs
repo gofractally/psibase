@@ -1,10 +1,14 @@
 //! The dedicated native stack wasm runs on.
 //!
 //! A port of the shim's `on_native_stack` (`shim/src/lib.rs:622-693`). The
-//! outermost call into wasm on a thread moves to a mapped stack of the
-//! engine's `native_stack` bytes (256 MiB for the node) with an inaccessible
-//! page below it; calls nested inside it (a service calling a service) are
-//! already there and stay there. One stack per thread, kept between calls.
+//! outermost call into wasm on a thread moves to a mapped stack with an
+//! inaccessible page below it; calls nested inside it (a service calling a
+//! service) are already there and stay there. One stack per thread, kept
+//! between calls. Its size is the caller's: the node's engines ask for
+//! `mapped_native_stack` of what they are given, 288 MiB, whichever engine
+//! is entered first (the C++ maps the engine's `native_stack`, 256 MiB;
+//! the difference is the room of code version 2's tail calls, which a
+//! nested call may need whatever the outermost is).
 //!
 //! The stack budget (`max_stack_bytes`) is what ends recursion; this stack
 //! only has to be large enough never to be what runs out first.
@@ -121,6 +125,12 @@ pub fn run_on_native_stack<R>(size: usize, f: impl FnOnce() -> R) -> R {
 /// crate, and so already on the dedicated stack.
 pub fn in_wasm_call() -> bool {
     CALL_DEPTH.get() > 0
+}
+
+/// The size of the stack this thread has mapped and is not using.
+#[cfg(test)]
+pub(crate) fn idle_stack_bytes() -> Option<usize> {
+    IDLE_STACK.with(|s| s.borrow().as_ref().map(|stack| stack.size))
 }
 
 #[cfg(test)]
