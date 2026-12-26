@@ -67,3 +67,51 @@ test("missing read view may catch up, wrong read view never gets retried",async(
   await assert.rejects(mismatch.result,/staged release differs/);
   assert.deepEqual(mismatch.counts(),[1,1]);
 });
+
+import {reflectedServices} from "./deploy.mjs";
+
+function selfBuild(app = "git", account = "localgit") {
+  const source = {selfHost: {app, format: 1}};
+  const code = {"server/service.wasm": "", "server/query.wasm": "+1"};
+  const files = new Map();
+  const json = (name, data) => files.set(name, Buffer.from(JSON.stringify(data)));
+  json("source/pside.lock", {profile: "pside-self"});
+  for (const [file, suffix] of Object.entries(code)) {
+    const schema = {service: account + suffix, types: {types: []}, actions: suffix ? {serveSys: {}} : {}};
+    files.set(file, Buffer.from([0,97,115,109,1,0,0,0]));
+    json(file.replace(".wasm", ".schema.json"), schema);
+    json("schema/" + schema.service + ".json", schema);
+  }
+  return {files, source, code, json, read: () => reflectedServices(files, source, account, code)};
+}
+
+test("only the two compiler-reflected service recipes may use detached schemas", () => {
+  for (const [app, account] of [["git", "localgit"], ["appstore", "appstore"]]) {
+    const build = selfBuild(app, account);
+    assert.deepEqual([...build.read().values()].map(x => x.schema.service), [account, account + "+1"]);
+    delete build.source.selfHost;
+    assert.equal(build.read(), null);
+  }
+  assert.throws(selfBuild("appstore", "localstore").read);
+  assert.equal(selfBuild("github").read(), null);
+});
+
+test("reject mismatched identities, schemas, profiles, flags and extra modules", () => {
+  for (const mutate of [
+    b => b.json("source/pside.lock", {profile:"web"}),
+    b => b.code["server/query.wasm"] = "+2",
+    b => b.files.delete("server/query.wasm"),
+    b => b.files.set("server/other.wasm", b.files.get("server/query.wasm")),
+    b => b.json("schema/localgit.json", {service:"localgit"}),
+    b => b.json("server/query.schema.json", {service:"vault"}),
+    ...[{service:"vault"}, {flags:["isVerify"]}, {actions:{}}].map(change => b => {
+      const schema = {...JSON.parse(b.files.get("schema/localgit+1.json")), ...change};
+      b.json("server/query.schema.json", schema);
+      b.json("schema/localgit+1.json", schema);
+    }),
+  ]) {
+    const build = selfBuild();
+    mutate(build);
+    assert.throws(build.read);
+  }
+});

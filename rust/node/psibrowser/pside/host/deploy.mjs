@@ -185,6 +185,33 @@ export { context as devContext };
 
 const kit = (prefix, name) => import(pathToFileURL(path.join(prefix, "lib/PsiDE", name + ".mjs")).href);
 
+// Called after verifyRelease has checked every byte of the locked build.
+// These two SDK recipes reflect the service and query crates with a separate
+// compiler helper. Neither an arbitrary sidecar nor a user-defined code map
+// may select another account or add flags.
+export function reflectedServices(files, source, account, code) {
+  if (!["git", "appstore"].includes(source.selfHost?.app)) return null;
+  expect(source.selfHost.format === 1 && fileJson(files, "source/pside.lock").profile === "pside-self" &&
+    (source.selfHost.app !== "appstore" || account === "appstore") &&
+    isDeepStrictEqual(code, {"server/service.wasm": "", "server/query.wasm": "+1"}),
+    "Invalid self-hosted service recipe");
+  const expected = new Set(["server/service.wasm", "server/query.wasm",
+                            "server/service.schema.json", "server/query.schema.json"]);
+  for (const file of files.keys())
+    expect(!file.startsWith("server/") || expected.has(file), "Unexpected self-hosted file " + file);
+  const roles = new Map();
+  for (const [file, suffix] of Object.entries(code)) {
+    const service = account + suffix;
+    const schema = fileJson(files, file.replace(/\.wasm$/, ".schema.json"));
+    expect(files.get(file)?.length && schema.service === service && !Object.hasOwn(schema, "flags") &&
+      isDeepStrictEqual(schema, fileJson(files, "schema/" + service + ".json")) &&
+      Array.isArray(schema.types?.types) && (suffix ? schema.actions?.serveSys : schema.actions),
+      "Invalid reflected schema for @" + service);
+    roles.set(file, {schema});
+  }
+  return roles;
+}
+
 // Use the checked schema in each linked module. A server file alone must
 // never authorize a change to an unrelated account. Sibling primary accounts
 // need a matching service component and, like +N accounts, must be new or
@@ -200,9 +227,9 @@ async function plan(files, prefix, platform) {
   expect(files.get("site/index.html")?.length, "The release needs site/index.html");
   const original = manifest.code ?? {};
   expect(typeof original === "object" && !Array.isArray(original), "Invalid code map");
-  // Native platform releases retain their complete App Store snapshots,
-  // including PsiDE's sources and schemas. User-project staging is unchanged.
-  const site = platform ? new Map(files) : new Map(
+  const reflected = reflectedServices(files, source, account, original);
+  // Preserve verified snapshots for the App Store's Developer tab.
+  const site = platform || source.selfHost ? new Map(files) : new Map(
     [...files].filter(
       ([p]) => /^(site|appstore|client|cli)\//.test(p) || ["profile.json", "terms-of-service.md"].includes(p),
     ),
@@ -220,7 +247,9 @@ async function plan(files, prefix, platform) {
   const web = { ...manifest };
   delete web.code;
   site.set("psibase.json", wire(web));
-  const card = listing(site, account);
+  const card = listing(reflected
+    ? new Map([...site].filter(([name]) => !name.startsWith("server/")))
+    : site, account);
   const parts = (source.components || []).filter(
     (p) =>
       ["service", "query", "verify"].includes(p.role) &&
@@ -230,9 +259,15 @@ async function plan(files, prefix, platform) {
   const code = {};
   for (const [file, wasm] of files) {
     if (!file.startsWith("server/") || !file.endsWith(".wasm")) continue;
-    const embedded = extractSchemas(wasm).get("service.schema.json");
-    expect(embedded, "No embedded service schema in " + file);
-    const info = JSON.parse(Buffer.from(embedded).toString("utf8"));
+    let info;
+    if (reflected) {
+      expect(reflected.has(file), "Unexpected self-hosted module " + file);
+      info = reflected.get(file);
+    } else {
+      const embedded = extractSchemas(wasm).get("service.schema.json");
+      expect(embedded, "No embedded service schema in " + file);
+      info = JSON.parse(Buffer.from(embedded).toString("utf8"));
+    }
     const schema = info.schema ?? info;
     const service = accountName(schema.service);
     const [base, suffix] = service.split("+");
@@ -243,7 +278,7 @@ async function plan(files, prefix, platform) {
     expect(!extra || (part && !sub), "Cannot install unrelated service @" + service);
     expect(!modules.some((m) => m.service === service), "Duplicate service @" + service);
     const verifier = part?.role === "verify";
-    expect(file === "server/" + service + ".wasm", "Invalid module name for @" + service);
+    expect(reflected || file === "server/" + service + ".wasm", "Invalid module name for @" + service);
     // The test network may install a newly owned, explicitly declared
     // verifier. Never take arbitrary flags or an action sender from source.
     expect(
@@ -256,7 +291,7 @@ async function plan(files, prefix, platform) {
       "Unsupported service flags on @" + service,
     );
     const sidecar = "schema/" + service.replace(/\+1$/, "-rpc") + ".json";
-    if (files.has(sidecar))
+    if (!reflected && files.has(sidecar))
       expect(isDeepStrictEqual(fileJson(files, sidecar), info), "Mismatched service schema for @" + service);
     const role = part?.role || (sub && schema.actions?.serveSys ? "query" : "service");
     if (role === "query") expect(schema.actions?.serveSys, "Missing serveSys on @" + service);
@@ -278,7 +313,7 @@ async function plan(files, prefix, platform) {
     if (Object.hasOwn(original, file))
       expect(!extra && original[file] === code[target], "Incorrect code mapping for @" + service);
     site.set(target, wasm);
-    site.set("server/" + stem + ".schema.json", wire(schema));
+    if (!reflected) site.set("server/" + stem + ".schema.json", wire(schema));
     modules.push({
       service,
       role,
@@ -316,7 +351,8 @@ async function plan(files, prefix, platform) {
     server ? modules.some((m) => m.service === server && m.schema.actions?.serveSys) : !queries.length,
     "The HTTP server must identify a service with serveSys in this release",
   );
-  if (Object.keys(code).length) site.set("psibase.json", wire({ ...web, code }));
+  if (reflected) site.set("psibase.json", files.get("psibase.json"));
+  else if (Object.keys(code).length) site.set("psibase.json", wire({ ...web, code }));
   else if (manifest.code === undefined) site.set("psibase.json", files.get("psibase.json"));
   return { account, site, modules, server, card };
 }
@@ -535,7 +571,8 @@ async function installRelease(local, chain, prefix, { files, bundle }, onLog, pl
   };
   const dependencies = await checkReleaseDependencies(files, null, null, contracts);
   const siteId = await fingerprint(site);
-  if (platform) expect(siteId === bundle, "Platform release differs from its pinned contents");
+  if (platform || fileJson(files, "source/pside.json").selfHost)
+    expect(siteId === bundle, "Platform release differs from its pinned contents");
   const folder = "/local-" + siteId.slice(0, 24);
   const stateFile = path.join(root, "deployment-" + account + ".json");
   const saved = await optional(stateFile);
