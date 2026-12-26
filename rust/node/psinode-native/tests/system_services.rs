@@ -4842,6 +4842,41 @@ fn setcode_a_consent_lets_exactly_that_one_write_of_an_entry_through() {
         entries_of(&chain, "alice"),
         Some(vec![(site, h3), (2, h3), (9, h1)])
     );
+    // THE ACCOUNT'S OWN WRITE USES NO CONSENT UP, not even the write the
+    // consent is for: the account needs none. A consent is used up only
+    // by a matching write whose sender is not the account, and until then
+    // it stands to the end of its transaction. Alice consents to h1 and
+    // sets h1 herself, then h2; bob's write of h1 still has the consent.
+    let (answer, changed) = entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h1),
+            set("alice", "alice", site, h1),
+            set("alice", "alice", site, h2),
+            set("bob", "alice", site, h1),
+        ],
+    );
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(
+        changed,
+        vec![(alice, site, h1), (alice, site, h2), (alice, site, h1)]
+    );
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h1), (2, h3), (9, h1)])
+    );
+    // (it was one consent: bob's write used it up, and carol has none)
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("alice", "alice", site, h2),
+            set("bob", "alice", site, h2),
+            set("carol", "alice", site, h2),
+        ],
+    ));
+    let (answer, _) = entry_trx(&mut chain, vec![set("alice", "alice", site, h3)]);
+    assert_eq!(answer, Ok(Vec::new()));
 
     // A CONSENT TO A REMOVAL is for the removal
     let (answer, changed) = entry_trx(

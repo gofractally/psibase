@@ -101,8 +101,12 @@ mod service {
     /// The sender's consent, for the rest of this transaction, to one
     /// `setEntry` of exactly this `account` (the sender, or one of its
     /// numbered sub-accounts), `kind` and `hash` by any sender. Held in
-    /// the service's memory, as `authCode`'s consent is; the `setEntry`
-    /// that uses it removes it.
+    /// the service's memory, as `authCode`'s consent is.
+    ///
+    /// A consent is used up only by a matching `setEntry` whose sender is
+    /// NOT the account, whether or not that write changes the row. The
+    /// account's own `setEntry` leaves a consent it gave earlier standing
+    /// until the transaction ends.
     #[action]
     fn authEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
         unimplemented!()
