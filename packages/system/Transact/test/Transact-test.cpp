@@ -1724,6 +1724,46 @@ TEST_CASE("A sign-in ends when the account is frozen, and is not back when the a
    CHECK(f.who({bearer(fresh)}) == "200 \"keyholder\"");
 }
 
+// (xiii) A PAUSE. The same rule of thumb: a paused account signs nobody
+// in (auth-sig takes one thing while a pause lasts, `freeze` from an
+// owner key), so the pause ends the sign-ins made before it, however it
+// began: by `pause`, or by the request of a change that replaces no key.
+// When the pause is over the same keys sign in again: that is a new
+// sign-in, and a token kept from before the pause is not back.
+//
+// Before auth-sig counted a pause: the kept token went on being the
+// account all through the pause, while the account could not sign in.
+TEST_CASE("A sign-in ends when the account is paused, and is not back when the pause is over")
+{
+   PartneredHolder f;
+   auto&           t = f.t;
+
+   const auto kept = tokenOfSignIn(f.signIn(aliceKeys));
+   REQUIRE(f.who({bearer(kept)}) == "200 \"keyholder\"");
+   REQUIRE(privateRead(t, {bearer(kept)}) == "200");
+
+   // BY `pause`, with the owner key
+   REQUIRE(f.push(f.sig.pause(), f.ownerKeys));
+   f.checkNoSignIn(aliceKeys);
+   CHECK(f.who({bearer(kept)}) == "200 null");
+   CHECK(privateRead(t, {bearer(kept)}) == "401 Not authorized");
+
+   // The partner ends the pause: the same key signs in again, and the
+   // token kept from before the pause is still nobody
+   REQUIRE(t.from(f.partner).to<AuthSig::AuthSig>().endPause(f.holder).succeeded());
+   const auto second = tokenOfSignIn(f.signIn(aliceKeys));
+   CHECK(f.who({bearer(second)}) == "200 \"keyholder\"");
+   CHECK(f.who({bearer(kept)}) == "200 null");
+
+   // BY THE REQUEST OF A CHANGE THAT REPLACES NO KEY (here: no recovery
+   // partner any more): the account is paused, and the second sign-in
+   // ends as the first did
+   REQUIRE(f.push(f.sig.requestPartnerChange(std::optional<AccountNumber>{}), f.ownerKeys));
+   f.checkNoSignIn(aliceKeys);
+   CHECK(f.who({bearer(second)}) == "200 null");
+   CHECK(privateRead(t, {bearer(second)}) == "401 Not authorized");
+}
+
 // What a signer reads before it signs (doc/consensus/claims.md, section
 // 8): GET /common/tapos/head, one packed record of 67 bytes. The block it
 // names is the newest final block, with the id the chain's record of

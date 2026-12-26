@@ -6256,6 +6256,111 @@ fn auth_sig_a_freeze_moves_the_accounts_auth_sequence() {
     );
 }
 
+// A PAUSE ENDS WHAT WAS GIVEN UNDER THE ACCOUNT'S KEYS BEFORE IT, TOO
+// (gofractally/psibase#2817). A paused account signs nobody in: its auth
+// service takes one thing while the pause lasts, `freeze` from an owner
+// key. So the pause moves the account's `authSequence`, however it began:
+// by `pause`, or by the request of a change that replaces no key (here: of
+// the recovery partner). The keys are the same when the pause is over and
+// sign in again: that is a new sign-in, and the number is not back at what
+// it was.
+// FAULT (before this change): a pause left the number as it was, and so
+// did the request of a change that is not of the owner key. A token kept
+// from before the pause went on being the account all through it.
+#[test]
+fn auth_sig_a_pause_moves_the_accounts_auth_sequence() {
+    let (owner, active) = (k1_key(35), k1_key(36));
+    const USER: &str = "keyholder";
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-sig-pause-sequence", &owner, &active);
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let mut nonce = 0u32;
+    let mut run =
+        |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| -> Result<Vec<u8>, String> {
+            let named = checker(VERIFY_K1_WASM);
+            let (proofs, answer) = run_naming(chain, now, &mut nonce, named, act, keys);
+            proofs.expect("proof");
+            answer
+        };
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let no: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let sequence =
+        |chain: &mut Chain,
+         now: &mut i64,
+         run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>|
+         -> u64 {
+            let answer = run(chain, now, auth_sequence_question(USER), &[]).unwrap();
+            psio::from_pssz::<Option<Account>>(&answer)
+                .unwrap()
+                .unwrap()
+                .authSequence
+        };
+    let sign_in = |key: &Key| auth_sig_sign_in_question(USER, key);
+    let by_partner = |method: &str| {
+        action(
+            "alice",
+            "auth-sig",
+            method,
+            psio::to_pssz(&(account(USER),)),
+        )
+    };
+
+    // BY `pause`
+    assert_eq!(run(&mut chain, &mut now, sign_in(&active), &[]), yes);
+    let before = sequence(&mut chain, &mut now, &mut run);
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            action(USER, "auth-sig", "pause", Vec::new()),
+            &[&owner]
+        ),
+        ok
+    );
+    // While it lasts a new sign-in is refused, under either key ...
+    for key in [&active, &owner] {
+        assert_eq!(run(&mut chain, &mut now, sign_in(key), &[]), no);
+    }
+    // ... and what was given before it is over: the number has moved
+    let paused = sequence(&mut chain, &mut now, &mut run);
+    assert_ne!(paused, before, "a pause moves the account's authSequence");
+    // The partner ends the pause. The same keys sign in again, and the
+    // number is not back at what it was before the pause.
+    assert_eq!(run(&mut chain, &mut now, by_partner("endPause"), &[]), ok);
+    assert_eq!(run(&mut chain, &mut now, sign_in(&active), &[]), yes);
+    let resumed = sequence(&mut chain, &mut now, &mut run);
+    assert_ne!(resumed, before);
+
+    // BY THE REQUEST OF A CHANGE THAT REPLACES NO KEY: another partner
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            action(
+                USER,
+                "auth-sig",
+                "requestPartnerChange",
+                psio::to_pssz(&(Some(account("bob")),))
+            ),
+            &[&owner]
+        ),
+        ok
+    );
+    for key in [&active, &owner] {
+        assert_eq!(run(&mut chain, &mut now, sign_in(key), &[]), no);
+    }
+    let requested = sequence(&mut chain, &mut now, &mut run);
+    assert_ne!(
+        requested, resumed,
+        "the request of a change pauses the account: the number moves"
+    );
+    // The partner says no to the change: the pause is over, the keys sign
+    // in again
+    assert_eq!(run(&mut chain, &mut now, by_partner("reject"), &[]), ok);
+    assert_eq!(run(&mut chain, &mut now, sign_in(&active), &[]), yes);
+    assert_ne!(sequence(&mut chain, &mut now, &mut run), resumed);
+}
+
 // ---------------------------------------------------------------------
 // verify-bls: one key, several keys' sum, and the proof of possession.
 
