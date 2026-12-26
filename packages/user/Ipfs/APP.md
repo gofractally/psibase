@@ -39,8 +39,12 @@ without one says so in a note and goes on.
 ## The whole folder is the site
 
 `deploy` makes the folder itself the account's `/site` (the same id under
-one more name). How a request to the app's address is answered
-(`query-service/src/site.rs`), for a site folder that holds a
+one more name), and the tool that sends it publishes that folder in the
+same transaction: the account's own `setcode.setEntry` names it and
+`ipfs.followEntry` makes the file store hold it (SITES.md, "What is
+published"; `psibase::app_deploy::deploy`). The action `deploy` itself does
+neither. How a request to the app's address is answered
+(`query-service/src/site.rs`), for a published folder that holds a
 `psibase.json`:
 
 - **A page path resolves under `site/`**: `/` is `site/index.html`,
@@ -67,8 +71,9 @@ the site.
 query service is registered as its server gets no site folder behind its
 back (SITES.md, "Who answers"). The query service ends its `serveSys` with
 `serve_site(&request, "site")` (Rust) or `serveSite(request, "site")`
-(C++): `"site"` there is the account's folder `/site`, which is the whole
-app folder, and the rule above applies. An app of pages only needs nothing.
+(C++): `"site"` there is the account's published folder (SITES.md, "What
+is published"), which is the whole app folder, and the rule above
+applies. An app of pages only needs nothing.
 
 ### Where the plugin and the terminal view are
 
@@ -255,7 +260,11 @@ held in the service's memory, which lives for one transaction (below).
    version 0.
 3. With `site`: the folder itself becomes `/site` of the sender's files,
    as `setPath("/site", id)` does (nothing is copied: the same id under
-   one more name). If it is the site already, nothing is written.
+   one more name). If it is the site already, nothing is written. That
+   KEEPS the folder and publishes nothing: the sender's own
+   `setcode.setEntry` and `ipfs.followEntry`, which a tool sends after
+   this action in the same transaction, do (SITES.md, "What is
+   published").
 4. The answer is the `sub`s whose code was set.
 
 If anything is refused, the whole transaction is: code and pages change
@@ -414,7 +423,8 @@ psibase create -i todo -a <node>
 psibase files upload ./todo-1 -S todo -a <node> [-s <key>]
 
 # Deploy it: ONE transaction (authCode for each code file that changed,
-# then ipfs.deploy). Prints what was set and what was skipped.
+# then ipfs.deploy, then what publishes the folder: setcode.setEntry and
+# ipfs.followEntry). Prints what was set and what was skipped.
 psibase files deploy ./todo-1 -S todo -a <node> [-s <key>]
 
 

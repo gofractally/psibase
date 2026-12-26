@@ -1,7 +1,8 @@
 # Files (`ipfs`)
 
 A content-addressed file store with folders, on chain: an account's files, and its website
-(the folder `site`). The format is in [FORMAT.md](FORMAT.md); the web page's layout in
+(the folder its code entry names, which the store holds as published: [SITES.md](SITES.md),
+"What is published"). The format is in [FORMAT.md](FORMAT.md); the web page's layout in
 [ui/MOCK.md](ui/MOCK.md).
 
 A file's id and a folder's id are the content ids the IPFS tools give the same bytes and the
