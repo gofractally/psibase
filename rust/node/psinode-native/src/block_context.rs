@@ -1898,10 +1898,12 @@ impl BlockContext {
     /// THE CHECK OF A TRANSACTION BY A NODE THAT RUNS NO CODE OF A CLAIM
     /// (4.3, "A node that runs no code of a claim"): a node that takes
     /// the producers' word for the proofs of the blocks it executes
-    /// (`SystemContext::trust_producers_for_transaction_proofs`). WHAT
-    /// SUCH A NODE SKIPS IS THE RUNS, AND NOTHING ELSE. It asks every rule
-    /// of [`verify_proofs`](Self::verify_proofs) that needs no run, by the
-    /// same functions, so in the same order and the same words:
+    /// (`SystemContext::trust_producers_for_transaction_proofs`). THE
+    /// RULE IS BY WHAT SUCH A NODE READS: IT LOADS NO CODE OF A CLAIM AND
+    /// RUNS NONE, and it asks every rule of
+    /// [`verify_proofs`](Self::verify_proofs) that reads only the
+    /// transaction and the chain's rows, by the same functions, so in the
+    /// same order and the same words:
     ///
     /// * everything that is asked before the first run
     ///   ([`before_runs`](Self::before_runs));
@@ -1913,9 +1915,18 @@ impl BlockContext {
     /// A node that checks asks V1 to V3 of a claim after the runs of the
     /// claims before it, so a block one of those runs refuses is refused
     /// there in the run's words, and here, where the claim after it fails
-    /// V1 to V3, in theirs: both refuse it. Whether a claim's code is
-    /// admitted (V4) is found where the code is loaded, and is not asked
-    /// here.
+    /// V1 to V3, in theirs: both refuse it.
+    ///
+    /// NOT ASKED HERE, and so the producers' word on such a node: what
+    /// loading a claim's code says with nothing of it run
+    /// (`ExecutionContext::new`: V4, which is the inflating of the stored
+    /// bytes and their admission under the limits for proofs and by the
+    /// rules of code version 0, a tail call among them; the draw of the
+    /// pages the code is made with, by which a code made with more pages
+    /// than its budget leaves is over it; the stack setting of the limits
+    /// for proofs), and what a run of it says. A node that checks refuses
+    /// a block for each of these, and this one executes it: the declared
+    /// difference between the two.
     ///
     /// It is made on a context at the state of the start of the block.
     /// `proofs` as for [`before_runs`](Self::before_runs).

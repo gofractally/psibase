@@ -4071,9 +4071,10 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
 One function of the node checks ALL the proofs of one transaction
 (`BlockContext::verify_proofs`; it replaces the check of one claim at a time, which every
 caller made in a loop, and which is gone: a block that is applied, a producer taking a
-transaction from its queue, the tester, the replay tool). It is made on the state at the
-start of the block, and for EVERY transaction, also one with no claim. In this order, the
-first that fails refusing the transaction:
+transaction from its queue, the door of a chain's first block (4.6), the tester, the
+replay tool). It is made on the state at the start of the block, and for EVERY
+transaction, also one with no claim. In this order, the first that fails refusing the
+transaction:
 
 | # | Check | Refused with |
 |---|---|---|
@@ -4114,6 +4115,22 @@ node asks them is below ("What a check costs a node").
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
+- **The transaction is read by two readers, and they take the same bytes.** The check
+  reads the packed transaction with the serialization library's reader that checks the
+  structure of the bytes and holds them to nothing a type declares
+  (`try_from_pssz_trusted`: `before_runs`, and the door of a block). The action that
+  is handed to a claim's code is made from the same bytes by the reader that also holds
+  a value to what its type declares (`from_pssz`, in the library's `make_verify_of`);
+  where that one fails, the check refuses with B0a's text, before the claim's run. The
+  two readers differ ONLY in what a type DECLARES: a cap on the encoded size, a bound
+  on a member's length, an order, an invariant. `Transaction` and what it holds
+  (`Tapos`, `Action`, `Claim`, the numbers of accounts and methods, the bytes) declare
+  none of these, so no transaction's bytes are taken by the one and refused by the
+  other: nothing is refused there, with a run or without, by any node. A declaration
+  added to one of those types would make it otherwise: a node that checks would then
+  refuse, before any run and in B0a's words, a transaction that a node that runs no
+  code of a claim takes (below). Such a declaration is a change of consensus, and is
+  to be asked by the first reader too.
 - **What a check costs a node: at most the budget, on every path but one** (BUILT in the
   Rust node; `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`). THE
   WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS BOUNDED BY THE BUDGET THE
@@ -4125,8 +4142,8 @@ node asks them is below ("What a check costs a node").
   a second of one core on the first host and 0.12 to 0.34 s on the second (4.1, "The
   numbers", 3). A refused transaction is still billed nothing; what it can cost a node
   is what it stated, and no more.
-  - The paths: a block that is applied, a producer's queue, the tester and the replay
-    tool. All four ask the one function.
+  - The paths: a block that is applied, a producer's queue, the door of a chain's first
+    block (4.6), the tester and the replay tool. All five ask the one function.
   - THE ONE PATH THE BOUND DOES NOT REACH is a node's own pre-check of a transaction on
     a request thread (4.5). There each claim is run by itself, bounded as before this
     step: each run by the chain's limit for one run (the larger `limit` of the record's
@@ -4165,12 +4182,12 @@ node asks them is below ("What a check costs a node").
 `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`,
 `every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run`). A node may be
 started to take the producers' word for the proofs of the transactions in the blocks it
-receives (`block-sections.md`, section 5). WHAT SUCH A NODE SKIPS IS THE RUNS, AND
-NOTHING ELSE: IT ASKS EVERY RULE THAT NEEDS NO RUN, of every transaction of every block
-it EXECUTES. (A node that joins from state deltas or from a snapshot runs no transaction
-of the blocks behind the state it starts from, and asks this of them as little as it
-asks anything else of them.) The rules that need no run read the transaction and the
-chain's state and no proof:
+receives (`block-sections.md`, section 5). THE RULE IS BY WHAT SUCH A NODE READS. IT
+LOADS NO CODE OF A CLAIM AND RUNS NONE, AND IT ASKS EVERY RULE THAT READS ONLY THE
+TRANSACTION AND THE CHAIN'S ROWS, of every transaction of every block it EXECUTES. (A
+node that joins from state deltas or from a snapshot runs no transaction of the blocks
+behind the state it starts from, and asks this of them as little as it asks anything
+else of them.) Those rules read no proof and no byte of a claim's code:
 
 - B1, or B0 and B2, with the table's texts, by the same function a node that checks
   asks them with (`before_runs`);
@@ -4183,29 +4200,56 @@ chain's state and no proof:
   and is met where the check is entered with no such door before it;
 - V1 to V3 of each claim (3.2), in the order of the claims, after B2: by the function
   the full check asks them with where it comes to a claim, before it counts or loads
-  the code;
+  the code. They read the rows that say what an id is bound to and that a module of
+  that hash is stored, not the module;
 - of G6 (4.2) the two refusals that need no run: a transaction with no claim changes
   no pair, and the budget covers the setups under the pair written. They are asked at
   the put, as on every node, by the library's function (`claim_gas::changed_by`), with
   runs that used nothing.
 
-What it does not ask is what only a run can say: whether a claim's code is admitted
-(V4, which is found where the code is loaded for its run) and accepts (V5), B3, B4, and
-the two refusals of G6 that are asked with what the runs left: a run over the budget
-under the pair written, and the runs together over it.
+WHAT IT DOES NOT ASK is what loading a claim's code says and what a run of it says. For
+both it takes the producers' word:
+
+- what LOADING says, with nothing of the code run (`ExecutionContext::new`):
+  - V4: the stored bytes are inflated and admitted, under the limits for proofs and by
+    the rules of code version 0. A module those limits do not admit is refused there,
+    and so is one with a tail call in it, which a row of code version 2 may hold (3.2);
+  - the first draw of pages: the pages a code's memory is made with are drawn from the
+    run before the instance is made (4.1, "Memory"), so a claim whose code is made with
+    more pages than its budget leaves is over its budget with nothing of it run;
+  - the stack setting of the limits for proofs, which is looked at where a code is
+    about to be loaded (`max_stack_bytes` against the engine's native stack: it refuses
+    only a setting that came into the state without the check made wherever a chain's
+    limits are written in a block, as with a state loaded from a snapshot);
+- what a RUN says: whether the code accepts (V5), B3, B4, and the two refusals of G6
+  that are asked with what the runs left: a run over the budget under the pair
+  written, and the runs together over it.
+
+(This text said that such a node "skips the runs, and nothing else", and counted V4
+among what only a run can say. That said too much: the three things loading says need
+no run, but they need the code LOADED, and such a node loads none. Found by the reading
+after.)
 
 - Such a node also takes a block that comes WITHOUT its proofs section. It then has the
   claims and nothing to count against them: a transaction with no claim is taken as one
   with no proof (B1), and of a transaction with claims B0, B2 and V1 to V3 are asked and
   B0a is not.
-- So, given the same block with its proofs section, THE TWO KINDS OF NODE DIFFER IN V4
-  AND IN WHAT A RUN REFUSES, AND IN NOTHING ELSE: a claim whose code is not admitted or
-  does not accept, a run over `R`, a sum over `R`, a put that G6 refuses for what the
-  runs used. (A block without its proofs section a node that checks does not take at
-  all.) NO BLOCK THAT A NODE THAT CHECKS APPLIES IS REFUSED BY THIS ONE: each of its
+- So, given the same block with its proofs section, THE TWO KINDS OF NODE DIFFER IN
+  WHAT LOADING A CLAIM'S CODE SAYS AND IN WHAT A RUN OF IT SAYS: a claim whose code is
+  not admitted, or is made with more pages than its budget leaves, or does not accept;
+  a run over `R`, a sum over `R`, a put that G6 refuses for what the runs used. Every
+  rule of the check that reads only the transaction and the chain's rows is asked by
+  both. (A block without its proofs section a node that checks does not take at all.)
+  NO BLOCK THAT A NODE THAT CHECKS APPLIES IS REFUSED BY THIS ONE: each of its
   questions is one the checking node asks of the same transaction on the same state,
   the state at the start of the block for the check and the state of the put for G6,
   by the same function.
+- THE DIFFERENCE IS DECLARED, AND A TEST HOLDS BOTH SIDES OF IT (4.8, 25a). A block
+  whose claim's id is bound to bytes with a tail call in them, stored under code
+  version 2, and a block whose claim's code is made with more pages than its budget
+  leaves, are REFUSED by a node that checks, with nothing of the code run, and EXECUTED
+  by this node, with the section and without. A change that made such a node load a
+  claim's code, or a checking node stop refusing there, fails that test.
 - A block that both refuse may be refused in different WORDS. A node that checks stops
   at the first run that refuses; this node, which makes no run, goes on to what comes
   after it. So a transaction whose first claim never ends and whose second names no
@@ -4423,10 +4467,12 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets`: a block whose
   transaction's claim never ends is refused, wherever in the code it loops). A node that
   was told not to check the proofs of the transactions in the blocks it receives runs no
-  code of a claim, so it asks neither B3 nor B4: it takes the producers' word for what
-  only a run can say. What needs no run (B1, B0, B0a, B2, V1 to V3 of each claim, and
-  of G6 what is asked without the runs) it asks of every block it executes, as every
-  node does (4.3, "A node that runs no code of a claim").
+  code of a claim and loads none, so it asks neither B3 nor B4: it takes the
+  producers' word for what loading a claim's code says (V4, the pages the code is made
+  with, the stack setting of the limits for proofs) and for what a run of it says.
+  What reads only the transaction and the chain's rows (B1, B0, B0a, B2, V1 to V3 of
+  each claim, and of G6 what is asked without the runs) it asks of every block it
+  executes, as every node does (4.3, "A node that runs no code of a claim").
 - **A producer** taking a transaction from its queue makes the same check. Its own time
   limit for proofs (`proof-timeout-ms`), where it has set one, stays: by it a producer
   declines a transaction it could have taken, which is no rule of the chain. BUILT
@@ -4440,8 +4486,11 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   a transaction with no claim states the budget 0 (B1), and one with a claim is refused
   (B0: the empty state holds no block to name). Before this the door asked for no proof
   and nothing else, and a boot transaction that stated a budget made a first block that
-  every node executing it refused by B1 (found by the second reading; seen failing so:
-  the boot taken and the block made).
+  every RUST node executing it refused by B1 (found by the second reading; seen failing
+  so: the boot taken and the block made). That is said of the Rust node only. The
+  native node program written in C++ asks nothing of a transaction with no proof where
+  it applies a block, so it takes such a first block: what it lacks is not this door
+  but the checks of 4.3 themselves, which are not built there (4.9).
 - **A sign-in** names no block and is held to the pair in force (`in_force` with no
   block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
   (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
@@ -4784,7 +4833,7 @@ pages of an instance not drawn, made with and grown by).
     proofs; and with the pages an instance is made with not drawn: the block of a
     transaction over its budget, applied.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): twenty-seven blocks, each made by a producer that did not check its
+    (4.3): twenty-nine blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -4807,6 +4856,15 @@ pages of an instance not drawn, made with and grown by).
       checks. Two claims, the first never ending and the second naming no code: refused
       by all three, as V1 by the node that runs no code and as a run over the budget by
       the node that checks (the one kind of block whose words differ).
+    - THE DECLARED DIFFERENCE IN WHAT LOADING SAYS, two blocks of their own kind. A
+      claim whose id is bound to bytes with a tail call in them, stored under code
+      version 2 (the module would accept, were it run): refused by the node that checks,
+      in the words of the tail-call rule, which admission says before anything is
+      compiled. A claim whose code is made with three pages, where its budget leaves
+      room for one, and whose start section's function aborts: refused by the node
+      that checks as a run over the budget (had anything of the code run, the refusal
+      would be its abort's text). Both are applied by the node that runs no code, with
+      the section and without.
     - BLOCKS OF TWO TRANSACTIONS with the fault in the second (a budget and no claim;
       a claim that names no code; no claim and a change of the pair): refused by all
       three. With the second changing the pair by a claim, and with two within the
@@ -4821,7 +4879,13 @@ pages of an instance not drawn, made with and grown by).
     a block for such a node: the two-transaction blocks with a budget and no claim, and
     with a claim that names no code, applied where the block had its section. With V1 to
     V3 asked of the first claim only: the second claim's blocks applied. With the budget
-    left out of the put's question: the change whose setups are not covered, applied.)
+    left out of the put's question: the change whose setups are not covered, applied.
+    The two blocks of the declared difference, from each side. With code named by its id
+    judged by the version it is stored under, and with the pages a code is made with not
+    drawn: the first applied by the node that checks, the second refused there with the
+    text of its abort. With a node that takes the producers' word made to run the check
+    all the same where the block has its section: both refused by it, as are the three
+    blocks that only a run refuses, and the block of two claims in the run's words.)
 25b. `a_node_that_runs_no_code_of_a_claim_holds_a_budget_to_the_pair_at_the_block_named`
     (4.2, 4.3: B2 under a changed pair): on chains whose last block changed the pair, a
     budget that covers one setup of the pair written and not of the pair before. Naming
@@ -4844,7 +4908,19 @@ pages of an instance not drawn, made with and grown by).
     the rules; a claim that names no code) the producer's block holds the one. (Seen
     failing with the node before V1 to V3 were asked there: the block whose claim names
     no code was the head of the node that takes the producers' word; and with the
-    node's function ending at the first transaction: the same.) In `tests/fork_db.rs`,
+    node's function ending at the first transaction: the same.)
+    WHERE A REFUSED BLOCK'S WORDS COME FROM. What the node's own two calls answer for a
+    refused block has no words in it: `insert_block` takes the block in, and the switch
+    executes it, marks it invalid, stays on the head it had and answers as any switch
+    does; the reason goes to the log. The test asserts that much of the two calls: both
+    answer without an error, the head is the one before, and the block's state is
+    marked invalid. The WORDS it compares are from executing the block once more on
+    that head, by the function the switch ran for it (`fork_db::execute_block`), after
+    the runs were counted. So the test holds THAT the node's own path refused the
+    block, and holds the words to the function that path calls, not to the path. (The
+    mark is what lets the node go on: with it left out the switch chose the refused
+    block again and executed it without end, and the test did not come back.)
+    In `tests/fork_db.rs`,
     on a state that holds no block:
     `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`
     (a block without its proofs section, refused by a node that checks and taken by one
@@ -4870,8 +4946,13 @@ BUILT, G6 in the node (4.2):
 28. `a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say`: the 16 cases
     of `table.changedBy` through the function the put asks (`claim_gas_changed_by`), with
     the file's texts; a run that is no transaction's changes no pair; a run that is not
-    asked is not asked. (Seen failing with a run that is no transaction's answered as
-    one that is not asked.)
+    asked is not asked. It holds the judgment of a node that ran no code of the
+    transaction's claims too (4.3; `ProofsOf::NotRun`, which knows the budget and the
+    number of claims): for every case, refused in the file's words where the file
+    refuses for no claim or for setups the budget does not cover under the pair
+    written, and accepted where the file refuses for what the runs used. (Seen failing
+    with a run that is no transaction's answered as one that is not asked; and, for the
+    node that ran no code, with the budget left out of the put's question.)
 
 BUILT, a service's question under the budget (3.5; 4.3):
 

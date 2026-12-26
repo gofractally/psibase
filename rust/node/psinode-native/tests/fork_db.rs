@@ -422,11 +422,11 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
 
 /// Rust only (`SystemContext::verify_transaction_proofs`): a node that
 /// takes the producers' word takes a block that comes without its proofs
-/// section, which every other node refuses; and it skips nothing but the
-/// runs of the claims' code. What needs no run is asked by both kinds
-/// (doc/consensus/claims-build.md, 4.3): here, on a state that holds no
-/// block, that a transaction with a claim names a block the chain holds,
-/// and that it has as many proofs as claims.
+/// section, which every other node refuses; and it loads and runs no code
+/// of a claim. What reads only the transaction and the chain's rows is
+/// asked by both kinds (doc/consensus/claims-build.md, 4.3): here, on a
+/// state that holds no block, that a transaction with a claim names a
+/// block the chain holds, and that it has as many proofs as claims.
 ///
 /// On this state no claim is come to: every transaction with a claim is
 /// refused for the block it names. What is asked of the claims themselves
@@ -512,10 +512,10 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
         let error = validate(&without(signed(claims, claims))).unwrap_err();
         assert_eq!(error.to_string(), "block has no proofs section");
     }
-    // A node that trusts the producers (there is no way back) runs no code
-    // of a claim, and skips nothing else: the block a transaction with a
-    // claim names is held, whether the block came with its proofs section
-    // or without.
+    // A node that trusts the producers (there is no way back) loads and
+    // runs no code of a claim, and asks what reads only the transaction
+    // and the chain's rows: the block a transaction with a claim names is
+    // held, whether the block came with its proofs section or without.
     system_context.trust_producers_for_transaction_proofs();
     assert!(!system_context.verifies_transaction_proofs());
     names_no_block(&block_of(signed(1, 1)));

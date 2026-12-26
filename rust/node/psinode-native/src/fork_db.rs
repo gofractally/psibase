@@ -749,12 +749,15 @@ pub fn validate_delta_commit_signature(
 /// transaction of the block, against the state at the start of the block.
 /// Returns the traces of the verifications that ran: none in a node that
 /// runs no code of a claim (`SystemContext::verify_transaction_proofs`).
-/// Such a node skips the runs and nothing else: every rule that needs no
-/// run (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a and B2, then V1
-/// to V3 of each claim) is asked of each transaction there too, by
-/// `check_before_runs`. For a block with its proofs section the count of a
-/// transaction's proofs against its claims (B0a) is asked here first, of
-/// both kinds of node, before the check is entered.
+/// Such a node loads no code of a claim and runs none. Every rule that
+/// reads only the transaction and the chain's rows
+/// (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a and B2, then V1 to
+/// V3 of each claim) is asked of each transaction there too, by
+/// `check_before_runs`; what loading a claim's code says (V4, the pages
+/// it is made with, the stack setting of the limits for proofs) and what
+/// a run of it says are not. For a block with its proofs section the
+/// count of a transaction's proofs against its claims (B0a) is asked here
+/// first, of both kinds of node, before the check is entered.
 // TODO (C++): this can run concurrently.
 pub fn validate_transaction_signatures(
     system_context: &Rc<SystemContext>,
@@ -779,7 +782,12 @@ pub fn validate_transaction_signatures(
             "block has no proofs section",
         )?;
         // What needs no proof is asked of each of its transactions all
-        // the same; only the count of its proofs cannot be.
+        // the same. Two things cannot be, for want of the section: the
+        // count of a transaction's proofs against its claims (B0a), and
+        // the size of the block with its proofs (`maxBlockSize` counts
+        // the bytes of the packed transactions and of the proofs: such a
+        // node holds the block to the transactions' bytes only,
+        // doc/consensus/block-sections.md, section 5).
         for transaction in &block.transactions {
             verify_bc.check_before_runs(transaction.bytes(), None)?;
         }
@@ -795,11 +803,13 @@ pub fn validate_transaction_signatures(
             "proofs and claims must have same size",
         )?;
         // Rust only: a node that takes the producers' word for the proofs
-        // (`SystemContext::verify_transaction_proofs`). IT RUNS NO CODE OF
-        // A CLAIM, AND SKIPS NOTHING ELSE: the budget the transaction
-        // states, the block it names and that each claim names code the
-        // chain holds are asked as on every node, of every transaction of
-        // the block (the next is not let off by this one passing).
+        // (`SystemContext::verify_transaction_proofs`). IT LOADS NO CODE
+        // OF A CLAIM AND RUNS NONE. What reads only the transaction and
+        // the chain's rows is asked as on every node, of every transaction
+        // of the block (the next is not let off by this one passing): the
+        // budget the transaction states, the block it names and that each
+        // claim names code the chain holds. What loading the code says
+        // and what a run of it says are the producers' word here.
         if !system_context.verifies_transaction_proofs() {
             verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;

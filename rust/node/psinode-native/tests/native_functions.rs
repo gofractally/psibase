@@ -8657,10 +8657,10 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
     assert_eq!(follower.chain.apply(&block, true), Ok(()));
 }
 
-/// A NODE THAT TAKES THE PRODUCERS' WORD FOR THE PROOFS RUNS NO CODE OF A
-/// CLAIM, AND SKIPS NOTHING ELSE (4.3, "A node that runs no code of a
-/// claim"; 4.6). EVERY RULE THAT NEEDS NO RUN holds there as on every
-/// node, because it reads only the transaction and the chain's state:
+/// A NODE THAT TAKES THE PRODUCERS' WORD FOR THE PROOFS LOADS AND RUNS NO
+/// CODE OF A CLAIM (4.3, "A node that runs no code of a claim"; 4.6), AND
+/// ASKS EVERY RULE THAT READS ONLY THE TRANSACTION AND THE CHAIN'S ROWS,
+/// as every node does:
 ///
 /// * B1: no claim and no proof states the budget 0;
 /// * for every other, B0: the block it names is held; B0a: as many proofs
@@ -8673,13 +8673,19 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 ///   setups under the pair it writes.
 ///
 /// A block that breaks one is refused by such a node, with its proofs
-/// section and without, IN THE WORDS OF A NODE THAT CHECKS. What only a
-/// run can say it does not ask: a block whose claim's code never ends, or
-/// does not accept, or whose change of the pair its own runs are over, is
-/// applied there, and refused by a node that checks. So the two kinds
-/// differ in the blocks a run refuses, and in the words for a block that
-/// a run refuses BEFORE the rule the other node stops at is reached (one
-/// case below: the first claim never ends and the second names no code).
+/// section and without, IN THE WORDS OF A NODE THAT CHECKS. What a run
+/// says it does not ask: a block whose claim's code never ends, or does
+/// not accept, or whose change of the pair its own runs are over, is
+/// executed there, and refused by a node that checks. NOR WHAT LOADING A
+/// CODE SAYS, with nothing of the code run: a block whose claim names
+/// bytes with a tail call in them (stored under code version 2; code
+/// named by its id is judged by the rules of version 0), and one whose
+/// claim's code is made with more pages than its budget leaves, are
+/// executed there and refused by a node that checks. So the two kinds
+/// differ in the blocks that loading a code or running it refuses, and in
+/// the words for a block that a run refuses BEFORE the rule the other
+/// node stops at is reached (one case below: the first claim never ends
+/// and the second names no code).
 ///
 /// Each block is made by a producer that checked none of its transactions
 /// (`Chain::take_block_unchecked`), on a chain built like the ones that
@@ -8704,14 +8710,21 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     const UNHELD: u8 = 100;
     // An id no code was ever bound to
     const UNBOUND: u64 = u64::from_le_bytes([7; 8]);
+    const TAIL_CALL: &str = "code named by its id has a tail call: \
+        it is run by the rules of code version 0, which have none";
     // The chains, alike: each holds the burner, a code that never ends, one
-    // that does not accept, and the id of a code it held and holds no more
-    // (its row removed: the id is bound still)
+    // that does not accept, the id of a code it held and holds no more
+    // (its row removed: the id is bound still), bytes with a tail call in
+    // them (stored under code version 2, which admits them), and a code
+    // made with three pages whose start section's function aborts with
+    // "no": run at all, it says so
     struct Twin {
         on: Changing,
         endless: u64,
         refusing: u64,
         gone: u64,
+        tail: u64,
+        wide: u64,
     }
     let twin = |name: &str| -> Twin {
         let mut on = Changing::new(name);
@@ -8723,11 +8736,32 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         let row = store_code(&mut on.chain, &checker("(nop) (nop)"), 0);
         let removed = on.chain.run(native_remove(&psio::to_key(&row.key())));
         assert_eq!(removed.error_text(), None);
+        let tail = wat::parse_str(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func $accept (call $setRetval (i32.const 0) (i32.const 1)))
+  (func (export "called") (param i64 i64 i64 i32 i32) (return_call $accept)))"#,
+        )
+        .unwrap();
+        let tail = id_number(&store_code(&mut on.chain, &tail, 2));
+        let wide = stored(
+            &mut on.chain,
+            &with_memory(
+                "3",
+                "(func $begin (call $abort (i32.const 2) (i32.const 2))) (start $begin)",
+                "",
+            ),
+        );
         Twin {
             on,
             endless,
             refusing,
             gone: id_number(&row),
+            tail,
+            wide,
         }
     };
     let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
@@ -8808,7 +8842,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             answer("checks", &block, false),
         ]
     };
-    let cases: [(&str, Made, [Option<&str>; 3]); 27] = [
+    let cases: [(&str, Made, [Option<&str>; 3]); 29] = [
         // B1
         (
             "a budget and no claim",
@@ -8945,7 +8979,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &|at| vec![no_proof(at.on.chain.head_slot(), 0)],
             [Some(SIZES), Some(NO_CODE), Some(SIZES)],
         ),
-        // WHAT ONLY A RUN CAN SAY is not asked by the node that runs none
+        // WHAT A RUN SAYS is not asked by the node that runs none
         (
             "a claim whose code never ends",
             &|at| {
@@ -8969,6 +9003,36 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 )]
             },
             [None, None, Some(NOT_ACCEPTED)],
+        ),
+        // NOR WHAT LOADING A CODE SAYS, which a node that checks finds
+        // with nothing of the code run: bytes with a tail call in them
+        // are refused where they are admitted for a claim; and the pages
+        // a code is made with are drawn before its instance is made (this
+        // one's three cost more than the budget leaves; had its start
+        // section's function run, the refusal would be its "no")
+        (
+            "a claim whose code has a tail call in it",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(at.tail, proof())],
+                    None,
+                )]
+            },
+            [None, None, Some(TAIL_CALL)],
+        ),
+        (
+            "a claim whose code is made with more pages than its budget leaves",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(at.wide, proof())],
+                    None,
+                )]
+            },
+            [None, None, Some(OVER)],
         ),
         // THE ONE PLACE THE WORDS DIFFER FOR A BLOCK BOTH REFUSE: a run
         // refuses it before the node that checks reaches the rule the
@@ -9293,9 +9357,15 @@ impl Node {
     /// takes every block (`ForkDb::insert_block`, then the switch to the
     /// best block it holds, which executes it). With how many runs of a
     /// claim were begun for it (`claim_work` of this thread): `None`, the
-    /// block is its head. Otherwise the block is not, the head is what it
-    /// was, and this is the text the execution of the block on that head
-    /// ends with (`fork_db::execute_block`, which the switch runs for it).
+    /// block is its head.
+    ///
+    /// Otherwise the block is refused. WHAT THE NODE'S OWN TWO CALLS
+    /// ANSWER FOR A REFUSED BLOCK HAS NO WORDS IN IT: the block is taken
+    /// in, the switch executes it, marks it invalid, stays on the head it
+    /// had and answers as for any switch; the reason goes to the log.
+    /// That much is asserted of them here. The WORDS are had by executing
+    /// the block once more on that head by the function the switch ran
+    /// for it (`fork_db::execute_block`), after the runs were counted.
     fn given(&mut self, block: &psibase::SignedBlock) -> (Option<String>, u64) {
         use psinode_native::block_context::claim_work;
         let head = *self.db.get_head_state().block_id();
@@ -9310,6 +9380,12 @@ impl Node {
             return (None, runs);
         }
         assert_eq!(*self.db.get_head_state().block_id(), head);
+        assert_eq!(inserted.map_err(|e| e.to_string()), Ok(()));
+        assert!(switched.is_ok(), "the switch goes on with the head it had");
+        assert!(
+            self.db.get_state(&id).is_some_and(|state| state.invalid),
+            "the switch marked the block invalid"
+        );
         let prev = self.db.get_head_state().clone();
         let failure = psinode_native::fork_db::execute_block(
             &self.system_context,
@@ -9330,7 +9406,10 @@ impl Node {
 /// rules themselves, by its own copy of that sequence; this holds that the
 /// node's own sequence asks them, of a node that checks and of one that
 /// takes the producers' word, and that the second RUNS NO CODE OF A CLAIM
-/// (`claim_work`, which counts the runs of this thread).
+/// (`claim_work`, which counts the runs of this thread). A refused block
+/// is seen refused by what the node's own calls did with it (not its
+/// head, marked invalid); the words are from a second execution
+/// (`Node::given`).
 #[test]
 fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
     use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
