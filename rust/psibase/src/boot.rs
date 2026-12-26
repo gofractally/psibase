@@ -1315,6 +1315,9 @@ mod tests {
     /// install of the same package stores for it: with the upload staged
     /// first, without, and in the boot's own step for the packages after
     /// the first block.
+    /// (What this shows is inside one build of this library, the one the
+    /// test runs in. It does not show the same bytes from a wasm build and
+    /// a native one: doc/consensus/claims.md, "Who compresses".)
     /// (The fault: the first block's code made by the quick compressor and
     /// an install's by the one for published code. The first install of a
     /// checker's package then gave its account code of another id for
@@ -1540,9 +1543,12 @@ mod tests {
     }
 
     /// A compressor of the tests' own. It counts its calls, and what it
-    /// makes is code that neither compressor of the library makes: code
-    /// that a step made for itself, and not from the package's one copy,
-    /// is seen as other bytes.
+    /// makes is the module kept as it is ([`crate::code_not_compressed`]):
+    /// other bytes than either compressor of the library makes OF A MODULE
+    /// THAT COMPRESSES, as the test's modules do (it holds that first). So
+    /// code that a step made for itself, and not from the package's one
+    /// copy, is seen as other bytes. (Of a module that does not compress,
+    /// a compressor may keep the module as it is too.)
     fn counted(module: &[u8]) -> Vec<u8> {
         COMPRESSED.with(|count| count.set(count.get() + 1));
         crate::code_not_compressed(module)
@@ -1561,6 +1567,13 @@ mod tests {
         let compressed = || COMPRESSED.with(|count| count.get());
         let a: Vec<u8> = (0..5_000usize).map(|i| (i * 7 + i / 300) as u8).collect();
         let b: Vec<u8> = (0..4_000usize).map(|i| (i * 11 + i / 90) as u8).collect();
+        // Only where the library's compressors give other bytes than
+        // `counted` does can a step that compressed for itself be seen.
+        for module in [&a, &b] {
+            let kept = crate::code_not_compressed(module);
+            assert_ne!(crate::compress_code(module), kept);
+            assert_ne!(crate::compress_code_quick(module), kept);
+        }
         // Three accounts, two modules: `setcode` is given the module of
         // `transact`.
         let services = [

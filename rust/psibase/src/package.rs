@@ -842,6 +842,12 @@ impl<R: Read + Seek> PackagedService<R> {
     /// for the same module would give a checker's account another id at
     /// the first install of its package, for nothing. A module is
     /// compressed once for all of these steps ([`CodeOfModules`]).
+    ///
+    /// That is held for the steps of ONE BUILD of this library. An install
+    /// by another build of it (this library as wasm in a browser, and a
+    /// native tool) is NOT held to the same bytes yet: at the published
+    /// quality the encoder may choose differently between the two
+    /// (doc/consensus/claims.md, "Who compresses").
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
             let module = read(&mut self.archive.by_index(*index)?)?;

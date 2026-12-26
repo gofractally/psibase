@@ -482,10 +482,23 @@ counted.
 was built, not compressed: the tool that installs a package compresses each module (the
 encoder's highest quality) and states its length; whoever boots a chain from packages
 does the same for the first block, with the same setting, so that the same module booted
-and installed later with the same tools is one code with one id. (Another encoder, or
-another version of it, may give other bytes for the same module: two codes with two
-ids.) A package that holds its code already compressed would be a change of tooling, not
-of these rules, and is not part of this set.
+and installed later BY THE SAME BUILD OF THE TOOLS is one code with one id. (Another
+encoder, or another version of it, may give other bytes for the same module: two codes
+with two ids.)
+
+ONE ID FOR A MODULE FROM EVERY TOOL IS NOT HELD. It is shown only inside one build of one
+tool on one machine. The tools are one library, built natively (the `psibase` tool) and as
+wasm (a boot from a browser), and at its highest quality the encoder weighs its choices in
+floating point, with the platform's logarithm and power in a native build and Rust's own
+in a wasm. The tree records one input that came out as 834,714 bytes as wasm and as
+833,980 natively (`packages/user/Ipfs/FORMAT.md`). So a chain booted in a browser, and a
+native install of one of its first-block packages afterwards, can store other bytes for
+the same module: another id for nothing (`claims-build.md`, 3.3, "A reinstall can change
+ids for nothing"). No rule here depends on it: a node takes any stream within its bounds,
+and a key goes on being checked by the code it was settled with. What would hold it is
+tooling, not these rules, and is not built: an encoder whose arithmetic is the same in
+every build, with a file of code hashes that a native build and a wasm build both
+reproduce; or a package that holds its code already compressed.
 
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
 there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3
@@ -547,7 +560,7 @@ admission. Verify code reading its transaction is therefore not part of this set
 | the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
 | a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
-| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester and still form claims that name an account | no C++ build (the C++ test of `credentials`: not yet) |
+| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | written, not built | no C++ build |
 | the same in `verify-br1` (a C++ build only), in the relay and its checker `verify-rly` (with step 5), in the node-local services that check a signature themselves, and in the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |

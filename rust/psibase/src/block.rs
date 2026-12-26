@@ -142,7 +142,10 @@ impl GenesisService {
     /// again. THE BOOT OF A CHAIN FROM PACKAGES DOES NOT USE THIS: it
     /// stores the code an install of the package stores
     /// (`PackagedService::get_genesis`, [`crate::compress_code`]), so that
-    /// the same module has one id in the first block and after an install.
+    /// the same module has one id in the first block and after an install
+    /// BY THE SAME BUILD OF THE TOOLS. (Between a wasm build and a native
+    /// one that is not held yet: doc/consensus/claims.md, "Who
+    /// compresses".)
     pub fn of_module(service: AccountNumber, flags: u64, vm_version: u8, module: &[u8]) -> Self {
         let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
         Self::of_code(
