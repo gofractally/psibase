@@ -217,3 +217,58 @@ fn a_stored_share_no_setter_wrote_fails_where_the_capacity_is_derived(
     assert_eq!(specs(&chain).cpu_ns, before);
     Ok(())
 }
+
+// THE STORAGE ALLOTTED IS A SUM THAT IS NEVER TAKEN WRAPPED. The setter
+// holds the objective and the subjective allotment together to the
+// server's storage. Two allotments whose sum passes 64 bits are more than
+// any server has: here the objective one as it stands and a subjective
+// one that brings the two to exactly 2^64, which is 0 in 64 bits. The
+// setter refuses them in the words it refuses any allotment over the
+// server's storage in, and the variables are what they were.
+// THE SAME SUM, BY THE OTHER ROAD: `set_specs` holds the server's storage
+// to what is allotted. With the two allotments in a row no setter wrote,
+// it refuses the storage the server has, in its own words for that.
+// WHAT THE TWO DID BEFORE (by reading; this test shows the first): the
+// sum wrapped to 0, which is under any storage, so the setter took the
+// allotments and kept a subjective one of some 1.8e19 bytes; and
+// `set_specs` read the two stored ones as nothing allotted.
+// FAULT THIS CATCHES: either sum added with a plain `+`, which the
+// packages' release build does not check; a checked sum that fails in
+// other words than its bound's.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn allotments_whose_sum_passes_64_bits_are_over_the_servers_storage(
+    mut chain: Chain,
+) -> Result<(), psibase::Error> {
+    let vars = get_network_vars(&chain);
+    let server = get_server_specs(&chain);
+    assert!(vars.obj_storage_bytes > 0);
+    let wraps = NetworkVariables {
+        subj_storage_bytes: u64::MAX - vars.obj_storage_bytes + 1,
+        ..vars.clone()
+    };
+    assert!(wraps.subj_storage_bytes >= vars.subj_storage_bytes);
+    assert_eq!(
+        wraps
+            .obj_storage_bytes
+            .wrapping_add(wraps.subj_storage_bytes),
+        0
+    );
+
+    assert_error(
+        set_variables(&chain, &wraps),
+        "Total storage allocation must not exceed available server storage",
+    );
+    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+    goes_on(&chain)?;
+
+    // (Set through the setter first, so that the row the test writes over
+    // is one the service counted.)
+    set_variables(&chain, &vars).get()?;
+    write_raw(&mut chain, &wraps);
+    assert_error(
+        set_specs(&chain, &server),
+        "Storage space cannot be decreased below what has already been allocated to the network",
+    );
+    goes_on(&chain)?;
+    Ok(())
+}
