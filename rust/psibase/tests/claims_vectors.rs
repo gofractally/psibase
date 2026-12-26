@@ -646,12 +646,15 @@ fn a_put_of_the_claim_gas_record_is_as_the_vectors_say() {
     assert!(accepted > 0 && refused > 0);
 }
 
-/// G6 (`claims-build.md`, 4.2): a put that changes the pair is made by a
-/// transaction that has a claim and whose own proofs are accepted under
-/// the pair it writes, case by case as the file says (`table.changedBy`).
-/// Every case is a transaction the pair in force accepted: it ran.
+/// G6 (`claims-build.md`, 4.2) AS THE LIBRARY HAS IT: what
+/// `claim_gas::changed_by` answers for a put that changes the pair, case
+/// by case as the file says (`table.changedBy`): yes where the transaction
+/// that makes the put has a claim and its own proofs are accepted under
+/// the pair it writes. Every case is a transaction the pair in force
+/// accepts. THIS SHOWS THE FUNCTION AND NOTHING OF A CHAIN: no node asks
+/// G6 yet, so no transaction is held to it.
 #[test]
-fn a_change_of_the_claim_gas_pair_is_held_to_the_pair_it_writes() {
+fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
     let file = vectors("claim-gas.json");
     let pair = |v: &Value| Pair {
         limit: n64(&v["limit"]),

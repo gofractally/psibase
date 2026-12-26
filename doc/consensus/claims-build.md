@@ -2200,8 +2200,9 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
   | G6 | WRITTEN, NOT BUILT. And the transaction that makes the put has a claim | `a transaction with no claim does not change the claim gas pair` |
   | | and its own proofs are accepted under the row's pair, as they were under the pair in force (below) | `this transaction's proofs are not accepted under the claim gas pair it writes: ` and then `the budget is under the setup of its claims`, `a run is over the budget` or `the runs together are over the budget` |
 
-  No value of `limit` or `setup` is refused for itself: a pair is refused by what it would
-  do to the transaction that writes it (G6).
+  No value of `limit` or `setup` is refused for itself. G6, WHICH NO NODE ASKS YET, is to
+  refuse a pair by what it would do to the transaction that writes it; until it is built
+  a node takes any pair G1 to G5 pass, one that no transaction can meet among them.
   - Why G3: a row that keeps the pair and makes the previous pair equal to it would read
     as a record that never changed, and could then change again at once (G4's first
     half); one that moves `changeBlock` moves which pair a transaction is held to.
@@ -2229,6 +2230,15 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     G6, and the Rust node takes a change by G1 to G5 alone. The rule is one function of
     the library (`claim_gas::changed_by`, its texts in `claim_gas::NotWritten`), held to
     `table.changedBy` of the vector file; nothing calls it.
+  - **A put that writes nothing. DECIDED.** G6 is asked of EVERY put of the row whose pair
+    differs from the record there, in the same place and order as G4 and G5: before the
+    put's condition is looked at, and so also of a put whose condition does not hold and
+    which writes nothing (as G1 to G5 are: "Who writes it", above). It is never asked of
+    a row in a state delta, which has no transaction and no record before it. One place
+    and one order for all six, so that no two nodes can differ on whether the condition
+    was looked at first. The cost: a transaction can fail for a change it asked for and
+    could not have made. (To be tested with G6 in the node, 4.8: each of the two
+    conditions failing, with a transaction that passes G6 and one that does not.)
   - **A claim.** The transaction that makes the put has at least one claim. A transaction
     with no claim shows nothing of what the new pair lets through, and changes no pair.
     Neither does a put that no transaction makes (code the node runs for a block and not
@@ -2623,10 +2633,11 @@ BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
 
 WRITTEN AND NOT BUILT IN ANY NODE, G6 (4.2). The library, the same file:
 
-6a. `a_change_of_the_claim_gas_pair_is_held_to_the_pair_it_writes`: the 13 cases of
+6a. `what_the_library_answers_for_a_change_of_the_claim_gas_pair`: the 13 cases of
     `table.changedBy` through `claim_gas::changed_by`, each a transaction the pair in
     force accepts; that "accepted" is exactly "it has a claim and the budget rules take
-    what its runs used under the pair written"; and the largest numbers.
+    what its runs used under the pair written"; and the largest numbers. It shows the
+    function; no transaction is held to it until a node asks G6.
 
 The Rust node, `tests/native_functions.rs`, each on a chain whose privileged test service
 puts and removes the row, in blocks with their own numbers:

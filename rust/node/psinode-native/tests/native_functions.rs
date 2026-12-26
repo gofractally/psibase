@@ -2613,10 +2613,12 @@ fn a_chain_with_no_claim_gas_row_is_held_to_the_default_record() {
 }
 
 /// A privileged service changes the pair by putting the record changed in
-/// the block of its put. The node reads the new record from the state
-/// after; a transaction that names a block before the change is held to
-/// the pair before it. The row is counted for storage as any row a service
-/// writes.
+/// the block of its put, and the node reads the new record from the state
+/// after. Which pair a transaction would be held to is shown here ON THE
+/// LIBRARY'S FUNCTION ALONE (`in_force` of the record read back: the pair
+/// before for a transaction that names a block before the change): no
+/// node holds a transaction to a pair yet. The row is counted for storage
+/// as any row a service writes.
 #[test]
 fn a_service_changes_the_claim_gas_pair_by_writing_its_record() {
     use psibase::claim_gas::{changed, in_force, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
