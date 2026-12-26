@@ -71,7 +71,7 @@ import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, placedLast, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
-import { MAY_ONLY_READ, markSent } from "./host/failure";
+import { MAY_ONLY_READ, markKeyNeeded, markSent } from "./host/failure";
 import { answersOfPushReply } from "./host/answers";
 import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
 
@@ -2200,34 +2200,48 @@ export class Supervisor implements AppInterface {
                         await Promise.all(this.keyStoreWork.values());
                         const answer = await vaultRequest(e.service, e.account, e.request);
                         if (!answer.ok) {
+                            // THIS DEVICE CANNOT SIGN FOR THE ACCOUNT
+                            // (gofractally/psibase#2905). The note for the
+                            // sign-in page is left, as `sign` leaves it
+                            // (vault-locked.ts). WHO TAKES THE PERSON TO
+                            // THEIR PASSKEY IS NOT THIS FRAME'S TO SAY TO
+                            // THE PAGE ABOVE IT: nothing is posted to the
+                            // parent window here (`requestSignIn` is not
+                            // called: on the client-plugin channel nobody
+                            // heard it, and it carried the vault's request
+                            // to whatever page framed this one). The
+                            // failure carries a MARK (host/failure.ts
+                            // `markKeyNeeded`) for the host that asked: it
+                            // answers the page's call in its own sentence
+                            // and tells the dock on that page's channel
+                            // (host/host.ts), and the dock leads.
                             if (answer.code === "locked") {
-                                // As `sign` does: the visitor is sent to
-                                // the vault's page to unlock it, and comes
-                                // back to where they were.
                                 noteVaultLocked(String(answer.detail?.account ?? user));
-                                requestSignIn();
                                 // (A `needs-user` text never begins
                                 // "<app> <request>: ": the broker of client
                                 // plugins reads that shape as its own. The
                                 // sentence comes first; a field naming the
                                 // account, if one is ever added, goes
                                 // after it. host-submit.test.ts holds this.)
-                                throw new Error(
-                                    `needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`,
+                                throw markKeyNeeded(
+                                    new Error(`needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`),
+                                    "locked",
                                 );
                             }
                             if (answer.code === "no-key") {
-                                // As `sign` does: the vault keeps no key
-                                // the network takes for the account (none,
-                                // or one from before its key was replaced
-                                // elsewhere); the visitor is sent to log
-                                // in to it with its passkey, and comes
-                                // back to where they were.
+                                // The vault keeps no key the network takes
+                                // for the account (none, or one from before
+                                // its key was replaced elsewhere). `enter`:
+                                // the request of the vault's frame for its
+                                // own page, where the browser keeps the
+                                // vault apart under these pages; it goes
+                                // with the mark, to the dock's channel only.
                                 noteKeyMissing(user);
-                                requestSignIn(enterRequestOf(answer));
                                 // (As above: never "<app> <request>: ".)
-                                throw new Error(
-                                    `needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`,
+                                throw markKeyNeeded(
+                                    new Error(`needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`),
+                                    "no-key",
+                                    enterRequestOf(answer),
                                 );
                             }
                             throw new Error(`host: ${answer.message ?? "the vault did not sign"}`);

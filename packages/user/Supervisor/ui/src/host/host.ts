@@ -44,7 +44,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
-import { MAY_ONLY_READ } from "./failure";
+import { type KeyNeeded, MAY_ONLY_READ, keyNeededOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -68,7 +68,21 @@ import { compilePlugin, startPlugin } from "./wasm-module";
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
 export type HostStatus = "starting" | "live" | "stale" | "not live";
 export type HostState = { status: HostStatus; reason: string; user: string; service: string; session: number };
-export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "another-account" | "unavailable";
+export type HostErrorCode =
+    | "bad-arguments"
+    | "no-method"
+    | "timeout"
+    | "session-ended"
+    | "another-account"
+    | "unavailable"
+    /** The call had to be signed and this device could not sign as the account (its vault is locked, or keeps no key the network takes): nothing was sent. `keyNeededWords`. */
+    | "key-needed";
+/**
+ * WHAT A PAGE IS ANSWERED where its call had to be signed and the vault would not sign for the account on this device
+ * (gofractally/psibase#2905): the host's own sentence, with the code `key-needed`, whatever the plugin made of the
+ * refusal. It says that nothing was sent and that it can be done again. No `needs-user:` is in it.
+ */
+export const keyNeededWords = (account: string) => `Not sent. Use your passkey for ${account} on this device, then do it again.`;
 export type Payload =
     | { kind: "state"; state: HostState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
@@ -127,6 +141,17 @@ export type Payload =
     | { kind: "dock-unpublished"; session: number; why: string }
     /** TO THE DOCK ONLY: that request is decided (the plugin said so); the page shown for it is taken away. */
     | { kind: "dock-dismiss"; session: number; app: string; request: string }
+    /**
+     * TO THE DOCK ONLY, on the channel of the page whose call it was (gofractally/psibase#2905): THIS DEVICE COULD NOT
+     * SIGN FOR THE ACCOUNT. `why` "locked": its vault is locked here; "no-key": the vault keeps no key the network
+     * takes for it. Said AFTER that page's call was answered (`key-needed`, `keyNeededWords`), once for each such
+     * call, and never for a transaction sent in the background. `enter`: the request of the vault's frame for its own
+     * page, where the browser keeps the vault apart under these pages, as it came and in the form of one. No account
+     * is named: it is the dock's own. The dock leads the person to their passkey (Home `key-round.ts`).
+     * `why` "": A TRANSACTION OF THE ACCOUNT WAS SIGNED on this device for a page the dock carries. Said once after
+     * this host started, and once after each refusal it said.
+     */
+    | { kind: "dock-key-needed"; session: number; why: "locked" | "no-key" | ""; enter?: string }
     /**
      * TO THE DOCK ONLY, on the channel of the page whose call asks (../../../BACKGROUND-SEND.md): `app`'s plugin
      * asks whether it may send its own transactions in the background, the person was never asked, and the call
@@ -658,6 +683,20 @@ export class ClientHost {
      * plugin's id for its own record, noted when the broker told of the `present` that was not shown.
      */
     private refused = new Map<number, { app: string; request: string }>();
+    /**
+     * THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905): the page's call at the root of a chain →
+     * what the vault's refusal said (./failure.ts `KeyNeeded`). Noted when the signing step refused the call's
+     * transaction (`submit`), taken when that call is answered (`carryOut`): the page is answered `key-needed` in the
+     * host's own sentence, and AFTER that the dock is told on that page's channel (`sayKeyNeeded`). Let go with the
+     * call wherever a call is let go. Nothing of the transaction is in it, and nothing is sent again from it.
+     */
+    private keyRefused = new Map<number, KeyNeeded>();
+    /**
+     * Whether the dock is still to be told that this device SIGNED a transaction of the account (`saySigned`): from
+     * the host's start, and again after each refusal it was told of (`sayKeyNeeded`). It is what the dock lets its
+     * "once" go by (Home key-round.ts).
+     */
+    private signedUnsaid = true;
     /** A hop offered to a page: its token → the page, where it leads, and until when. */
     private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
@@ -893,6 +932,7 @@ export class ClientHost {
             if (open.channel === channel) {
                 this.open.delete(request);
                 this.refused.delete(request);
+                this.keyRefused.delete(request);
             }
         for (const [token, hop] of this.hops) if (hop.channel === channel) this.hops.delete(token);
         // What the dock was showing for this page's requests is nobody's to decide any more.
@@ -1395,6 +1435,7 @@ export class ClientHost {
             if (open.channel.app !== app) continue;
             this.open.delete(request);
             this.refused.delete(request);
+            this.keyRefused.delete(request);
             if (open.live) {
                 this.lives.get(open.channel)?.delete(open.id);
                 open.channel.send({ kind: "live-end", id: open.id, message: words });
@@ -1580,15 +1621,32 @@ export class ClientHost {
                     continue;
                 }
                 this.open.delete(message.inReplyTo);
+                // THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT in this call (`keyRefused`, noted where the signing step
+                // refused its transaction; gofractally/psibase#2905). THE DOCK IS TOLD AFTER THE PAGE IS ANSWERED,
+                // whatever the answer is (`told`): nobody is moved from under a call that still waits.
+                const key = this.keyRefused.get(message.inReplyTo);
+                this.keyRefused.delete(message.inReplyTo);
+                const told = () => {
+                    if (key) this.sayKeyNeeded(asked.channel, key);
+                };
                 if (message.method === "next") {
                     // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
                     // that began to answer this one so is told that nobody waits.
                     this.refused.delete(message.inReplyTo);
                     asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", message: `${app}'s plugin answers this more than once: a page opens it as a live query` });
+                    told();
                     if (this.broker && !this.ended) this.process(this.broker.cancel(app, message.inReplyTo, this.deps.now()));
                     continue;
                 }
-                if (message.method === "error") {
+                if (message.method === "error" && key) {
+                    // THE HOST'S OWN ANSWER, whatever the plugin made of the refusal: one sentence that says nothing
+                    // was sent and that it can be done again, with the code `key-needed`. The supervisor's text for
+                    // its plugins (`needs-user: ...`) does not reach the person, and no hop is offered: there is no
+                    // approval page to go to.
+                    this.refused.delete(message.inReplyTo);
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "key-needed", message: keyNeededWords(this.deps.user) });
+                    told();
+                } else if (message.method === "error") {
                     let text: string;
                     try {
                         text = String(JSON.parse(message.json));
@@ -1617,14 +1675,21 @@ export class ClientHost {
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
                     // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
                     const beside = message.beside ? { beside: message.beside } : {};
-                    const send = (json: string) => asked.channel.send({ kind: "reply", id: asked.id, ok: true, json, ...beside });
+                    // (A plugin that answers its page as done after the signing step refused is not overruled; the dock is told all the same, after the answer.)
+                    const send = (json: string) => {
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: true, json, ...beside });
+                        told();
+                    };
                     if (typeof body === "string") send(body);
                     else {
                         const epoch = this.epoch;
-                        const unavailable = () => asked.channel.send({
-                            kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable",
-                            message: "Could not verify the account names in this result. Check your activity before retrying.",
-                        });
+                        const unavailable = () => {
+                            asked.channel.send({
+                                kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable",
+                                message: "Could not verify the account names in this result. Check your activity before retrying.",
+                            });
+                            told();
+                        };
                         void body.then((json) => {
                             if (this.channels.has(asked.channel)) {
                                 if (epoch === this.epoch) send(json);
@@ -1720,6 +1785,32 @@ export class ClientHost {
             return;
         }
         if (typeof request === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(request)) this.refused.set(call.root, { app: call.app, request });
+    }
+
+    /**
+     * THE DOCK IS TOLD THAT THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905), on the channel of
+     * the page whose call it was and on no other; `carryOut` calls this AFTER that page was answered. Only a page the
+     * dock carries has a dock to tell (`isDocked`: a page at its own address is led by nobody, and the terminal
+     * page's channel is not one the dock leads for), and only while that page is still there. No account is named:
+     * it can only be the dock's own. The dock leads the person to their passkey; this host does nothing more, and
+     * sends nothing again.
+     */
+    private sayKeyNeeded(page: Channel, key: KeyNeeded) {
+        if (!isDocked(page) || !this.channels.has(page)) return;
+        this.signedUnsaid = true;
+        page.send({ kind: "dock-key-needed", session: this.deps.session, why: key.why, ...(key.enter === undefined ? {} : { enter: key.enter }) });
+    }
+
+    /**
+     * THE DOCK IS TOLD THAT THIS DEVICE SIGNED A TRANSACTION OF THE ACCOUNT (`why` ""), on the channel of the page
+     * the person made it in: once after this host started, and once after each refusal the dock was told of
+     * (`signedUnsaid`). The dock lets its "once" go by it and by nothing else. Never for a transaction sent in the
+     * background (the caller's to hold), nor for a page the dock does not lead for.
+     */
+    private saySigned(page: Channel) {
+        if (!this.signedUnsaid || !isDocked(page) || !this.channels.has(page)) return;
+        this.signedUnsaid = false;
+        page.send({ kind: "dock-key-needed", session: this.deps.session, why: "" });
     }
 
     private hostCall(call: HostCall) {
@@ -1870,9 +1961,23 @@ export class ClientHost {
                             (applied) => {
                                 // (Nothing is read for it: the read before the next append finds what the rows hold.)
                                 publications.applied(added);
+                                // (The person's own transaction was signed here: the dock is told, where it is still to be. `saySigned`.)
+                                if (!background) this.saySigned(channel);
                                 return applied;
                             },
                             async (e) => {
+                                // THE VAULT WOULD NOT SIGN FOR THE ACCOUNT ON THIS DEVICE (the failure's MARK, never
+                                // its text: ./failure.ts `keyNeededOf`): noted for the page's call at the root, which
+                                // is answered `key-needed` when its plugin ends it, and then the dock is told
+                                // (`carryOut`). Nothing of the transaction is kept: it was handed on once, and is
+                                // sent by nobody again. A TRANSACTION SENT IN THE BACKGROUND has no page's call at
+                                // its root (`call.root` is 0, and no call is open under that number): nothing is
+                                // noted, and nobody is told or led for what nobody pressed for.
+                                const key = keyNeededOf(e);
+                                const root = key ? this.open.get(call.root) : undefined;
+                                if (key && root && !root.live) this.keyRefused.set(call.root, key);
+                                // (Signed and sent, and then refused by the network: it WAS signed here.)
+                                else if (!background && wasSent(e)) this.saySigned(channel);
                                 // IT DID NOT APPLY: what it carried stays pending, and nothing is sent a second time.
                                 // Where THE CHAIN refused it, it is not added again for a day (the user's retry goes
                                 // without it); a refusal before anything was pushed (the check's, the vault's) marks
