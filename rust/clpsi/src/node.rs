@@ -952,12 +952,16 @@ impl Node {
     /// A login names no block, and its budget is counted in the chain's
     /// current pair: the head is asked for ONCE, before anything is
     /// signed, and only the pair is taken of it
-    /// ([`crate::vaultd::SignFor::sign_in`]). Then what the key's claim
-    /// takes its checker from is asked for, ONCE ([`Node::for_claim`]):
-    /// the account's stored keys, and the network's key checkers. `sign`
-    /// is handed each login with what it is signed for and that reading;
-    /// where the head or the account's keys could not be read, nothing is
-    /// handed to be signed.
+    /// ([`crate::vaultd::SignFor::sign_in`]).
+    ///
+    /// What the key's claim takes its checker from is another matter
+    /// ([`Node::for_claim`]: the account's stored keys, and the network's
+    /// key checkers): it is asked for BEFORE EACH LOGIN IS SIGNED. A login
+    /// sent again is a transaction of its own, formed at another instant,
+    /// and nothing read for the first is kept for it: its claim names the
+    /// checker the node gives then. `sign` is handed each login with what
+    /// it is signed for and the reading made for it; where the head or the
+    /// account's keys could not be read, nothing is handed to be signed.
     pub async fn login(
         &self,
         user: AccountNumber,
@@ -968,9 +972,9 @@ impl Node {
         ) -> Result<Vec<u8>>,
     ) -> Result<String> {
         let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
-        let read = self.for_claim(user).await?;
         let mut again = true;
         loop {
+            let read = self.for_claim(user).await?;
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
             let reply = self
                 .client
@@ -2348,8 +2352,9 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             error.to_string(),
             "the network did not sign in (500 Internal Server Error): Login already used"
         );
-        // (The head, the account's keys and the network's key checkers are
-        // asked for once, before the first; not again for the second.)
+        // (The head is asked for once, before the first. The account's keys
+        // and the network's key checkers are asked for before each: the
+        // second login is a transaction of its own.)
         const LOGIN_LINE: &str = "POST /login HTTP/1.1";
         assert_eq!(
             *seen.lock().unwrap(),
@@ -2358,6 +2363,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 crate::checker::tests::RECORD_LINE,
                 crate::checkers::tests::CHECKERS_LINE,
                 LOGIN_LINE,
+                crate::checker::tests::RECORD_LINE,
+                crate::checkers::tests::CHECKERS_LINE,
                 LOGIN_LINE
             ]
         );
@@ -2449,6 +2456,103 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert_eq!(
             body_of(&whole.lock().unwrap()[3]),
             b"what the signer made".to_vec()
+        );
+    }
+
+    /// A LOGIN SENT AGAIN IS A TRANSACTION OF ITS OWN, AND WHAT ITS KEY'S
+    /// CLAIM TAKES ITS CHECKER FROM IS READ AGAIN FOR IT. The node says of
+    /// the first login that it was already used; by the time the second is
+    /// formed, what the node gives has changed, and the second login's
+    /// claim names the checker the node gives THEN:
+    ///
+    /// - the record: the account's key, stored beside one checker when the
+    ///   first login is formed, stands beside another when the second is;
+    /// - the table: the account has no record, and the code its key type's
+    ///   checker account holds is replaced between the two.
+    #[tokio::test]
+    async fn a_login_sent_again_names_the_checker_the_node_gives_when_it_is_formed() {
+        use crate::checker::tests::{
+            bytes_of, id, is_record_asked, number, pem, r1, record_answer, record_holding,
+            NO_RECORD,
+        };
+        use crate::checkers::tests::{
+            checkers_answer, holds, the_standard_checkers, CHECKERS_LINE, P384_HOLDS, R1_HOLDS,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let alice = AccountNumber::from_exact("alice").unwrap();
+        let key = r1(0x11);
+        // (The node's answer for a login it has already exchanged for a token.)
+        let used = LOGIN_FAILED
+            .replace("Login failed", "Login already used")
+            .replace("4c6f67696e206661696c6564", "00");
+        let mut named = Vec::new();
+        for (records, tables) in [
+            (
+                [
+                    record_holding(&pem(&key), "verify-r1"),
+                    record_holding(&pem(&key), "verify-br1"),
+                ],
+                [
+                    the_standard_checkers().to_vec(),
+                    the_standard_checkers().to_vec(),
+                ],
+            ),
+            (
+                [NO_RECORD.to_vec(), NO_RECORD.to_vec()],
+                [
+                    vec![holds(psibase::VERIFY_R1, R1_HOLDS)],
+                    vec![holds(psibase::VERIFY_R1, P384_HOLDS)],
+                ],
+            ),
+        ] {
+            let used = used.clone();
+            // (What the node holds: the first of each until it has refused
+            // a login, the second from then on.)
+            let logins = AtomicUsize::new(0);
+            let (node, _, _) = node_playing(move |line, request| match line {
+                HEAD_LINE => head_answer(&a_signing_head()),
+                CHECKERS_LINE => checkers_answer(&tables[logins.load(Ordering::SeqCst).min(1)]),
+                "POST /login HTTP/1.1" => match logins.fetch_add(1, Ordering::SeqCst) {
+                    0 => (
+                        "500 Internal Server Error",
+                        String::new(),
+                        used.as_bytes().to_vec(),
+                    ),
+                    _ => (
+                        "200 OK",
+                        "Content-Type: application/json\r\n".to_string(),
+                        br#"{"access_token":"t0ken","token_type":"bearer"}"#.to_vec(),
+                    ),
+                },
+                _ if is_record_asked(line, request) => {
+                    record_answer(records[logins.load(Ordering::SeqCst).min(1)].clone())
+                }
+                _ => ("404 Not Found", String::new(), Vec::new()),
+            })
+            .await;
+            let mut handed = Vec::new();
+            let signed_in = node
+                .login(alice, |_, _, read| {
+                    let (checker, _) = read.claim_checker(&key)?;
+                    handed.push(bytes_of(&checker.claim(key.clone())));
+                    Ok(vec![1])
+                })
+                .await
+                .map_err(|error| format!("{error:#}"));
+            named.push((signed_in, handed));
+        }
+        assert_eq!(
+            named,
+            [
+                (
+                    Ok("t0ken".to_string()),
+                    vec![number(psibase::VERIFY_R1), number(psibase::VERIFY_BR1)]
+                ),
+                (
+                    Ok("t0ken".to_string()),
+                    vec![id(R1_HOLDS), id(P384_HOLDS)]
+                ),
+            ]
         );
     }
 
