@@ -592,13 +592,20 @@ fn bare_chain() -> psibase::Chain {
 /// head again. `commit_state` makes what was written the head's state, so
 /// the next block starts on it.
 ///
+/// OF THE CHAIN IT IS CALLED ON, and of no other: with two chains that
+/// each hold a row not yet kept, the one whose `commit_state` is called
+/// keeps its row and the other loses its own, whichever of the two it is.
+///
 /// THE FAULT THIS CATCHES: a `commit_state` that does not reach the
-/// tester, or reaches it for another chain: the row is gone when the next
-/// block starts, as the row that was not committed is.
+/// tester (the row is gone when the next block starts, as the row that
+/// was not committed is), or that reaches it for another chain than its
+/// own: the first made, the last made, the one selected (one of the two
+/// directions keeps the wrong chain's row).
 #[test]
 fn a_row_written_between_blocks_is_kept_by_commit_state() {
     use psibase::*;
     let mut chain = bare_chain();
+    let mut other = bare_chain();
     let key = (account!("nobody"), 7u16);
     let read = |chain: &Chain| chain.kv_get::<u32, _>(DbId::Service, &key).unwrap();
 
@@ -618,6 +625,28 @@ fn a_row_written_between_blocks_is_kept_by_commit_state() {
     assert_eq!(read(&chain), Some(2), "a row that was committed");
     chain.start_block();
     assert_eq!(read(&chain), Some(2));
+
+    // Two chains, each with a row written and not yet kept: the first
+    // made is committed,
+    chain.finish_block();
+    other.finish_block();
+    chain.kv_put(DbId::Service, &key, &3u32);
+    other.kv_put(DbId::Service, &key, &4u32);
+    chain.commit_state();
+    chain.start_block();
+    other.start_block();
+    assert_eq!(read(&chain), Some(3), "the chain that was committed");
+    assert_eq!(read(&other), None, "the chain that was not");
+    // then the other one.
+    chain.finish_block();
+    other.finish_block();
+    chain.kv_put(DbId::Service, &key, &5u32);
+    other.kv_put(DbId::Service, &key, &6u32);
+    other.commit_state();
+    chain.start_block();
+    other.start_block();
+    assert_eq!(read(&chain), Some(3), "the chain that was not committed");
+    assert_eq!(read(&other), Some(6), "the chain that was");
 }
 
 /// The chain's head, as its own status row has it.
