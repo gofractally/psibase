@@ -34,8 +34,11 @@ namespace psibase
    /// `(length - 1) << 3 | 1 << 19`. One byte, 03, ends the stream. A
    /// module of no bytes is the one byte 06.
    ///
-   /// It is code like any other, with other bytes than a compressor gives,
-   /// so another hash. What it inflates to is the module's own length
+   /// It is code like any other. A compressor gives other bytes, and so
+   /// another hash, of a module that compresses; a short module that it
+   /// keeps as it is can come out as these very bytes (`compressCode`
+   /// states the same window, 2^16, for a module of up to 65,520 bytes).
+   /// What it inflates to is the module's own length
    /// (`vectors/stored-code.json`, `notCompressed`; the twins are
    /// `code_not_compressed` of `rust/psibase_code` and of the Python
    /// test library).
@@ -123,7 +126,10 @@ namespace psibase
    /// A module as an upload, compressed. `quick`: made quickly, for a row
    /// that is made where it is used (a test's service, a node's own);
    /// otherwise the encoder's highest quality, for code that is published.
-   /// The two give different bytes, so different hashes.
+   /// As a rule the two give different bytes, so different hashes; not of
+   /// every module (one that neither can compress comes out the same).
+   /// Either way the stream states a window fitted to the module
+   /// (doc/consensus/claims.md, section 5, "The window").
    StatedCode compressCode(std::span<const char> module, bool quick);
 #endif
 }  // namespace psibase

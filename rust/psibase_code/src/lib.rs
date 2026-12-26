@@ -115,8 +115,12 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 
 /// A module as code: one Brotli stream that [`stored_module`] takes back,
 /// made at the encoder's highest quality, never with the large-window
-/// extension, IN THE SMALLEST WINDOW THAT HOLDS THE WHOLE MODULE (of 2^16
-/// and of 2^18 to 2^24 bytes: `window_bits`). What is stated with it is
+/// extension, IN A WINDOW FITTED TO THE MODULE: the smallest of 2^16,
+/// 2^18, 2^19, 2^20, 2^21, 2^22, 2^23 and 2^24 bytes that reaches back the
+/// module's whole length, where a window of 2^n reaches back 2^n - 16
+/// bytes ([`code_window_bits`]; the lengths are written out in
+/// doc/consensus/claims.md, "The window", and their edges are the cases
+/// of doc/consensus/vectors/code-window.json). What is stated with it is
 /// the module's own length.
 ///
 /// WHY THE WINDOW IS FITTED. The encoder asks for its memory by the
@@ -126,12 +130,13 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// module of any size. A native program never writes most of it, so its
 /// resident memory does not show it; a wasm's memory grows by all of it
 /// and is not given back (a boot from a browser compresses with this
-/// library as wasm). A window that holds the whole module reaches every
-/// match a wider one reaches, so the code is no longer, and in a window
-/// of 2^18 or more it is the same bytes after the first. Measured as
-/// wasm, one module compressed: the memory grows to 46 MiB in place of
-/// 186 MiB for a module of 1 MiB, to 21 MiB in place of 178 MiB for one
-/// of 200 KiB.
+/// library as wasm). A window that reaches back the whole module reaches
+/// every match a wider one reaches: for the stored test modules the code
+/// is no longer than in the widest window, and in a window of 2^18 or
+/// more it is the same bytes after the first (a test holds both).
+/// Measured as wasm, one module compressed: the memory grows to 46 MiB in
+/// place of 186 MiB for a module of 1 MiB, to 21 MiB in place of 178 MiB
+/// for one of 200 KiB.
 ///
 /// Every Rust tool and plugin compresses with this. An id names these
 /// compressed bytes, not the module: the same module compressed in
@@ -149,9 +154,12 @@ pub fn compress_code(module: &[u8]) -> Vec<u8> {
 /// A module as code, made quickly (the encoder's quality 2, in the same
 /// fitted window): for a row that is made where it is used and whose
 /// bytes nobody else has to make again (a test's service, a service of
-/// the node's own). It is code like any other, with OTHER bytes than
-/// [`compress_code`] gives, so another hash and another id. Code that is
-/// published is made by [`compress_code`].
+/// the node's own). It is code like any other. As a rule it is OTHER
+/// bytes than [`compress_code`] gives, so another hash and another id.
+/// Not of every module: one that neither setting can compress both keep
+/// as it is, and those are the same bytes (seen for a module of one byte
+/// and for 5,000 bytes that do not compress). Code that is published is
+/// made by [`compress_code`].
 pub fn compress_code_quick(module: &[u8]) -> Vec<u8> {
     compress_code_at(module, 2)
 }
@@ -160,15 +168,20 @@ pub fn compress_code_quick(module: &[u8]) -> Vec<u8> {
 /// is the large-window extension, which is not code.)
 const WIDEST_WINDOW: u8 = 24;
 
-/// The window a module is compressed in, as the exponent a stream states:
-/// THE SMALLEST THAT HOLDS THE WHOLE MODULE, of 2^16 and of 2^18 to 2^24
-/// bytes. A window of 2^n reaches back 2^n - 16 bytes (RFC 7932), so it
-/// holds a module of that length. A module that none holds has the widest.
+/// The window the compressors state for a module of `module_len` bytes,
+/// as the exponent n of a window of 2^n bytes: THE SMALLEST THAT HOLDS
+/// THE WHOLE MODULE, of 2^16 and of 2^18 to 2^24 bytes. A window of 2^n
+/// reaches back 2^n - 16 bytes (RFC 7932, section 9.1), so it holds a
+/// module of up to that length. A module that none holds has the widest.
+/// It is the tools' choice and no rule of the chain: a node takes any
+/// window up to 2^24. (The edges are the cases of
+/// doc/consensus/vectors/code-window.json, which the tests of
+/// `psibase_code_c` hold this and both compressors' streams to.)
 ///
 /// 2^17 is passed over: a stream states that one window in 7 bits, 2^16
 /// in 1 and the others in 4, and the 3 bits more can make the code a byte
 /// longer than it is in the widest window.
-fn window_bits(module_len: usize) -> u8 {
+pub fn code_window_bits(module_len: usize) -> u8 {
     [16, 18, 19, 20, 21, 22, 23, WIDEST_WINDOW]
         .into_iter()
         .find(|bits| (1usize << bits) - 16 >= module_len)
@@ -176,7 +189,7 @@ fn window_bits(module_len: usize) -> u8 {
 }
 
 fn compress_code_at(module: &[u8], quality: i32) -> Vec<u8> {
-    compress_in_window(module, quality, window_bits(module.len()))
+    compress_in_window(module, quality, code_window_bits(module.len()))
 }
 
 fn compress_in_window(module: &[u8], quality: i32, window_bits: u8) -> Vec<u8> {
@@ -198,9 +211,13 @@ fn compress_in_window(module: &[u8], quality: i32, window_bits: u8) -> Vec<u8> {
 /// 64 KiB, and one at the end). For a service that makes a module, or
 /// hands one on, inside a transaction: running a compressor there costs
 /// more than it saves, and the code's row is counted as 4 times the
-/// module's size whichever way it is stored. It is code like any other,
-/// with OTHER bytes than the compressors give, so another hash and
-/// another id.
+/// module's size whichever way it is stored. It is code like any other.
+/// Of a module that compresses, the compressors give OTHER bytes, so
+/// another hash and another id. A module that they cannot compress they
+/// keep as it is too, and where they then state the window this form
+/// states (2^16: a module of up to 65,520 bytes) they can give these very
+/// bytes, which are then one code with one id (seen for a module of one
+/// byte).
 pub fn code_not_compressed(module: &[u8]) -> Vec<u8> {
     // Bits fill each byte from its least significant end (RFC 7932).
     // The stream begins with the bit 0: a window of 2^16. A meta-block
@@ -305,14 +322,6 @@ mod tests {
         }
     }
 
-    /// A module-like run of bytes of a length: it compresses, and not to
-    /// nothing.
-    fn module_of(len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|i| ((i * 31) ^ (i / 97) ^ (i >> 11)) as u8)
-            .collect()
-    }
-
     /// The modules stored for the node's tests: real services, of 64 KiB
     /// to 300 KiB.
     fn stored_modules() -> Vec<(String, Vec<u8>)> {
@@ -336,63 +345,6 @@ mod tests {
         modules
     }
 
-    /// THE WINDOW IS FITTED TO THE MODULE: the smallest of 2^16 and 2^18
-    /// to 2^24 that holds all of it. A module of exactly what a window
-    /// holds has that window, one byte more has the next, and what no
-    /// window holds has the widest.
-    #[test]
-    fn the_window_is_the_smallest_that_holds_the_module() {
-        assert_eq!(window_bits(0), 16);
-        assert_eq!(window_bits(1), 16);
-        let mut most_before = 0;
-        for bits in [16u8, 18, 19, 20, 21, 22, 23, 24] {
-            let holds = (1usize << bits) - 16;
-            assert_eq!(window_bits(holds), bits, "{holds} bytes");
-            assert_eq!(
-                window_bits(most_before + 1),
-                bits,
-                "one byte more than the window before"
-            );
-            most_before = holds;
-        }
-        // Never 2^17, and never past the widest.
-        assert_eq!(window_bits((1 << 17) - 16), 18);
-        assert_eq!(window_bits((1 << 24) - 15), 24);
-        assert_eq!(window_bits(usize::MAX), 24);
-
-        // The streams state it: at each edge that a test can afford, with
-        // both compressors, and the module comes back.
-        for (len, bits) in [
-            (0usize, 16u8),
-            (1, 16),
-            ((1 << 16) - 16, 16),
-            ((1 << 16) - 15, 18),
-            ((1 << 18) - 16, 18),
-            ((1 << 18) - 15, 19),
-        ] {
-            let module = module_of(len);
-            for code in [compress_code(&module), compress_code_quick(&module)] {
-                assert_eq!(stated_window(&code), Some(bits), "{len} bytes");
-                assert_eq!(
-                    stored_module(&code, len as u32).as_ref(),
-                    Ok(&module),
-                    "{len}"
-                );
-            }
-        }
-        // (the wider edges with the quick compressor alone)
-        for (len, bits) in [((1usize << 20) - 16, 20u8), ((1 << 20) - 15, 21)] {
-            let module = module_of(len);
-            let code = compress_code_quick(&module);
-            assert_eq!(stated_window(&code), Some(bits), "{len} bytes");
-            assert_eq!(
-                stored_module(&code, len as u32).as_ref(),
-                Ok(&module),
-                "{len}"
-            );
-        }
-    }
-
     /// Every stored module: it comes back as it was, its stream states the
     /// fitted window, and fitting cost nothing: the code is no longer than
     /// in the widest window, and in a window of 2^18 or more it is the
@@ -408,7 +360,7 @@ mod tests {
         let modules = stored_modules();
         let (mut windows, mut published) = (Vec::new(), Vec::new());
         for (name, module) in &modules {
-            let bits = window_bits(module.len());
+            let bits = code_window_bits(module.len());
             windows.push(bits);
             let mut qualities = vec![2];
             if [
