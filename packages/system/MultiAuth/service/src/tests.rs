@@ -67,7 +67,9 @@ pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transa
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(k)).collect(),
+        // (A transaction's claim names its key's checker by the id of the
+        // checker's code: `Chain::key_claim`.)
+        claims: keys.iter().map(|k| chain.key_claim(&public(k))).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
     tx.tapos.claimBudget = chain.signature_budget(keys.len());

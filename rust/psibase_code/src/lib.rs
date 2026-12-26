@@ -133,12 +133,15 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// 186 MiB for a module of 1 MiB, to 21 MiB in place of 178 MiB for one
 /// of 200 KiB.
 ///
-/// Every Rust tool and plugin compresses with this, so the same module
-/// gives the same code from each of them. Another encoder, or another
-/// version of this one (this crate before the window was fitted is one),
-/// may give other bytes for the same module, and so another hash and
-/// another id: to compare deployed code with a build, inflate and compare
-/// the modules, never the ids.
+/// Every Rust tool and plugin compresses with this. An id names these
+/// compressed bytes, not the module: the same module compressed in
+/// another place (another encoder, another version of this one, which
+/// this crate before the window was fitted is, or another build of it:
+/// at this quality the encoder weighs its choices in floating point,
+/// with the platform's arithmetic in a native build and Rust's own in a
+/// wasm) or at another setting can have other bytes, and so another hash
+/// and another id. That is accepted. To compare deployed code with a
+/// build, inflate and compare the modules, never the ids.
 pub fn compress_code(module: &[u8]) -> Vec<u8> {
     compress_code_at(module, 11)
 }

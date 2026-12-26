@@ -482,11 +482,17 @@ counted.
 was built, not compressed: the tool that installs a package compresses each module (the
 encoder's highest quality, in the smallest window that holds the module: the encoder asks
 for its memory by the window) and states its length; whoever boots a chain from packages
-does the same for the first block, with the same setting, so that the same module booted
-and installed later with the same tools is one code with one id. (Another encoder, or
-another version of it, may give other bytes for the same module: two codes with two
-ids.) A package that holds its code already compressed would be a change of tooling, not
-of these rules, and is not part of this set.
+does the same for the first block, with the same setting, so that the same package
+installed again by the same tool stores nothing twice. A package that holds its code
+already compressed would be a change of tooling, not of these rules, and is not part of
+this set.
+
+An id names the stored bytes, which are the compressed ones. The same program compressed
+in another place (another encoder, another version or another build of one: the tools'
+library runs natively and, in a browser, as wasm) or at another setting can have other
+bytes and so another id, and that is accepted (above, "The compressed form": what must
+hold is that two different codes never answer to one id). To compare deployed code with a
+build, inflate both and compare the programs, never the ids.
 
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
 there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3
@@ -548,7 +554,7 @@ admission. Verify code reading its transaction is therefore not part of this set
 | the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
 | a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
-| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester and still form claims that name an account | no C++ build (the C++ test of `credentials`: not yet) |
+| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | written, not built | no C++ build |
 | the same in `verify-br1` (a C++ build only), in the relay and its checker `verify-rly` (with step 5), in the node-local services that check a signature themselves, and in the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |

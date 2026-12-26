@@ -92,20 +92,35 @@ class TestPsibaseTypes(unittest.TestCase):
             cases = json.load(f)['cases']
         self.assertGreaterEqual(len([c for c in cases if c['outcome'] == 'accepted']), 5)
         self.assertGreaterEqual(len([c for c in cases if c['outcome'] == 'refused']), 6)
+        # A refused answer is refused FOR ITS OWN REASON: what the reader says of each, by the
+        # case's name (the file's `why` is for a person and is not compared). A refused case
+        # the file gains has to be given its reason here.
+        refused_for = {
+            'one byte short': 'its 47 bytes are no whole number of 16-byte entries',
+            'one byte more': 'its 49 bytes are no whole number of 16-byte entries',
+            '8 bytes more (half an entry)': 'its 56 bytes are no whole number of 16-byte entries',
+            'an id of 8 zero bytes': 'the id it gives `verify-r1` is 8 zero bytes, which name no code',
+            'the same account twice': 'it lists `verify-r1` twice',
+            'the same account twice, with another id': 'it lists `verify-r1` twice',
+        }
+        self.assertEqual(sorted(refused_for), sorted(c['name'] for c in cases if c['outcome'] == 'refused'))
         for c in cases:
             with self.subTest(c['name']):
                 packed = bytes.fromhex(c['packed'])
                 if c['outcome'] == 'refused':
-                    with self.assertRaises(ValueError):
+                    with self.assertRaises(ValueError) as refused:
                         psibase.unpack_checkers(packed)
+                    self.assertEqual(str(refused.exception), refused_for[c['name']])
                     continue
                 self.assertEqual(c['outcome'], 'accepted')
                 held = psibase.unpack_checkers(packed)
                 # (a dict keeps the answer's order)
                 self.assertEqual([(str(account.value), code_id.hex()) for (account, code_id) in held.items()],
                                  [(e['account'], e['codeId']) for e in c['entries']])
-        # The accounts are the checkers' own: read by name
-        held = psibase.unpack_checkers(bytes.fromhex(cases[2]['packed']))
+        # The accounts are the checkers' own: read by name. (The case is taken by ITS name,
+        # not by where it stands in the file.)
+        three = {c['name']: c for c in cases}['the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids']
+        held = psibase.unpack_checkers(bytes.fromhex(three['packed']))
         self.assertEqual([str(account) for account in held], ['verify-k1', 'verify-r1', 'verify-384'])
         self.assertEqual(held[psibase.AccountNumber.parse('verify-r1')].hex(), '98a79e4eef215b72')
 

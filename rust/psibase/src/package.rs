@@ -836,12 +836,14 @@ impl<R: Read + Seek> PackagedService<R> {
     /// A package holds each module as it was built: it is compressed here
     /// and its length stated. THE CODE IS THE CODE AN INSTALL OF THE
     /// PACKAGE STORES, byte for byte ([`crate::compress_code`], as
-    /// `install_code` and `install_accounts` make it): a code's id is the
-    /// hash of those bytes, and a key is stored with the id of its
-    /// checker's code (doc/consensus/claims-build.md, 3.3), so other bytes
-    /// for the same module would give a checker's account another id at
-    /// the first install of its package, for nothing. A module is
-    /// compressed once for all of these steps ([`CodeOfModules`]).
+    /// `install_code` and `install_accounts` make it), so that the same
+    /// package installed again by the same tool stores nothing twice: the
+    /// accounts already run that code. A module is compressed once for all
+    /// of these steps ([`CodeOfModules`]).
+    ///
+    /// (An id names the compressed bytes. Another build of this library,
+    /// or another encoder, may make other bytes of the same module, and
+    /// that is accepted: doc/consensus/claims.md, "Who compresses".)
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
             let module = read(&mut self.archive.by_index(*index)?)?;
