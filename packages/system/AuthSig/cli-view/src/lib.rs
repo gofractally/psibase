@@ -22,21 +22,37 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::RefCell;
 
+/// What was read, or the words of whoever failed to read it. A failed
+/// read is never shown as an empty answer.
+pub type Read<T> = std::result::Result<T, String>;
+
 /// Everything the screen shows.
-#[derive(Default)]
 pub struct Model {
     /// The signed-in account; empty: nobody.
     pub user: String,
     /// Its record; None: not read yet.
     pub status: Option<Status>,
     /// The accounts it is the recovery partner of; None: not read yet.
-    pub partner_of: Option<Vec<String>>,
-    /// Those that wait on it.
-    pub waiting: Vec<Status>,
+    pub partner_of: Option<Read<Vec<String>>>,
+    /// Those that wait on it. Not asked where it is nobody's partner.
+    pub waiting: Read<Vec<Status>>,
     /// Why the chain could not be read: the host's own sentence.
     pub failed: Option<String>,
     /// Whether Details are shown.
     pub details: bool,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Model {
+            user: String::new(),
+            status: None,
+            partner_of: None,
+            waiting: Ok(Vec::new()),
+            failed: None,
+            details: false,
+        }
+    }
 }
 
 pub const HINT: &str = "r: read again   d: details   Esc: leave";
@@ -81,8 +97,7 @@ pub fn pending_words(s: &Status) -> Option<String> {
 /// without the 8 bytes that name its checker ([`checked_by`]).
 pub const KEY_WITHOUT_CHECKER: &str = "a key came without the 8 bytes that name its checker";
 
-/// What a key is "Checked by", as Details says it under that label, in
-/// the words of the pages:
+/// What a key is "Checked by", as Details says it under that label:
 ///
 /// - the account that holds the code of the key's checker now, by the
 ///   name the plugin gives for showing: the name alone (`verify-k1`);
@@ -248,24 +263,40 @@ pub fn lines(m: &Model) -> Vec<String> {
         // Not read: nothing else is said as if it were.
         return out;
     }
-    if let Some(accounts) = m
-        .partner_of
-        .as_ref()
-        .filter(|accounts| !accounts.is_empty())
-    {
-        out.push(String::new());
-        out.push("People you can help".to_string());
-        match m.waiting.is_empty() {
-            true => out.push(format!(
-                "  Nothing is waiting for you. You are the recovery partner of {}.",
+    match &m.partner_of {
+        // Not "you are nobody's partner": it was not read.
+        Some(Err(why)) => {
+            out.push(String::new());
+            out.push("People you can help".to_string());
+            out.push(format!(
+                "! Whose recovery partner you are could not be read: {why}"
+            ));
+        }
+        Some(Ok(accounts)) if !accounts.is_empty() => {
+            out.push(String::new());
+            out.push("People you can help".to_string());
+            let partner_of = format!(
+                "You are the recovery partner of {}.",
                 accounts
                     .iter()
                     .map(|a| format!("@{a}"))
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
-            false => out.extend(m.waiting.iter().map(waiting_line)),
+            );
+            match &m.waiting {
+                // Not "nothing is waiting": it was not read.
+                Err(why) => {
+                    out.push(format!("! What waits for you could not be read: {why}"));
+                    out.push(format!("  {partner_of}"));
+                }
+                Ok(waiting) if waiting.is_empty() => {
+                    out.push(format!("  Nothing is waiting for you. {partner_of}"))
+                }
+                Ok(waiting) => out.extend(waiting.iter().map(waiting_line)),
+            }
         }
+        // Nobody's partner, or not read yet: no section.
+        Some(Ok(_)) | None => {}
     }
     out.push(String::new());
     out.push(
@@ -336,11 +367,18 @@ async fn load() {
         Ok(status) => status,
         Err(error) => return with(|s| s.model.failed = Some(error.text().to_string())),
     };
-    // Whose partner the account is: told to it alone. A terminal the chain does not answer it to shows the account without the section.
-    let partner_of = plugin().partner_of().await.unwrap_or_default();
-    let waiting = match partner_of.is_empty() {
-        true => Vec::new(),
-        false => plugin().waiting().await.unwrap_or_default(),
+    // Whose partner the account is: told to it alone. A terminal the chain does not answer it to says
+    // so, in the words it was refused with: a failed read is not "nobody's partner", and a failed
+    // read of what waits is not "nothing is waiting".
+    let partner_of = plugin()
+        .partner_of()
+        .await
+        .map_err(|e| e.text().to_string());
+    let waiting = match &partner_of {
+        Ok(accounts) if !accounts.is_empty() => {
+            plugin().waiting().await.map_err(|e| e.text().to_string())
+        }
+        _ => Ok(Vec::new()),
     };
     with(|s| {
         s.model.failed = None;
