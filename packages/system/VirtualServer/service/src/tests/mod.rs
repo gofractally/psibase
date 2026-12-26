@@ -16,6 +16,7 @@ mod network_settings;
 mod price_sums;
 mod proof_gas;
 mod query;
+mod redeem_held;
 mod resource_providers;
 mod storage;
 mod trace_size;
