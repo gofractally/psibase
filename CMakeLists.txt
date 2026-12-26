@@ -751,7 +751,7 @@ set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli/cli.wasm)
 set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
 # The terminal views of the wallet and the profile
 # (`/cli/cli.wasm` of tokens and profiles): what clpsi runs from
-# each app's site, and what the web terminal (`cli`, below) runs, the same
+# each app's site, and what the web terminal (`cli`) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
 set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox ../system/Accounts:accounts)
@@ -766,9 +766,6 @@ foreach(APP_TUPLE ${CLI_VIEW_APPS})
     list(APPEND CLI_VIEW_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/${APP_CRATE}_cli_view.wasm ${CLI_VIEW_FILE})
     list(APPEND CLI_VIEW_FILES ${CLI_VIEW_FILE})
 endforeach()
-# The web terminal's shell, `cli`'s `/cli-host.wasm` (packages/user/Cli/host):
-# clpsi's screen code and its navigation, for the page.
-set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-host.wasm)
 # The mining page's miner, `mining`'s `/miner.wasm` (packages/user/Mining/miner,
 # gofractally/psibase#2506): a module that imports nothing, which the page's
 # background threads load. It goes beside the app's client plugin.
@@ -796,10 +793,8 @@ ExternalProject_Add(ClientPlugins
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_cli_view.wasm ${WWW_CLI_VIEW_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
-    COMMAND             ${CLI_VIEW_BUILD} -p cli-host
+    COMMAND             ${CLI_VIEW_BUILD}
     ${CLI_VIEW_COPIES}
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p mining-miner
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/mining_miner.wasm ${MINING_MINER_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p powerplay-miner
@@ -807,7 +802,7 @@ ExternalProject_Add(ClientPlugins
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p key-notes-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm
-    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${POWERPLAY_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${POWERPLAY_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -1896,34 +1891,6 @@ cargo_psibase_package(
     DEPENDS ${Www_js_DEP} ClientPlugins
 )
 
-# The web terminal, served at cli.<root> (gofractally/psibase#2439): clpsi
-# in a page. Static files only: the page, the terminal's library and
-# `/cli-host.wasm`. It is the network's own client, as Supervisor is, and
-# the supervisor's frame admits its origin by name
-# (packages/user/Supervisor/ui/src/host/shell.ts).
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Cli.psi
-    NAME Cli
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "The terminal in a page: every app's terminal view, as clpsi shows it"
-    SERVICE cli
-        # The site is kept in Files (the folder `site` of cli's files; packages/user/Ipfs/SITES.md). Its
-        # policy is a file of the folder (site-settings/_csp), word for word what it was in `sites`.
-        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
-        SITE ${CLI_HOST_FILE} /cli-host.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/site-settings/_csp /_csp
-        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
-        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
-        # listing/profile.json. An install lists in the postinstall, a boot in the postboot.
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/profile.json /profile.json
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore /appstore
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
-        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postboot.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/img/icon.svg
-)
-
 # What this browser sent as the person, and what the network answered, served at
 # activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
 # Static files only, with no bundler: no service and no plugin. The log is the
@@ -2641,7 +2608,7 @@ psibase_package(
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Home Genesis AppStore Mining Roles MultiAuth
                     Forum VerifyP384 VerifyP384Listing
 )
 
@@ -2676,7 +2643,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Home Genesis AppStore Mining Roles MultiAuth
                     Forum VerifyP384 VerifyP384Listing
 )
 
@@ -2689,7 +2656,7 @@ psibase_package(
     # Favor and Contacts as in ProdDefault, and no AuthAny.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home SingleProd AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Home SingleProd AppStore
 )
 
 psibase_package(
@@ -2762,7 +2729,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Home WsAuth Www Cli Activity Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Home WsAuth Www Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2809,7 +2776,6 @@ install(
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Www.psi
-          ${SERVICE_DIR}/Cli.psi
           ${SERVICE_DIR}/Activity.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi

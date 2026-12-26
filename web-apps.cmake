@@ -125,7 +125,6 @@ set(UI_PROJECTS
     user/PowerPlay/ui:PowerPlay_js
     user/Forum/ui:Forum_js
     user/Www/ui:Www_js
-    user/Cli/ui:Cli_js
     user/Home/ui:Home_js
     user/Vault/ui:Vault_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js

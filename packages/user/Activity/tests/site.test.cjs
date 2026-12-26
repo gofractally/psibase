@@ -45,7 +45,7 @@ test("the build makes the package from this folder, for the account `activity`, 
 test("it is in no default set until Home can give the leave", () => {
     // (Each default set is a package whose PACKAGE_DEPENDS names its packages; the page tells a person to give
     // leave in Home's settings, so it goes into a set in the change that gives Home that row.)
-    const sets = [...cmake.matchAll(/^\s+Sites SetCode StagedTx[^\n]*\bWww Cli Home\b[^\n]*$/gm)].map((m) => m[0]);
+    const sets = [...cmake.matchAll(/^\s+Sites SetCode StagedTx[^\n]*\bWww Home\b[^\n]*$/gm)].map((m) => m[0]);
     assert.equal(sets.length, 3);
     for (const set of sets) assert.ok(!/\bActivity\b/.test(set), set.trim().slice(0, 40));
 });

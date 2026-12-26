@@ -195,7 +195,6 @@ members = [
     "AppStore/query-service",
     "AppStore/client-plugin",
     "AppStore/client-plugin/api",
-    "Cli/host",
     "Nft",
     "Nft/service",
     "Nft/plugin",

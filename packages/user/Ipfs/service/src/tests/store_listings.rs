@@ -64,10 +64,9 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// CMakeLists.txt, ProdDefault), listed by its own package's postboot.
 /// `verify-384`: the P-384 key type, listed by a package of its own beside
 /// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
-const PRODUCTION: [(&str, &str); 13] = [
+const PRODUCTION: [(&str, &str); 12] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
-    ("cli", "Terminal"),
     ("config", "Config"),
     ("contacts", "Contacts"),
     ("favor", "Favor"),

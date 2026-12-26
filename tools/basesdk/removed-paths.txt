@@ -94,3 +94,16 @@ packages/user/UnionVote/
 # out where the service is not installed), packages/user/Config/ui/e2e/install-package.mjs
 # (its INSTALL_APPS setting), packages/local/XAdmin/ui/e2e/production-walk.mjs (its
 # STORE_WITHOUT setting).
+
+## own repository: the web terminal
+# Cli: the terminal in a page, served at cli.<network>: its page, and the module that runs
+# every app's terminal view as the terminal client shows it.
+packages/user/Cli/
+# A check names the folder in its list of folders it does not look at. Not looking at a
+# folder that is not there breaks nothing, and the check is left as it is.
+#~ tools/check-no-home-paths.py packages/user/Cli/
+# The supervisor still admits the page's origin by name (packages/user/Supervisor/ui/src/
+# host/shell.ts): code, and it stays. Walks against a running chain that open the terminal
+# stay as they are; each runs where the app is installed from its own repository:
+# packages/user/Home/ui/e2e/home.mjs, packages/user/Tokens/ui/e2e/dock.mjs,
+# packages/local/XAdmin/ui/e2e/production-walk.mjs (its STORE_WITHOUT setting).

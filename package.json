@@ -35,7 +35,6 @@
             "packages/user/Profiles/ui",
             "packages/user/Forum/ui",
             "packages/user/Www/ui",
-            "packages/user/Cli/ui",
             "packages/user/Home/ui",
             "packages/user/Vault/ui",
             "packages/psio-pql-runtime",
