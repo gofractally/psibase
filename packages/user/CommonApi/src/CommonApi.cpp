@@ -669,6 +669,13 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // app's host all the same. (The label as it is written, not an
       // account's number turned back into a name: a name too long for a
       // number is kept as a hash, which spells nothing.)
+      //
+      // THE LETTERS. The host's service is found by the function x-http
+      // routes with (XHttp::getService), on the host as it came: a label
+      // in other letters (X-Events) is no account's name there, so x-http
+      // gives such a request to no service and it never comes here. What
+      // does come here is written as the service is named, and "x-" as
+      // written is the whole of the comparison.
       constexpr std::string_view noSessionWords =
           "No session is set at a host of the node's own services";
       bool takesNoSession(const HttpRequest& request)
@@ -676,11 +683,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          if (getReceiver() != XHttp::commonService)
             return false;
          std::string root{to<XHttp>().rootHost(request.host)};
-         if (request.host.size() <= root.size() + 1 || !request.host.ends_with("." + root))
+         auto        service = XHttp::getService(request.host, root);
+         if (service == AccountNumber{} || service == AccountNumber{"x-admin"})
             return false;
          std::string_view label{request.host};
          label.remove_suffix(root.size() + 1);
-         return label.starts_with("x-") && label != "x-admin";
+         return label.starts_with("x-");
       }
 
       // How much may be in transit on one host at once, in characters of
