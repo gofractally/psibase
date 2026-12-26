@@ -1,0 +1,517 @@
+//! THE NETWORK'S KEY CHECKERS AND THE CODE EACH HOLDS NOW
+//! (`GET /common/checkers`, gofractally/psibase#3275).
+//!
+//! A claim names its checker's CODE: 8 bytes, the first 8 of the code's
+//! hash. For a key no auth service has stored, that is the id of the code
+//! the default checker ACCOUNT of the key's type holds now, and only the
+//! chain can say it: the account's code is replaced without a change of
+//! consensus, and the id moves with it. A node answers the table to
+//! anybody: one entry for each checker account that holds code the chain
+//! runs, in the table's order.
+//!
+//! THE BYTES are pSSZ as the packer writes them: a bare list, 16 bytes for
+//! each entry (the account's number, then the id's 8 bytes in order) and no
+//! size in front. The empty table is zero bytes: a valid answer, of a
+//! chain that has no key checker. The vector both this reader and the
+//! pages' reader are held to: `doc/consensus/vectors/checkers.json`.
+//!
+//! READ WITH ONE REQUEST just before a transaction with such a claim is
+//! formed, as the head is, and kept for nothing: the next transaction asks
+//! again. An account with no entry means this network cannot check keys of
+//! that type: that is said, and no other id stands in.
+
+use anyhow::{anyhow, bail, Result};
+use psibase::AccountNumber;
+
+/// A checker account and the id of the code it holds now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+#[allow(non_snake_case)]
+pub struct Checker {
+    pub account: AccountNumber,
+    /// The first 8 bytes of the hash of the code the account holds, in
+    /// order.
+    pub codeId: [u8; 8],
+}
+
+/// The network's key checkers as a node answered them just now. Made only
+/// by reading an answer ([`Checkers::of_packed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkers(Vec<Checker>);
+
+/// How it is said that a node gave no table of checkers, before why.
+pub const NO_CHECKERS: &str = "the node's /common/checkers does not give the network's key checkers";
+
+impl Checkers {
+    /// The table the body of a node's answer to `GET /common/checkers`
+    /// gives, or why it gives none. The whole body is the list and nothing
+    /// else. REFUSED AS A WHOLE, each in its own words: bytes that are not
+    /// the list (a length that is no multiple of 16); an id of 8 zero
+    /// bytes, which names no code; the same account twice. An account this
+    /// terminal does not know is kept as it is and never looked up; two
+    /// accounts may hold the same code.
+    pub fn of_packed(body: &[u8]) -> Result<Checkers> {
+        let entries = psio::from_pssz::<Vec<Checker>>(body).map_err(|_| {
+            anyhow!(
+                "its {} bytes are not the list: 16 bytes for each checker",
+                body.len()
+            )
+        })?;
+        for (at, entry) in entries.iter().enumerate() {
+            let account = entry.account;
+            if entry.codeId == [0; 8] {
+                bail!("{account} is listed with an id of 8 zero bytes, which names no code");
+            }
+            if entries[..at].iter().any(|before| before.account == account) {
+                bail!("{account} is listed twice");
+            }
+        }
+        Ok(Checkers(entries))
+    }
+
+    /// The table a node's reply gives: its status, what it says its body
+    /// is, and the body. A reply that is not the packed table is an error
+    /// in its own words, never a reason to name a checker on a guess.
+    pub fn of_reply(status: u16, content_type: Option<&str>, body: &[u8]) -> Result<Checkers> {
+        if status != 200 {
+            bail!(
+                "{NO_CHECKERS} (HTTP {status}: {})",
+                crate::node::query_refused_words(status, body)
+            );
+        }
+        if content_type != Some("application/octet-stream") {
+            bail!(
+                "{NO_CHECKERS} (its reply is {}, not application/octet-stream)",
+                content_type.unwrap_or("of no stated type")
+            );
+        }
+        Self::of_packed(body).map_err(|why| anyhow!("{NO_CHECKERS} ({why})"))
+    }
+
+    /// The entry of one account: the code it holds now. None: the account
+    /// holds no code the chain runs, and the network cannot check a key
+    /// whose checker it is.
+    pub fn entry(&self, account: AccountNumber) -> Option<Checker> {
+        self.0.iter().copied().find(|entry| entry.account == account)
+    }
+
+    /// Every entry, in the table's order.
+    pub fn entries(&self) -> &[Checker] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use psibase::{VERIFY_384, VERIFY_BR1, VERIFY_K1, VERIFY_R1};
+    use serde::{Deserialize, Serialize};
+
+    /// An entry: `account` holds the code of the id `id` (16 hex digits).
+    pub(crate) fn holds(account: AccountNumber, id: &str) -> Checker {
+        Checker {
+            account,
+            codeId: unhex(id).try_into().unwrap(),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // The vector (`doc/consensus/vectors/checkers.json`)
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Vector {
+        about: String,
+        rule: Vec<String>,
+        cases: Vec<Case>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[allow(non_snake_case)]
+    struct Entry {
+        /// The account's number, as a decimal string.
+        account: String,
+        /// 16 hex digits.
+        codeId: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Case {
+        name: String,
+        /// The whole answer, lower-case hex.
+        packed: String,
+        outcome: String,
+        /// Of an accepted case: what the answer says, in its order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entries: Option<Vec<Entry>>,
+        /// Of a refused case: why, for a reader.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "not hex: {text}");
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// The three ids of `code-id.json`: of the empty module, of a module
+    /// with one custom section, and of bytes that are no module.
+    const IDS: [&str; 3] = ["93a44bbb96c75121", "98a79e4eef215b72", "191c49b64864b6ba"];
+
+    /// An account no table of this terminal names.
+    fn unknown() -> AccountNumber {
+        AccountNumber::from_exact("verify-new").unwrap()
+    }
+
+    /// THE VECTOR, MADE HERE: every `packed` is what the packer writes for
+    /// a list of [`Checker`] (`psio::to_pssz`), or those bytes with some
+    /// taken off or put after them. Nothing in it is typed by hand.
+    fn made() -> Vector {
+        let packed = |entries: &[Checker]| psio::to_pssz(&entries.to_vec());
+        let accepted = |name: &str, entries: &[Checker]| Case {
+            name: name.to_string(),
+            packed: hex(&packed(entries)),
+            outcome: "accepted".to_string(),
+            entries: Some(
+                entries
+                    .iter()
+                    .map(|entry| Entry {
+                        account: entry.account.value.to_string(),
+                        codeId: hex(&entry.codeId),
+                    })
+                    .collect(),
+            ),
+            why: None,
+        };
+        let refused = |name: &str, bytes: Vec<u8>, why: &str| Case {
+            name: name.to_string(),
+            packed: hex(&bytes),
+            outcome: "refused".to_string(),
+            entries: None,
+            why: Some(why.to_string()),
+        };
+        let standard = [
+            holds(VERIFY_K1, IDS[0]),
+            holds(VERIFY_R1, IDS[1]),
+            holds(VERIFY_384, IDS[2]),
+        ];
+        let short = {
+            let mut bytes = packed(&standard);
+            bytes.pop();
+            bytes
+        };
+        let longer = |more: &[u8]| {
+            let mut bytes = packed(&standard);
+            bytes.extend_from_slice(more);
+            bytes
+        };
+        Vector {
+            about: "gofractally/psibase#3275: what a node answers to GET /common/checkers, the network's key checkers and the code each holds now. A reader takes an answer whole or refuses it whole. Bytes are lower-case hex.".to_string(),
+            rule: [
+                "Checkers = list of Checker; Checker = account (8 bytes: the account's number, little-endian), codeId (8 bytes: the first 8 bytes of the code's hash, in order)",
+                "the bytes are pSSZ as the packer writes them: a bare list, 16 bytes for each entry, no size in front; there is no count in them, so none can disagree with them",
+                "one entry for each checker account that holds code the chain runs, in the table's order",
+                "the empty table is zero bytes: an empty body (status 200, application/octet-stream) is a valid answer and means this chain has no key checker",
+                "refused as a whole: a length that is no multiple of 16; an id of 8 zero bytes (it names no code); the same account twice (with the same id or with another)",
+                "accepted: two accounts with the same id (two checker accounts may hold one code); an account the reader does not know (kept as it is, never looked up)",
+                "`packed` is the whole answer; `entries` (accepted cases) is what it says, in its order: `account` is the account's number as a decimal string, `codeId` 16 hex digits; `why` (refused cases) is for a reader and is not compared",
+                "the ids are those of code-id.json",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            cases: vec![
+                accepted("the empty list", &[]),
+                accepted("one entry", &[holds(VERIFY_R1, IDS[0])]),
+                accepted(
+                    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids",
+                    &standard,
+                ),
+                accepted(
+                    "an account the reader does not know among them (verify-new)",
+                    &[standard[0], holds(unknown(), IDS[1]), standard[1], standard[2]],
+                ),
+                accepted(
+                    "two accounts holding the same id (verify-r1 and verify-br1)",
+                    &[standard[0], standard[1], holds(VERIFY_BR1, IDS[1]), standard[2]],
+                ),
+                refused(
+                    "one byte short",
+                    short,
+                    "47 bytes: no multiple of 16",
+                ),
+                refused(
+                    "one byte more",
+                    longer(&[0]),
+                    "49 bytes: no multiple of 16",
+                ),
+                refused(
+                    "8 bytes more (half an entry)",
+                    longer(&VERIFY_BR1.value.to_le_bytes()),
+                    "56 bytes: no multiple of 16; the last 8 are an account with no id",
+                ),
+                refused(
+                    "an id of 8 zero bytes",
+                    packed(&[
+                        standard[0],
+                        Checker {
+                            account: VERIFY_R1,
+                            codeId: [0; 8],
+                        },
+                        standard[2],
+                    ]),
+                    "verify-r1's id is 8 zero bytes, which names no code",
+                ),
+                refused(
+                    "the same account twice",
+                    packed(&[standard[0], standard[1], standard[1], standard[2]]),
+                    "verify-r1 is listed twice (with one id: an account is listed once, whatever the ids)",
+                ),
+                refused(
+                    "the same account twice, with another id",
+                    packed(&[standard[0], standard[1], holds(VERIFY_R1, IDS[2]), standard[2]]),
+                    "verify-r1 is listed twice (with two ids: which code it holds now cannot be said)",
+                ),
+            ],
+        }
+    }
+
+    fn path() -> String {
+        format!(
+            "{}/../../doc/consensus/vectors/checkers.json",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// The vector's text: one space for each level, as the other vector
+    /// files are written.
+    fn text(vector: &Vector) -> String {
+        let mut out = Vec::new();
+        let mut writer = serde_json::Serializer::with_formatter(
+            &mut out,
+            serde_json::ser::PrettyFormatter::with_indent(b" "),
+        );
+        vector.serialize(&mut writer).unwrap();
+        String::from_utf8(out).unwrap() + "\n"
+    }
+
+    /// The vector as the FILE has it.
+    fn file() -> Vector {
+        let path = path();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// THE FILE IS WHAT THE PACKER WRITES NOW. Written by this test where
+    /// `CLPSI_WRITE_CHECKERS_VECTOR` is set
+    /// (`CLPSI_WRITE_CHECKERS_VECTOR=1 cargo test -p clpsi --bin clpsi the_vector_file`),
+    /// and held to it everywhere else. THE FAULT: [`Checker`] declared as a
+    /// record that may grow (the packer then writes a heading before each
+    /// entry), or its members in the other order.
+    #[test]
+    fn the_vector_file_is_what_the_packer_writes() {
+        let made = text(&made());
+        if std::env::var_os("CLPSI_WRITE_CHECKERS_VECTOR").is_some() {
+            std::fs::write(path(), &made).unwrap();
+        }
+        let path = path();
+        let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(file, made);
+    }
+
+    /// An outcome in the vector's terms: `accepted` with the entries, as
+    /// the file writes them, or `refused` with none.
+    type Outcome = (String, Option<Vec<Entry>>);
+
+    /// What this terminal's reader makes of the case `name` of the FILE,
+    /// and what the file says of it.
+    fn read_and_said(name: &str) -> (Outcome, Outcome) {
+        let vector = file();
+        let case = vector
+            .cases
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("the vector has no case `{name}`"));
+        let read = match Checkers::of_packed(&unhex(&case.packed)) {
+            Ok(read) => (
+                "accepted".to_string(),
+                Some(
+                    read.entries()
+                        .iter()
+                        .map(|entry| Entry {
+                            account: entry.account.value.to_string(),
+                            codeId: hex(&entry.codeId),
+                        })
+                        .collect(),
+                ),
+            ),
+            Err(_) => ("refused".to_string(), None),
+        };
+        (read, (case.outcome.clone(), case.entries.clone()))
+    }
+
+    /// THE FAULT: an empty body refused (a chain with no key checker has
+    /// an answer: this one).
+    #[test]
+    fn the_vector_the_empty_list_is_an_answer() {
+        let (read, said) = read_and_said("the empty list");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: an entry's two halves read the other way round, or the
+    /// account's number read from its bytes in the other order.
+    #[test]
+    fn the_vector_one_entry() {
+        let (read, said) = read_and_said("one entry");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: the entries put in another order than the answer's.
+    #[test]
+    fn the_vector_the_default_checkers_in_the_answers_order() {
+        let (read, said) = read_and_said(
+            "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids",
+        );
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: an account this terminal does not know dropped, or the
+    /// answer refused for it.
+    #[test]
+    fn the_vector_an_unknown_account_is_kept() {
+        let (read, said) =
+            read_and_said("an account the reader does not know among them (verify-new)");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: two accounts with one id refused (as the same ACCOUNT
+    /// twice is).
+    #[test]
+    fn the_vector_two_accounts_may_hold_the_same_id() {
+        let (read, said) =
+            read_and_said("two accounts holding the same id (verify-r1 and verify-br1)");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: bytes that are no whole number of entries read as far as
+    /// they go (the entries before the odd bytes taken).
+    #[test]
+    fn the_vector_one_byte_short_is_refused() {
+        let (read, said) = read_and_said("one byte short");
+        assert_eq!(read, said);
+    }
+    #[test]
+    fn the_vector_one_byte_more_is_refused() {
+        let (read, said) = read_and_said("one byte more");
+        assert_eq!(read, said);
+    }
+    #[test]
+    fn the_vector_half_an_entry_more_is_refused() {
+        let (read, said) = read_and_said("8 bytes more (half an entry)");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: an id of 8 zero bytes taken as an id.
+    #[test]
+    fn the_vector_a_zero_id_is_refused() {
+        let (read, said) = read_and_said("an id of 8 zero bytes");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: an account listed twice taken (the first entry, the
+    /// last, or both).
+    #[test]
+    fn the_vector_the_same_account_twice_is_refused() {
+        let (read, said) = read_and_said("the same account twice");
+        assert_eq!(read, said);
+    }
+
+    /// THE FAULT: "twice" taken to mean the same ENTRY twice: an account
+    /// listed again with another id taken (with the first id, or the last).
+    #[test]
+    fn the_vector_the_same_account_twice_with_another_id_is_refused() {
+        let (read, said) = read_and_said("the same account twice, with another id");
+        assert_eq!(read, said);
+    }
+
+    /// Each way of getting no table has its own sentence.
+    fn said(status: u16, content_type: Option<&str>, body: &[u8]) -> String {
+        match Checkers::of_reply(status, content_type, body) {
+            Ok(checkers) => format!("{} checkers", checkers.entries().len()),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+    const BYTES: Option<&str> = Some("application/octet-stream");
+
+    /// THE FAULT: a node that does not know the path (a node of before the
+    /// change answers 404 there) read as a chain with no key checker.
+    #[test]
+    fn a_reply_that_is_no_200_gives_no_table() {
+        assert_eq!(
+            said(404, Some("text/plain"), b"The resource '/common/checkers' was not found"),
+            "the node's /common/checkers does not give the network's key checkers (HTTP 404: The resource '/common/checkers' was not found)"
+        );
+    }
+
+    /// THE FAULT: a body that is not said to be bytes unpacked anyway (a
+    /// page of text of 16 or 32 characters would be "a table").
+    #[test]
+    fn a_reply_that_is_not_bytes_gives_no_table() {
+        assert_eq!(
+            [
+                said(200, Some("text/html"), b"<html>sign in</html>............"),
+                said(200, None, b""),
+            ],
+            [
+                "the node's /common/checkers does not give the network's key checkers (its reply is text/html, not application/octet-stream)",
+                "the node's /common/checkers does not give the network's key checkers (its reply is of no stated type, not application/octet-stream)",
+            ]
+        );
+    }
+
+    /// The three refusals of the bytes, in their words; and the empty
+    /// table, which is none.
+    #[test]
+    fn each_refusal_of_the_bytes_says_which_it_is() {
+        let packed = |entries: &[Checker]| psio::to_pssz(&entries.to_vec());
+        let r1 = holds(VERIFY_R1, IDS[0]);
+        let zero = Checker {
+            account: VERIFY_K1,
+            codeId: [0; 8],
+        };
+        assert_eq!(
+            [
+                said(200, BYTES, &packed(&[r1])[..15]),
+                said(200, BYTES, &packed(&[r1, zero])),
+                said(200, BYTES, &packed(&[r1, holds(VERIFY_R1, IDS[1])])),
+                said(200, BYTES, b""),
+            ],
+            [
+                "the node's /common/checkers does not give the network's key checkers (its 15 bytes are not the list: 16 bytes for each checker)",
+                "the node's /common/checkers does not give the network's key checkers (verify-k1 is listed with an id of 8 zero bytes, which names no code)",
+                "the node's /common/checkers does not give the network's key checkers (verify-r1 is listed twice)",
+                "0 checkers",
+            ]
+        );
+    }
+
+    /// The entry of one account, and none for an account that is not there.
+    #[test]
+    fn the_entry_of_an_account_is_its_own_and_an_account_not_listed_has_none() {
+        let table = [holds(VERIFY_K1, IDS[0]), holds(VERIFY_R1, IDS[1])];
+        let checkers = Checkers::of_packed(&psio::to_pssz(&table.to_vec())).unwrap();
+        assert_eq!(
+            [
+                checkers.entry(VERIFY_R1),
+                checkers.entry(VERIFY_K1),
+                checkers.entry(VERIFY_384)
+            ],
+            [Some(table[1]), Some(table[0]), None]
+        );
+    }
+}
