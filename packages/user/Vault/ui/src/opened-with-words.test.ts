@@ -44,6 +44,7 @@ const SAID: [string, (byKey: boolean) => string, string, string][] = [
         "At least 12 characters. The file opens with this password alone, without your passkey: choose one nobody could guess, and keep the file where others cannot get it.",
     ],
     ["what the page's list says unlocks the keys", (k) => page(k).openedWith, "secret key", "passkey"],
+    ["the unlock's first moment, under \"Opening your vault\"", (k) => unlock(k).opening("kay"), "Confirm with the secret key for kay.", "Confirm with the passkey for kay."],
     ["the unlock's button to ask again", (k) => unlock(k).again, "Use your secret key", "Use your passkey"],
     ["the unlock, where nothing was used", (k) => unlock(k).opens("kay"), "Your secret key for kay opens it.", "Your passkey for kay opens it."],
     ["the unlock, where what was used is another account's: its heading", (k) => unlock(k).notTheAccounts, "Not this account's secret key", "Not this account's passkey"],

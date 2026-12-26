@@ -31,6 +31,8 @@ export const vaultPageWords = (byKey: boolean) => {
 export const unlockWords = (byKey: boolean) => {
     const it = openedWith(byKey);
     return {
+        /** Under "Opening your vault", from the page's first moment until what opens it is asked for. */
+        opening: (account: string) => `Confirm with the ${it} for ${account}.`,
         again: `Use your ${it}`,
         opens: (account: string) => `Your ${it} for ${account} opens it.`,
         notTheAccounts: `Not this account's ${it}`,

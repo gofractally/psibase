@@ -893,8 +893,10 @@ const openVault = async () => {
     const attempt = async (): Promise<void> => {
         let unlocked: Unlocked | undefined;
         try {
-            const opening = () => screen("Opening your vault", `Confirm with the passkey for ${account}.`, true);
-            opening();
+            // (`opening`: the screen while a passkey is asked for. The page's first moment says what this visit asks
+            // for first: where that is the key, nothing of a passkey. opened-with-words.ts.)
+            const opening = () => screen("Opening your vault", unlockWords(false).opening(account), true);
+            screen("Opening your vault", unlockWords(asked === "key").opening(account), true);
             const record = await store.load(await idOf(account));
             // The passkeys this vault is wrapped for, where there is one.
             // (And none where the key is asked for, nor where the vault's record says key: named-passkey.ts.)
