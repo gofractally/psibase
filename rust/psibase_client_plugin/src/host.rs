@@ -1211,21 +1211,24 @@ fn account_of_result(bytes: &[u8]) -> psio::pssz::PsszResult<Option<AccountNumbe
 /// it: a plugin that asks nothing of the kind does not carry it.
 ///
 /// The host makes one request to the node for each call, as nobody, and
-/// keeps nothing: asked again, it reads again. The call FAILS where the
-/// node did not answer with status 200 and the content type
-/// `application/octet-stream`. Every failure of this call is of the kind
+/// keeps nothing: asked again, it reads again. A 200 is the list when the
+/// MEDIA TYPE of its content type is `application/octet-stream`: the part
+/// before the first `;`, trimmed, letter case not counted (so
+/// `Application/Octet-Stream; charset=binary` is the list, and
+/// `application/octet-stream-like` is not). The call FAILS for every
+/// other answer. Every failure of this call is of the kind
 /// [`crate::kind::HOST`], in the host's words, which are the same in
 /// every host:
 ///
 /// - `the node did not say which code checks a key (<status>): <the
 ///   node's words>`;
 /// - `the node did not say which code checks a key: its answer is not
-///   bytes (<content type>)`;
+///   bytes (<content type>)`, the content type quoted as it came, whole;
 /// - `the node did not say which code checks a key: it was not reached
 ///   (<why>)`.
 ///
 /// "Could not be read" is never answered as an empty list. No bytes with
-/// status 200 and that content type ARE an answer, the node's own: the
+/// status 200 and that media type ARE an answer, the node's own: the
 /// empty list, which says the chain has no checker of keys. The reader
 /// takes it as that.
 ///
