@@ -619,9 +619,9 @@ budget does not depend on a machine's speed. A run of a checker counts:
 - 1 more for each function of its module that begins to run, whether the module called it
   (`call`, `call_indirect`) or the node entered it;
 - 1 more for each byte of a `memory.fill`, `memory.copy` or `memory.init`;
-- 1 more for each page of a `memory.grow` that is granted;
-- 1 more for each element of a `table.fill`, `table.copy` or `table.init`, and of a
-  `table.grow` that is granted;
+- 1 more for each element of a `table.fill`, `table.copy` or `table.init`;
+- nothing more for a `memory.grow` or a `table.grow`: each is the operator's 1, whatever
+  is asked and whatever is granted;
 - 500 for each call it makes to the node, and 1 for each byte the call copies.
 
 An operator that is not executed counts nothing. This is what the engine both native node
@@ -630,12 +630,13 @@ engine could count the same. (`vectors/claim-gas-unit.json`: 26 small modules, e
 count and how to make it by hand, and three that show where the engine looks at the gas
 left.)
 
-ONE EDGE OF THE COUNT IS THE ENGINE'S OWN, AND IS TO BE DECIDED (`claims-build.md`, 4.1): a
-`memory.grow` or a `table.grow` that is REFUSED still counts its pages or elements where
-the engine's compiler sees their number as a constant of at most 128. Whether it sees one
-hangs on how that compiler works: a constant read from a local is seen in straight code and
-not inside a loop (four of the vectors). No other engine could follow that from this text.
-The count of a run that ends hangs on nothing else of the engine.
+Why a grow costs nothing by its size: what an instance may grow to is bounded by the
+limits the code of a proof is held to (its pages, its table elements), once for each
+instance, and that bounded work belongs to `setup`. The pages cost nothing more until they
+are written, which is counted. (The engine can count a page or an element, but whether it
+counts one that is REFUSED hangs on what its compiler sees as a constant, which is no rule
+a second implementation could follow: `claims-build.md`, 4.1. The node's cost table sets
+both to nothing, and nine of the vectors hold it there.)
 
 A transaction states ONE budget for all its claims, in the 2 bytes of `claimBudget`. They are
 not an amount but a share of the chain's limit `L` for one transaction's proofs:
@@ -686,10 +687,11 @@ each point with its exact refusal texts and says what of it is built):
   as claims; no claim states 0; `n * setup` is at most `gas`.
 - A run is over where it used more than `gas - n * setup`: exactly, although the engine does
   not stop a run at the operator that passes a limit. It looks at the gas left where a
-  function begins, at the head of each turn of a loop and after a bulk operator, and stops
-  a run that has by then used as much as it was given, or more. So the node gives a run its
-  limit and 1 more, and the run is over exactly where the engine stopped it for gas, or a
-  charge of the node was more than it had left, or it ended with nothing left.
+  function begins, at the head of each turn of a loop and after a bulk operator (a fill, a
+  copy or an init, of memory or of a table; not a grow), and stops a run that has by then
+  used as much as it was given, or more. So the node gives a run its limit and 1 more, and
+  the run is over exactly where the engine stopped it for gas, or a charge of the node was
+  more than it had left, or it ended with nothing left.
 - A run that goes over its limit and then fails by a trap, before the engine has looked
   again, is refused with the trap's text and not with the budget's. It is refused either
   way, and the text of a refusal is no rule between nodes.

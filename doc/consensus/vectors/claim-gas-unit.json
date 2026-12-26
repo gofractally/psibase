@@ -4,10 +4,9 @@
     "1 for each operator executed, but else and end, which are nothing",
     "1 more for each function of the module that begins to run, called by the module or entered from outside",
     "1 more for each byte of a memory.fill, memory.copy or memory.init",
-    "1 more for each page of a memory.grow that is granted",
-    "1 more for each element of a table.fill, table.copy or table.init, and of a table.grow that is granted",
-    "THE ENGINE'S OWN, which the lines above do not say, and to be decided (claims-build.md, 4.1): a memory.grow or table.grow whose amount the engine's compiler sees as a constant of at most 128 counts its pages or elements also when it is refused",
-    "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
+    "1 more for each element of a table.fill, table.copy or table.init",
+    "nothing more for a memory.grow or a table.grow: each is the operator's 1, whatever is asked and whatever is granted",
+    "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator (a fill, a copy or an init, of memory or of a table; not a grow) whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
     "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left"
   ],
   "counts": [
@@ -128,16 +127,16 @@
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (memory.grow (local.get $n))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a08010600200040000b000d046e616d65020601000100016e",
       "argument": 3,
-      "gas": 6,
-      "count": "1 the function; 2: local.get memory.grow; 3 pages"
+      "gas": 3,
+      "count": "1 the function; 2: local.get memory.grow; nothing for the 3 pages"
     },
     {
       "name": "memory.grow of 3 pages, granted, the pages a constant",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param i32) (result i32) (memory.grow (i32.const 3))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a08010600410340000b",
       "argument": 0,
-      "gas": 6,
-      "count": "1 the function; 2: i32.const memory.grow; 3 pages"
+      "gas": 3,
+      "count": "1 the function; 2: i32.const memory.grow; nothing for the 3 pages"
     },
     {
       "name": "memory.grow of 1 page, refused",
@@ -152,16 +151,16 @@
       "text": "(module (memory (export \"memory\") 1 1) (func (export \"run\") (param i32) (result i32) (memory.grow (i32.const 1))))",
       "module": "0061736d0100000001060160017f017f03020100050401010101071002066d656d6f727902000372756e00000a08010600410140000b",
       "argument": 0,
-      "gas": 4,
-      "count": "1 the function; 2: i32.const memory.grow; 1 THE PAGE, THOUGH REFUSED"
+      "gas": 3,
+      "count": "1 the function; 2: i32.const memory.grow; nothing for the page"
     },
     {
       "name": "memory.grow of 1 page, refused, the constant read from a local",
       "text": "(module (memory (export \"memory\") 1 1) (func (export \"run\") (param i32) (result i32) (local $p i32) (local.set $p (i32.const 1)) (memory.grow (local.get $p))))",
       "module": "0061736d0100000001060160017f017f03020100050401010101071002066d656d6f727902000372756e00000a0e010c01017f41012101200140000b000d046e616d650206010001010170",
       "argument": 0,
-      "gas": 6,
-      "count": "1 the function; 4: i32.const local.set local.get memory.grow; 1 THE PAGE, THOUGH REFUSED"
+      "gas": 5,
+      "count": "1 the function; 4: i32.const local.set local.get memory.grow; nothing for the page"
     },
     {
       "name": "memory.grow of 1 page, refused, the constant read from a local in a loop",
@@ -200,8 +199,8 @@
       "text": "(module (memory (export \"memory\") 1) (table 1 funcref) (func (export \"run\") (param $n i32) (result i32) (table.grow (ref.null func) (local.get $n))))",
       "module": "0061736d0100000001060160017f017f030201000404017000010503010001071002066d656d6f727902000372756e00000a0b010900d0702000fc0f000b000d046e616d65020601000100016e",
       "argument": 5,
-      "gas": 9,
-      "count": "1 the function; 3: ref.null local.get table.grow; 5 elements"
+      "gas": 4,
+      "count": "1 the function; 3: ref.null local.get table.grow; nothing for the 5 elements"
     },
     {
       "name": "table.grow of 1 element, refused",
@@ -216,8 +215,8 @@
       "text": "(module (memory (export \"memory\") 1) (table 1 1 funcref) (func (export \"run\") (param i32) (result i32) (table.grow (ref.null func) (i32.const 1))))",
       "module": "0061736d0100000001060160017f017f03020100040501700101010503010001071002066d656d6f727902000372756e00000a0b010900d0704101fc0f000b",
       "argument": 0,
-      "gas": 5,
-      "count": "1 the function; 3: ref.null i32.const table.grow; 1 THE ELEMENT, THOUGH REFUSED"
+      "gas": 4,
+      "count": "1 the function; 3: ref.null i32.const table.grow; nothing for the element"
     }
   ],
   "limits": [

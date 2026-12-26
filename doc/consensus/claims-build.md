@@ -1134,8 +1134,8 @@ texts, and where the stated gas goes. Until it is built a node accepts any `clai
 and what bounds a claim's run is what 3.2 says under that heading.
 
 THE UNIT IS DECIDED: gas is what the engine counts under the node's cost table (4.1), and
-`claims.md`, section 7, says what that count is. ONE EDGE OF IT IS STILL TO BE DECIDED: a
-grow that is refused (4.1, "The edge").
+`claims.md`, section 7, says what that count is. A grow costs the operator's 1 and nothing
+by its size (4.1, "A grow").
 
 ### 4.1 The unit: what is counted in verify mode
 
@@ -1157,8 +1157,8 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
 | a function of the module that BEGINS TO RUN, whoever entered it: a `call` or `call_indirect` of the module, or the node entering an export (`called`, `start`, the start function, `psibase_alloc`) | 1 more |
 | `memory.fill`, `memory.copy`, `memory.init` | 1 more for each byte |
-| `memory.grow` that is granted | 1 more for each page |
-| `table.fill`, `table.copy`, `table.init`, and `table.grow` that is granted | 1 more for each element |
+| `table.fill`, `table.copy`, `table.init` | 1 more for each element |
+| `memory.grow`, `table.grow` | nothing more: the operator's 1, whatever is asked and whatever is granted |
 
 So a call to a function of the module costs 2 before the function's own operators: 1 for
 `call`, 1 for the function. An operator that is not executed counts nothing. The count
@@ -1181,42 +1181,39 @@ node's engine crate runs the file's bytes and makes the file from its own tables
 (`what_each_cost_table_counts`); the native node program written in C++ is to run the
 same file.
 
-**The edge: a grow that is refused. TO BE DECIDED.** Measured, and in the vector file:
+**A grow costs 1. DECIDED** (BUILT: the two entries of the node's cost table for a grow,
+`memory_grow_per_page` and `table_grow_per_element`, are 0, and nine of the vectors hold a
+grow at the operator's 1: granted and refused, the amount read, a constant, and a constant
+read from a local in straight code and in a loop, for memory and for a table).
 
-| `memory.grow` of 1 page, refused (the memory's limit is 1 page) | Used |
-|---|---|
-| the number of pages read from a parameter | 3: the function, `local.get`, `memory.grow` |
-| the number of pages an `i32.const` | 4: the same 3, and 1 FOR THE PAGE |
-| a constant, set to a local and read back, in straight code | 6: 5, and 1 FOR THE PAGE |
-| the same inside a loop | 10: nothing for the page |
+`memory.grow` and `table.grow` cost the operator's 1, whatever is asked and whatever is
+granted. What an instance may grow to is bounded by the limits the code of a proof is held
+to (`max_pages`, `max_table_elements`), once for each instance, and that bounded work
+belongs to `setup`. The pages cost nothing more until they are written, which is counted.
 
-The engine's compiler counts the units of a bulk operator after the operator has done its
-work, so that one which fails is not counted, EXCEPT where it sees the size as a constant
-of at most 128: then it counts them before, without looking at the outcome. For a fill, a
-copy or an init that changes nothing: they succeed or the run fails. A grow can be
-refused and the run go on, and then the count differs by what the compiler saw. What it
-sees is not a property of the module that a rule could state: the same local holding the
-same constant is seen in straight code and not in a loop. `table.grow` is the same (a
-vector: 1 element as a constant, refused, counts the element).
+Why not a unit for each page and element, which is the engine's own setting: the count
+would hang on the engine's compiler. It counts the units of a bulk operator after the
+operator has done its work, so that one which fails is not counted, EXCEPT where it sees
+the size as a constant of at most 128: then it counts them before, without looking at the
+outcome. For a fill, a copy or an init that changes nothing: they succeed or the run
+fails. A grow can be refused and the run go on, and under that setting a refused grow of
+one page counted the page where the compiler saw a constant and not where it did not
+(measured before the decision; the last column is the vector file's):
 
-Both native node programs link this one engine, so they count alike today. But the text
-above does not say what a refused grow costs, and no text could without describing that
-compiler. Three ways out, each a setting of the node's cost table and nothing else:
+| `memory.grow` of 1 page, refused (the memory's limit is 1 page) | With a unit for each page | Now |
+|---|---|---|
+| the number of pages read from a parameter | 3: the function, `local.get`, `memory.grow` | 3 |
+| the number of pages an `i32.const` | 4: the same 3, and 1 for the page | 3 |
+| a constant, set to a local and read back, in straight code | 6: 5, and 1 for the page | 5 |
+| the same inside a loop | 10: nothing for the page | 10 |
 
-1. `memory.grow` and `table.grow` cost nothing by their size (the two entries of the
-   table at 0): a grow is 1, as any operator. PROPOSED. The edge is gone, with nothing of
-   the engine left in the count. What a grow can cost a node is bounded by the limits of
-   the code (`max_pages`, `max_table_elements`), once for each instance, and that is what
-   `setup` is charged for; the pages do not cost more until they are written, which is
-   counted.
-2. A page or an element costs 129 to 255 (one byte holds the entry). A constant grow of
-   one page is then over the 128 and is counted after the work like any other, so only a
-   granted grow counts. The edge is gone as long as the engine keeps its 128; the vectors
-   would say when it does not.
-3. As it is, 1 for each page and element, and the edge stays the engine's own.
-
-What changes with the decision: the two entries in `every_operator_cost`, the counts of
-the grow vectors, and the sentences of `claims.md` that name the edge.
+What a compiler sees as a constant is no property of a module that a rule could state:
+the same local holding the same constant is seen in straight code and not in a loop. No
+second implementation could follow it. With both entries at 0 nothing of that compiler is
+left in the count. (A page or an element at 129 to 255 units would also have kept a
+constant grow from being counted before its outcome, for as long as the engine keeps its
+128: not taken.) Nor does the engine look at the gas left after a grow any more (4.4): it
+has nothing to charge there.
 
 **The node's calls** (NOT BUILT). On top of the 1 the engine counts for the `call` operator
 that makes it, a call to the node costs 500, taken before the call is looked at, and then
@@ -1277,6 +1274,9 @@ nothing for the node's calls, which are not built: an accepted check makes one
 
 - The count is the same on every run of one check, whether or not the module was
   compiled for that run.
+- It is the same with a grow at the operator's 1 as it was with a unit for each page and
+  element (measured under both): none of the three is granted a `memory.grow` or a
+  `table.grow` in what is counted.
 - It moves with the key and with what is signed for K1 and R1. Over 32 other keys and
   hashes: K1 4,958,923 to 5,051,021 (0.9% either side of the middle), R1 9,407,844 to
   9,488,019 (0.4%). BLS used the same for each of 8. THE LARGEST OF 32 IS NO BOUND:
@@ -1490,8 +1490,9 @@ it called included and its own `setup` not. A run is over where `used > R`.
 
 The engine does not stop at the operator that passes a limit: it looks at the gas left
 where a function begins, at the head of each turn of a loop and after a bulk operator
-(one whose size is not a constant of at most 128), and stops a run that has by then used
-AS MUCH AS it was given, or more. So a run given `R` could end having used a few units
+(a fill, a copy or an init, of memory or of a table, whose size is not a constant of at
+most 128; not a grow, which costs nothing by its size), and stops a run that has by then
+used AS MUCH AS it was given, or more. So a run given `R` could end having used a few units
 more (`limits` of `vectors/claim-gas-unit.json`: a module for each of the three places,
 with what a call does for each amount of gas around what it uses). The node therefore
 gives each run `R + 1` (`R` where that does not fit 64 bits) and counts it over where
@@ -1613,8 +1614,9 @@ the tables of the tests make, so a count changes in both or the tests fail.
    size), `memory.copy`, `memory.init`; `memory.grow` granted and refused, with the
    number of pages read, a constant, and a constant read from a local in straight code
    and in a loop; `table.fill`, `table.copy`, `table.init`; `table.grow` granted and
-   refused. Beside the file: what the engine's own table gives for seven of them, and
-   that the count is written down before an `unreachable` traps.
+   refused; every grow the operator's 1 and no more. Beside the file: what the engine's
+   own table gives for seven of them, and that the count is written down before an
+   `unreachable` traps.
 2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 26 under both
    profiles, with service debugging, and in a pool.
 3. `a_limit_is_exact_when_the_call_is_given_one_more`: the three modules of `limits`

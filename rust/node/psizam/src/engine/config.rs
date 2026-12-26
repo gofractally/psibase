@@ -80,20 +80,23 @@ pub struct EngineOptions {
 /// Whatever the table says, the engine counts three things more, and they
 /// are the same under both: ONE FOR EACH FUNCTION OF THE MODULE THAT
 /// BEGINS TO RUN (called by the module or entered from the node); one for
-/// each byte of a `memory.fill`, `memory.copy` or `memory.init`, each page
-/// a `memory.grow` is granted, each element of a `table.fill`,
-/// `table.copy`, `table.init` or granted `table.grow`; and nothing for an
-/// operator in code that cannot be reached.
+/// each byte of a `memory.fill`, `memory.copy` or `memory.init` and each
+/// element of a `table.fill`, `table.copy` or `table.init`; and nothing
+/// for an operator in code that cannot be reached. A GROW is where the two
+/// differ: see each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Costs {
     /// The engine's own table: one for each operator, and nothing for
     /// `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `else` and
-    /// `end`. The gas of the index threads.
+    /// `end`; one more for each page a `memory.grow` is granted and each
+    /// element a `table.grow` is granted. The gas of the index threads.
     Engine,
     /// One for EVERY operator the code executes, `nop`, `drop`, `block`,
     /// `loop`, `return` and `unreachable` too. Nothing for `else` and
     /// `end`, which are no instructions of their own: they mark where a
-    /// `block`, a `loop`, an `if` or a function body ends.
+    /// `block`, a `loop`, an `if` or a function body ends. A `memory.grow`
+    /// and a `table.grow` cost that 1 and nothing by their size, whatever
+    /// is asked and whatever is granted.
     EveryOperator,
 }
 
@@ -106,6 +109,16 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
     cost.Loop = 1;
     cost.Return = 1;
     cost.Unreachable = 1;
+    // A grow costs nothing by its size. What an instance may grow to is
+    // bounded by the limits its code is held to, and the pages cost nothing
+    // more until they are written, which is counted. With a unit for each
+    // page or element the count would hang on the engine's compiler: it
+    // counts them after the grow, and so only where it is granted, EXCEPT
+    // where it sees their number as a constant of at most 128, which it
+    // counts before, also for a grow that is then refused
+    // (doc/consensus/claims-build.md, 4.1).
+    cost.variable.memory_grow_per_page = 0;
+    cost.variable.table_grow_per_element = 0;
     cost
 }
 
@@ -763,8 +776,8 @@ mod tests {
                     (func (export "run") (param $n i32) (result i32)
                       (memory.grow (local.get $n))))"#,
                 argument: 3,
-                gas: 1 + 2 + 3,
-                count: "1 the function; 2: local.get memory.grow; 3 pages",
+                gas: 1 + 2,
+                count: "1 the function; 2: local.get memory.grow; nothing for the 3 pages",
             },
             Count {
                 name: "memory.grow of 3 pages, granted, the pages a constant",
@@ -772,8 +785,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (memory.grow (i32.const 3))))"#,
                 argument: 0,
-                gas: 1 + 2 + 3,
-                count: "1 the function; 2: i32.const memory.grow; 3 pages",
+                gas: 1 + 2,
+                count: "1 the function; 2: i32.const memory.grow; nothing for the 3 pages",
             },
             Count {
                 name: "memory.grow of 1 page, refused",
@@ -790,8 +803,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (memory.grow (i32.const 1))))"#,
                 argument: 0,
-                gas: 1 + 2 + 1,
-                count: "1 the function; 2: i32.const memory.grow; 1 THE PAGE, THOUGH REFUSED",
+                gas: 1 + 2,
+                count: "1 the function; 2: i32.const memory.grow; nothing for the page",
             },
             Count {
                 name: "memory.grow of 1 page, refused, the constant read from a local",
@@ -800,8 +813,8 @@ mod tests {
                       (local.set $p (i32.const 1))
                       (memory.grow (local.get $p))))"#,
                 argument: 0,
-                gas: 1 + 4 + 1,
-                count: "1 the function; 4: i32.const local.set local.get memory.grow; 1 THE PAGE, THOUGH REFUSED",
+                gas: 1 + 4,
+                count: "1 the function; 4: i32.const local.set local.get memory.grow; nothing for the page",
             },
             Count {
                 name: "memory.grow of 1 page, refused, the constant read from a local in a loop",
@@ -858,8 +871,8 @@ mod tests {
                     (func (export "run") (param $n i32) (result i32)
                       (table.grow (ref.null func) (local.get $n))))"#,
                 argument: 5,
-                gas: 1 + 3 + 5,
-                count: "1 the function; 3: ref.null local.get table.grow; 5 elements",
+                gas: 1 + 3,
+                count: "1 the function; 3: ref.null local.get table.grow; nothing for the 5 elements",
             },
             Count {
                 name: "table.grow of 1 element, refused",
@@ -878,8 +891,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (table.grow (ref.null func) (i32.const 1))))"#,
                 argument: 0,
-                gas: 1 + 3 + 1,
-                count: "1 the function; 3: ref.null i32.const table.grow; 1 THE ELEMENT, THOUGH REFUSED",
+                gas: 1 + 3,
+                count: "1 the function; 3: ref.null i32.const table.grow; nothing for the element",
             },
         ]
     }
@@ -958,10 +971,9 @@ mod tests {
             "1 for each operator executed, but else and end, which are nothing",
             "1 more for each function of the module that begins to run, called by the module or entered from outside",
             "1 more for each byte of a memory.fill, memory.copy or memory.init",
-            "1 more for each page of a memory.grow that is granted",
-            "1 more for each element of a table.fill, table.copy or table.init, and of a table.grow that is granted",
-            "THE ENGINE'S OWN, which the lines above do not say, and to be decided (claims-build.md, 4.1): a memory.grow or table.grow whose amount the engine's compiler sees as a constant of at most 128 counts its pages or elements also when it is refused",
-            "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
+            "1 more for each element of a table.fill, table.copy or table.init",
+            "nothing more for a memory.grow or a table.grow: each is the operator's 1, whatever is asked and whatever is granted",
+            "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator (a fill, a copy or an init, of memory or of a table; not a grow) whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
             "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left",
         ];
         let mut out = String::from("{\n");
@@ -1196,8 +1208,8 @@ mod tests {
     /// exactly the file's `gas` when it ends. The cases are small enough
     /// to count by hand, and the file says how: one for each operator
     /// executed (`else` and `end` are none), one for each function that
-    /// begins to run, one for each byte, page or element of a bulk
-    /// operator.
+    /// begins to run, one for each byte or element of a fill, a copy or an
+    /// init, and nothing more for a grow.
     #[test]
     fn what_each_cost_table_counts() {
         let vectors = unit_vectors();
