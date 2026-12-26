@@ -4,9 +4,12 @@
 #include <cstring>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/fileUtil.hpp>
+#include <psibase/storedCode.hpp>
+#include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Nop.hpp>
@@ -168,4 +171,62 @@ TEST_CASE("x-keys asks as an account only for a service that proves it holds the
    }
    CHECK(ask(alice).status == HttpStatus::ok);
    CHECK(ask(bob).status != HttpStatus::ok);
+}
+
+// THE KEY'S CHECKER HAS TO ANSWER `true` (doc/consensus/claims-build.md,
+// 3.3, "A caller by account takes `true` and nothing else"). x-keys has the
+// account the table of verifiers names for the key's type check the
+// caller's signature, before it asks the account's auth service anything.
+// Here the code AT that account is replaced by code that answers every
+// signature `false` and does not abort (CheckerStub, packages/
+// psibase_tests). The signature is the vault's both times. The fault this
+// fails on: a question that goes on past the checker because the checker
+// "did not abort".
+//
+// What is held here is the checker's part alone. Whether the question is
+// then asked is the auth service's to say, of a claim that names the
+// checker by its account: that is the case above, and it moves with 3.5
+// ("Who moves to it").
+TEST_CASE("x-keys goes on past a key's checker only where the checker answers true")
+{
+   DefaultTestChain t;
+   auto             alice = AccountNumber{"alice123"};
+   installCaller(t);
+   auto key = keyOf(t);
+   REQUIRE(t.to<AuthSig>()
+               .newAccount(alice, KeySpec::of(key), KeySpec::of(key), std::nullopt)
+               .succeeded());
+   t.startBlock();
+
+   const std::string_view notAccepted = "the claim's code did not accept the proof";
+   auto                   ask         = [&]
+   {
+      const Action nop{.sender = alice, .service = Nop::service, .method = MethodNumber{"nop"}};
+      auto         reply = t.post<HttpReply>(XKeysCaller::service, "/ask", JsonBody{nop});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   // The chain's own checker answers `true` for the vault's signature: the
+   // checker is not what the question stops at, if it stops.
+   {
+      auto [status, text] = ask();
+      INFO(text);
+      CHECK(text.find(notAccepted) == std::string::npos);
+      CHECK(text.find("was not serialized as expected") == std::string::npos);
+      CHECK(text.find("signature invalid") == std::string::npos);
+   }
+
+   // The same account with code that answers `false`
+   {
+      using SystemService::SetCode;
+      const auto          checker = requireVerifierFor(key.data);
+      transactor<SetCode> setCode{checker, SetCode::service};
+      const auto          stated = notCompressed(readWholeFile("CheckerStub.wasm"));
+      expect(t.pushTransaction(t.makeTransaction(
+          {setCode.setCode(checker, 0, 0, stated.inflatedSize, stated.code)})));
+      t.startBlock();
+   }
+   auto [status, text] = ask();
+   INFO(text);
+   CHECK(status == HttpStatus::internalServerError);
+   CHECK(text.find(notAccepted) != std::string::npos);
 }

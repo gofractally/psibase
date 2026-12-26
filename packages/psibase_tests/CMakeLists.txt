@@ -23,6 +23,9 @@ function(add suffix)
     service(TestImport "${suffix}" src/TestImport.cpp)
 
     service(AbortService "${suffix}" src/AbortService.cpp)
+    # A checker whose answer the asker picks: for the tests of what asks a
+    # checker (doc/consensus/claims-build.md, 3.3 and 3.5)
+    service(CheckerStub "${suffix}" src/CheckerStub.cpp)
     service(Recurse "${suffix}" src/Recurse.cpp)
     service(AskRegion "${suffix}" src/AskRegion.cpp)
     service(EmitEvents "${suffix}" src/EmitEvents.cpp)

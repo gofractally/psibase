@@ -6,6 +6,7 @@
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/storedCode.hpp>
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/BlockProofRow.hpp>
@@ -19,6 +20,7 @@
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
 #include <services/test/AuthTest.hpp>
+#include <services/test/CheckerStub.hpp>
 #include <services/test/RemoveCode.hpp>
 #include <services/user/Nop.hpp>
 
@@ -373,6 +375,150 @@ TEST_CASE("Test login")
       auto user   = client.get<std::optional<AccountNumber>>("/");
       CHECK(user == std::optional{alice});
    }
+}
+
+namespace
+{
+   // The body of POST /guest-login, as a browser sends it
+   struct GuestSignIn
+   {
+      std::vector<char> key;
+      std::int64_t      exp;
+      std::vector<char> sig;
+      PSIO_REFLECT(GuestSignIn, key, exp, sig)
+   };
+
+   std::string replyText(const HttpReply& reply)
+   {
+      return std::string{reply.body.begin(), reply.body.end()};
+   }
+
+   // What a caller says of an answer it cannot read as a `bool`
+   constexpr std::string_view noBool =
+       "value returned from verifySys was not serialized as expected";
+   // and of the answer `false`
+   constexpr std::string_view notAccepted = "the claim's code did not accept the proof";
+}  // namespace
+
+// A SIGN-IN IS TAKEN ONLY WHERE ITS CLAIM'S CHECKER ANSWERS `true`
+// (doc/consensus/claims-build.md, 3.3, "A caller by account takes `true`
+// and nothing else"). r-transact has the account a sign-in's claim names
+// check the proof. Here that account runs code that answers what the proof
+// asks for (CheckerStub), and the account that signs in asks for no key
+// (auth-any takes every claim), so the checker's answer alone decides.
+// The faults this fails on: a sign-in that goes on wherever the checker
+// "did not abort" gets a token for `false`, `02`, `01 00` and for no
+// answer at all; one that reads the answer and does not look at its value
+// gets one for `false`.
+TEST_CASE("A sign-in is taken only where its claim's checker answers true")
+{
+   DefaultTestChain t;
+
+   auto alice   = t.addAccount("alice"_a);
+   auto getUser = t.addService("get-user", "GetUser.wasm");
+   t.from(getUser).to<HttpServer>().registerServer(getUser);
+   t.addService(CheckerStub::service, "CheckerStub.wasm");
+
+   transactor<LoginInterface> login{alice, getUser};
+   const Tapos   tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                         std::chrono::system_clock::now()) +
+                                     std::chrono::seconds(10),
+                       .flags = Tapos::do_not_broadcast_flag};
+   std::uint32_t number = 0;
+   auto          signIn = [&](CheckerStub::Answer answer)
+   {
+      // (another sign-in each time: one is exchanged once)
+      Transaction       trx{.tapos   = tapos,
+                            .actions = {login.loginSys("psibase.io", ++number)},
+                            .claims  = {Claim{CheckerStub::service, {'a', ' ', 'k', 'e', 'y'}}}};
+      SignedTransaction strx{psio::shared_pssz<Transaction>{trx}, {{static_cast<char>(answer)}}};
+      return t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+   };
+
+   // `true`, the one byte 01: signed in, and the session is the account's
+   {
+      auto reply = signIn(CheckerStub::answersTrue);
+      INFO(replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      auto token  = psio::from_json<LoginReply>(replyText(reply)).access_token;
+      auto client = t.http(getUser).auth_bearer(token);
+      CHECK(client.get<std::optional<AccountNumber>>("/") == std::optional{alice});
+   }
+   // `false`: the checker did not abort, and did not accept
+   {
+      auto reply = signIn(CheckerStub::answersFalse);
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 500);
+      CHECK(replyText(reply).find(notAccepted) != std::string::npos);
+   }
+   // No `bool`: nothing (a checker that only returns), another byte, and
+   // `true` with a byte after it. Refused where the answer is read.
+   for (auto answer : {CheckerStub::answersNothing, CheckerStub::answersTwo,
+                       CheckerStub::answersTrueAndMore})
+   {
+      auto reply = signIn(answer);
+      INFO(int{answer});
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 500);
+      CHECK(replyText(reply).find(noBool) != std::string::npos);
+   }
+   // The checker's own abort is the refusal, as before; and an abort is no
+   // answer, whatever its bytes are (here the one byte 01).
+   {
+      auto reply = signIn(CheckerStub::abortsWithText);
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 500);
+      CHECK(replyText(reply).find(CheckerStub::refusal) != std::string::npos);
+      reply = signIn(CheckerStub::abortsWithTrue);
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 500);
+   }
+   // (and the refusals left the door as it was: `true` again is taken)
+   CHECK(static_cast<int>(signIn(CheckerStub::answersTrue).status) == 200);
+}
+
+// THE SAME FOR A GUEST'S SIGN-IN. The checker of a guest's key is the
+// account the table of verifiers names for the key's type, so a request
+// cannot name the stand-in: here the code AT that account is replaced by
+// code that answers every signature `false` and does not abort
+// (CheckerStub). The signature is the key's both times. The fault this
+// fails on: a guest session given because the checker "did not abort".
+TEST_CASE("A guest sign-in is taken only where the key's checker answers true")
+{
+   DefaultTestChain t;
+   const auto&      spki    = aliceKeys.first.data;
+   const auto       checker = requireVerifierFor(spki);
+   const auto       now     = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+   auto signIn = [&](std::int64_t exp)
+   {
+      // The tester's requests are for hosts under psibase.io
+      const auto message = "psibase guest login\npsibase.io\n" + std::to_string(exp);
+      const auto proof   = sign(aliceKeys.second, sha256(message.data(), message.size()));
+      return t.post(Transact::service, "/guest-login",
+                    JsonBody{GuestSignIn{{spki.begin(), spki.end()}, exp,
+                                         {proof.begin(), proof.end()}}});
+   };
+
+   // The chain's own checker answers `true` for the signature: a session
+   {
+      auto reply = signIn(now + 60);
+      INFO(replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+   }
+
+   // The same account with code that answers `false`
+   {
+      transactor<SetCode> setCode{checker, SetCode::service};
+      const auto          stated = notCompressed(readWholeFile("CheckerStub.wasm"));
+      expect(t.pushTransaction(t.makeTransaction(
+          {setCode.setCode(checker, 0, 0, stated.inflatedSize, stated.code)})));
+   }
+   auto reply = signIn(now + 61);
+   INFO(replyText(reply));
+   CHECK(static_cast<int>(reply.status) == 500);
+   CHECK(replyText(reply).find(notAccepted) != std::string::npos);
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
