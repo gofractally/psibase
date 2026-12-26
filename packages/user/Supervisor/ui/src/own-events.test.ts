@@ -1,6 +1,6 @@
 // STOPGAP for gofractally/psibase#2311 phase 4: goes with own-events.ts.
 import { buildOwnEventsRequest } from "@psibase/common-lib/messaging";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
     ownEventsCodec,
@@ -464,5 +464,231 @@ describe("the relay", () => {
         expect(JSON.stringify(posted)).not.toContain("tok");
         expect(posted.every((p) => p.target === PAGE)).toBe(true);
         vi.unstubAllGlobals();
+    });
+});
+
+// The request once more, to read what was sent; the test may use psio directly.
+const psio = await import("../../../../../external/psio/js/src/index");
+const Sent = (() => {
+    const { record, optional, list, utf8, u8, u32, u64 } = psio;
+    return record("EventSocketRequest", {
+        token: optional(utf8),
+        unsubscribe: optional(list(u64)),
+        subscribe: optional(
+            list(record("F", { service: u64, mask: optional(u64), kinds: optional(u8) })),
+        ),
+        query: optional(
+            record("Q", {
+                sub: u32,
+                service: u64,
+                target: utf8,
+                method: optional(utf8),
+                contentType: optional(utf8),
+                body: optional(utf8),
+                mask: optional(u64),
+                kinds: optional(u8),
+            }),
+        ),
+    });
+})();
+
+// THE NODE NO LONGER TAKES THE TOKEN A SOCKET SAID: it closes the socket with a code of its own (token-ended.ts). A new
+// socket that said the same token would be closed the same way, and here it is the PAGE that asks again, on a timer
+// of its own. (The node is stood in for: the number is written out as it sends it.)
+describe("a socket the node closed because it no longer takes the token it said (4401)", () => {
+    const PAGE = "https://myapp.psibase.localhost";
+    const ENDED = { code: 4401 };
+    const CLOSED = { kind: "closed" };
+
+    /** This frame's relay anew (its socket and what it remembers are the module's), a page that asks and a node stood in for. */
+    const fresh = async () => {
+        vi.resetModules();
+        FakeSocket.all = [];
+        vi.stubGlobal("WebSocket", FakeSocket);
+        const own = await import("./own-events");
+        const { request } = await own.ownEventsCodec();
+        const posted: { id: string; payload: unknown }[] = [];
+        vi.spyOn(window.parent, "postMessage").mockImplementation(((data: any) =>
+            void posted.push({ id: data.id, payload: data.payload })) as any);
+        const handlers: CallHandler[] = [];
+        /** The token a turn finds now, and how many turns were made. */
+        const who = { token: "tok" as string | undefined, turns: 0 };
+        own.registerOwnEvents(handlers, async (origin) => {
+            who.turns += 1;
+            return { app: "myapp", origin, token: who.token };
+        });
+        /** The page asks (no query: to stop), and it is waited for: a new socket, or something told to the page. */
+        const ask = async (id: string, query?: string) => {
+            const before = FakeSocket.all.length + posted.length;
+            handlers[0].dispatch({
+                data: buildOwnEventsRequest(id, query),
+                origin: PAGE,
+            } as MessageEvent);
+            await vi.waitFor(() =>
+                expect(FakeSocket.all.length + posted.length).toBeGreaterThan(before),
+            );
+        };
+        const token = (said: string) => toHex(request({ token: said }));
+        const query = (sub: number, text: string) =>
+            toHex(request({ query: { sub, service: MINE, body: text } }));
+        return { own, posted, who, ask, token, query };
+    };
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it("the page is told `closed` as for any close; asked again, a turn reads the token anew, and while it is the SAME one NO socket is made: the page is told `closed` at once, however often it asks. With ANOTHER token (the person signed in again) the next ask makes a socket, which says that one", async () => {
+        const t = await fresh();
+        await t.ask("one", "{ q }");
+        const first = FakeSocket.all[0];
+        first.onopen!();
+        expect(first.sent).toEqual([t.token("tok"), t.query(1, "{ q }")]);
+        first.onclose!(ENDED);
+        expect(t.posted).toEqual([{ id: "one", payload: CLOSED }]);
+
+        for (const id of ["two", "three", "four"]) await t.ask(id, "{ q }");
+        expect(FakeSocket.all).toHaveLength(1);
+        expect(t.posted.slice(1)).toEqual([
+            { id: "two", payload: CLOSED },
+            { id: "three", payload: CLOSED },
+            { id: "four", payload: CLOSED },
+        ]);
+        expect(t.who.turns).toBe(4);
+
+        t.who.token = "tok2";
+        await t.ask("five", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        FakeSocket.all[1].onopen!();
+        expect(FakeSocket.all[1].sent).toEqual([t.token("tok2"), t.query(2, "{ q }")]);
+    });
+
+    it("what was refused stays refused: after a socket as NOBODY came and went (signed out meanwhile), the same token still makes none", async () => {
+        const t = await fresh();
+        await t.ask("one", "{ q }");
+        FakeSocket.all[0].onopen!();
+        FakeSocket.all[0].onclose!(ENDED);
+
+        // Nobody signed in: a socket is made as before, and no token is said on it.
+        t.who.token = undefined;
+        await t.ask("two", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        const second = FakeSocket.all[1];
+        second.onopen!();
+        expect(second.sent).toEqual([t.query(2, "{ q }")]);
+        second.onclose!({ code: 1006 });
+
+        t.who.token = "tok";
+        await t.ask("three", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        expect(t.posted.at(-1)).toEqual({ id: "three", payload: CLOSED });
+    });
+
+    it("what is remembered is the token the SOCKET said, whatever request is live when it closes: with none live (the page had stopped), the next ask with that token makes no socket", async () => {
+        const t = await fresh();
+        await t.ask("one", "{ q }");
+        const first = FakeSocket.all[0];
+        first.onopen!();
+        // The page stops: the socket stays, as whoever it was.
+        await t.ask("one");
+        expect(first.closed).toBe(false);
+        first.onclose!(ENDED);
+
+        await t.ask("two", "{ q }");
+        expect(FakeSocket.all).toHaveLength(1);
+        expect(t.posted.at(-1)).toEqual({ id: "two", payload: CLOSED });
+    });
+
+    it("a socket that said TWO users' tokens leaves open which of them the close is for: NOTHING is remembered on a doubt, so a token the node may well take is never rested. The next socket says one token only: closed the same way, that one is remembered", async () => {
+        const t = await fresh();
+        await t.ask("one", "{ q }");
+        const first = FakeSocket.all[0];
+        first.onopen!();
+        // Somebody else signs in: the same socket is told their token.
+        t.own.ownEventsTokenIs("tok2");
+        expect(first.sent.slice(2)).toEqual([t.token("tok2"), t.query(2, "{ q }")]);
+        first.onclose!(ENDED);
+
+        t.who.token = "tok2";
+        await t.ask("two", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        const second = FakeSocket.all[1];
+        second.onopen!();
+        expect(second.sent[0]).toBe(t.token("tok2"));
+        second.onclose!(ENDED);
+        await t.ask("three", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        expect(t.posted.at(-1)).toEqual({ id: "three", payload: CLOSED });
+
+        // Nor was the first one's other token remembered.
+        t.who.token = "tok";
+        await t.ask("four", "{ q }");
+        expect(FakeSocket.all).toHaveLength(3);
+    });
+
+    it("being told it is nobody's is no second user: a socket that said one token and was then signed out, closed with the code, has that ONE token remembered; and nobody still gets a socket", async () => {
+        const t = await fresh();
+        await t.ask("one", "{ q }");
+        const first = FakeSocket.all[0];
+        first.onopen!();
+        t.own.ownEventsTokenIs(undefined);
+        expect(first.sent.slice(2)).toEqual([t.token(""), t.query(2, "{ q }")]);
+        first.onclose!(ENDED);
+
+        // As nobody: a socket, as ever.
+        t.who.token = undefined;
+        await t.ask("two", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        FakeSocket.all[1].onopen!();
+        FakeSocket.all[1].onclose!({ code: 1006 });
+
+        // With the one token the first socket said: none.
+        t.who.token = "tok";
+        await t.ask("three", "{ q }");
+        expect(FakeSocket.all).toHaveLength(2);
+        expect(t.posted.at(-1)).toEqual({ id: "three", payload: CLOSED });
+    });
+
+    // (The two below hold what was there before: each is red only with its fault planted.)
+    it("any OTHER close remembers nothing: closed with another code, with none, or by a node with no place for it, the next ask with the same token makes a socket", async () => {
+        const t = await fresh();
+        let sockets = 0;
+        for (const event of [{ code: 1006 }, undefined, { code: 1013 }, { code: 4400 }]) {
+            await t.ask(`request ${sockets}`, "{ q }");
+            expect(FakeSocket.all).toHaveLength(++sockets);
+            const socket = FakeSocket.all[sockets - 1];
+            socket.onopen!();
+            expect(socket.sent[0]).toBe(t.token("tok"));
+            socket.onclose!(event);
+        }
+        await t.ask("last", "{ q }");
+        expect(FakeSocket.all).toHaveLength(sockets + 1);
+    });
+
+    it("NO message carries both a token and a query: the token goes alone, so that a token the node refuses takes the whole socket with it", async () => {
+        const t = await fresh();
+        await t.ask("one", "{ q }");
+        const first = FakeSocket.all[0];
+        first.onopen!();
+        // Another user, then nobody, then a new request as a third: all on the one socket.
+        t.own.ownEventsTokenIs("tok2");
+        t.own.ownEventsTokenIs(undefined);
+        t.who.token = "tok3";
+        await t.ask("two", "{ again }");
+        const read = () => first.sent.map((hex) => Sent.decode(fromHex(hex)));
+        // Until the new request's query is out (the fourth).
+        await vi.waitFor(() => expect(read().map((m) => m.query?.sub)).toContain(4));
+        expect(read().filter((m) => m.token !== null && m.query !== null)).toEqual([]);
+        expect(
+            read()
+                .filter((m) => m.token !== null)
+                .map((m) => m.token),
+        ).toEqual(["tok", "tok2", "", "tok3"]);
+        expect(
+            read()
+                .filter((m) => m.query !== null)
+                .map((m) => m.query!.sub),
+        ).toEqual([1, 2, 3, 4]);
+        expect(FakeSocket.all).toHaveLength(1);
     });
 });

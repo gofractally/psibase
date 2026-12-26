@@ -32,6 +32,7 @@ import {
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { nodeIsFull } from "./node-full";
+import { tokenEnded } from "./token-ended";
 import { type CallHandler, addCallHandler } from "./window-messaging";
 
 /** Who a request is for, as `Supervisor.ownEventsIdentity` found it. */
@@ -202,12 +203,38 @@ type Live = {
 /**
  * The socket: one for the life of this frame, opened when a page first
  * asks and again only if it closed. `token` is who it is signed in as
- * (empty: nobody).
+ * (empty: nobody); `said`, every user's token it was told in its life.
  */
-type Socket = { socket: WebSocket; codec: Codec; token: string; ready: boolean };
+type Socket = {
+    socket: WebSocket;
+    codec: Codec;
+    token: string;
+    ready: boolean;
+    said: Set<string>;
+};
 
 let live: Live | undefined;
 let wire: Socket | undefined;
+/**
+ * THE NODE NO LONGER TAKES THIS TOKEN: it closed a socket of this frame
+ * that had said it, with the code for that (token-ended.ts). A new socket
+ * that said it again would be closed the same way, and it is the page that
+ * asks again, on a timer of its own: so no socket is MADE for a request
+ * that brings this same token (registerOwnEvents). Another token, or none,
+ * connects as ever. It is forgotten by nothing but another token taking
+ * its place: a token does not come back.
+ *
+ * Remembered only where it is certain which token the close was for: a
+ * socket that said ONE user's token in its life (being told it is nobody's
+ * is no second one: nobody is never refused). One that said two (the user
+ * changed on it) may be closed for the first while the second, which the
+ * node may well take, was the last it said: that remembers nothing, and
+ * costs one more socket, which says one token only.
+ *
+ * NOT covered: a request that finds a socket already open says its token
+ * on that one, as ever; if it is this token, that costs that socket once.
+ */
+let refused: string | undefined;
 // What to do when the node says something changed (see registerOwnEvents).
 let chainMoved: () => void = () => {};
 // The page at `origin` is sent an answer or events of `block` (see registerOwnEvents).
@@ -222,10 +249,13 @@ const tell = (to: { id: string; origin: string }, events: OwnEvents) =>
  * The socket closed or cannot be understood: the request ends with it.
  * `full`: the node closed it for having no place for it (node-full.ts),
  * which the page is told, since asking again at once would end the same.
+ * `forToken`: the node closed it because it no longer takes a token it
+ * said (see `refused`); the page is told nothing new of that.
  */
-const closed = (which: Socket, full = false) => {
+const closed = (which: Socket, full = false, forToken = false) => {
     if (which !== wire) return;
     wire = undefined;
+    if (forToken && which.said.size === 1) refused = [...which.said][0];
     const { socket } = which;
     socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
     socket.close();
@@ -249,8 +279,18 @@ const ask = () => {
     // Whose socket this is from here on. An empty token signs it out: the
     // query is anonymous and the node sends public events only. A token the
     // node refuses closes the socket, which the page is told.
-    if (wire.token !== live.token)
+    //
+    // THE TOKEN GOES ALONE, NEVER IN THE QUERY'S MESSAGE, and that is to
+    // stay. Alone, a token the node refuses takes the whole socket with it,
+    // so `wire.token` is always who the node reads this socket as. In the
+    // query's message the node would answer that query 401, apply nothing
+    // and keep the socket as whoever it was before: the next query, which
+    // carries no token, would be answered as THAT user and relayed to the
+    // page of this one.
+    if (wire.token !== live.token) {
+        if (live.token) wire.said.add(live.token);
         socket.send(codec.request({ token: (wire.token = live.token) }));
+    }
     live.sub = ++lastSub;
     live.held = [];
     const { sub, service, query: body } = live;
@@ -293,14 +333,15 @@ const connect = (codec: Codec) => {
         siblingUrl(null, "x-events", "/subscribe").replace(/^http/, "ws"),
     );
     socket.binaryType = "arraybuffer";
-    const mine: Socket = { socket, codec, token: "", ready: false };
+    const mine: Socket = { socket, codec, token: "", ready: false, said: new Set() };
     wire = mine;
     socket.onopen = () => {
         mine.ready = true;
         ask();
     };
     socket.onmessage = (event) => received(mine, event.data);
-    socket.onclose = (event?: CloseEvent) => closed(mine, nodeIsFull(event));
+    socket.onclose = (event?: CloseEvent) =>
+        closed(mine, nodeIsFull(event), tokenEnded(event));
     socket.onerror = () => closed(mine);
 };
 
@@ -384,7 +425,12 @@ export const registerOwnEvents = (
             if (live !== mine) return;
             Object.assign(mine, { origin, service, token: token ?? "" });
             if (wire) ask();
-            else connect(codec);
+            else if (mine.token === refused) {
+                // The node closed a socket for this very token: none is
+                // made to say it again (see `refused`).
+                live = undefined;
+                tell(mine, { kind: "closed" });
+            } else connect(codec);
         } catch (e) {
             console.error("Supervisor: own events:", e);
             if (live !== mine) return;
