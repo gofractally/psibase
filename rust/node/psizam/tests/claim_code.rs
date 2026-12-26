@@ -22,6 +22,7 @@
 
 use psizam::admission::{admit_for_a_claim, admit_with, Scope, Stage, VmOptions};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// What every refusal of the rule ends with.
 const NONE: &str = ": a claim's code may hold none";
@@ -436,4 +437,154 @@ fn what_admission_refuses_is_refused_in_its_own_words() {
         Some("the type f32"),
         "{text}"
     );
+}
+
+// THE VECTORS (`doc/consensus/vectors/claim-code.json`): one JSON value
+// with every case on a line of its own, so that the reader here is a line
+// scanner and the crate needs no JSON library. The file is not made here:
+// `claim_code_vectors.py`, beside it, puts each module together byte by
+// byte and takes each verdict from the rule's numbers as the document
+// states them, so the file is a reading of the rule that is not this
+// crate's.
+
+/// One case of the file: a module, and the words it is refused with for a
+/// claim, or `None` where it is accepted.
+struct Case {
+    name: String,
+    wasm: Vec<u8>,
+    refused: Option<String>,
+}
+
+/// The string `rest` begins with, and what follows it. The file's strings
+/// have no escape but that of a quote and of a backslash.
+fn string(rest: &str) -> (String, &str) {
+    let rest = rest
+        .strip_prefix('"')
+        .unwrap_or_else(|| panic!("a string is expected before: {rest}"));
+    let mut out = String::new();
+    let mut chars = rest.char_indices();
+    loop {
+        let (at, c) = chars.next().expect("the end of a string");
+        match c {
+            '"' => return (out, &rest[at + 1..]),
+            '\\' => match chars.next().expect("an escape").1 {
+                c @ ('"' | '\\') => out.push(c),
+                c => panic!("the escape \\{c}"),
+            },
+            c => out.push(c),
+        }
+    }
+}
+
+/// The members of one case as the file writes it:
+/// `{"name": "text", "name": "text"}`.
+fn members(line: &str) -> Vec<(String, String)> {
+    let mut rest = line
+        .strip_prefix('{')
+        .unwrap_or_else(|| panic!("no case: {line}"));
+    let mut out = Vec::new();
+    loop {
+        let (name, after) = string(rest);
+        let after = after
+            .strip_prefix(": ")
+            .unwrap_or_else(|| panic!("no value of {name}: {line}"));
+        let (value, after) = string(after);
+        out.push((name, value));
+        if after == "}" {
+            return out;
+        }
+        rest = after
+            .strip_prefix(", ")
+            .unwrap_or_else(|| panic!("no member follows: {line}"));
+    }
+}
+
+fn bytes_of(hex: &str) -> Vec<u8> {
+    assert!(
+        hex.len() % 2 == 0 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "no bytes in lower-case hex: {hex}"
+    );
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+/// Every case of the file, in its order. A line the reader does not know
+/// is a failure, not a line passed over.
+fn vector_cases() -> Vec<Case> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/claim-code.json");
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut lines = file.lines();
+    assert_eq!(lines.next(), Some("{"));
+    let what = lines.next().expect("the member `what`");
+    assert!(what.starts_with(" \"what\": \"") && what.ends_with("\","));
+    assert_eq!(lines.next(), Some(" \"cases\": ["));
+    let mut cases = Vec::new();
+    loop {
+        let line = lines.next().expect("the end of the cases");
+        if line == " ]" {
+            break;
+        }
+        let line = line
+            .strip_prefix("  ")
+            .unwrap_or_else(|| panic!("no case: {line}"));
+        let line = line.strip_suffix(',').unwrap_or(line);
+        let case = match &members(line)[..] {
+            [(n, name), (w, wasm), (v, verdict)]
+                if (&**n, &**w, &**v, &**verdict) == ("name", "wasm", "verdict", "accept") =>
+            {
+                Case {
+                    name: name.clone(),
+                    wasm: bytes_of(wasm),
+                    refused: None,
+                }
+            }
+            [(n, name), (w, wasm), (v, verdict), (t, text)]
+                if (&**n, &**w, &**v, &**verdict, &**t)
+                    == ("name", "wasm", "verdict", "refuse", "text") =>
+            {
+                Case {
+                    name: name.clone(),
+                    wasm: bytes_of(wasm),
+                    refused: Some(text.clone()),
+                }
+            }
+            other => panic!("no case: {other:?}"),
+        };
+        cases.push(case);
+    }
+    assert_eq!(lines.next(), Some("}"));
+    assert_eq!(lines.next(), None);
+    cases
+}
+
+/// ADMISSION FOR A CLAIM IS AS THE VECTORS SAY. Every module of
+/// `doc/consensus/vectors/claim-code.json` is admitted as code, and for a
+/// claim it is accepted where the file says so and refused in the file's
+/// words where the file says that: each of the three types as a parameter,
+/// a result, a local, a global and the result of a block; the operators at
+/// each end of each range of the rule's numbers, and the operator just
+/// outside each end (0xA7 among them); two operators of the prefix 0xFD
+/// and two of the prefix 0xFE; and a module of integers alone. Every case
+/// that differs is named, not the first alone.
+#[test]
+fn admission_for_a_claim_follows_the_vectors() {
+    let cases = vector_cases();
+    let mut differ = Vec::new();
+    for case in &cases {
+        let said = found_in(&case.name, &case.wasm).map(|found| format!("{found}{NONE}"));
+        if said != case.refused {
+            differ.push(format!(
+                "{}: the file has {:?} and admission says {said:?}",
+                case.name, case.refused
+            ));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    // (a file of one verdict alone would hold admission to half of the
+    // rule)
+    let refused = cases.iter().filter(|case| case.refused.is_some()).count();
+    assert!(0 < refused && refused < cases.len(), "{refused}");
 }

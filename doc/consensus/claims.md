@@ -747,11 +747,14 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. With this rule nothing that code named by its id may hold
-can tell the engine's float profiles apart (section 6). A shared memory needs no word
-here: it is in no code at all, a claim's or another's, and nor is a global or a memory
-that a module imports; admission refuses them wherever code is stored or loaded. The
-table is of every operator the engine knows, so it has entries that no counted run
+between nodes, the refusal is. (`vectors/claim-code.json`: 50 modules by their bytes, each
+admitted as code, and what the rule says of each: the three types in each of five places,
+the operators at the ends of each range above and those just outside them, two of each
+prefix, and a module of integers alone.) With this rule nothing that code named by its id
+may hold can tell the engine's float profiles apart (section 6). A shared memory needs no
+word here: it is in no code at all, a claim's or another's, and nor is a global or a
+memory that a module imports; admission refuses them wherever code is stored or loaded.
+The table is of every operator the engine knows, so it has entries that no counted run
 reaches: the loads of floats, of vectors and the atomic loads at 4, like `i8x16.popcnt`
 at 1, are there for the table to be whole.
 
@@ -1015,6 +1018,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 37 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
+| `vectors/claim-code.json` | what code named by its id may hold: 50 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

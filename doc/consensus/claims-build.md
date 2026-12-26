@@ -6054,11 +6054,26 @@ list):
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
       both for every code, under each of its four rules. It is what the rule rests on
       where it says neither, and it fails if admission ever admits one.
+    - `admission_for_a_claim_follows_the_vectors`: the 50 modules of
+      `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
+      refused in the file's words as the file says of it. The file is not this test's:
+      `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
+      each verdict from the numbers of `claims.md`, so it is a reading of the rule that
+      is not the Rust node program's. Each of f32, f64 and v128 as a parameter, a
+      result, a local, a global and the result of a block (15); the operator at each end
+      of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
+      (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
+      number is written in two bytes; 0xFE 3 and 0xFE 16; and a module of integers alone
+      with a value type in each of the five places. The test names every case that
+      differs, and fails on a line of the file that it cannot read.
 
     (Seen failing: the first five with the rule not built, each finding nothing. With
     one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
     the fourth, whose module has that operator. With the first pass made to admit a
-    shared memory: the last.)
+    shared memory: the last. The test of the vectors: with no file; and, in one run,
+    with 0xA7 among the rule's numbers, with the words of one case of the file changed
+    and with the verdict of another turned round: it named those cases, four of them,
+    the module of integers alone being one, which holds 0xA7.)
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -6159,9 +6174,14 @@ step, from this text and the vector files:
   operators. Until it is built a block with a claim whose code holds one is refused by the
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
-  module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`); NO
-  VECTOR FILE WAS MADE OF THEM, and the rule's numbers are in `claims.md`. The words of the
-  refusal are the Rust node program's own;
+  module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
+  `vectors/claim-code.json` has 50 of them by their bytes, for that program's test to
+  read as the Rust one does: every module of the file is admitted as code, and is then
+  accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
+  of the refusal are the Rust node program's own, and no rule between nodes: the file has
+  them for a reader to see what was found. The file's maker
+  (`vectors/claim_code_vectors.py`) is to be entered in the table of
+  `tools/check-vector-makers.py` where this work joins the line that has that tool;
 - the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
   to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does, and to
   `vectors/claim-gas-costs.json`, the table whole: every entry of the table it gives the

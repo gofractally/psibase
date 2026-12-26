@@ -283,6 +283,13 @@ What the notes do not cover, because no admitted module has it: a shared memory,
 global the module imports. The first pass refuses both for every code (3.2), and
 `tests/claim_code.rs` holds it to that.
 
+The rule has a vector file, `doc/consensus/vectors/claim-code.json`, which that test
+file reads (`admission_for_a_claim_follows_the_vectors`). It is not written by this
+crate: `claim_code_vectors.py`, beside it, puts each module together byte by byte and
+takes each verdict from the numbers of the document. The file is one JSON value with
+every case on a line of its own, so the test reads it with a line scanner and the crate
+needs no JSON library for it.
+
 ## 4. psizam against the WebAssembly validator
 
 Measured by `tests/wasmparser_differences.rs` over 224,850 inputs (both
