@@ -196,6 +196,8 @@ fn opened(account: &str, path: &str) -> api::Opened {
         site: path == "/site" || path.starts_with("/site/"),
         id: "bafyid".into(),
         block: 40,
+        site_kept: String::new(),
+        site_shown: String::new(),
     }
 }
 
