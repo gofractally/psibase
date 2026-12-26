@@ -164,8 +164,9 @@ export interface KeysDoor {
  * are not here. The answer is made ONCE, when both have come (`keysAnswer`), and said with the dock's word:
  * `keys-ready` shows the document; `keys-not-here` leaves it hidden. `notHere`: something other than the manage step
  * would be drawn after all: hidden again, and the dock is told `keys-not-here` with the same word (once).
+ * (Not keys-view.ts `keysView`, which draws an account's keys on the manage step.)
  */
-export const keysView = (door: KeysDoor) => {
+export const keysInDock = (door: KeysDoor) => {
     // (One hello for this document: the first word the dock gives is this load's.)
     let greeted = false;
     const hello = (word: string) => {
@@ -214,7 +215,7 @@ export const keysView = (door: KeysDoor) => {
     };
 };
 
-const view = keysView({
+const view = keysInDock({
     say: (message) => sayToDock(message),
     hide: () => void (document.documentElement.style.visibility = "hidden"),
     show: () => void (document.documentElement.style.visibility = ""),

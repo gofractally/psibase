@@ -2,7 +2,7 @@
 // own page kept in this tab, under the one-time value the address carries, within two minutes, once.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { DOCK_ORIGIN, type KeysFacts, fromDock, inDock, keysAnswer, keysOpenWord, keysView, showView, takeDockAction, takeNotice } from "./in-dock";
+import { DOCK_ORIGIN, type KeysFacts, fromDock, inDock, keysAnswer, keysOpenWord, keysInDock, showView, takeDockAction, takeNotice } from "./in-dock";
 
 const KEY = "psibase.sign-in.dock-action.v1";
 const at = (query: string) => window.history.replaceState(null, "", `/sign-in.html${query}`);
@@ -124,14 +124,14 @@ describe("the framed page's answer to keys-open: whether the keys are in this fr
     });
 });
 
-// THE FRAMED PAGE'S SIDE OF THE DOCK'S KEYS VIEW (in-dock.ts `keysView`), with the page's document and its words to
+// THE FRAMED PAGE'S SIDE OF THE DOCK'S KEYS VIEW (in-dock.ts `keysInDock`), with the page's document and its words to
 // the dock handed in: what is said, whether the document is shown, and whether the page's start goes on.
 describe("the framed page's side of the dock's keys view", () => {
     const PATH = "/sign-in.html?step=manage&app=home";
     const framed = () => {
         const said: object[] = [];
         const page = { hidden: true };
-        const view = keysView({ say: (message) => void said.push(message), hide: () => void (page.hidden = true), show: () => void (page.hidden = false), path: () => PATH });
+        const view = keysInDock({ say: (message) => void said.push(message), hide: () => void (page.hidden = true), show: () => void (page.hidden = false), path: () => PATH });
         return { said, page, view };
     };
     /** The page's start waits for the keys view: whether it went on. */
