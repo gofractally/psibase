@@ -619,7 +619,8 @@ fn guest_login_body(
 /// here for this one login and dropped: it is nobody's, and no key a
 /// person signs with has a part in it.
 ///
-/// For the reading of the stored keys alone ([`KeysReading`]). Not public:
+/// For the readings of the stored keys alone ([`KeysReading`], which has
+/// the process hold the token for a minute: [`HeldGuests`]). Not public:
 /// a guest's token is no sign-in, and no caller is handed one.
 async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String, anyhow::Error> {
     #[derive(Deserialize)]
@@ -649,56 +650,147 @@ async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String,
     Ok(given.access_token)
 }
 
-/// The guests' tokens this process holds, each for the node that gave it
-/// (gofractally/psibase#3391). Declared for the tests that say what it is
-/// to do: it holds nothing yet.
-#[cfg(test)]
-struct HeldGuests;
+/// How long this process holds a guest's token after the guest login
+/// that gave it: as long as the proof that got it was good for.
+const GUEST_HELD_FOR: std::time::Duration =
+    std::time::Duration::from_secs(GUEST_LOGIN_SECONDS as u64);
 
-#[cfg(test)]
-impl HeldGuests {
-    const fn none() -> Self {
-        Self
-    }
-    fn held(&mut self, _node: &Url, _now: std::time::Instant) -> Option<String> {
-        None
-    }
-    fn hold(&mut self, _node: &Url, _token: String, _since: std::time::Instant) {}
-    fn forget(&mut self, _node: &Url, _token: &str) {}
+/// A guest's token as this process holds it.
+struct HeldGuest {
+    token: String,
+    /// When the guest login that gave it was made.
+    since: std::time::Instant,
 }
 
-#[cfg(test)]
+/// The guests' tokens this process holds, each for the node that gave it,
+/// so that the readings of the stored keys that follow one another in a
+/// process ask as one guest (gofractally/psibase#3391).
+///
+/// WHY ONE IS HELD. A reading that makes its own guest login costs a node
+/// that wants a sign-in a 401 and a guest login each time, and several
+/// roads make many readings in one process with no sign-in of an account:
+/// - the `psibase` tool with `--sign` and no token: a reading for each
+///   transaction it pushes, and a command may push many (an install, an
+///   upload, a list of action groups; a push that is signed again);
+/// - the load tools (`psibase-load`, `psibase-bank`, `burst-transfer`): a
+///   reading a second, or one for each batch;
+/// - the mining proxy and the relay carrier: a reading for each thing
+///   they push.
+///
+/// WHAT HOLDING IS:
+/// - in this process's memory and nowhere else: never written anywhere,
+///   and gone with the process;
+/// - for [`GUEST_HELD_FOR`] after its guest login and no longer: a
+///   reading that begins later asks as whoever the client is, and a token
+///   that old is dropped at the next look, whichever node's. (The node
+///   itself would take the token for thirty days: the minute is this
+///   library's);
+/// - for the node that gave it, which is a scheme, a host and a port:
+///   never sent to another;
+/// - dropped at once when the node answers it 401;
+/// - sent with the requests of a reading of the stored keys and with
+///   nothing else ([`KeysReading`]): not the reading of the head, not a
+///   login, not a push. No caller is handed it.
+struct HeldGuests(std::collections::BTreeMap<String, HeldGuest>);
+
+impl HeldGuests {
+    const fn none() -> Self {
+        Self(std::collections::BTreeMap::new())
+    }
+
+    /// The name a node's token is held under: its scheme, host and port.
+    /// None for an address that has no such thing: nothing is held for
+    /// it.
+    fn name(node: &Url) -> Option<String> {
+        let origin = node.origin();
+        origin.is_tuple().then(|| origin.ascii_serialization())
+    }
+
+    /// The token held for `node`, where the guest login that gave it was
+    /// made less than [`GUEST_HELD_FOR`] before `now`. Whatever is older
+    /// is dropped, whichever node's.
+    fn held(&mut self, node: &Url, now: std::time::Instant) -> Option<String> {
+        self.0
+            .retain(|_, guest| now.saturating_duration_since(guest.since) < GUEST_HELD_FOR);
+        let guest = self.0.get(&Self::name(node)?)?;
+        Some(guest.token.clone())
+    }
+
+    /// Holds `token` for `node`, in the place of any other: a guest login
+    /// made at `since` gave it.
+    fn hold(&mut self, node: &Url, token: String, since: std::time::Instant) {
+        if let Some(name) = Self::name(node) {
+            self.0.insert(name, HeldGuest { token, since });
+        }
+    }
+
+    /// Drops `token`, where it is what is held for `node`: the node
+    /// answered it 401. Another that has taken its place stays.
+    fn forget(&mut self, node: &Url, token: &str) {
+        let Some(name) = Self::name(node) else { return };
+        if self.0.get(&name).is_some_and(|guest| guest.token == token) {
+            self.0.remove(&name);
+        }
+    }
+}
+
+/// What this process holds ([`HeldGuests`]).
 static GUESTS: std::sync::Mutex<HeldGuests> = std::sync::Mutex::new(HeldGuests::none());
 
-/// One reading of the stored keys, and as whom it asks: as whoever the
-/// client is to the node (nobody, or the one whose token the client
-/// sends), until the node answers a request 401; from then on as a guest.
+/// [`GUESTS`], to look at or to change. Not kept over a wait.
+fn guests() -> std::sync::MutexGuard<'static, HeldGuests> {
+    GUESTS.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// One reading of the stored keys, and as whom it asks: as the guest the
+/// process holds a token of for the node when the reading begins
+/// ([`HeldGuests`]), or else as whoever the client is to the node
+/// (nobody, or the one whose token the client sends); and, once the node
+/// answers a request 401, as the guest of the reading's own guest login.
 struct KeysReading<'a> {
     base_url: &'a Url,
     client: &'a reqwest::Client,
     /// What the keys are read for: what a person is told where no guest
     /// reads them either.
     read_for: ReadFor,
-    /// A guest's token, once the node has wanted to know who asks. It is
-    /// this reading's: sent with its requests alone, and dropped with it.
+    /// The guest's token the reading asks with now, if it asks as a
+    /// guest. Sent with its requests and nothing else.
     guest: Option<String>,
+    /// Whether the reading has made its guest login. It makes one at
+    /// most.
+    logged_in: bool,
 }
 
-impl KeysReading<'_> {
+impl<'a> KeysReading<'a> {
+    /// A reading that begins now.
+    fn begin(base_url: &'a Url, client: &'a reqwest::Client, read_for: ReadFor) -> Self {
+        Self {
+            base_url,
+            client,
+            read_for,
+            guest: guests().held(base_url, std::time::Instant::now()),
+            logged_in: false,
+        }
+    }
+
     /// The body of the node's answer to the request `request` builds.
     ///
-    /// Where the node answers it 401 and this reading has not asked as a
-    /// guest yet, ONE guest login is made ([`guest_login`]) and the same
-    /// request is asked again with the guest's token, as every later
-    /// request of the reading is. A node that makes its visitors sign in
-    /// answers a guest this reading (gofractally/psibase#3391).
+    /// Where the node answers it 401 and this reading has made no guest
+    /// login yet, ONE is made ([`guest_login`]) and the same request is
+    /// asked again with the guest's token, as every later request of the
+    /// reading is; and the process holds the token for the readings that
+    /// begin within its minute ([`HeldGuests`]). A node that makes its
+    /// visitors sign in answers a guest this reading
+    /// (gofractally/psibase#3391). A token the node answers 401 is asked
+    /// with no more, by this reading or a later one.
     ///
-    /// The failure of the reading: a guest that is answered 401 too (no
-    /// second guest login is made, and nothing is asked a third time), a
-    /// guest login the node refuses, and any other refusal or failure at
-    /// either asking ([`stored_keys_reply`]). The first two say what the
-    /// node refused and, under it, what the person the keys are read for
-    /// can do ([`ReadFor`]); the node's own words follow as it said them.
+    /// The failure of the reading: the guest of its own guest login
+    /// answered 401 too (no second guest login is made, and nothing is
+    /// asked a third time), a guest login the node refuses, and any other
+    /// refusal or failure at either asking ([`stored_keys_reply`]). The
+    /// first two say what the node refused and, under it, what the person
+    /// the keys are read for can do ([`ReadFor`]); the node's own words
+    /// follow as it said them.
     async fn answer<B>(&mut self, request: B) -> Result<Vec<u8>, anyhow::Error>
     where
         B: Fn() -> reqwest::RequestBuilder,
@@ -711,16 +803,33 @@ impl KeysReading<'_> {
             KeysReply::Answered(body) => return Ok(body),
             KeysReply::AskAsGuest(said) => said,
         };
-        if self.guest.is_some() {
+        self.drop_guest();
+        if self.logged_in {
             return Err(said.context(self.told(A_GUEST_TOO)));
         }
+        self.logged_in = true;
+        // The minute counts from before the guest login is sent: the
+        // token is held no longer than its proof was good for
+        let since = std::time::Instant::now();
         let token = guest_login(self.base_url, self.client)
             .await
             .with_context(|| self.told(NO_GUEST))?;
+        guests().hold(self.base_url, token.clone(), since);
         self.guest = Some(token);
         match self.reply(request()).await? {
             KeysReply::Answered(body) => Ok(body),
-            KeysReply::AskAsGuest(said) => Err(said.context(self.told(A_GUEST_TOO))),
+            KeysReply::AskAsGuest(said) => {
+                self.drop_guest();
+                Err(said.context(self.told(A_GUEST_TOO)))
+            }
+        }
+    }
+
+    /// The node answered the guest this reading asks as 401: that token
+    /// is asked with no more, and the process holds it no more.
+    fn drop_guest(&mut self) {
+        if let Some(refused) = self.guest.take() {
+            guests().forget(self.base_url, &refused);
         }
     }
 
@@ -748,10 +857,13 @@ impl KeysReading<'_> {
 /// Asked as whoever `client` is to the node. A node that makes its
 /// visitors sign in answers nobody 401 there, and a key holder who is
 /// about to sign in is nobody: the reading is then asked as a guest
-/// ([`KeysReading`]: one guest login for the whole reading, at most). The
-/// record is read either way, and decides the same. A reading the node
-/// refuses a guest too, or fails in any other way, is the error: no id is
-/// taken from anywhere else for a key whose record could not be read.
+/// ([`KeysReading`]: one guest login for the whole reading, at most, and
+/// none for a reading that begins within a minute of one this process
+/// made at the node, which asks as that guest from the start:
+/// [`HeldGuests`]). The record is read either way, and decides the same.
+/// A reading the node refuses a guest too, or fails in any other way, is
+/// the error: no id is taken from anywhere else for a key whose record
+/// could not be read.
 pub async fn get_stored_keys(
     base_url: &Url,
     client: &reqwest::Client,
@@ -773,12 +885,7 @@ async fn stored_keys_for(
     }
     let service = auth_sig::SERVICE.url(base_url)?;
     let (schema, pql) = (service.join("pql-schema")?, service.join("pql")?);
-    let mut reading = KeysReading {
-        base_url,
-        client,
-        read_for,
-        guest: None,
-    };
+    let mut reading = KeysReading::begin(base_url, client, read_for);
     let published = reading
         .answer(|| client.get(schema.clone()))
         .await
