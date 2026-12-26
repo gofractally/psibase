@@ -19,7 +19,8 @@
 // (DevDefault with the Genesis package, so the network bills; XSignup, XIndex and XEvents for the node itself).
 //
 // THE WALK IS GIVEN: PSIBASE_HOST, PSIBASE (the build's psibase), CHAIN_DIR (the chain's folder: its socket, `psi-token`,
-// node.log), PSIBASE_CA (the run CA's folder), NODE_EXTRA_CA_CERTS (that CA's certificate) and TMPDIR (a folder in the
+// and node.log, in which the node tells every request it answered: its loggers are set to debug before its first
+// start), PSIBASE_CA (the run CA's folder), NODE_EXTRA_CA_CERTS (that CA's certificate) and TMPDIR (a folder in the
 // run folder: what the walk leaves in the temporary directory goes with the run).
 //
 // WHAT IT MAKES AND REMOVES: one folder, /tmp/client-host-chain-XXXXXX, with everything of the run in it. It is made
@@ -306,8 +307,16 @@ const certificates = async () => {
     fs.writeFileSync(cert, fs.readFileSync(leaf, "utf8") + fs.readFileSync(caPem, "utf8"));
     return { cert, key };
 };
+/**
+ * The node's config file, written before its first start as an operator writes one (and as production-walk.mjs
+ * `partOne` writes it for `logFilter`): every logger of the node at `Severity >= debug`. The walk reads in node.log
+ * what the node ANSWERED a request (its step "A SIGN-IN RENEWED"), and a node tells an answered request only at debug
+ * (rust/node/psinode/src/http.rs `request_level`: below 500 it is counted, not told).
+ */
+const NODE_CONFIG = `# (the line a node writes for itself: where its packages are)\nmount    = $PSIBASE_DATADIR/packages\n\n[logger.stderr]\ntype   = console\nfilter = Severity >= debug\nformat = [{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}\n`;
 /** The node, started as this program's own child: a test node, its https port on this machine only, its socket, no admin password. */
 const startNode = async (tls) => {
+    fs.writeFileSync(path.join(dirs.chain, "config"), NODE_CONFIG);
     const out = fs.openSync(path.join(dirs.chain, "node.log"), "a");
     const env = { ...process.env, PSINODE_RS_PREFIX: build };
     delete env.PSIBASE_ADMIN_ENROLL_PASSWORD;
