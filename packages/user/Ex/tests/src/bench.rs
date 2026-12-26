@@ -151,6 +151,71 @@ fn enter_json(e: &EnterResult) -> Value {
     })
 }
 
+/// WHAT AN ACTION THAT NAMES A MARKET ANSWERED (`Outcome`), as a vector
+/// writes it: what was asked, done, as `done` writes the action's answer
+/// (null for an action that answers nothing); or `{"collected": n}`, a
+/// collection only. A refused action: null.
+pub fn said<T: Answered>(r: &Pushed<crate::Outcome<T>>, done: impl FnOnce(T) -> Value) -> Value {
+    let answer = r.get();
+    if let Ok(answer) = &answer {
+        plugin_reads(r, answer);
+    }
+    match answer {
+        Ok(crate::Outcome::Done(answer)) => done(answer),
+        Ok(crate::Outcome::Collected(n)) => json!({ "collected": n }),
+        Err(_) => Value::Null,
+    }
+}
+
+/// What an action answers where it is done, and THE CLIENT PLUGIN'S OWN
+/// TYPE OF IT (`ex_client_plugin::wire`): the plugin does not link the
+/// service, so its types of the answers are written a second time there.
+pub trait Answered {
+    type Wire: ex_client_plugin::wire::Packed;
+}
+impl Answered for () {
+    type Wire = ();
+}
+impl Answered for TakeResult {
+    type Wire = ex_client_plugin::wire::Taken;
+}
+impl Answered for PlaceResult {
+    type Wire = ex_client_plugin::wire::Placed;
+}
+impl Answered for crate::CancelAllResult {
+    type Wire = ex_client_plugin::wire::CancelledAll;
+}
+impl Answered for EnterResult {
+    type Wire = ex_client_plugin::wire::Entered;
+}
+
+/// THE PLUGIN READS THE SERVICE'S OWN ANSWER (ONE PLACE, for every action
+/// that names a market, of every test of this bench): the bytes the action
+/// answered on the chain, read by the plugin's type of that answer and
+/// passed through the plugin's one function (`wire::receipt`), say what the
+/// service said: done; or collected, not done, with the same count, in a
+/// state of its own.
+fn plugin_reads<T: Answered>(r: &Pushed<crate::Outcome<T>>, answer: &crate::Outcome<T>) {
+    use ex_client_plugin::api::{outcome, state, Receipt};
+    use ex_client_plugin::wire;
+    let bytes = r.raw().expect("the answer's bytes");
+    let read = psio::from_pssz::<wire::Outcome<T::Wire>>(&bytes).map(Some);
+    let receipt = wire::receipt(Receipt::applied("tx"), read);
+    let said = (
+        receipt.state.as_str(),
+        receipt.outcome.as_deref(),
+        receipt.collected,
+    );
+    let service_said = match answer {
+        crate::Outcome::Done(_) => (state::APPLIED, Some(outcome::DONE), None),
+        crate::Outcome::Collected(n) => (state::COLLECTED, None, Some(*n)),
+    };
+    assert_eq!(
+        said, service_said,
+        "the plugin's reading of the action's own answer"
+    );
+}
+
 /// THE BENCH'S PUSHER of `ex`'s actions. As the tester's own, it pushes one
 /// action as a transaction and starts a block after it; with `held`, it
 /// starts none, so that several actions are of ONE block (one block time:
@@ -175,7 +240,8 @@ pub struct Pushed<T> {
 }
 
 impl<T> Pushed<T> {
-    pub fn get(&self) -> Result<T, String> {
+    /// The bytes the action answered, as the service packed them.
+    pub fn raw(&self) -> Result<Vec<u8>, String> {
         if let Some(e) = self.trace.error_text() {
             return Err(e);
         }
@@ -185,12 +251,15 @@ impl<T> Pushed<T> {
         } else {
             psio::from_pssz(&root.raw_retval).map_err(|e| format!("{e:?}"))?
         };
-        let ret = if results.is_empty() {
+        Ok(if results.is_empty() {
             Vec::new()
         } else {
             results.swap_remove(0)
-        };
-        (self.decode)(&ret).map_err(|e| format!("{e:?}"))
+        })
+    }
+
+    pub fn get(&self) -> Result<T, String> {
+        (self.decode)(&self.raw()?).map_err(|e| format!("{e:?}"))
     }
 }
 
@@ -423,7 +492,9 @@ impl Bench {
         }
     }
 
-    /// The person's own transfer between two addresses.
+    /// The person's own transfer between two addresses. (Held, it starts no
+    /// block after it, as an action of `ex` does not: a step of a play whose
+    /// driver starts the blocks.)
     pub fn transfer(
         &self,
         sender: AccountNumber,
@@ -432,7 +503,7 @@ impl Bench {
         to: Address,
         amount: u64,
     ) -> Option<String> {
-        tokens::Wrapper::push_from(&self.chain, sender)
+        self.asks(sender)
             .transfer(
                 token,
                 from,
@@ -648,7 +719,7 @@ impl Bench {
         at_least: u64,
     ) -> Done {
         let r = self.ex(sender).enterPool(market, base, quote, at_least);
-        let result = r.get().map(|e| enter_json(&e)).unwrap_or(Value::Null);
+        let result = said(&r, |e| enter_json(&e));
         self.done(r.trace, result)
     }
 
@@ -665,7 +736,7 @@ impl Bench {
         let r = self
             .ex(sender)
             .enterInProportion(market, token, amount, at_most);
-        let result = r.get().map(|e| enter_json(&e)).unwrap_or(Value::Null);
+        let result = said(&r, |e| enter_json(&e));
         self.done(r.trace, result)
     }
 
@@ -719,15 +790,16 @@ impl Bench {
         at_least: Pair,
     ) -> Done {
         let r = self.ex(sender).exitPool(market, shares, at_least);
-        self.done(r.trace, Value::Null)
+        let result = said(&r, |()| Value::Null);
+        self.done(r.trace, result)
     }
 
     pub fn place_limit(&mut self, sender: AccountNumber, order: OrderInput) -> Done {
         let r = self.ex(sender).placeLimit(order);
-        let result = r
-            .get()
-            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned, "borrowed": p.borrowed, "repaid": p.repaid, "covers": p.covers }))
-            .unwrap_or(Value::Null);
+        let result = said(
+            &r,
+            |p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned, "borrowed": p.borrowed, "repaid": p.repaid, "covers": p.covers }),
+        );
         self.done(r.trace, result)
     }
 
@@ -755,15 +827,13 @@ impl Bench {
 
     pub fn cancel(&mut self, sender: AccountNumber, order: u64) -> Done {
         let r = self.ex(sender).cancel(order);
-        self.done(r.trace, Value::Null)
+        let result = said(&r, |()| Value::Null);
+        self.done(r.trace, result)
     }
 
     pub fn cancel_all(&mut self, sender: AccountNumber, market: u32) -> Done {
         let r = self.ex(sender).cancelAll(market);
-        let result = r
-            .get()
-            .map(|c| json!({ "cancelled": c.cancelled, "more": c.more }))
-            .unwrap_or(Value::Null);
+        let result = said(&r, |c| json!({ "cancelled": c.cancelled, "more": c.more }));
         self.done(r.trace, result)
     }
 
@@ -785,22 +855,19 @@ impl Bench {
         let r = self
             .ex(sender)
             .take(market, mode, side, amount, worst, at_least);
-        let result = r
-            .get()
-            .map(|t: TakeResult| {
-                json!({
-                    "base": t.base,
-                    "quote": t.quote,
-                    "fee": t.fee,
-                    "levels": t.levels,
-                    "stopped": t.stopped,
-                    "surcharge": t.surcharge,
-                    "borrowed": t.borrowed,
-                    "repaid": t.repaid,
-                    "covers": t.covers,
-                })
+        let result = said(&r, |t: TakeResult| {
+            json!({
+                "base": t.base,
+                "quote": t.quote,
+                "fee": t.fee,
+                "levels": t.levels,
+                "stopped": t.stopped,
+                "surcharge": t.surcharge,
+                "borrowed": t.borrowed,
+                "repaid": t.repaid,
+                "covers": t.covers,
             })
-            .unwrap_or(Value::Null);
+        });
         self.done(r.trace, result)
     }
 
@@ -811,7 +878,8 @@ impl Bench {
 
     pub fn poke(&mut self, sender: AccountNumber, market: u32) -> Done {
         let r = self.ex(sender).poke(market);
-        self.done(r.trace, Value::Null)
+        let result = said(&r, |()| Value::Null);
+        self.done(r.trace, result)
     }
 
     pub fn set_open(&mut self, sender: AccountNumber, bits: u32) -> Done {
@@ -826,7 +894,8 @@ impl Bench {
         params: crate::MarginParams,
     ) -> Done {
         let r = self.ex(sender).setParams(market, params);
-        self.done(r.trace, Value::Null)
+        let result = said(&r, |()| Value::Null);
+        self.done(r.trace, result)
     }
 
     /// A market's clock row, as it lies.

@@ -616,7 +616,7 @@ fn a_cancel_that_pays_a_loan_back_leaves_its_line_and_a_spot_trade_says_spot() {
     let (rest, rest_interest) = paid_back(
         &mut chain,
         "bob",
-        &Action::WithdrawMargin {
+        &Action::ToSpot {
             market: MK,
             token: QUOTE,
             amount: 400_000,
@@ -628,7 +628,7 @@ fn a_cancel_that_pays_a_loan_back_leaves_its_line_and_a_spot_trade_says_spot() {
         said[0],
         json!({ "kind": "MOVED", "market": MK, "side": "BUY", "base": 0, "quote": 400_000, "order": null,
             "mode": "MARGIN", "borrowed": 0, "repaid": rest, "interest": rest_interest, "loanToken": BASE,
-            "to": "WALLET" })
+            "to": "SPOT" })
     );
     assert_eq!(
         (
@@ -644,5 +644,23 @@ fn a_cancel_that_pays_a_loan_back_leaves_its_line_and_a_spot_trade_says_spot() {
         json!({ "kind": "PAID", "market": MK, "side": "BUY", "base": 0, "quote": 0, "order": id,
             "mode": "MARGIN", "borrowed": 0, "repaid": repaid, "interest": interest, "loanToken": BASE,
             "to": null })
+    );
+}
+
+/// WHERE A MOVE WENT is the margin account or the exchange balance, under
+/// the numbers they always had; the 3 that once said "to the wallet" has no
+/// destination, as any number nobody knows.
+#[test]
+fn a_line_given_the_number_3_has_no_destination() {
+    use ex_mock_backends::ex::to_word;
+    assert_eq!(
+        [to_word(0), to_word(1), to_word(2), to_word(3), to_word(9)],
+        [
+            Value::Null,
+            json!("MARGIN"),
+            json!("SPOT"),
+            Value::Null,
+            Value::Null
+        ]
     );
 }

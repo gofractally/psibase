@@ -553,6 +553,13 @@ pub struct Host {
     /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
     /// node that does not say it).
     pub names_no_block: bool,
+    /// THE STAND-IN FOR THE HOST'S `Applied.answers` (ONE PLACE: this field, [`Host::answer`] and
+    /// [`Host::handed`]; it goes when the host library's `Applied` carries the answers itself). Of the
+    /// transaction applied last: one entry for each action THE PLUGIN ITSELF added, in the order it added
+    /// them: the bytes that action answered, as the service packs them ([`packed_answer`]); empty for an
+    /// action that answers nothing. Never an entry for an action the wallet's plugin added. (A host that
+    /// hands none is the plugin as it stands: its own receipts.)
+    pub answers: Vec<Vec<u8>>,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -864,6 +871,11 @@ impl Host {
 
     /// The same over tokens and balances of a test's own (tokens of other places than `ledger`'s).
     pub fn on(ledger: Ledger) -> Host {
+        Host::on_at(ledger, T0)
+    }
+
+    /// The same, its first block at `time`.
+    pub fn on_at(ledger: Ledger, time: u32) -> Host {
         let mut chain = MockEx::new(ledger);
         // (The least take at one atom: these tests trade small amounts, as the small-amount vectors do.
         // The rule itself, at the service's default and as `ex` sets it: intents.rs.)
@@ -872,7 +884,7 @@ impl Host {
         // give. NOT THE EXCHANGE OF TODAY, whose rows are not linked and whose pair reads empty on a chain:
         // `MockTokens::links`.)
         chain.tokens.links.insert("ex".into());
-        chain.next_block(T0);
+        chain.next_block(time);
         let mut host = Host {
             store: Store::default(),
             chain,
@@ -894,6 +906,7 @@ impl Host {
             reform: None,
             fail_writes: false,
             names_no_block: false,
+            answers: Vec::new(),
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -942,6 +955,43 @@ impl Host {
             )
             .unwrap();
         host.block();
+        host
+    }
+
+    /// A PLAY OF THE MODEL'S OWN ON THE PLAYED EXCHANGE: the steps of the vector file `name` (stage 2), each
+    /// sent by its sender at its time (the steps of one time are of one block), AS FAR AS the first step
+    /// `stop` names, which is not sent; then `user` signs in. The chain is the vector's own: its tokens and
+    /// funds, its level limit, its least take, the parts it has open. What a step is refused with is the
+    /// vector's own affair.
+    pub fn played(name: &str, stop: impl Fn(&serde_json::Value) -> bool, user: &str) -> Host {
+        let path = format!(
+            "{}/../vectors/stage2/{name}.vec.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let v: serde_json::Value = serde_json::from_str(&text).expect("a vector");
+        let setup = ex_model::vector::setup(&v).expect("the vector's setup");
+        let steps = v["steps"].as_array().expect("the vector's steps");
+        let time_of = |step: &serde_json::Value| step["time"].as_u64().expect("a time") as u32;
+        let mut host = Host::on_at(setup.ledger.clone(), time_of(&steps[0]));
+        let block = host.chain.block;
+        host.chain.model = setup;
+        host.chain.model.at_block(block);
+        for step in steps {
+            if stop(step) {
+                break;
+            }
+            if time_of(step) != host.chain.time {
+                host.chain.next_block(time_of(step));
+            }
+            let action = step["action"].as_str().expect("an action's name");
+            let action = ex_model::vector::action(action, &step["args"]).expect("an action");
+            let _ = host
+                .chain
+                .act(step["sender"].as_str().expect("a sender"), &action);
+        }
+        host.block();
+        host.sign_in(user);
         host
     }
 
@@ -1084,10 +1134,11 @@ impl Host {
         }
     }
 
-    /// One transaction, whole or not at all.
-    fn run(&mut self, steps: &[Step]) -> Result<(), String> {
+    /// One transaction, whole or not at all: what each action of the plugin's own answered, in its order.
+    fn run(&mut self, steps: &[Step]) -> Result<Vec<Vec<u8>>, String> {
         let before = self.chain.clone();
         let user = self.user.clone();
+        let mut answers = Vec::new();
         for step in steps {
             let done = match step {
                 Step::Pay {
@@ -1097,20 +1148,66 @@ impl Host {
                     amount,
                     memo,
                 } => self.chain.transfer(&user, *token, from, to, *amount, memo),
-                Step::Ex(method, data) => model_action(method, data)
-                    .and_then(|action| self.chain.act(&user, &action).map(|_| ())),
+                Step::Ex(method, data) => model_action(method, data).and_then(|action| {
+                    let out = self.chain.act(&user, &action)?;
+                    answers.push(packed_answer(&action, &out));
+                    Ok(())
+                }),
             };
             if let Err(why) = done {
                 self.chain = before;
                 return Err(why);
             }
         }
-        Ok(())
+        Ok(answers)
+    }
+
+    /// THE STAND-IN FOR THE HOST LIBRARY'S `Applied::answer::<T>(k)`, of the transaction applied last: what
+    /// the plugin's own action number `k` answered, read as a `T`. AN ERROR, never a default: the plugin
+    /// added no action under that number, or the bytes are not a `T`. (The library's `Ok(None)`, a host
+    /// that handed no answers, is not played here: it is what the plugin is handed today.)
+    pub fn answer<T: ex_client_plugin::wire::Packed>(&self, k: usize) -> Result<Option<T>, String> {
+        let bytes = self
+            .answers
+            .get(k)
+            .ok_or("the plugin added no action under that number")?;
+        psio::from_pssz::<T>(bytes)
+            .map(Some)
+            .map_err(|_| "the answer is not of that type".to_string())
+    }
+
+    /// THE RECEIPT OF AN INTENT ONCE THE PLUGIN IS HANDED ITS ACTIONS' ANSWERS (part of the stand-in: it goes
+    /// with it). `said`: the receipt the plugin gave of the intent `method`, handed none. What the plugin's
+    /// own `submit::<T>` makes of it with the answer of its action number 0, through the plugin's ONE
+    /// function (`wire::receipt`); the plugin's own rule for `cancel_all` with it (what is left open is said
+    /// only where the action was done). A refusal, and an intent whose action the rule does not serve, stay
+    /// as they are.
+    pub fn handed(&self, method: &str, said: Receipt) -> Receipt {
+        use ex_client_plugin::wire::{self, CancelledAll, Entered, Outcome, Placed, Taken};
+        if said.state != ex_client_plugin::api::state::APPLIED {
+            return said;
+        }
+        match method {
+            "take" => wire::receipt(said, self.answer::<Outcome<Taken>>(0)),
+            "place_limit" => wire::receipt(said, self.answer::<Outcome<Placed>>(0)),
+            "enter_pool" => wire::receipt(said, self.answer::<Outcome<Entered>>(0)),
+            "cancel" | "exit_pool" => wire::receipt(said, self.answer::<Outcome<()>>(0)),
+            "cancel_all" => {
+                let made = wire::receipt(said, self.answer::<Outcome<CancelledAll>>(0));
+                let done = made.state == ex_client_plugin::api::state::APPLIED;
+                Receipt {
+                    more: made.more.filter(|_| done),
+                    ..made
+                }
+            }
+            _ => said,
+        }
     }
 
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
         let (method, body) = match self.run(&steps) {
-            Ok(()) => {
+            Ok(answers) => {
+                self.answers = answers;
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
@@ -2027,7 +2124,7 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                 at_least,
             }
         }
-        "toMargin" | "toSpot" | "withdrawMargin" => {
+        "toMargin" | "toSpot" => {
             let (market, token, amount) = args::<(u32, u32, u64)>(data)?;
             match method {
                 "toMargin" => Action::ToMargin {
@@ -2035,12 +2132,7 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                     token,
                     amount,
                 },
-                "toSpot" => Action::ToSpot {
-                    market,
-                    token,
-                    amount,
-                },
-                _ => Action::WithdrawMargin {
+                _ => Action::ToSpot {
                     market,
                     token,
                     amount,
@@ -2049,6 +2141,95 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
         }
         other => return Err(format!("ex has no action {other}")),
     })
+}
+
+/// WHAT AN ACTION OF THE EXCHANGE ANSWERED, AS THE SERVICE PACKS IT, from what the model answered of it:
+/// every action that names a market but a claim and a move into or out of a margin account answers
+/// `Outcome<T>` (done with its own answer, or a collection only with its count); `claim`, the moves,
+/// `open` and the rest answer nothing of what became of them (no bytes; `createMarket`'s number is not
+/// read by the plugin and is left out here).
+pub fn packed_answer(action: &Action, out: &ex_model::Outcome) -> Vec<u8> {
+    use ex_client_plugin::wire::{
+        CancelledAll, Entered, Outcome as Said, Packed, Pair as WPair, Placed, PriceW, Taken,
+    };
+    use ex_model::Answer;
+    fn said<T: Packed>(out: &ex_model::Outcome, done: Option<T>) -> Vec<u8> {
+        match (&out.result, done) {
+            (Answer::Collected(count), _) => psio::to_pssz(&Said::<T>::Collected(*count)),
+            (_, Some(done)) => psio::to_pssz(&Said::Done(done)),
+            (other, None) => panic!("an answer of another action: {other:?}"),
+        }
+    }
+    let pair = |p: &Pair| WPair {
+        base: p.base,
+        quote: p.quote,
+    };
+    let lent = out.more.lent.unwrap_or_default();
+    let covers = out.more.covers.map_or(0, |c| c.covers);
+    match action {
+        Action::Take { .. } => {
+            let done = match &out.result {
+                Answer::Take(t) => Some(Taken {
+                    base: t.base,
+                    quote: t.quote,
+                    fee: t.fee,
+                    levels: t.levels,
+                    stopped: out.more.take.map_or(0, |m| m.stopped),
+                    surcharge: out.more.take.map_or(0, |m| m.surcharge),
+                    borrowed: lent.borrowed,
+                    repaid: lent.repaid,
+                    covers,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::PlaceLimit(_) => {
+            let done = match &out.result {
+                Answer::Place(p) => Some(Placed {
+                    order: p.order,
+                    base: p.base,
+                    quote: p.quote,
+                    fee: p.fee,
+                    rests_at: p.rests_at.map(|at| PriceW { m: at.m, x: at.x }),
+                    rested: p.rested,
+                    returned: p.returned,
+                    borrowed: lent.borrowed,
+                    repaid: lent.repaid,
+                    covers,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::CancelAll { .. } => {
+            let done = match &out.result {
+                Answer::CancelAll(c) => Some(CancelledAll {
+                    cancelled: c.cancelled,
+                    more: c.more,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::EnterPool { .. } => {
+            let done = match &out.result {
+                Answer::Enter(e) => Some(Entered {
+                    shares: e.shares,
+                    sold: pair(&e.sold),
+                    bought: pair(&e.bought),
+                    fee: e.fee,
+                    paid_in: pair(&e.paid_in),
+                    returned: pair(&e.returned),
+                    levels: e.levels,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::Cancel { .. } | Action::ExitPool { .. } => said(out, Some(())),
+        _ => Vec::new(),
+    }
 }
 
 /// A limit order of the model.

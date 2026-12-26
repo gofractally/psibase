@@ -266,17 +266,17 @@ impl Run {
             }
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
             "setMinTake" => b.set_min_take(sender, arg(args, "n")),
-            "toMargin" | "toSpot" | "withdrawMargin" => {
+            "toMargin" | "toSpot" => {
                 let (m, t, a) = (arg(args, "market") as u32, tk("token"), arg(args, "amount"));
-                let trace = {
+                let r = {
                     let w = b.ex(sender);
                     match action {
-                        "toMargin" => w.toMargin(m, t, a).trace,
-                        "toSpot" => w.toSpot(m, t, a).trace,
-                        _ => w.withdrawMargin(m, t, a).trace,
+                        "toMargin" => w.toMargin(m, t, a),
+                        _ => w.toSpot(m, t, a),
                     }
                 };
-                b.done(trace, Value::Null)
+                // (A move answers nothing: it is never a collection only.)
+                b.done(r.trace, Value::Null)
             }
             // "reject": strangers' deposits into the sender's own balance fail.
             "tokens.setReject" => {

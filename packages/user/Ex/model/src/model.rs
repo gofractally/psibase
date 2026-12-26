@@ -221,11 +221,6 @@ pub enum Action {
         token: u32,
         amount: u64,
     },
-    WithdrawMargin {
-        market: u32,
-        token: u32,
-        amount: u64,
-    },
     /// NOT an action of `ex`: the sender's own `tokens.transfer` (a deposit, a withdrawal).
     TokensTransfer {
         token: u32,
@@ -294,6 +289,13 @@ pub enum Answer {
     Enter(EnterResult),
     Place(PlaceResult),
     Take(TakeResult),
+    /// COLLECTED, NOT DONE (settled 25 Dec; `Run::at_the_limit`): the action came to
+    /// the most one action may collect with its own payment still short. It is accepted
+    /// AS A COLLECTION ONLY: it handed over for this many positions, at least one, and
+    /// did nothing else of what was asked. The same action sent again gets further.
+    /// Whatever the action answers when it is done, it answers this in its place: no
+    /// caller can take it for done.
+    Collected(u32),
 }
 
 /// The `data` object of a transfer (tokens-contract.md M).
@@ -650,33 +652,18 @@ impl Model {
     }
 
     /// `step`, kept: the state changes only when the action is accepted. A REFUSED ACTION
-    /// LEAVES NOTHING, the hand-overs its collection made among it: the same action sent
-    /// again finds the state it found before.
+    /// LEAVES NOTHING: the same action sent again finds the state it found before. An
+    /// action ACCEPTED AS A COLLECTION ONLY (`Answer::Collected`, `Run::at_the_limit`) is
+    /// accepted: what it handed over is kept, and sent again it gets further.
     pub fn apply(&mut self, time: u32, sender: &str, action: &Action) -> Result<Outcome, String> {
-        match self.step(time, sender, action) {
-            Ok((next, out)) => {
-                *self = next;
-                Ok(out)
-            }
-            Err(text) => {
-                // PLANTED (CaRefusalCollects): an action refused at the most it may collect
-                // keeps the hand-overs it made.
-                let at_the_most = [
-                    crate::cover::text::TOO_LARGE,
-                    crate::cover::text::COLLECTING,
-                ];
-                if at_the_most.contains(&text.as_str()) && self.faults.has(Fault::CaRefusalCollects)
-                {
-                    let mut run = self.run(time, sender);
-                    if let Some(mk) = run.margin_named(action) {
-                        if run.collect_to_the_most(mk).is_ok() {
-                            *self = run.m;
-                        }
-                    }
-                }
-                Err(text)
-            }
+        let (next, out) = self.step(time, sender, action)?;
+        // PLANTED (CaCollectedNotKept): it says how many it handed over for and keeps none.
+        let dropped = matches!(out.result, Answer::Collected(_))
+            && self.faults.has(Fault::CaCollectedNotKept);
+        if !dropped {
+            *self = next;
         }
+        Ok(out)
     }
 
     /// The best level of a side that is offered to takers: an open
@@ -941,7 +928,11 @@ impl Run {
             // past its line after one.
             // (It collects as every action that names a market does, and for what it
             // pays itself.)
-            let answer = self.collected(mk, &|run: &mut Run| run.act_plain(action))?;
+            let stood = self.clone();
+            let answer = match self.collected(mk, &|run: &mut Run| run.act_plain(action)) {
+                Ok(answer) => answer,
+                Err(said) => return self.at_the_limit(stood, mk, said),
+            };
             if !self.failing(mk).is_empty() {
                 return no(crate::margin::text::PAST_LINE);
             }
@@ -955,10 +946,38 @@ impl Run {
                 self.m.s2.markets.get_mut(&mk).expect("market").params = *params;
             }
         }
+        // PLANTED (CaCollectedNoClock): what a collection only keeps is the state before
+        // the clock step.
+        let early = self
+            .f()
+            .has(Fault::CaCollectedNoClock)
+            .then(|| self.clone());
         self.clock_step(mk)?;
-        self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
+        // AS THE BOOKS STOOD after the clock step: what an action at the most it may
+        // collect goes back to (`Run::at_the_limit`).
+        let stood = early.unwrap_or_else(|| self.clone());
+        let done = self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
             run.act_plain(action)
-        })
+        });
+        match done {
+            // (A claim is never at the limit: it is paid as far as its row reaches and
+            // keeps what it collected, `Run::claim_pays`; with nothing collected and
+            // nothing to pay it is refused there.)
+            // NOR IS A MOVE into or out of a margin account, BY CONSTRUCTION (settled
+            // 25 Dec): it pays between its sender's own rows, never from the pool's; and
+            // it may stand in one transaction beside its sender's own transfer (a deposit
+            // moved on, a withdrawal from margin), which must not go alone. Its refusal
+            // stays a refusal, and the transaction is all or nothing.
+            Err(said)
+                if !matches!(
+                    action,
+                    Action::Claim { .. } | Action::ToMargin { .. } | Action::ToSpot { .. }
+                ) =>
+            {
+                self.at_the_limit(stood, mk, said)
+            }
+            done => done,
+        }
     }
 
     /// The action's own effect.
@@ -1099,13 +1118,6 @@ impl Run {
                 amount,
             } => self
                 .margin_move(Move::ToSpot, *market, *token, *amount)
-                .map(|_| Answer::None),
-            Action::WithdrawMargin {
-                market,
-                token,
-                amount,
-            } => self
-                .margin_move(Move::Withdraw, *market, *token, *amount)
                 .map(|_| Answer::None),
             Action::TokensTransfer {
                 token,

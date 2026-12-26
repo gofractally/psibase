@@ -10,6 +10,7 @@ import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { readRows } from "./lib/rows";
 import { fieldText, gridNumber, amount as written } from "./lib/num";
+import { notDoneSaid } from "./view";
 
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
 vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
@@ -307,21 +308,21 @@ describe("the page", () => {
             const { parsePrice } = await import("./lib/price");
             const { pass, press, rows, note, toast } = cancelAll(doc);
             // THE ANSWER COMES BEFORE THE ORDERS MOVE (the plugin's receipt is before the service's event): played here by
-            // answers the dummy's orders do not follow.
+            // answers the dummy's orders do not follow. (Each says DONE: the exchange's own answer of the cancel was handed.)
             const answer = vi.spyOn(hooks, "cancel_all");
-            answer.mockResolvedValueOnce({ state: "APPLIED", id: "a", refused: null, more: true });
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "a", refused: null, outcome: "DONE", more: true });
             await press();
             expect([rows(), note(), toast()]).toEqual([4, MORE, "Orders cancelled, more are still open"]);
             // The next answer says none is left: the note goes at once, before the list has moved.
-            answer.mockResolvedValueOnce({ state: "APPLIED", id: "b", refused: null, more: false });
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "b", refused: null, outcome: "DONE", more: false });
             await press();
             expect([rows(), note(), toast()]).toEqual([4, null, "Orders cancelled"]);
             // An answer that says nothing of it (the plugin could not read) says nothing.
-            answer.mockResolvedValueOnce({ state: "APPLIED", id: "c", refused: null });
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "c", refused: null, outcome: "DONE" });
             await press();
             expect([rows(), note(), toast()]).toEqual([4, null, "Orders cancelled"]);
             // Said again; then the orders it was said of go one by one: with the last of them the note goes.
-            answer.mockResolvedValueOnce({ state: "APPLIED", id: "d", refused: null, more: true });
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "d", refused: null, outcome: "DONE", more: true });
             await press();
             expect(note()).toBe(MORE);
             for (const id of [9101n, 9102n]) await pass(() => mock.cancel(id));
@@ -2479,6 +2480,167 @@ describe("a press that did not do its work is said in the page's own words, by w
         await press(doc, "#go");
         await until(() => placed.mock.calls.length === 3 && !go().disabled);
         expect([line(doc, "#msg"), foot(doc)]).toEqual([["Declined", "calm", null], "Declined"]);
+    });
+
+    // COLLECTED, NOT DONE: the exchange took the press as a collection from covered borrowers and did nothing else of it.
+    it("the order form: an order taken as a collection only is said so, from how many, as an order that was not placed; what was typed stays, and the same button sends it again", async () => {
+        const doc = await page(""), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await type(field(doc, "#price"), "60000");
+        await type(field(doc, "#amount"), "0.01");
+        await until(() => !go().disabled);
+        const typed = [field(doc, "#price").value, field(doc, "#amount").value];
+        mock.collects(3);
+        await press(doc, "#go");
+        // (the press is over: the foot has its word, and the form its line or, were the order placed, no amount)
+        await until(() => !!doc.querySelector("#toast") && (doc.querySelector("#msg")?.textContent !== "" || field(doc, "#amount").value === ""));
+        const said = "Collected from 3 covered borrowers. Your order was not placed: send it again.";
+        expect([line(doc, "#msg"), foot(doc), go().textContent, go().disabled, field(doc, "#price").value, field(doc, "#amount").value]).toEqual([[said, "", null], said, "Buy BTC", false, ...typed]);
+        // (from one: a borrower)
+        mock.collects(1);
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 2 && !go().disabled);
+        expect([foot(doc), field(doc, "#amount").value]).toEqual(["Collected from 1 covered borrower. Your order was not placed: send it again.", typed[1]]);
+        // Pressed again, the order is placed, and the form is empty for the next one.
+        await press(doc, "#go");
+        await until(() => field(doc, "#amount").value === "");
+        expect([placed.mock.calls.length, doc.querySelector("#msg")?.textContent]).toEqual([3, ""]);
+    });
+
+    it("the margin order form: an order taken as a collection only is said the same way, with no price in it; what was typed stays and the button is to press again", async () => {
+        const doc = await page("margin=long&type=limit&amount=0.01"), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await until(() => doc.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!go() && !go().disabled);
+        mock.collects(2);
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 1 && !!doc.querySelector("#toast") && (doc.querySelector("#msg")?.textContent !== "" || field(doc, "#amount").value !== "0.01"));
+        const said = "Collected from 2 covered borrowers. Your order was not placed: send it again.";
+        expect([line(doc, "#msg"), foot(doc), go().disabled, field(doc, "#amount").value]).toEqual([[said, "", null], said, false, "0.01"]);
+    });
+
+    it("a press that has no form (an order's Cancel) taken as a collection only: the word at the foot says from how many and that it did not go through, and the order is still there to cancel", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        const id = doc.querySelector("#acct [data-cancel]")!.getAttribute("data-cancel")!;
+        mock.collects(5);
+        await press(doc, `#acct [data-cancel="${id}"]`);
+        await until(() => !!doc.querySelector("#toast"));
+        expect([foot(doc), !!doc.querySelector(`#acct [data-cancel="${id}"]`)]).toEqual(["Collected from 5 covered borrowers. Your request did not go through: send it again.", true]);
+    });
+
+    it("a receipt whose action's answer could not be read is said as neither placed nor collected; one that says done, or says nothing of it, has nothing against the caller's word", () => {
+        expect([notDoneSaid({ state: "APPLIED", outcome: "UNREAD" }), notDoneSaid({ state: "APPLIED", outcome: "DONE" }), notDoneSaid({ state: "APPLIED" }), notDoneSaid({ state: "REFUSED" })]).toEqual([{ text: "Sent. The result could not be read: check your orders and balances.", calm: false, raw: null }, null, null, null]);
+    });
+
+    // IN A BLOCK, AND NOTHING SAYS WHAT BECAME OF THE ACTION (the exchange's own answer was not handed on): the page
+    // knows that the transaction went through and no more, and says "submitted", by what was asked. Never the word
+    // of a thing done.
+    it("the order form: a receipt that does not say what became of the order is said as submitted, never as placed; the form is empty for the next order, as after any order sent", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await type(field(doc, "#price"), "60000");
+        await type(field(doc, "#amount"), "0.01");
+        await until(() => !go().disabled);
+        mock.unanswered();
+        await press(doc, "#go");
+        await until(() => !!doc.querySelector("#toast") && (doc.querySelector("#msg")?.textContent !== "" || field(doc, "#amount").value === ""));
+        expect([foot(doc), doc.querySelector("#msg")?.textContent, field(doc, "#amount").value]).toEqual(["Order submitted", "", ""]);
+    });
+
+    it("the margin order form: a receipt that does not say what became of the order is said the same way", async () => {
+        const doc = await page("margin=long&type=limit&amount=0.01"), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await until(() => doc.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!go() && !go().disabled);
+        mock.unanswered();
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 1 && !!doc.querySelector("#toast") && (doc.querySelector("#msg")?.textContent !== "" || field(doc, "#amount").value !== "0.01"));
+        expect([foot(doc), doc.querySelector("#msg")?.textContent]).toEqual(["Order submitted", ""]);
+    });
+
+    it("an order's Cancel whose receipt does not say what became of it: the cancel was submitted, and nothing is said of an order cancelled", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        mock.unanswered();
+        await press(doc, "#acct [data-cancel]");
+        await until(() => !!doc.querySelector("#toast"));
+        expect(foot(doc)).toBe("Cancel submitted");
+    });
+
+    it("Cancel all whose receipt does not say what became of it: the cancel was submitted, and nothing is said of orders cancelled", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        mock.unanswered();
+        await press(doc, "#cancelall");
+        await until(() => !!doc.querySelector("#toast"));
+        expect(foot(doc)).toBe("Cancel submitted");
+    });
+
+    it("a transfer into the margin account whose receipt does not say what became of it: the transfer was submitted, and the sheet closes as after any transfer sent", async () => {
+        const doc = await page("margin=long"), mock = mockOf(), moved = vi.spyOn(mock, "to_margin"); // prettier-ignore
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await until(() => !!doc.querySelector("#mmove"));
+        await press(doc, "#mmove");
+        await until(() => !!doc.querySelector("#dlg #mv-amt"));
+        await type(field(doc, "#mv-amt"), "100");
+        await until(() => !ok().disabled);
+        mock.unanswered();
+        await press(doc, "#dlg #ok");
+        await until(() => moved.mock.calls.length === 1 && !!doc.querySelector("#toast"));
+        expect([foot(doc), !!doc.querySelector("#dlg")]).toEqual(["Transfer submitted", false]);
+    });
+
+    it("entering the pool with a receipt that does not say what became of it: the pool entry was submitted, never entered", async () => {
+        const doc = await page("atab=pool"), mock = mockOf(), enter = vi.spyOn(mock, "enter_pool"); // prettier-ignore
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await press(doc, '[data-pool="join"]');
+        await type(field(doc, "#p-base"), "0.5");
+        await until(() => !ok().disabled);
+        mock.unanswered();
+        await press(doc, "#dlg #ok");
+        await until(() => enter.mock.calls.length === 1 && !!doc.querySelector("#toast"));
+        expect(foot(doc)).toBe("Pool entry submitted");
+    });
+
+    it("leaving the pool with a receipt that does not say what became of it: the pool exit was submitted, never exited", async () => {
+        const doc = await page("atab=pool"), mock = mockOf(), exit = vi.spyOn(mock, "exit_pool"); // prettier-ignore
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await press(doc, '[data-pool="leave"]');
+        await type(field(doc, "#x-amt"), "1");
+        await until(() => !ok().disabled);
+        mock.unanswered();
+        await press(doc, "#dlg #ok");
+        await until(() => exit.mock.calls.length === 1 && !!doc.querySelector("#toast"));
+        expect(foot(doc)).toBe("Pool exit submitted");
+    });
+
+    it("selling pool shares from their sheet with a receipt that does not say what became of the order: the order was submitted, never sold", async () => {
+        const sold = await page("atab=pool"), mock = mockOf(), take = vi.spyOn(mock, "take"); // prettier-ignore
+        const ok = (doc: Document) => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await press(sold, '[data-pool="sell"]');
+        await type(field(sold, "#s-amt"), "1");
+        await until(() => !ok(sold).disabled);
+        mock.unanswered();
+        await press(sold, "#dlg #ok");
+        await until(() => take.mock.calls.length === 1 && !!sold.querySelector("#toast"));
+        expect(foot(sold)).toBe("Order submitted");
+    });
+
+    it("closing a position from its sheet with a receipt that does not say what became of the order: the order was submitted, and no word of a position closed follows", async () => {
+        const doc = await page("margin=long&atab=positions"), mock = mockOf(), take = vi.spyOn(mock, "take"); // prettier-ignore
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await until(() => !!doc.querySelector("#positions [data-close]"));
+        await press(doc, "#positions [data-close]");
+        await until(() => !!ok() && !ok().disabled);
+        mock.unanswered();
+        await press(doc, "#dlg #ok");
+        await until(() => take.mock.calls.length === 1 && !!doc.querySelector("#toast"));
+        expect(foot(doc)).toBe("Order submitted");
+    });
+
+    it("a press of a kind that has no word of its own (an order's Collect) with a receipt that does not say what became of it: submitted, and no more", async () => {
+        const doc = await page(""), mock = mockOf(), claim = vi.spyOn(mock, "claim"); // prettier-ignore
+        await until(() => !!doc.querySelector("#acct [data-collect]"));
+        mock.unanswered();
+        await press(doc, "#acct [data-collect]");
+        await until(() => claim.mock.calls.length === 1 && !!doc.querySelector("#toast"));
+        expect(foot(doc)).toBe("Submitted");
     });
 
     it("a margin sheet (a transfer into the account): its message line says a failed press the same way, and the sheet stays open with what was typed", async () => {

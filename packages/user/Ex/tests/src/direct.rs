@@ -370,10 +370,32 @@ fn only_ex_sets_the_level_limit_and_the_margin_actions_are_shut(chain: Chain) ->
     for refused in [
         w.toMargin(market, base, 1).trace.error_text(),
         w.toSpot(market, base, 1).trace.error_text(),
-        w.withdrawMargin(market, base, 1).trace.error_text(),
     ] {
         assert!(refused.is_some_and(|text| text.ends_with("margin not open")));
     }
+    // MARGIN TO THE WALLET IS NO ACTION OF `ex` (the way out is `toSpot`, then the person's own transfer): a
+    // move's arguments sent under the name the single action had reach no action at all.
+    let mut gone = crate::Wrapper::pack_from(alice).toSpot(market, base, 1);
+    gone.method = MethodNumber::from("withdrawMargin");
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions: vec![gone],
+        claims: vec![],
+    };
+    b.chain.fill_tapos(&mut trx, 2);
+    let said = b
+        .chain
+        .push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        })
+        .error_text();
+    assert!(
+        said.as_ref()
+            .is_some_and(|text| text.contains("unknown service action")),
+        "{said:?}"
+    );
     Ok(())
 }
 
@@ -1548,4 +1570,16 @@ fn filing_writes_what_the_group_counts_with_the_atoms_set_aside(chain: Chain) ->
         (1, p.units, p.held, p.held, p.extra, p.allow)
     );
     Ok(())
+}
+
+/// WHERE A MOVE WENT is the margin account or the exchange balance, under
+/// the numbers they always had. No other number names a destination: the 3
+/// that once said "to the wallet" is read as any number nobody knows.
+#[test]
+fn a_lines_destination_is_margin_or_spot_and_no_other_number() {
+    use crate::index::{to, To};
+    assert_eq!(
+        [to(0), to(1), to(2), to(3), to(9)],
+        [None, Some(To::Margin), Some(To::Spot), None, None]
+    );
 }

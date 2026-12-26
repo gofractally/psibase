@@ -601,6 +601,18 @@ describe("an intent", () => {
         expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n, "MARGIN")).toStrictEqual({ state: "APPLIED", id: "10", refused: null });
     });
 
+    it("the receipt hands on what the plugin says became of the action: a collection only with its count, done, an answer that could not be read; and nothing of it where the plugin says nothing", async () => {
+        const host = play();
+        host.answers.next = { state: "COLLECTED", id: "11", refused: null, collected: 3, outcome: null };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n)).toStrictEqual({ state: "COLLECTED", id: "11", refused: null, collected: 3 });
+        host.answers.next = { state: "APPLIED", id: "12", refused: null, outcome: "DONE" };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n)).toStrictEqual({ state: "APPLIED", id: "12", refused: null, outcome: "DONE" });
+        host.answers.next = { state: "APPLIED", id: "13", refused: null, outcome: "UNREAD" };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n)).toStrictEqual({ state: "APPLIED", id: "13", refused: null, outcome: "UNREAD" });
+        host.answers.next = { state: "APPLIED", id: "14", refused: null, collected: null, outcome: null };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n)).toStrictEqual({ state: "APPLIED", id: "14", refused: null });
+    });
+
     it("every answer of a live query is handed on with its stamp: the block the plugin stamped it with, and whether its source is live; the same account said again under another block is handed on again", () => {
         const host = play();
         const got: [number, H.Stamp | undefined][] = [];

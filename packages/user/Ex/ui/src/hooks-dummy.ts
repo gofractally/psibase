@@ -136,6 +136,18 @@ export type Dummy = ExHooks & {
      */
     fail(refused: string, undecided?: Undecided, times?: number): void;
     /**
+     * THE NEXT INTENT IS ACCEPTED AS A COLLECTION ONLY (the exchange, at the most one action may collect from covered
+     * borrowers): it is in a block, its receipt says COLLECTED with this count, and nothing of what was asked happens.
+     * `times`: so many intents (absent: one; 0: none any more).
+     */
+    collects(count: number, times?: number): void;
+    /**
+     * THE NEXT INTENT'S RECEIPT SAYS NOTHING OF WHAT BECAME OF ITS ACTION (a host that hands the plugin no answer of
+     * the action): it is applied here as any other, and its receipt says APPLIED with no `outcome`. Every other
+     * applied receipt of these hooks says DONE. `times`: so many intents (absent: one; 0: none any more).
+     */
+    unanswered(times?: number): void;
+    /**
      * WHAT AN ORDER WOULD DO CANNOT BE READ from now on: every reading asked for is answered as the live hooks answer
      * one whose read failed, with this as what failed it (`kind: text`, or a text that names no kind). Null: readings
      * are had again.
@@ -828,6 +840,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     };
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
     let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
+    let collecting: { count: number; left: number } | null = null;
+    // (so many of the next applied receipts say nothing of what became of their action)
+    let unanswered = 0;
     let unread: string | null = options.unread ?? null;
     // (THE WALLET COULD NOT SAY THE PERSON'S ROWS: the words it failed with; null: it says them. Nobody signed in: no rows are asked of it.)
     let norows: string | null = show === "norows" ? NO_ROWS_WORDS : null;
@@ -855,6 +870,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                     if (--failing.left <= 0) failing = null;
                     return done({ state: "REFUSED", id: null, refused, ...(undecided ? { undecided } : {}) });
                 }
+                // (COLLECTED, NOT DONE: the transaction is in a block, and nothing of what was asked is applied)
+                if (collecting && user) {
+                    const { count } = collecting;
+                    if (--collecting.left <= 0) collecting = null;
+                    block++;
+                    changed("STAMP");
+                    return done({ state: "COLLECTED", id: "tx" + nextTx++, refused: null, collected: count, ...(options.receipt === "noblock" ? null : { block }) });
+                }
                 // (`busy`: the press's block as far as another's transaction, which stands before the press in it: every answer as it stood, under that block)
                 const shared = busy && !!user;
                 if (shared) { block++; others(...EVERY); block--; } // prettier-ignore
@@ -870,8 +893,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 if (!after) changed(...moved);
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
-                // (the receipt names the block the press was applied in: what it changed is in no answer stamped before it)
-                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(options.receipt === "noblock" ? null : { block: applied }), ...(typeof said === "object" ? said : null) });
+                // (the receipt names the block the press was applied in: what it changed is in no answer stamped before it;
+                // and it says DONE, as the plugin's does where the action's own answer was handed and says so)
+                const answered = !!refused || unanswered === 0;
+                if (!answered) unanswered--;
+                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(answered ? { outcome: "DONE" as const } : null), ...(options.receipt === "noblock" ? null : { block: applied }), ...(typeof said === "object" ? said : null) });
                 if (after) later(LATE_MS, () => { changed(...moved); if (!refused) follow(); }); // prettier-ignore
                 else if (!refused) follow();
             });
@@ -1283,6 +1309,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ---------------------------------------------- plugin.schema: intents
         // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
         fail: (refused, undecided, times = 1) => void (failing = times > 0 ? { refused, undecided, left: times } : null),
+        collects: (count, times = 1) => void (collecting = times > 0 ? { count, left: times } : null),
+        unanswered: (times = 1) => void (unanswered = Math.max(times, 0)),
         unreadable: (why) => void (unread = why),
         rows: (why, own = true) => { norows = why; noOwn = !own; changed("SESSION", "STAMP", ...ALL); }, // prettier-ignore
         request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),

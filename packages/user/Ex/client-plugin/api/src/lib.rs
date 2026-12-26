@@ -31,6 +31,26 @@ pub const SPOT_KIND: u8 = 16;
 pub mod state {
     pub const APPLIED: &str = "APPLIED";
     pub const REFUSED: &str = "REFUSED";
+    /// COLLECTED, NOT DONE: in a block, and the action's OWN ANSWER says it
+    /// was accepted as a collection only (the service's `Outcome::Collected`).
+    /// Nothing of what was asked was done: the intent is to be sent again.
+    /// A state of its own, so that no reader takes it for done.
+    pub const COLLECTED: &str = "COLLECTED";
+}
+
+/// What is KNOWN of what became of an APPLIED intent ([`Receipt::outcome`]).
+pub mod outcome {
+    /// IT IS KNOWN THAT WHAT WAS ASKED WAS DONE. An action of two shapes
+    /// (done, or a collection only: every action that names a market but a
+    /// claim): its own answer says so. An action of one shape (a claim, a
+    /// market made, a deposit, a withdrawal): its transaction is in a
+    /// block, and such an action is in a block only as done. An intent that
+    /// sends nothing (a stop, an order's time, the wallet's leave to read):
+    /// the plugin did it itself.
+    pub const DONE: &str = "DONE";
+    /// An answer was handed and could not be read: nothing is said of what
+    /// became of the action. Never worded as done, nor as collected.
+    pub const UNREAD: &str = "UNREAD";
 }
 
 /// What the service answers to every margin action while margin is not open.
@@ -72,7 +92,23 @@ pub type NameText = psio::pssz::BoundedString<32>;
 pub const EXPIRED: &str = "expired";
 
 /// What became of an intent. APPLIED: in a block (`id`: its transaction).
-/// REFUSED: `refused` is the service's or the wallet's text.
+/// REFUSED: `refused` is the service's or the wallet's text. COLLECTED: in
+/// a block (`id`), and NOT DONE (below).
+///
+/// APPLIED IS NOT "DONE". An action that reaches the most it may collect
+/// from covered borrowers is accepted AS A COLLECTION ONLY, and only its
+/// own answer says so. So what became of an applied action is said by
+/// `outcome`, from that answer as the host hands it to the plugin:
+/// [`outcome::DONE`] (also where no answer is needed to know it: an action
+/// that has one shape, an intent that sends nothing); `None`: the host
+/// handed no answer of an action that has two, and the receipt says no
+/// more than "applied", which a view words as SUBMITTED and never as a
+/// thing done; [`outcome::UNREAD`]: an answer was handed that could not be
+/// read. And where the answer says a collection only,
+/// the receipt's STATE is [`state::COLLECTED`] and `collected` says for how
+/// many covered borrowers it handed over (at least one): the view says
+/// "Collected, not done: send it again", and nothing is treated as placed,
+/// cancelled or moved.
 ///
 /// WHERE THE WALLET MUST ASK THE PERSON FIRST there is no receipt: the
 /// intent's call ENDS in the wallet's own failure (`needs-user: tokens
@@ -101,6 +137,14 @@ pub const EXPIRED: &str = "expired";
 /// that made no transaction of the plugin's own; or a host that named no
 /// block. It is never the plugin's own reckoning. (A trailing optional,
 /// added later.)
+///
+/// `collected`: of a COLLECTED intent, for how many covered borrowers its
+/// action handed over, AT LEAST ONE; `None` in every other state.
+/// `outcome`: of an APPLIED intent, what is known of what became of it
+/// ([`outcome`]). `None`: IN A BLOCK, AND NOTHING IS KNOWN OF WHAT ITS
+/// ACTION DID: an action of two shapes whose own answer the host did not
+/// hand. A view says of it that it was submitted, and no word of a thing
+/// done. (Two trailing optionals, added later.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub state: String,
@@ -109,6 +153,8 @@ pub struct Receipt {
     pub more: Option<bool>,
     pub kind: Option<String>,
     pub block: Option<u32>,
+    pub collected: Option<u32>,
+    pub outcome: Option<String>,
 }
 
 impl Receipt {
@@ -124,6 +170,15 @@ impl Receipt {
             state: state::REFUSED.into(),
             refused: Some(text.into()),
             ..Receipt::default()
+        }
+    }
+    /// This applied receipt, KNOWN TO BE DONE with no answer read
+    /// ([`outcome::DONE`]: an action of one shape in a block, or an intent
+    /// the plugin did itself).
+    pub fn done(self) -> Receipt {
+        Receipt {
+            outcome: Some(outcome::DONE.into()),
+            ..self
         }
     }
 }

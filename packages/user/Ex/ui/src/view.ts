@@ -28,8 +28,16 @@ export type Page = {
      * said now, the caller says its word later by `toast`), or the page's words for the failure (`said`). Resolves to
      * what was said of the failure, or null. `collateral`: an amount of the collateral of the loan the intent is about,
      * for reading (a refusal of the exchange's that names such an amount is said with it).
+     * A RECEIPT THAT IS IN A BLOCK AND NOT DONE is said as a failure is, and resolves to what was said: a collection
+     * only (`collectedOnly`, worded by what was asked: `notDoneOf`), and one whose action's answer could not be read
+     * (`RESULT_UNREAD`). `done` is said of neither.
+     * `done` IS SAID ONLY OF A RECEIPT THAT SAYS DONE (`Receipt.outcome`). One that is in a block and says nothing of
+     * what became of its action is said as submitted and no more (`SUBMITTED`, by what was asked), `done` is not
+     * asked for its word, and the call resolves to null as of any applied receipt: what the action did is what the
+     * page's own rows show.
+     * `asked`: what kind of thing the press asked of the exchange; absent: `OTHER`.
      */
-    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string): Promise<Said | null>;
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string, asked?: Asked): Promise<Said | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
     read(): Promise<Said | null>;
     /** The market shown is changed. */
@@ -285,14 +293,14 @@ export function refusalSays(refused: string | null, refusal: Refusal | null, coi
  */
 export const repaidAlone = (e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token">): boolean => e.what === "PAYOUT" && e.amount === 0n && e.repaid !== null && e.loan_token !== null;
 /**
- * The word of a line that only a margin account has: a move into it, back to the exchange balance or out to the
- * wallet; a loan made when an order was posted; a payment of the loan alone. `order`: the line names its order after
- * the word. Null: the line is not one of these.
+ * The word of a line that only a margin account has: a move into it or back to the exchange balance; a loan made
+ * when an order was posted; a payment of the loan alone. `order`: the line names its order after the word. Null: the
+ * line is not one of these (a move that names no place the page knows among them).
  */
 export function marginLine(e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token" | "order" | "to">): { word: string; order: boolean } | null {
     if (repaidAlone(e)) return e.order !== null ? { word: "Repaid from order", order: true } : { word: "Repaid from cancelled orders", order: false };
     if (e.what === "BORROW") return e.order !== null ? { word: "Borrowed for order", order: true } : { word: "Borrowed", order: false };
-    const moved = e.what === "MOVE" ? (e.to === "MARGIN" ? "Moved to margin" : e.to === "SPOT" ? "Moved to spot" : e.to === "WALLET" ? "Moved to wallet" : null) : null;
+    const moved = e.what === "MOVE" ? (e.to === "MARGIN" ? "Moved to margin" : e.to === "SPOT" ? "Moved to spot" : null) : null;
     return moved ? { word: moved, order: false } : null;
 }
 /**
@@ -340,4 +348,39 @@ export const said = (receipt: Pick<Receipt, "refused" | "undecided" | "kind">, c
         return more !== null && collateral ? `${collateral(more)} more collateral needed` : words(text);
     };
     return known ? { text: known, calm: false, raw: null } : failureSaid(receipt.refused ?? "refused", receipt.undecided, sentence);
+};
+/**
+ * COLLECTED, NOT DONE (`Receipt.state` COLLECTED; the terminal's words too, cli-view): the exchange took the action
+ * as a collection from `count` covered borrowers and did nothing else of what was asked. It says from how many, and
+ * that what was asked did not happen (`notDone`: of an order, `NOT_PLACED`; of anything else, `NOT_THROUGH`), and
+ * never a price: the same thing sent again is done, or collects on.
+ */
+export const NOT_PLACED = "Your order was not placed";
+export const NOT_THROUGH = "Your request did not go through";
+export const collectedOnly = (count: number, notDone: string = NOT_THROUGH): string => `Collected from ${count} covered ${count === 1 ? "borrower" : "borrowers"}. ${notDone}: send it again.`;
+/** A receipt that is in a block whose action's own answer could not be read (`Receipt.outcome` UNREAD): what became of it is not said, either way. */
+export const RESULT_UNREAD = "Sent. The result could not be read: check your orders and balances.";
+/**
+ * WHAT THE PAGE SAYS OF A RECEIPT THAT IS IN A BLOCK AND NOT KNOWN TO BE DONE; null: nothing stands against saying
+ * the caller's word for it (it is applied, and its action's answer says done or was not handed).
+ */
+export const notDoneSaid = (receipt: Pick<Receipt, "state" | "collected" | "outcome">, notDone?: string): Said | null =>
+    receipt.state === "COLLECTED" ? { text: collectedOnly(receipt.collected ?? 0, notDone), calm: false, raw: null } : receipt.state === "APPLIED" && receipt.outcome === "UNREAD" ? { text: RESULT_UNREAD, calm: false, raw: null } : null;
+/** WHAT KIND OF THING A PRESS ASKED OF THE EXCHANGE (`Page.act`): it words what is said where the exchange did not say the thing was done. */
+export type Asked = "ORDER" | "CANCEL" | "TRANSFER" | "POOL_ENTRY" | "POOL_EXIT" | "OTHER";
+/** What is said of the thing asked where its action only collected (`collectedOnly`): an order's sentence, and every other's. */
+export const notDoneOf = (asked: Asked): string => (asked === "ORDER" ? NOT_PLACED : NOT_THROUGH);
+/**
+ * IN A BLOCK, AND NOTHING SAYS WHAT BECAME OF THE ACTION (`Receipt.outcome` absent: the exchange's answer was not
+ * handed on). The page knows that the transaction went through and no more, and says that and no more: ONE PATTERN,
+ * by what was asked; never a word of what the action did ("placed", "cancelled"), never a price or an amount. What
+ * the action did is then what the page's own rows show: the order among the open orders, the line in History.
+ */
+export const SUBMITTED: Record<Asked, string> = {
+    ORDER: "Order submitted",
+    CANCEL: "Cancel submitted",
+    TRANSFER: "Transfer submitted",
+    POOL_ENTRY: "Pool entry submitted",
+    POOL_EXIT: "Pool exit submitted",
+    OTHER: "Submitted",
 };

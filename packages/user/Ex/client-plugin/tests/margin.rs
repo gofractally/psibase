@@ -4408,3 +4408,53 @@ fn an_order_is_said_where_the_wallet_could_not_say_the_rows_under_a_name_that_is
 fn an_order_is_said_where_the_wallet_could_not_say_the_rows_under_a_name_that_is_hashed() {
     an_order_is_said_where_the_wallet_could_not_say_the_rows_and_what_it_repays_is_not(HASHED);
 }
+
+/// What a receipt says became of its action: its state, and its outcome.
+fn became(receipt: Receipt) -> (String, Option<String>) {
+    (receipt.state, receipt.outcome)
+}
+
+/// A MOVE IN A BLOCK IS DONE, and its receipt says so with no answer read. The service never accepts a move
+/// into or out of a margin account as a collection only: it is done, or refused. So the plugin sends it as an
+/// action of one shape, and a view words its receipt as done, never as "submitted".
+#[test]
+fn a_move_in_a_block_is_done_with_no_answer_read() {
+    let mut host = world(ALL);
+    let done = (
+        state::APPLIED.to_string(),
+        Some(api::outcome::DONE.to_string()),
+    );
+    assert_eq!(
+        [
+            became(moved(&mut host, "to_margin", QUOTE, 7_000_000)),
+            became(moved(&mut host, "to_spot", QUOTE, 1_000_000)),
+        ],
+        [done.clone(), done]
+    );
+}
+
+/// A TRANSACTION MADE WITH THE WALLET IS ALL OR NOTHING, and in a block it is done with no answer read: every
+/// action of the exchange it holds beside the person's own transfer has one shape (`open`; the move of a
+/// deposit into a margin account; the move of a withdrawal from one). Were a move ever a collection only, the
+/// transfer beside it would have gone alone: the service's rule, which the receipt rests on.
+#[test]
+fn a_transaction_with_the_wallet_in_a_block_is_done_with_no_answer_read() {
+    let mut host = world(ALL);
+    let deposit = |host: &mut Host, to: &str, market: Option<u32>| {
+        let body = psio::to_pssz(&(QUOTE, 7_000_000u64, to.to_string(), market, false));
+        became(host.intent("deposit", body))
+    };
+    let done = (
+        state::APPLIED.to_string(),
+        Some(api::outcome::DONE.to_string()),
+    );
+    assert_eq!(
+        [
+            deposit(&mut host, "SPOT", None),
+            deposit(&mut host, "MARGIN", Some(1)),
+            became(moved(&mut host, "withdraw_margin", QUOTE, 2_000_000)),
+            became(host.intent("withdraw", psio::to_pssz(&(QUOTE, 345u64)))),
+        ],
+        [done.clone(), done.clone(), done.clone(), done]
+    );
+}

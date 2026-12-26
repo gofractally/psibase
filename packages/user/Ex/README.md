@@ -257,6 +257,20 @@ exactly this on its own chain, and says which of the two it had to do).
 - NO UPGRADE IN PLACE FROM AN `ex` WITHOUT FORCED COVERS: rows of orders,
   positions and steps gained members and there are new tables. A chain
   that ran one is made anew.
+- MARGIN TO THE WALLET IS TWO STEPS (2026-12-25): `ex` has no single
+  action from a margin account to the person's own balance
+  (`withdrawMargin` left the service and the model). The way is `toSpot`
+  and then the person's own transfer out of the exchange balance; the
+  page and the client plugin send the two in one transaction, as before.
+  A removed action is a changed shape: a chain that ran an `ex` that had
+  it is made anew. WITH IT LEFT THE HISTORY LINE "to the wallet": a move's
+  line says MARGIN or SPOT (the index's numbers 1 and 2, unchanged);
+  nothing writes the number 3, it is given to no other destination, and
+  every reader (the query service, the played exchange, the terminal,
+  the page) takes a line that carries it, or the name WALLET, as one that
+  names a place nobody knows. What a person sees of a transfer out to the
+  wallet is the two lines it always was: "Moved to spot", then
+  "Withdraw".
 - THE PERSON'S DEPOSITS AND WITHDRAWALS ON A CHAIN READ EMPTY TODAY (OPEN,
   with the owner; 2026-12-19): `r-ex` asks the token service for the
   pair's transfers
@@ -275,11 +289,6 @@ exactly this on its own chain, and says which of the two it had to do).
   2026-12-18.) What linking costs and touches:
   `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
   the mock's token log.
-- `withdrawMargin` IS NO LONGER USED BY THE PAGE, the client plugin or
-  the terminal view (what `ex` itself pays into a person's own balance
-  waits in the wallet until they accept it). The action is still in the
-  service and the model: its removal from the model and the service is a
-  job of its own after the forced-covers model work.
 - THE COUNTERPARTY TERMS BIT on the rows `ex` opens: the token service has
   it now (`Terms::LINKS`); `ex` does not set it
   (`service/CONTRACT-NOTES.md`).

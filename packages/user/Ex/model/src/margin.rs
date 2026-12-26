@@ -72,7 +72,8 @@ pub struct PositionParams {
     pub debt_limit_ppm: u32,
     /// T `level_cap_ppm`: the scale of a step's capacity. 0: none.
     pub step_cap_ppm: u32,
-    /// T `max_ratio_levels`: the most occupied steps a token.
+    /// T `max_ratio_levels`: the most occupied steps a token. From 1 to
+    /// [`STEPS_MOST`].
     pub steps_max: u32,
     /// T `min_borrow`: the least loan an action may make, atoms.
     pub min_borrow: u32,
@@ -94,8 +95,14 @@ pub struct PositionParams {
     pub rate_catchup_max: u32,
 }
 
+/// GROUPS OF BORROWERS A TOKEN (settled 25 Dec): the most `stepsMax` may be, and what a
+/// market is made with. Rule 21's `bad params` over it. (T has 32 and no top.) A cover's
+/// bounded rounds count from `stepsMax`, so this is their top too.
+pub const STEPS_MOST: u32 = 16;
+
 impl Default for PositionParams {
     /// T's figures (`Params::r4()`), and the owner's 1.25.
+    /// But `steps_max`: [`STEPS_MOST`], where T has 32.
     fn default() -> PositionParams {
         PositionParams {
             open_margin_ppm: 1_250_000,
@@ -103,7 +110,7 @@ impl Default for PositionParams {
             penalty_ppm: 1_000,
             debt_limit_ppm: 500_000,
             step_cap_ppm: 1_000_000,
-            steps_max: 32,
+            steps_max: STEPS_MOST,
             min_borrow: 10_000,
             rate_period: 3_600,
             rate_gain_ppm: 125_000,
@@ -172,7 +179,7 @@ impl PositionParams {
             && p.rate_floor_ppm >= 1
             && p.rate_floor_ppm <= p.rate_initial_ppm
             && p.rate_initial_ppm <= p.rate_ceiling_ppm
-            && p.steps_max >= 1
+            && (1..=STEPS_MOST).contains(&p.steps_max)
     }
 }
 
@@ -447,7 +454,8 @@ pub struct Lent {
 /// Every transfer of this part names the market (`mk`) and nothing else.
 pub mod transfer {
     /// `toMargin` (spot row to margin row), `toSpot` (margin row to spot
-    /// row), `withdrawMargin` (margin row to the sender's own balance).
+    /// row). (To the sender's own balance there is no action: `toSpot`, and
+    /// then the sender's own transfer out of the spot row.)
     pub const MOVE: (&str, &str) = ("move", "Margin transfer");
     /// A loan: the pool's row to the borrower's margin row, BEFORE the
     /// trade or the order's placement that hands it on.
@@ -1371,8 +1379,8 @@ pub struct Notes {
     pub(crate) rested: Option<(u32, u64)>,
     /// `toMargin`: the token and the atoms the action put into the margin row.
     pub(crate) put_in: Option<(u32, u64)>,
-    /// `toSpot`, `withdrawMargin`: the action moved funds of the margin row out to the
-    /// sender's own (not to rest in an order).
+    /// `toSpot`: the action moved funds of the margin row out to the sender's own (not
+    /// to rest in an order).
     pub(crate) moved_out: bool,
     /// The group the sender stood on, as it was before its position left it, where a
     /// cover had written the group's figure (`margin_enter`): what a deposit that reaches
@@ -1391,12 +1399,11 @@ pub struct Stood {
     gone: Option<(u128, Step)>,
 }
 
-/// The three moves.
+/// The two moves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Move {
     ToMargin,
     ToSpot,
-    Withdraw,
 }
 
 impl Run {
@@ -1876,8 +1883,8 @@ impl Run {
         // WHAT NO GROUP COUNTS MAY GO BACK TO HIS WALLET (the owner, 18 Dec: "margin to
         // wallet is also allowed on same invariants"; the ruling of 22 Dec by the
         // coordinator: in the tested design those atoms never left his wallet). A MOVE OUT
-        // of the margin row (`toSpot`, `withdrawMargin`), in an action that borrows nothing
-        // and pays nothing back, LEAVES HIM ON THE GROUP HE STOOD ON AS HE STOOD wherever
+        // of the margin row (`toSpot`; from the spot row his own transfer takes it to his
+        // wallet), in an action that borrows nothing and pays nothing back, LEAVES HIM ON THE GROUP HE STOOD ON AS HE STOOD wherever
         // his row still holds what his position counts: what left is then nothing that any
         // group counts, and nothing a hand-over of his is owed from (his hand-over was made
         // first, `margin_enter`). AS HE STOOD ALSO WHERE WHAT HIS ROW STILL HOLDS REACHES A
@@ -2219,7 +2226,7 @@ impl Run {
         }
     }
 
-    /// `toMargin`, `toSpot`, `withdrawMargin`.
+    /// `toMargin`, `toSpot`.
     pub(crate) fn margin_move(&mut self, which: Move, mk: u32, token: u32, amount: u64) -> R<()> {
         if !self.m.s2.is_open(BIT) {
             // PLANTED (MarginOpen, stage 1's): the action is taken and does nothing.
@@ -2242,7 +2249,6 @@ impl Run {
             match which {
                 Move::ToMargin => Fault::CaInUnhanded,
                 Move::ToSpot => Fault::CaOutUnhanded,
-                Move::Withdraw => Fault::CaWithdrawUnhanded,
             },
         )?;
         let (spot, row) = (
@@ -2258,16 +2264,11 @@ impl Run {
                 self.send(token, spot, row, amount, data)?;
                 self.x2.mg.put_in = Some((token, amount));
             }
-            Move::ToSpot | Move::Withdraw => {
+            Move::ToSpot => {
                 if self.held(mk, token) < amount {
                     return no("insufficient funds");
                 }
-                let to = if which == Move::ToSpot {
-                    spot
-                } else {
-                    Address::wallet(&self.sender)
-                };
-                self.send(token, row, to, amount, data)?;
+                self.send(token, row, spot, amount, data)?;
                 self.x2.mg.took_out = true;
                 self.x2.mg.moved_out = true;
             }
@@ -2284,8 +2285,7 @@ impl Run {
             | Action::ExitPool { market, .. }
             | Action::CancelAll { market }
             | Action::ToMargin { market, .. }
-            | Action::ToSpot { market, .. }
-            | Action::WithdrawMargin { market, .. } => Some(*market),
+            | Action::ToSpot { market, .. } => Some(*market),
             Action::PlaceLimit(o) => Some(o.market),
             Action::Cancel { order } | Action::Claim { order } => {
                 self.m.orders.get(order).map(|o| o.market)

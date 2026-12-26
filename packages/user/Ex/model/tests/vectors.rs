@@ -198,3 +198,15 @@ fn the_runner_reports_a_wrong_expectation() {
         Err(Trouble::Differs(_))
     ));
 }
+
+/// MARGIN TO THE WALLET IS TWO STEPS: `toSpot`, then the person's own
+/// transfer out of the spot row. The single action that did both is no
+/// action: a step that names it is not read.
+#[test]
+fn margin_to_the_wallet_is_no_single_action() {
+    let args = serde_json::json!({ "market": 1, "token": 2, "amount": "1" });
+    assert_eq!(
+        vector::action("withdrawMargin", &args).map(|_| ()),
+        Err("unknown action `withdrawMargin`".to_string())
+    );
+}

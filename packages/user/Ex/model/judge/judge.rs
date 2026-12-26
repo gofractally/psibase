@@ -98,6 +98,9 @@
 //! - ONE ROUNDING FOR SEVERAL COVERS (the tested model rounds its member at each cover):
 //!   `the_row_as_written`, `what_a_whole_cover_left`; its member as its own lines have him:
 //!   `read_cover`.
+//! - THE GROUPS OF BORROWERS A TOKEN (16 here since 25 Dec, the most a market may have; the
+//!   tested model's `Params::r4()` has 32 and no top; both hold the groups in use to it and
+//!   count a cover's rounds from it): `with_in`, where both models are made.
 //!
 //! THE FINDINGS OF 22 DEC (the owner's to rule; AS BUILT STANDS; no bound was widened):
 //! - A GROUP OF SEVERAL COVERED AGAIN BEFORE ALL OF ITS MEMBERS HAVE HANDED OVER starts
@@ -105,6 +108,15 @@
 //!   fewer, all to the pool's rounding: `finding_a_group_of_several_covered_again_...`.
 //! - A MEMBER'S PART OF WHAT A COVER BOUGHT (his event's figure) can be an atom under his
 //!   part by the tested model's level: `finding_a_members_part_of_what_a_cover_bought_...`.
+//!
+//! THE FINDING OF 25 DEC (settled that day; AS BUILT STANDS):
+//! - A FORCED COVER AND THE LEVEL LIMIT. The tested model's cover buys from every order on
+//!   its way. Here one purchase buys from at most `max_levels` levels of resting orders, a
+//!   take's top (the level limit is this model's alone, for a take as for a cover), and the
+//!   rest from the pool alone, at the pool's price. No stream and no play of the judge has a
+//!   cover past 32 levels, so all of them agree as before; the stream made for it agrees at
+//!   32 levels and parts at the cover at one level, both covers pinned:
+//!   `a_covers_level_limit_is_this_models_alone`.
 //!
 //! NOT JUDGED, each with its reason (nothing is passed over in silence):
 //! - THE SEVEN PLAYS OF `BEHIND`, STEP FOR STEP, FROM THE STEP OF THE FIRST FINDING ON: the
@@ -800,6 +812,14 @@ impl Both {
         let ledger = our_ledger_of(world.precisions, world.rich);
         let ours = our_market_of(ledger, faults, world.start, world.pool);
         let wallets = vec![[world.rich, world.rich]; PEOPLE.len()];
+        // THE GROUPS A TOKEN, the one place (settled 25 Dec). A market is made here with 16
+        // groups of borrowers a token and may have no more; the tested model's `Params::r4()`
+        // has 32 and no top. Both hold the groups in use to the figure and count a cover's
+        // rounds from it (`2 S + 8`, `4 S + 8`), so the tested model is made with this
+        // market's own.
+        let mut params = params;
+        params.max_ratio_levels = ours.s2.markets[&MK].params.pos.steps_max as usize;
+        assert_eq!(params.max_ratio_levels, 16, "the groups a token, in both");
         let t = tm::Market::genesis(params, &PEOPLE, &wallets, 0, world.pool.0, world.pool.1);
         assert_eq!(t.p.taker_fee_ppm, FEE as u64, "one fee in both");
         // THE PRICE GRID's mapping, checked on the prices the streams use.
@@ -6939,6 +6959,65 @@ fn the_level_limit_is_this_models_alone() {
         take_answer(7_298_133, 1_103_453_037, 3_025_016, 5_298_133)
     );
     assert_eq!(two_levels(Faults::one(Fault::LevelLimitOffByOne)), tested);
+}
+
+/// A COVER'S LEVEL LIMIT IS THIS MODEL'S ALONE (settled 25 Dec). The tested model's cover
+/// buys from every order on its way (its `buy_exact` has no limit); here ONE PURCHASE buys
+/// from at most `max_levels` levels of resting orders, a take's top, and what is then still
+/// to buy comes from the pool alone, at the pool's price. A FINDING, as the level limit of
+/// a take is.
+///
+/// The stream made for it (`scenarios2::cover_limit_stream`): one whole cover of 1,001,036
+/// base whose purchase passes two asks. At the 32 levels a market is made with, the two
+/// models agree at every step, the cover among them: the 80,732 left of the first ask, the
+/// pool up to the second, its 50,000, the pool again (870,304 from the pool in all), for
+/// 152,438,254 quote. With ONE level a purchase this model buys the 80,732 and ALL THE
+/// REST FROM THE POOL, 920,304, past the second ask, which stays resting: it parts from
+/// the tested model there, at the cover and at no step before it, and the covered pay
+/// 1,220 quote atoms more for the same base (2 of them fee) and 1 more of charge. PLANTED
+/// (a cover's purchase has no level limit): at one level the stream is the tested model's
+/// again at every step.
+#[test]
+fn a_covers_level_limit_is_this_models_alone() {
+    let stream = ex_model::scenarios2::cover_limit_stream();
+    let last = stream.len() - 1;
+    let both_asks = Made {
+        token: 0,
+        cause: 2,
+        time: 24_300,
+        bought: 1_001_036,
+        sold: 152_438_254,
+        fee: 152_286,
+        charge: 152_439,
+        from_pool: 870_304,
+        crossed: 0,
+        part_ppm: 0,
+        accounts: 1,
+    };
+    let made = judge_covers(&stream, Faults::NONE)
+        .unwrap_or_else(|e| panic!("at 32 levels the two differ at {e}"));
+    assert_eq!(made, vec![(last, both_asks)]);
+    let one_level = |faults: Faults| {
+        let mut b = Both::covers(faults);
+        b.ours.max_levels = 1;
+        run_stream_from(b, &stream).map(|(made, _)| made)
+    };
+    let pool_alone = Made {
+        sold: 152_439_474,
+        fee: 152_288,
+        charge: 152_440,
+        from_pool: 920_304,
+        ..both_asks
+    };
+    assert_eq!(
+        one_level(Faults::NONE),
+        Err(format!(
+            "step {last} (Line(100000)): the covers made: ours {:?}, tested {:?}",
+            [pool_alone],
+            [both_asks]
+        ))
+    );
+    assert_eq!(one_level(Faults::one(Fault::CvNoLevelLimit)), Ok(made));
 }
 
 /// The answers of both to one step from the first pool: ours with `speed` (see `Ours::new`).

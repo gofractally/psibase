@@ -126,6 +126,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(rates());
     out.extend(covers());
     out.extend(collecting());
+    out.extend(cover_limit());
     out.extend(plays());
     out.extend(surcharge());
     out.extend(grid());
@@ -347,6 +348,49 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
     ]
 }
 
+/// THE STREAM OF A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec), in the cover streams'
+/// world. Base is owed, 1,000,000 atoms. An ask of 480,000 rests at 152; the price rises
+/// into it, a fifth of a percent a block, and the take that reaches it leaves 80,732 of it.
+/// A second ask, of 50,000, is placed a quarter further, at 152.25. Then the least cover is
+/// set above the debt and the line is raised: the position is covered WHOLE, by one
+/// purchase that passes both asks.
+///
+/// TWO READERS: the judge runs it through this model and the tested model (at the 32
+/// levels a market is made with the two agree at every step; with ONE level a purchase
+/// this model parts from the tested one at the cover: its finding
+/// `a_covers_level_limit_is_this_models_alone`); `ex-vec gen` writes it as
+/// `cover-limit-rest-from-pool`, with the configuration at one level.
+pub fn cover_limit_stream() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut stream = vec![
+        Put(TAKER, 1, 14_000_000),
+        Ask(LENDER, 608, 480_000),
+        Sell(TAKER, 1_000_000),
+    ];
+    drift(&mut stream, true, 8);
+    // (The tested model's least cover is its least order too: the asks are placed first.)
+    stream.extend([
+        Ask(LENDER, 609, 50_000),
+        LeastCover(4_000_000_000),
+        Line(100_000),
+    ]);
+    stream
+}
+
+/// A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec). One file,
+/// `cover-limit-rest-from-pool`: the stream above with the configuration at ONE level
+/// (`max_levels` 1), which is a take's top and a cover's purchase's alike.
+fn cover_limit() -> Vec<(String, Value)> {
+    let note = "A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec). A cover's purchase buys from at most `max_levels` levels of resting orders, the top of an ordinary order's take; what is then still to buy comes from the pool alone, at the pool's price, and the orders further on stay resting. THE CONFIGURATION IS AT ONE LEVEL. Taker owes 1,000,000 base. Lender's ask of 480,000 rests at 152; the price rises into it a fifth of a percent a block, and the take that reaches it leaves 80,732 of it. Lender places a second ask, 50,000 at 152.25. The least cover is set above the debt and the maintenance margin is raised: taker is covered WHOLE. The purchase buys the 80,732 of the first ask, its one level, and ALL THE REST FROM THE POOL (`fromPool` of event 13), past 152.25: the second ask is not bought from and rests whole (lender's claim of it: `nothing done`). (Planted: the purchase buys from the second ask too, as it did with no limit; the purchase ends at the limit, and the cover is not supplied.) The opening margin is set to the line's own figure so that a loan can stand near its line.";
+    let (v, fields) = stream_head(
+        &COVER_WORLD,
+        "cover-limit-rest-from-pool",
+        &["CV2", "CV4"],
+        note,
+    );
+    vec![stream_steps(v.max_levels(1), fields, &cover_limit_stream())]
+}
+
 /// THE NO CHASE STREAMS: name, what it shows, the steps. `ex-vec gen` writes each as
 /// `chase-<name>`; the judge runs them through both models with the one window (600 s).
 /// The rule names: NC1, the row a cover writes (the pool's price before it, or the price
@@ -516,7 +560,16 @@ fn stream_file_in(
     note: &str,
     stream: &[StreamOp],
 ) -> (String, Value) {
-    let (mut v, mut fields) = stream_head(world, file, rules, note);
+    let (v, fields) = stream_head(world, file, rules, note);
+    stream_steps(v, fields, stream)
+}
+
+/// A stream's steps after its file's head, and the file done.
+fn stream_steps(
+    mut v: V,
+    mut fields: Vec<(&'static str, u64)>,
+    stream: &[StreamOp],
+) -> (String, Value) {
     // The orders resting: their makers claim after every action, as the judge does.
     let mut orders: Vec<(usize, u64)> = vec![];
     for op in stream {
@@ -1163,8 +1216,9 @@ fn plays() -> Vec<(String, Value)> {
 /// that each step is answered as its note says, so the file cannot lose its point unseen.
 fn collecting() -> Vec<(String, Value)> {
     use crate::cover::text::{COLLECTING, TOO_LARGE};
+    use crate::model::Answer;
     let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
-    let note = "AN ACTION COLLECTS FOR ITS OWN PAYMENT, AND AT THE MOST IT MAY COLLECT IT IS REFUSED WHOLE (the owner's fourth condition, 22 Dec; `collectMost`, 64 by default). A pool of 1,000,000 base and 150,000,000 quote; cyd's bid and ask of 50,000,000 base rest a quarter either side of its price (orders 1 and 2). Twenty-four borrow half the pool's base between them, each the same with the same collateral: one group; four borrow nearly all its quote. The owner claims what the loans' trades earned his orders. Ten minutes later the line is raised (`maintMarginPpm` 400,000) and the group is covered in part: the cover buys base from the ask, and the pool's row pays the ask's owner as far as it reaches; the rest it owes the orders' row, and is owed by the twenty-four, who hand over later (one in each action that names the market: `sweep` 1). Then, the bid cancelled so that a sale is paid by the pool alone: (1) with `collectMost` 1, dave's sale of 10,000 base is refused `pool is still collecting from covered borrowers: try again shortly`: the one hand-over went to the orders' row first and the pool's row holds nothing; (2) with `collectMost` one under what a sale of 14,000 base needs, that sale is refused `order too large to fill in one go right now: a smaller one will go`: the row holds something after that many hand-overs, not enough; a refused action leaves nothing, the hand-overs it made among it; (3) the sale of 10,000 then GOES: its action hands over first for as many as its payment needs and no more (their transfers and events 15 come before its own), and is paid in full at the price and the amounts it has with nobody behind; (4) with `collectMost` back at 64, the sale of 14,000 is refused `pool is lent out`, at once and with nothing collected: all that the covered still owe the row would not pay it, the rest is lent. A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES (the owner, 22 Dec), and is never refused whole for it: with `collectMost` 1, after (1), cyd's claim of order 2 hands over for one and is paid what the row then holds; the rest stays claimable on the order (the order's `unpaid`, which event 18, `orderUnpaid`, says, right after the order's event 4; the final `me.orders` answer of a stage 2 file has `unpaid` after `claimable`); his claim at the end pays it (event 18 says 0).";
+    let note = "AN ACTION COLLECTS FOR ITS OWN PAYMENT, AND AT THE MOST IT MAY COLLECT IT IS ACCEPTED AS A COLLECTION ONLY: COLLECTED, NOT DONE (the owner's fourth condition, 22 Dec, and the rule settled 25 Dec; `collectMost`, 64 by default). A pool of 1,000,000 base and 150,000,000 quote; cyd's bid and ask of 50,000,000 base rest a quarter either side of its price (orders 1 and 2). Twenty-four borrow half the pool's base between them, each the same with the same collateral: one group; four borrow nearly all its quote. The owner claims what the loans' trades earned his orders. Ten minutes later the line is raised (`maintMarginPpm` 400,000) and the group is covered in part: the cover buys base from the ask, and the pool's row pays the ask's owner as far as it reaches; the rest it owes the orders' row, and is owed by the twenty-four, who hand over later (one in each action that names the market: `sweep` 1). Then, the bid cancelled so that a sale is paid by the pool alone: (1) with `sweep` 0 and `collectMost` 0 the market collects nothing, and dave's sale of 10,000 base is REFUSED WHOLE, `pool is still collecting from covered borrowers: try again shortly`: there is nobody it may hand over for, and the pool's row holds nothing (what was handed over so far went to the orders' row first); (2) with `sweep` 1 and `collectMost` 1 the same sale is ACCEPTED AS A COLLECTION ONLY: its answer is `{\"collected\": 1}`, the one hand-over it made is kept (its transfer and event 15), and nothing of the sale is done: no transfer of dave's, no trade; (3) with `collectMost` three under what the sale's payment needs it is a collection only again, `{\"collected\": n}` with that many, more than one, all kept; (4) with `sweep` 0 and `collectMost` 0 again (the action that sets them hands over for one itself, as every action does while `sweep` is 1), the sale is refused whole with the other text, `order too large to fill in one go right now: a smaller one will go`: the pool's row holds something now, not enough, and nobody may be handed over for; (5) with the figures of (3) again and SENT AGAIN, the same sale GOES: its action hands over first for the two its payment still needs and no more, one more than the one every action collects (their transfers and events 15 come before its own), and is paid in full at the price and the amounts it has with nobody behind; (6) with `collectMost` back at 64, a sale of 14,000 is refused `pool is lent out`, at once and with nothing collected: all that the covered still owe the row would not pay it, the rest is lent. So `collected` always says at least one, and an action answered so is to be sent again. A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES (the owner, 22 Dec), and is never refused whole for it: with `collectMost` 1, after (2), cyd's claim of order 2 hands over for one and is paid what the row then holds; the rest stays claimable on the order (the order's `unpaid`, which event 18, `orderUnpaid`, says, right after the order's event 4; the final `me.orders` answer of a stage 2 file has `unpaid` after `claimable`); his claim at the end pays it (event 18 says 0).";
     let borrowers: Vec<String> = (1..=24).map(|i| format!("b{i:02}")).collect();
     let lenders = ["q1", "q2", "q3", "q4"];
     let mut fields: Vec<(&str, u64)> = vec![
@@ -1202,8 +1256,11 @@ fn collecting() -> Vec<(String, Value)> {
     v = v.step("cyd", claim(1)).step("cyd", claim(2)).wait(600);
     fields.push(("maintMarginPpm", 400_000));
     v = v.step("ex", set_params(1, &fields)).step("cyd", cancel(1));
-    let with_most = |fields: &[(&'static str, u64)], most: u64| {
+    // The market's figures with how many every action hands over for (`sweep`) and the
+    // most one action may (`collectMost`).
+    let with = |fields: &[(&'static str, u64)], sweep: u64, most: u64| {
         let mut all = fields.to_vec();
+        all.push(("sweep", sweep));
         all.push(("collectMost", most));
         set_params(1, &all)
     };
@@ -1211,55 +1268,90 @@ fn collecting() -> Vec<(String, Value)> {
         take(1, SELL, 10_000, ANY_SELL, 0),
         take(1, SELL, 14_000, ANY_SELL, 0),
     );
-    let said = |m: &crate::Model, now: u32, s: &Step| {
+    // What dave's sale is answered, and for how many it handed over.
+    let sold = |m: &crate::Model, now: u32, s: &Step| {
         m.step(now, "dave", &act(s))
-            .map(|(_, out)| out.more.handed.len())
+            .map(|(next, out)| (next, out.result, out.more.handed.len() as u64))
+    };
+    let said = |m: &crate::Model, now: u32, s: &Step| sold(m, now, s).map(|(_, said, _)| said);
+    let set = |m: &crate::Model, now: u32, s: &Step| {
+        m.step(now, "ex", &act(s)).expect("the parameters").0
     };
     let unpaid = |m: &crate::Model| m.orders[&2].unpaid;
     v = v.then(|v| {
         let (m, now) = (v.model(), v.clock);
-        let set = with_most(&fields, 1);
-        let m1 = m.step(now, "ex", &act(&set)).expect("the parameters").0;
+        // (1) Nothing may be collected: refused whole.
+        let none = with(&fields, 0, 0);
+        let m1 = set(&m, now, &none);
         assert_eq!(said(&m1, now, &small), Err(COLLECTING.to_string()));
+        // (2) One may be: a collection only, kept.
+        let one = with(&fields, 1, 1);
+        let m2 = set(&m1, now, &one);
+        let (m3, answer, handed) = sold(&m2, now, &small).expect("a collection only");
+        assert_eq!((answer, handed), (Answer::Collected(1), 1));
         // (The owner's claim is paid in part, and the rest stays on his order.)
-        let m2 = m1.step(now, "cyd", &act(&claim(2))).expect("the claim").0;
-        assert!(unpaid(&m1) == 0 && unpaid(&m2) > 0, "{}", unpaid(&m2));
-        vec![("ex", set), ("dave", small.clone()), ("cyd", claim(2))]
+        let m4 = m3.step(now, "cyd", &act(&claim(2))).expect("the claim").0;
+        assert!(unpaid(&m3) == 0 && unpaid(&m4) > 0, "{}", unpaid(&m4));
+        vec![
+            ("ex", none),
+            ("dave", small.clone()),
+            ("ex", one),
+            ("dave", small.clone()),
+            ("cyd", claim(2)),
+        ]
     });
     v = v.then(|v| {
         let (m, now) = (v.model(), v.clock);
-        for most in 2..64 {
-            let set = with_most(&fields, most);
-            let m1 = m.step(now, "ex", &act(&set)).expect("the parameters").0;
-            if said(&m1, now, &large) != Err(TOO_LARGE.to_string()) {
-                continue;
-            }
-            // (The smaller one collects what it needs, more than the one every action
-            // collects.)
-            let Ok((m2, out)) = m1.step(now, "dave", &act(&small)) else {
-                continue;
-            };
-            let handed = out.more.handed.len() as u64;
-            assert!(1 < handed && handed <= most, "{handed} of {most}");
-            let back = with_most(&fields, 64);
-            let m3 = m2.step(now, "ex", &act(&back)).expect("the parameters").0;
-            assert_eq!(
-                said(&m3, now, &large),
-                Err(crate::margin::text::LENT_OUT.to_string())
-            );
-            // (The owner's next claim pays what the first left unpaid.)
-            let m4 = m3.step(now, "cyd", &act(&claim(2))).expect("the claim").0;
-            assert!(unpaid(&m3) > 0 && unpaid(&m4) == 0, "{}", unpaid(&m4));
-            return vec![
-                ("ex", set),
-                ("dave", large.clone()),
-                ("dave", small.clone()),
-                ("ex", back),
-                ("dave", large.clone()),
-                ("cyd", claim(2)),
-            ];
-        }
-        panic!("no most at which the larger sale is too large and the smaller one goes");
+        // (3) What the sale's payment needs collected, the one every action collects
+        // among it; with three fewer allowed it is a collection only.
+        let all = set(&m, now, &with(&fields, 1, 64));
+        let (_, answer, needs) = sold(&all, now, &small).expect("the sale, all it needs collected");
+        assert!(
+            !matches!(answer, Answer::Collected(_)) && needs >= 6,
+            "{answer:?}, {needs}"
+        );
+        let under = with(&fields, 1, needs - 3);
+        let m1 = set(&m, now, &under);
+        let (m2, answer, handed) = sold(&m1, now, &small).expect("a collection only");
+        assert_eq!(
+            (answer, handed),
+            (Answer::Collected(needs as u32 - 3), needs - 3)
+        );
+        // (4) Nothing may be collected, and the pool's row holds something, not enough:
+        // refused whole, with the other text. (The action that sets the figures hands
+        // over for one itself, as every action does while `sweep` is 1.)
+        let none = with(&fields, 0, 0);
+        let m3 = set(&m2, now, &none);
+        assert_eq!(said(&m3, now, &small), Err(TOO_LARGE.to_string()));
+        // (5) Sent again as in (3), the sale hands over for the two its payment still
+        // needs, one more than the one every action collects, and no more; and goes.
+        let m4 = set(&m3, now, &under);
+        let (m5, answer, handed) = sold(&m4, now, &small).expect("the sale sent again");
+        assert!(
+            !matches!(answer, Answer::Collected(_)) && handed == 2,
+            "{answer:?}, {handed}"
+        );
+        // (6) All that the covered still owe would not pay the larger one.
+        let back = with(&fields, 1, 64);
+        let m6 = set(&m5, now, &back);
+        assert_eq!(
+            said(&m6, now, &large),
+            Err(crate::margin::text::LENT_OUT.to_string())
+        );
+        // (The owner's next claim pays what the first left unpaid.)
+        let m7 = m6.step(now, "cyd", &act(&claim(2))).expect("the claim").0;
+        assert!(unpaid(&m6) > 0 && unpaid(&m7) == 0, "{}", unpaid(&m7));
+        vec![
+            ("ex", under.clone()),
+            ("dave", small.clone()),
+            ("ex", none),
+            ("dave", small.clone()),
+            ("ex", under),
+            ("dave", small.clone()),
+            ("ex", back),
+            ("dave", large.clone()),
+            ("cyd", claim(2)),
+        ]
     });
     vec![v.done()]
 }
@@ -1761,13 +1853,14 @@ fn rates() -> Vec<(String, Value)> {
 fn margins() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
-        s2("margin-sell-borrows", &["MG1", "MG2", "MG3", "MG4", "MG5", "MG7"], "A margin sell of base the margin row does not hold: what the row lacks is borrowed from the pool's row first (`borrowed` in the answer, transfer `borrow`), the quote it brings stays in bob's own margin row as his collateral, and events 11 and 10 say the debt and his position (filed at the step at or under his collateral). What backs the loan does not leave (`collateral in use`); what is free does, to spot and to his own balance. A move names one of the market's two tokens and no more than the row holds. A resting bid that would borrow quote while he owes base is `owes the other token`. An hour later the debt has grown by the second and the rate has stepped. The opposite trade pays back first, by parts per million of his units (the tested model's form: what is not applied stays his, in the row); a move of the token owed into the margin row pays back too; a purchase of more than he owes closes the position and the rest stays in his row.", M)
+        s2("margin-sell-borrows", &["MG1", "MG2", "MG3", "MG4", "MG5", "MG7"], "A margin sell of base the margin row does not hold: what the row lacks is borrowed from the pool's row first (`borrowed` in the answer, transfer `borrow`), the quote it brings stays in bob's own margin row as his collateral, and events 11 and 10 say the debt and his position (filed at the step at or under his collateral). What backs the loan does not leave (`collateral in use`); what is free does, to spot, and from spot to his own balance by his own transfer (the way out to the wallet is these two steps: no single action does both). A move names one of the market's two tokens and no more than the row holds. A resting bid that would borrow quote while he owes base is `owes the other token`. An hour later the debt has grown by the second and the rate has stepped. The opposite trade pays back first, by parts per million of his units (the tested model's form: what is not applied stays his, in the row); a move of the token owed into the margin row pays back too; a purchase of more than he owes closes the position and the rest stays in his row.", M)
             .usual()
             .step("bob", mv("toMargin", 2, 500_000_000))
             .step("bob", sell_m(10_000_000))
             .step("bob", mv("toSpot", 2, 400_000_000))
             .step("bob", mv("toSpot", 2, 1_000_000))
-            .step("bob", mv("withdrawMargin", 2, 1_000_000))
+            .step("bob", mv("toSpot", 2, 1_000_000))
+            .step("bob", move_tokens(2, "ex.bob.16.0", "bob.bob.0.0", 1_000_000))
             .step("bob", mv("toSpot", 1, 1))
             .step("bob", mv("toMargin", 7, 1))
             .step("bob", order(1, 1, BUY, 30_000_000, p(780), 0))
@@ -1791,7 +1884,7 @@ fn margins() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        s2("margin-loan-refusals", &["MG5", "21"], "The tested model's tests of a loan, each refused in its turn. `under the opening margin`: 300,000,000 quote beside the sale's proceeds is under 1.25 against the pool before the trade; with 200,000,000 more it passes. `borrow too small`: carol's row lacks under 10,000 atoms of what she sells. `over the debt limit` (set to 1.1% of the reserve) and `step full` (a step's capacity set to a thousandth): dave's loan beside bob's. `needs more collateral: N` (one occupied step allowed, so no step is free): carol's collateral is under what bob's group counts for her loan, and she is told how many atoms more join it. `under the maintenance margin`: with the 1.25 set to 1 the opening test is the line itself at the pool's price; the sales have left the pool under the slow average, and alice's resting margin ask passes at the pool and not at the average (her collateral is found by the script between the two).", M)
+        s2("margin-loan-refusals", &["MG5", "21"], "The tested model's tests of a loan, each refused in its turn. `under the opening margin`: 300,000,000 quote beside the sale's proceeds is under 1.25 against the pool before the trade; with 200,000,000 more it passes. `borrow too small`: carol's row lacks under 10,000 atoms of what she sells. `over the debt limit` (set to 1.1% of the reserve) and `step full` (a step's capacity set to a thousandth): dave's loan beside bob's. `needs more collateral: N` (one occupied step allowed, so no step is free): carol's collateral is under what bob's group counts for her loan, and she is told how many atoms more join it. `bad params`: `stepsMax` 17, one over the most groups of borrowers a token may have; 16, the most and what a market is made with, is taken with the next change. `under the maintenance margin`: with the 1.25 set to 1 the opening test is the line itself at the pool's price; the sales have left the pool under the slow average, and alice's resting margin ask passes at the pool and not at the average (her collateral is found by the script between the two).", M)
             .usual()
             .step("bob", mv("toMargin", 2, 300_000_000))
             .step("bob", sell_m(10_000_000))
@@ -1807,7 +1900,8 @@ fn margins() -> Vec<(String, Value)> {
             .step("dave", sell_m(10_000_000))
             .step("ex", set_params(1, &[("stepsMax", 1)]))
             .step("carol", sell_m(12_000_000))
-            .step("ex", set_params(1, &[("openMarginPpm", 1_000_000), ("stepsMax", 32)]))
+            .step("ex", set_params(1, &[("stepsMax", 17)]))
+            .step("ex", set_params(1, &[("openMarginPpm", 1_000_000), ("stepsMax", 16)]))
             .then(|v| {
                 let (m, now) = (v.model(), v.clock);
                 let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
@@ -1971,7 +2065,6 @@ fn bits_and_params() -> Vec<(String, Value)> {
             .usual()
             .step("bob", margin("toMargin"))
             .step("bob", margin("toSpot"))
-            .step("bob", margin("withdrawMargin"))
             .step("bob", take_as(1, 1, BUY, 1000, ANY_BUY, 0))
             .step("bob", order(1, 1, BUY, 1000, p(790), 0))
             .step("alice", claim_exit(1))

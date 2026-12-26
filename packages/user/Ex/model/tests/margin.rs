@@ -476,6 +476,46 @@ fn a_loan_is_held_to_the_tested_tests() {
     );
 }
 
+/// GROUPS OF BORROWERS A TOKEN (settled 25 Dec): `stepsMax` is 16 as a market is made, and
+/// 16 is the most it may be set to (rule 21's `bad params` over it). The tested model has
+/// 32 and no top.
+fn the_groups_of_a_token(f: Faults) -> Play {
+    let mut w = World::new(f);
+    let is = |w: &World| w.m.s2.markets[&MK].params.pos.steps_max;
+    check(
+        "sixteen groups a token as a market is made",
+        is(&w) == 16,
+        || format!("a market is made with `stepsMax` {}", is(&w)),
+    )?;
+    // Down to one and back to the most: both are taken.
+    w.params(|p| p.steps_max = 1);
+    w.params(|p| p.steps_max = 16);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.steps_max = 17;
+    // (The step is taken without the invariants, so that the check speaks for itself.)
+    let said =
+        w.m.step(
+            w.now,
+            "ex",
+            &Action::Two(Action2::SetParams { market: MK, params }),
+        )
+        .map(|_| "accepted");
+    check(
+        "`stepsMax` over 16 is refused",
+        said == Err("bad params".to_string()) && is(&w) == 16,
+        || format!("`stepsMax` 17: {said:?}; it is {}", is(&w)),
+    )
+}
+
+#[test]
+fn a_token_has_sixteen_groups_of_borrowers_at_the_most() {
+    red(
+        "the groups of a token",
+        the_groups_of_a_token,
+        &[(Fault::MgStepsNoTop, "`stepsMax` over 16 is refused")],
+    );
+}
+
 // ----- taking collateral out ---------------------------------------------------------
 
 fn collateral_stays(f: Faults) -> Play {
@@ -3144,6 +3184,25 @@ fn joining(f: Faults) -> Play {
 
     // NO STEP IS FREE: three occupied steps are allowed, and three are occupied.
     w.params(|p| p.steps_max = 3);
+    // THE DIRECTION OF THE JOIN: the group she joins counts less collateral than she has, so
+    // its forced-cover price is reached NO LATER than the price of a step of her own would
+    // be (base is owed: of two prices over the market's the lower is reached first). She
+    // is covered a little sooner, and never stands past the line of what she really holds.
+    let sooner = "joined, she is covered no later than on a step of her own would be";
+    let own_line = free.cover_line("eve", MK, w.now);
+    let joined =
+        w.m.step(w.now, "eve", &loan)
+            .ok()
+            .and_then(|(next, _)| next.cover_line("eve", MK, w.now));
+    let no_later = match (own_line, joined) {
+        (Some(o), Some(j)) => {
+            j.at.quote as u128 * o.at.base as u128 <= o.at.quote as u128 * j.at.base as u128
+        }
+        _ => false,
+    };
+    check(sooner, no_later, || {
+        format!("on a step of her own her forced-cover price is {own_line:?}; joined, {joined:?}")
+    })?;
     let label = "she joins the nearest group that counts less than she has";
     let shown =
         w.m.cover_line_after(w.now, "eve", MK, &loan)
@@ -3164,7 +3223,7 @@ fn joining(f: Faults) -> Play {
     );
     check(
         "the forced-cover price she is shown before she confirms is the one she then has",
-        shown.is_some() && shown == has && has == beas,
+        has.is_some() && shown == ex_model::cover::LineAfter::Line(has) && has == beas,
         || format!("she was shown {shown:?}; she has {has:?}; Bea, of her group, has {beas:?}"),
     )?;
 
@@ -3245,7 +3304,7 @@ fn with_no_step_free_a_borrower_joins_the_nearest_group_that_counts_less_than_he
             ),
             (
                 Fault::JnHigher,
-                "she joins the nearest group that counts less than she has",
+                "joined, she is covered no later than on a step of her own would be",
             ),
             (
                 Fault::JnQuoteFreeStep,

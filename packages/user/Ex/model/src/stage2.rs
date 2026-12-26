@@ -1413,6 +1413,10 @@ impl Run {
         if f.has(Fault::CaMostAnyNumber) {
             asked.cover.collect_most = 0;
         }
+        // PLANTED (MgStepsNoTop): `stepsMax` has no top, as before 25 Dec.
+        if f.has(Fault::MgStepsNoTop) {
+            asked.pos.steps_max = asked.pos.steps_max.min(crate::margin::STEPS_MOST);
+        }
         if !asked.valid() {
             return no("bad params");
         }

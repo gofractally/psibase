@@ -830,7 +830,9 @@ pub struct Act<'a, W: World> {
     /// The market's surcharge pots, written with the pool's row.
     pub s: SurchargeRow,
     s_before: SurchargeRow,
-    max_levels: u32,
+    /// The configuration's level limit: the most levels a take may fill,
+    /// and a forced cover's purchase (`buy_exact` in cover.rs).
+    pub(crate) max_levels: u32,
     /// The configuration's least take, atoms ([`math::least_take`]).
     min_take: u64,
     pub(crate) paid_touched: bool,

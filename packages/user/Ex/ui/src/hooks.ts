@@ -61,9 +61,11 @@ export type Target = "SPOT" | "MARGIN";
  * summed). DEPOSIT, WITHDRAW: between their wallet and the exchange. ENTER, EXIT: a pool.
  */
 export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT" | "BORROW" | "MOVE" | "FORCED_COVER";
-/** Where a move of funds goes: into the margin account of a market, out of it to the exchange balance, or out of it to the person's own balance. */
+/** A place funds are moved between (the Transfer sheet's From and To): the margin account of a market, the exchange balance, the person's own balance. */
 export type MoveTo = "MARGIN" | "SPOT" | "WALLET";
-export type ReceiptState = "APPLIED" | "REFUSED";
+/** Where a MOVE line's funds went: into the margin account of a market, or out of it to the exchange balance. (Out to the person's own balance is that move and then a withdrawal: two lines.) */
+export type MovedTo = "MARGIN" | "SPOT";
+export type ReceiptState = "APPLIED" | "REFUSED" | "COLLECTED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
 export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED";
@@ -259,7 +261,7 @@ export type Entry = {
     interest: Quantity | null;
     loan_token: TokenId | null;
     /** A MOVE: where to. */
-    to: MoveTo | null;
+    to: MovedTo | null;
 };
 
 /** What an order would do now. For a market order: kind STANDARD and `at_least`; `rests*` are then null / 0. */
@@ -372,8 +374,14 @@ export type Permission = { read: boolean; deposit: boolean };
  * `block`: of an APPLIED intent, THE BLOCK ITS ACTION WAS APPLIED IN, the same number live answers are stamped with
  * (`Stamp.block`): no answer stamped before it shows what the action did, and the first stamped with it or later does.
  * Null or absent: none is named (a refusal, an intent that sent nothing, a host that says none); it is never a guess.
+ * COLLECTED: in a block, AND NOT DONE. At the most one action may collect from covered borrowers the exchange took the
+ * action as a collection only: it handed over for `collected` of them (at least one) and did nothing else of what was
+ * asked. The same thing sent again is done, or collects on.
+ * `outcome`: of an APPLIED intent, what its action's own answer says became of it. "DONE": what was asked happened.
+ * "UNREAD": the answer could not be read, and nothing is known of what became of it. Absent: the plugin was handed no
+ * answer, and "applied" is all that is known.
  */
-export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean; /** Of a refusal the plugin knows by kind (`view.ts` words it); absent: `refused` is all that is said. */ kind?: string; undecided?: Undecided; block?: number | null };
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean; /** Of a refusal the plugin knows by kind (`view.ts` words it); absent: `refused` is all that is said. */ kind?: string; undecided?: Undecided; block?: number | null; collected?: number; outcome?: "DONE" | "UNREAD" };
 /** How the wallet's question ended with no answer: the person closed it; another was up; the person has blocked this app's questions; it could not be shown. */
 export type Undecided = "closed" | "busy" | "blocked" | "cannot-show";
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;

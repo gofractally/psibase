@@ -191,7 +191,11 @@ fn margin_of(m: &Model, who: &str, market: u32) -> ([u64; 2], Option<(u32, u64)>
     (held, owes)
 }
 
-fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
+/// The next action of the stream, and who sends it. The third: THE WAY TO THE WALLET'S
+/// SECOND STEP, his own transfer of the atoms a move out of his margin row brought his spot
+/// row, sent where that move is accepted (`ex` has no single action for the two).
+fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action, Option<Action>) {
+    let mut then = None;
     let market = if rng.below(40) == 0 {
         9
     } else {
@@ -299,7 +303,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         }
         5 => Action::Two(Action2::ClaimExit { market }),
         6 => Action::Two(Action2::CancelExit { market }),
-        7 => return (who, Action::Two(Action2::Poke { market })),
+        7 => return (who, Action::Two(Action2::Poke { market }), None),
         8 => {
             // The operator, inside the bounds mostly; now and then outside, or somebody else.
             let mut p =
@@ -322,6 +326,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                     market: to,
                     params: p,
                 }),
+                None,
             );
         }
         9 => {
@@ -342,6 +347,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                         } else {
                             Action::Claim { order: *id }
                         },
+                        None,
                     )
                 }
                 _ => 1 + rng.below(m.next_order + 1),
@@ -354,6 +360,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                 Action::Two(Action2::SetOpen {
                     bits: *rng.pick(&[34, 34, 2, 32, 35, 1023]),
                 }),
+                None,
             )
         }
         11 => {
@@ -395,6 +402,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                         shares: shares / 2 + 1,
                         at_least: Pair::default(),
                     },
+                    None,
                 );
             }
         }
@@ -407,7 +415,11 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                     .map_or(m.s2.defaults, |k| k.params);
             p.exit_generations_max = *rng.pick(&[1, 1, 2, 2, 3, 8, 32, 0, 33]);
             p.exit_rate_ppm = *rng.pick(&[0, 0, 1, 20, 1000, 50_000]);
-            return ("ex", Action::Two(Action2::SetParams { market, params: p }));
+            return (
+                "ex",
+                Action::Two(Action2::SetParams { market, params: p }),
+                None,
+            );
         }
         13 => Action::EnterInProportion {
             market,
@@ -491,18 +503,19 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             let (held, _) = margin_of(m, who, market);
             let has = if token == quote { held[1] } else { held[0] };
             let amount = ((has as u128 * (1 + rng.below(8)) as u128 / 16) as u64).max(1);
-            if rng.below(2) == 0 {
-                Action::ToSpot {
-                    market,
+            // To his spot row; or, every second time, on to his wallet.
+            if rng.below(2) != 0 {
+                then = Some(Action::TokensTransfer {
                     token,
+                    from: Address::spot(who),
+                    to: Address::wallet(who),
                     amount,
-                }
-            } else {
-                Action::WithdrawMargin {
-                    market,
-                    token,
-                    amount,
-                }
+                });
+            }
+            Action::ToSpot {
+                market,
+                token,
+                amount,
             }
         }
         _ => {
@@ -514,12 +527,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                     token,
                     amount,
                 },
-                1 => Action::ToSpot {
-                    market,
-                    token,
-                    amount,
-                },
-                _ => Action::WithdrawMargin {
+                _ => Action::ToSpot {
                     market,
                     token,
                     amount,
@@ -527,8 +535,11 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             }
         }
     };
-    (who, act)
+    (who, act, then)
 }
+
+/// What an action accepted as a collection only is counted as (`Answer::Collected`).
+const COLLECTED: &str = "collected, not done";
 
 fn name(a: &Action) -> &'static str {
     match a {
@@ -541,7 +552,7 @@ fn name(a: &Action) -> &'static str {
         Action::ExitPool { .. } => "exitPool",
         Action::ToMargin { .. } => "toMargin",
         Action::ToSpot { .. } => "toSpot",
-        Action::WithdrawMargin { .. } => "withdrawMargin",
+        Action::TokensTransfer { .. } => "tokens.transfer",
         Action::Two(a) => a.name(),
         _ => "other",
     }
@@ -875,21 +886,32 @@ fn stream(
     // The member-by-member way beside the model, market by market (margin alone).
     let mut refs: Vec<per_borrower::Reference> = vec![];
     let mut now = 1000u32;
-    for i in 0..steps {
-        if i == steps / 2 {
-            pictures.push((Picture::read(&m), Picture2::read(&m)));
-        }
-        let gap = if flavour >= 4 {
-            margin_tick(&mut rng)
-        } else {
-            tick(&mut rng)
+    // The second step of a way to the wallet, to come right after the move it follows: in
+    // the same step of the stream and at its time, with no draw of its own.
+    let mut then: Option<(&'static str, Action)> = None;
+    let mut i = 0;
+    while i < steps {
+        let (who, act) = match then.take() {
+            Some(second) => second,
+            None => {
+                if i == steps / 2 {
+                    pictures.push((Picture::read(&m), Picture2::read(&m)));
+                }
+                let gap = if flavour >= 4 {
+                    margin_tick(&mut rng)
+                } else {
+                    tick(&mut rng)
+                };
+                now = now.saturating_add(gap).min(4_000_000_000);
+                if gap == 0 {
+                    seen.same_block += 1;
+                }
+                m.at_block(now);
+                let (who, act, second) = action(&mut rng, &m, flavour);
+                then = second.map(|second| (who, second));
+                (who, act)
+            }
         };
-        now = now.saturating_add(gap).min(4_000_000_000);
-        if gap == 0 {
-            seen.same_block += 1;
-        }
-        m.at_block(now);
-        let (who, act) = action(&mut rng, &m, flavour);
         let said = |t: String| {
             format!("{t} (seed {seed}, flavour {flavour}, step {i} at {now}: {who} {act:?})")
         };
@@ -911,7 +933,12 @@ fn stream(
                 shadow
                     .promises(&m, who, &act, &next, &out, &mut seen)
                     .map_err(&said)?;
-                *seen.accepted.entry(name(&act)).or_default() += 1;
+                // (Accepted as a collection only is not the action done: counted apart.)
+                let kind = match out.result {
+                    Answer::Collected(_) => COLLECTED,
+                    _ => name(&act),
+                };
+                *seen.accepted.entry(kind).or_default() += 1;
                 if out.more.take.as_ref().is_some_and(|t| t.stopped == 3) {
                     seen.band_stops += 1;
                 }
@@ -1006,7 +1033,12 @@ fn stream(
                     return Err(said(text));
                 }
                 *seen.refused.entry(text).or_default() += 1;
+                // (A move that was refused brought his spot row nothing to send on.)
+                then = None;
             }
+        }
+        if then.is_none() {
+            i += 1;
         }
     }
     seen.derived = pictures[0].1.derived;
@@ -1113,8 +1145,9 @@ fn kept_said(all: &Seen) -> String {
          units fewer in {} hand-overs, at most {}; collateral atoms fewer in {}, at most {}; \
          that way would have handed back {} times, at most {} atoms; principal or cost lower \
          by at most {}. THE OPEN POINT: the pool's row could not pay the orders at once in {} \
-         of {} actions with a cover, {} atoms in all, at most {} in one; actions refused at \
-         the most one action may collect: {}",
+         of {} actions with a cover, {} atoms in all, at most {} in one; actions at the most \
+         one action may collect: {} accepted as a collection only, {} refused with nobody \
+         to hand over for",
         k.parts,
         k.wholes,
         k.hand_overs,
@@ -1131,6 +1164,7 @@ fn kept_said(all: &Seen) -> String {
         k.covering,
         k.short_atoms,
         k.short_most,
+        all.accepted.get(COLLECTED).copied().unwrap_or(0),
         [
             ex_model::cover::text::TOO_LARGE,
             ex_model::cover::text::COLLECTING
@@ -1204,7 +1238,7 @@ fn the_margin_streams_keep_every_invariant_through_forced_covers() {
             && all.interest >= 1000
             && all.positions_most >= 6
             && moved("toMargin") >= 500
-            && moved("toSpot") + moved("withdrawMargin") >= 200,
+            && moved("toSpot") >= 200,
         "margin was not worked"
     );
 }

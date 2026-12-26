@@ -379,7 +379,7 @@ pub struct Line {
     /// The token of the loan the action borrowed or paid back (what the
     /// three figures are atoms of), as the exchange says it; none: neither.
     pub loan_token: Option<u32>,
-    /// Of funds moved: MARGIN, SPOT or WALLET.
+    /// Of funds moved: MARGIN or SPOT.
     pub to: Option<String>,
 }
 

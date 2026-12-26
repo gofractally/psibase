@@ -2,7 +2,7 @@
   "v": 1,
   "name": "collect-lent-out-orders-first",
   "rules": ["CV1", "CV4"],
-  "note": "WHAT THE COVERED OWE THE POOL'S ROW PAYS THE ORDERS FIRST: ONLY THE REST COUNTS FOR A SALE. The steps of the model's own `cover-collect-for-payment` as far as the raise of the line: twenty-four borrowers of the base on one group, four borrowers of the quote, cyd's resting bid and ask on either side of the price, and a line raised so that the group is covered in part: the cover buys from cyd's ask, and what that ask earned is owed to the row the orders are paid from by the twenty-four, each of whom hands his part over when a collection reaches him. With one hand-over an action (`collectMost` 1) and the row the orders are paid from still owed what cyd's ask earned, dave sells. The pool's row cannot pay him as it stands. What the borrowers still owe that row would bring a sale of 15,000 base its money, once what goes to the orders first is taken off: it is refused with `pool is still collecting from covered borrowers: try again shortly`, because this action has collected all it may. A sale of 16,000 asks for more than is left after the orders' part, though for less than the borrowers owe in all: it is refused at once with `pool is lent out`, and waiting for collections would not help it. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
+  "note": "WHAT THE COVERED OWE THE POOL'S ROW PAYS THE ORDERS FIRST: ONLY THE REST COUNTS FOR A SALE. The steps of the model's own `cover-collect-for-payment` as far as the raise of the line: twenty-four borrowers of the base on one group, four borrowers of the quote, cyd's resting bid and ask on either side of the price, and a line raised so that the group is covered in part: the cover buys from cyd's ask, and what that ask earned is owed to the row the orders are paid from by the twenty-four, each of whom hands his part over when a collection reaches him. With one hand-over an action (`collectMost` 1) and the row the orders are paid from still owed what cyd's ask earned, dave sells. The pool's row cannot pay him as it stands. What the borrowers still owe that row would bring a sale of 15,000 base its money, once what goes to the orders first is taken off: it is not refused as lent out, but ACCEPTED AS A COLLECTION ONLY, `{\"collected\": 1}`, because this action has collected all it may: the one hand-over is kept, nothing is sold, and the sale is to be sent again. A sale of 16,000 asks for more than is left after the orders' part, though for less than the borrowers owe in all: it is refused at once with `pool is lent out`, nothing collected, and waiting for collections would not help it. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -110,7 +110,7 @@
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 500000,
                 "stepCapPpm": 1000000,
-                "stepsMax": 32,
+                "stepsMax": 16,
                 "minBorrow": 10000,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
@@ -168,7 +168,7 @@
           "penaltyPpm": 1000,
           "debtLimitPpm": 0,
           "stepCapPpm": 0,
-          "stepsMax": 32,
+          "stepsMax": 16,
           "minBorrow": 10000,
           "ratePeriod": 3600,
           "rateGainPpm": 125000,
@@ -209,7 +209,7 @@
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 0,
                 "stepCapPpm": 0,
-                "stepsMax": 32,
+                "stepsMax": 16,
                 "minBorrow": 10000,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
@@ -3359,7 +3359,7 @@
           "penaltyPpm": 1000,
           "debtLimitPpm": 0,
           "stepCapPpm": 0,
-          "stepsMax": 32,
+          "stepsMax": 16,
           "minBorrow": 10000,
           "ratePeriod": 3600,
           "rateGainPpm": 125000,
@@ -3405,7 +3405,7 @@
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 0,
                 "stepCapPpm": 0,
-                "stepsMax": 32,
+                "stepsMax": 16,
                 "minBorrow": 10000,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
@@ -3532,7 +3532,7 @@
           "penaltyPpm": 1000,
           "debtLimitPpm": 0,
           "stepCapPpm": 0,
-          "stepsMax": 32,
+          "stepsMax": 16,
           "minBorrow": 10000,
           "ratePeriod": 3600,
           "rateGainPpm": 125000,
@@ -3577,7 +3577,7 @@
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 0,
                 "stepCapPpm": 0,
-                "stepsMax": 32,
+                "stepsMax": 16,
                 "minBorrow": 10000,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
@@ -3646,7 +3646,34 @@
       "sender": "dave",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "15000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
-      "expect": { "refused": "pool is still collecting from covered borrowers: try again shortly" }
+      "expect": {
+        "refused": null,
+        "result": { "collected": 1 },
+        "transfers": [
+          { "token": 2, "from": "ex.b04.17.1", "to": "ex.ex.18.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "covered",
+            "fields": ["b04", 1, 1, "264762", "1758", "264", 2, 1661, "279172874240"]
+          },
+          {
+            "name": "positionChanged",
+            "fields": [
+              "b04",
+              1,
+              ["0", "13854803"],
+              1,
+              "1251438432",
+              654,
+              "19096",
+              "2856662",
+              "3728118939825388086575065420657590272"
+            ]
+          }
+        ]
+      }
     },
     {
       "time": 1663,
@@ -3676,7 +3703,7 @@
       { "address": "ex.b04.16.0", "token": 1, "amount": "17592186044416", "terms": 35 },
       { "address": "ex.b04.16.0", "token": 2, "amount": "17592175044592", "terms": 35 },
       { "address": "ex.b04.17.1", "token": 1, "amount": "0", "terms": 37 },
-      { "address": "ex.b04.17.1", "token": 2, "amount": "14119565", "terms": 37 },
+      { "address": "ex.b04.17.1", "token": 2, "amount": "13854803", "terms": 37 },
       { "address": "ex.b05.16.0", "token": 1, "amount": "17592186044416", "terms": 35 },
       { "address": "ex.b05.16.0", "token": 2, "amount": "17592175044592", "terms": 35 },
       { "address": "ex.b05.17.1", "token": 1, "amount": "0", "terms": 37 },
@@ -3765,7 +3792,7 @@
       { "address": "ex.ex.18.1", "token": 2, "amount": "0", "terms": 33 },
       { "address": "ex.ex.19.4315808345", "token": 1, "amount": "48980461", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 1, "amount": "0", "terms": 33 },
-      { "address": "ex.ex.22.1", "token": 2, "amount": "3074843", "terms": 33 },
+      { "address": "ex.ex.22.1", "token": 2, "amount": "3339605", "terms": 33 },
       { "address": "ex.q1.16.0", "token": 1, "amount": "17588186044416", "terms": 35 },
       { "address": "ex.q1.16.0", "token": 2, "amount": "17592186044416", "terms": 35 },
       { "address": "ex.q1.17.1", "token": 1, "amount": "4000246000", "terms": 37 },
@@ -3818,7 +3845,7 @@
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {
-            "audit": { "summed": { "base": "0", "quote": "6341603" }, "unclaimed": { "base": "0", "quote": "6341603" }, "held": { "base": "0", "quote": "3074843" }, "complete": true }
+            "audit": { "summed": { "base": "0", "quote": "6341603" }, "unclaimed": { "base": "0", "quote": "6341603" }, "held": { "base": "0", "quote": "3339605" }, "complete": true }
           }
         }
       },
@@ -3861,7 +3888,7 @@
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 0,
                 "stepCapPpm": 0,
-                "stepsMax": 32,
+                "stepsMax": 16,
                 "minBorrow": 10000,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,

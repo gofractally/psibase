@@ -39,11 +39,13 @@ type R<T> = Result<T, String>;
 
 const DAY: u32 = 86_400;
 
-/// The actions of the parts this build has.
+/// The actions of the parts this build has; and the person's own transfer
+/// (not an action of `ex`: the second step of the way from a margin row to
+/// the wallet, after `toSpot`).
 const ACTIONS: [&str; 18] = [
     "toMargin",
     "toSpot",
-    "withdrawMargin",
+    "tokens.transfer",
     "open",
     "createMarket",
     "enterPool",
@@ -425,10 +427,14 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             // last block left, at the open block's time; it does not see the block's earlier steps.)
             // A TAKE THAT MAKES A FORCED COVER FIRST AMONG THEM: its quote makes the covers first, on a
             // copy, and is what the take then trades.
+            // (NOT of a take the vector says is a COLLECTION ONLY: it trades nothing, and a quote is
+            // the trade with no payment made, which never comes to the most one action may collect.
+            // What is asked before such a step is the line after it, `reads`, which says so.)
             let quoted = (action == "take"
                 && i == first
                 && num(&step["args"]["mode"]) == 0
-                && expect["result"].is_object())
+                && expect["result"].is_object()
+                && expect["result"]["collected"].is_null())
             .then(|| quote_of_take(&run.b.chain, &step["args"]));
             // THE LINE AFTER AN ACTION OF THE SENDER'S OWN, asked before the first step of a block
             // (`reads`): the refusal the step then gets, or the line the model's own read says.
@@ -709,7 +715,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 75] = [
+const PLAYED: [&str; 76] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -763,6 +769,7 @@ const PLAYED: [&str; 75] = [
     "cover-collect-for-payment",
     "cover-deposit-after-covers",
     "cover-filing-written-ratio",
+    "cover-limit-rest-from-pool",
     "cover-payment-after-covers",
     "cover-stream-bid",
     "cover-withdrawal-after-covers",

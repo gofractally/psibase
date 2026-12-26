@@ -41,6 +41,120 @@ pub struct OrderIn {
     pub kind: u8,
 }
 
+// --------------------------------------------- answers of the actions
+
+/// WHAT A SERVED ACTION ANSWERS, as the service packs it (its
+/// `Outcome<T>`): what was asked was DONE, with the action's own answer of
+/// it; or, at the most one action may collect from covered borrowers, the
+/// action was accepted AS A COLLECTION ONLY and did nothing else: for how
+/// many it handed over, at least one. Every action but `claim` that names
+/// a market answers so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub enum Outcome<T> {
+    Done(T),
+    Collected(u32),
+}
+
+/// What can be read from the bytes a service packed (pssz).
+pub trait Packed:
+    psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>
+{
+}
+impl<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>> Packed
+    for T
+{
+}
+
+/// A grid price as the service packs it in an answer (`Price`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct PriceW {
+    pub m: u16,
+    pub x: i8,
+}
+
+/// What `take`, `placeLimit`, `cancelAll`, `enterPool` and
+/// `enterInProportion` answer of an action that was done, as the service
+/// packs them (`TakeResult`, `PlaceResult`, `CancelAllResult`,
+/// `EnterResult`). The others answer nothing: `()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Taken {
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub levels: u32,
+    pub stopped: u8,
+    pub surcharge: u64,
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub covers: u32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Placed {
+    pub order: u64,
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub rests_at: Option<PriceW>,
+    pub rested: u64,
+    pub returned: u64,
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub covers: u32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct CancelledAll {
+    pub cancelled: u32,
+    pub more: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Entered {
+    pub shares: u64,
+    pub sold: Pair,
+    pub bought: Pair,
+    pub fee: u64,
+    pub paid_in: Pair,
+    pub returned: Pair,
+    pub levels: u32,
+}
+
+/// THE ONE PLACE A RECEIPT LEARNS WHAT BECAME OF ITS ACTION (the rule of
+/// the most one action may collect, settled 25 Dec). `applied`: the receipt
+/// of a transaction that is in a block. `answer`: what the host hands of
+/// the plugin's own action the rule serves, as its library's
+/// `Applied::answer::<Outcome<T>>(k)` gives it:
+///
+/// - `Ok(Some(Done))`: the action did what was asked: [`api::outcome::DONE`].
+/// - `Ok(Some(Collected(n)))`: COLLECTED, NOT DONE. The receipt's state is
+///   [`api::state::COLLECTED`] with the count: no reader of `state` takes
+///   it for applied.
+/// - `Ok(None)`: the host handed no answer. The receipt stays what it was,
+///   "applied", which says nothing of done.
+/// - `Err`: an answer was handed that is not what the action answers. The
+///   receipt says applied and [`api::outcome::UNREAD`]: nothing is said of
+///   the outcome, neither done nor collected.
+pub fn receipt<T, E>(
+    applied: crate::api::Receipt,
+    answer: Result<Option<Outcome<T>>, E>,
+) -> crate::api::Receipt {
+    use crate::api::{outcome, state, Receipt};
+    match answer {
+        Ok(None) => applied,
+        Ok(Some(Outcome::Done(_))) => Receipt {
+            outcome: Some(outcome::DONE.into()),
+            ..applied
+        },
+        Ok(Some(Outcome::Collected(count))) => Receipt {
+            state: state::COLLECTED.into(),
+            collected: Some(count),
+            ..applied
+        },
+        Err(_) => Receipt {
+            outcome: Some(outcome::UNREAD.into()),
+            ..applied
+        },
+    }
+}
+
 // ----------------------------------------------------------- UI events
 
 pub mod index {

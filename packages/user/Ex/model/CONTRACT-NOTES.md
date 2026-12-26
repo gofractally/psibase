@@ -8557,7 +8557,7 @@ T `tick_table(1, 100, 700)`: step 0 is 2^48, upward `p + floor(p / 100)`, downwa
 | `penaltyPpm` | 1,000 | T `penalty_ppm`: in `F` (the charge itself is part 3's) |
 | `debtLimitPpm` | 500,000 | T `debt_limit_ppm`: a token's debt against the pool's reserve of it; 0 none |
 | `stepCapPpm` | 1,000,000 | T `level_cap_ppm`: scale of a step's capacity; 0 none |
-| `stepsMax` | 32 | T `max_ratio_levels`: occupied steps a token |
+| `stepsMax` | 16 | T `max_ratio_levels` (32 there, and here until 25 Dec): occupied steps a token; from 1 to 16 |
 | `minBorrow` | 10,000 | T `min_borrow`: least loan of one action, atoms |
 | `ratePeriod` | 3,600 | T `rate_period`, seconds |
 | `rateGainPpm` | 125,000 | T `rate_gain_ppm` |
@@ -8570,7 +8570,7 @@ T `tick_table(1, 100, 700)`: step 0 is 2^48, upward `p + floor(p / 100)`, downwa
 
 A rate a year in parts per million is `(ppm << 64) / (1,000,000 * 31,536,000)` a second.
 `bad params`: `openMarginPpm` under 1,000,000; `ratePeriod`, `rateTargetPpm`, `rateFloorPpm`
-or `stepsMax` 0; not floor <= initial <= ceiling.
+or `stepsMax` 0; `stepsMax` over 16 (since 25 Dec); not floor <= initial <= ceiling.
 
 ### The tests (all T's; `z` is never 0 or less)
 
@@ -9114,8 +9114,9 @@ THE ROWS. One new row; no field is added to an old one.
 - THE INDEX THE OWNER ASKED FOR ("an index that tracks debt/collatearl by account so we can
   quickly find least collateralized"): the `Step` rows ARE that index. They are keyed
   (market, token owed, step); a step is collateral a unit of debt, so the rows of a token
-  stand in the order of how well they are backed, and there are at most `stepsMax` (32) of
-  them. The cover tests each occupied step's own line: at most 64 rows read for a market,
+  stand in the order of how well they are backed, and there are at most `stepsMax` (32; 16
+  since 25 Dec) of
+  them. The cover tests each occupied step's own line: at most 64 rows read for a market (32),
   no position scanned. (After a cover in part a step's written ratio stands above its
   number's, so the lowest number is not always the least backed: the test reads the ratio,
   not the number.) To find the people on a due step the service keeps `Position` under a
@@ -9239,7 +9240,9 @@ HOW MUCH (T `r4_cover_part`, `r4_least`, `least_fraction`): `n / 2^20` of every 
 the due groups, `n` the least that leaves them inside the line after what follows, found by
 halving; never less than `coverMin` atoms of debt, or all. The debt covered is rounded up to
 whole atoms; it is bought from the pool and the resting orders, the better price first, with
-no limit of levels, no speed limit and no surcharge (T `buy_exact`); the market's fee comes
+no speed limit and no surcharge (T `buy_exact`, which has no limit of levels either; SINCE
+25 DEC a purchase here buys from at most `max_levels` levels of orders and the rest from the
+pool alone: the section of that day, "A FORCED COVER AND THE LEVEL LIMIT"); the market's fee comes
 on top (T `fee_on`: `ceil(paid * fee / 10^6)`); each group pays its part of that cost
 (`ceil(its debt * cost / all debt)`) and on it the charge `ceil(cost * penaltyPpm / 10^6)`.
 What is left of the group's counted collateral is written as its exact collateral a unit,
@@ -10737,7 +10740,8 @@ must stay inside one transaction whatever `stepsMax` and the book hold. Read at
   evaluations" (`T/model.rs` 2513-2527); the gap `4 * max_ratio_levels + 8` (`T/model.rs`
   2014).
 
-**THE WORST CASE**, S = `stepsMax` (no top: `valid` asks S >= 1 only).
+**THE WORST CASE**, S = `stepsMax` (no top: `valid` asks S >= 1 only). (SINCE 25 DEC S is 16
+at the most: the figures at 16 are in that day's section on the groups of a token.)
 - One action's own covers, and the clock's with the slice in the action's place: runs of
   the action 22 a round in part, 1 a round whole, 1 more when the rounds run out:
   `22 (2S + 4) + 4 + 1 = 44S + 93`. Runs of a cover: 21 tried, 1 kept, and 1 whole where
@@ -12692,3 +12696,319 @@ THE LINE IT BREAKS, and a fifth that no line can see, by the play's figures
 - `MgRateParamsFirst` (where the margin part is open, the new settings of `setParams` are in
   force in the action's own clock step; an inert hook in `Run::act`): no line of the step check,
   the events of step 7 of `rate-step-in-the-action-that-moves-the-bound` differ.
+
+## 25 Dec: MARGIN TO THE WALLET IS TWO STEPS: THE SINGLE ACTION `withdrawMargin` IS GONE
+
+SETTLED on 25 Dec. `ex` has two moves, `toMargin` and `toSpot`. From a margin row to the
+person's own balance there is no action: the way is `toSpot` and then the person's own
+transfer out of the spot row (a `tokens.transfer` step in a vector; the page and the client
+plugin send exactly these two in one transaction, and no longer sent the single action).
+WHY: what `ex` itself paid into a person's own balance waited in
+the wallet until they accepted it; the person's own transfer does not.
+
+WHAT LEFT: `Action::WithdrawMargin` and its name in a vector (`vector::action` answers
+`unknown action` for it: `tests/vectors.rs`, `margin_to_the_wallet_is_no_single_action`),
+`Move::Withdraw`, and the planted fault `CaWithdrawUnhanded` with its line of
+`every_action_that_reads_or_changes_a_position_hands_over_first` (the hand-over before a
+move out is `toSpot`'s, `CaOutUnhanded`).
+
+WHAT IS HELD AS BEFORE, BY THE TWO STEPS: what no group counts goes back to his wallet (the
+section of 22 Dec, 11:30): `what_no_group_counts_goes_back_to_his_wallet_at_the_raised_line`
+takes all of it to his spot row and on to his own balance by his own transfer, and holds the
+margin book and every row of the ledger as before (`tests/cover_accounting.rs`,
+`out_stays`).
+
+THE FILES THAT MOVED: `place-margin-not-open` and `stage2/open-bits-closed-texts` (the step
+of the action is gone: `toMargin` and `toSpot` answer `margin not open`), and
+`stage2/margin-sell-borrows` (the step is `toSpot` and bob's own transfer; every later step
+is one second later).
+
+EARLIER SECTIONS of these notes name `withdrawMargin` beside `toSpot` (the refusals of a
+move out, the hand-over first, the read `coverLineAfter`, what no group counts): each holds
+of `toSpot`, and none of them is changed.
+
+A removed action is a changed shape: a chain that ran an `ex` that had it is made anew.
+
+## 25 Dec: AT THE MOST AN ACTION IS A COLLECTION ONLY: COLLECTED, NOT DONE (the rule of 22 Dec, 07:40, turned round)
+
+SETTLED on 25 Dec. The rule of 22 Dec refused an action whole at the most it may collect
+(`collectMost`) and left nothing: sent again it found the state it had found, and nobody got
+past more covered borrowers than `collectMost` by sending again. NOW an action that is not a
+claim nor a move (a cancel and a pool exit among them), at the most and its payment still short, is
+ACCEPTED AS A COLLECTION ONLY (`Run::at_the_limit`, the one place):
+
+- KEPT: its market's clock step, and the collection's hand-overs in its own order as far as
+  `collectMost`.
+- NOT KEPT: anything of what was asked, nor a cover that only the asked effect would have
+  made due.
+- ITS ANSWER says so in a shape of its own, `Answer::Collected(n)`, n the hand-overs it
+  kept (a vector's `"result": { "collected": n }`): nobody can take it for the answer of an
+  action that was done.
+- THE CORNER: nobody to hand over for as the books stood, or a market that collects nothing
+  (`sweep` 0 and `collectMost` 0). There is nothing to keep, and the action is refused
+  whole with the text it had. So "collected" always means at least one hand-over.
+- A CLAIM is as before: paid as far as its row reaches, never a collection only.
+- A MOVE into or out of a margin account (`toMargin`, `toSpot`) IS NEVER A COLLECTION ONLY
+  EITHER, BY CONSTRUCTION (settled 25 Dec): `Run::act` does not ask `at_the_limit` for it,
+  as it does not for a claim, and its refusal stays a refusal. A move pays between its
+  sender's own rows and never from the pool's, so nothing of it comes to the most; and a
+  client may put it in one transaction beside the sender's own transfer (a deposit moved on,
+  a withdrawal from margin), which must not go alone: that transaction is all or nothing. NO
+  TEST HOLDS this arm: no play brings a move to the most, so a test of it would have no
+  fault to catch.
+- `pool is lent out` is as before: what all the hand-overs together would not bring is
+  refused at once, and nothing is collected for it.
+
+SENT AGAIN, the same action finds fewer behind, and after enough sendings it is done: in
+the play a sale that needs fifteen hand-overs collects twelve at `collectMost` 12 and, sent
+again, is done.
+
+THE READ `cover_line_after` has a third answer beside the line and the refusal,
+`cover::LineAfter::Collects(n)`: the action would collect only, for n, and NO LINE (none is
+the line after what was asked).
+
+HELD BY `tests/cover_accounting.rs`
+(`an_action_collects_for_its_own_payment_and_at_the_most_is_a_collection_only`,
+`the_step_check_holds_a_collection_only_to_its_word`) and by the vector
+`stage2/cover-collect-for-payment`, written again (no other file of the 211 moved).
+PLANTED (`fault.rs`): `CaRefusedAtMost` (the rule before: refused whole, nothing kept),
+`CaCollectedNone` (a collection of nothing is accepted), `CaCollectedNotKept` (it says how
+many and keeps none), `CaCollectedNoClock` (the hand-overs without the clock step),
+`CaReadCollected` (the read answers the line the collection leaves), and `CaOldRefusal`
+(the corner's text).
+
+A changed answer is a changed shape: every action of `ex` that names a market, but
+`claim` and the two moves, now answers "done, with its answer" or "collected, for n". A chain that ran an
+`ex` before this is made anew.
+
+## 25 Dec: A FORCED COVER AND THE LEVEL LIMIT: A PURCHASE BUYS FROM AS MANY LEVELS AS A TAKE MAY, THE REST FROM THE POOL (a finding of the judge: the tested design has no limit)
+
+SETTLED on 25 Dec. Until now a cover's purchase (`Run::buy_exact`, the tested `buy_exact`)
+bought from every resting order on its way, however many there were: the one loop of an
+action whose length the book set, and anybody can fill a book with small orders.
+
+THE RULE.
+
+- ONE PURCHASE BUYS FROM AT MOST `max_levels` LEVELS OF RESTING ORDERS: the configuration's
+  figure (32 as a chain begins, `setMaxLevels`), the most an ordinary order's take may fill.
+  Counted as a take counts them: one for each level's open generation it buys from; a leg
+  from the pool is none.
+- WHAT IS THEN STILL TO BUY COMES FROM THE POOL ALONE, AT THE POOL'S PRICE, as far as the
+  pool goes (all but its last atom, as before). The orders that rest further on are passed
+  as if they were not there.
+- A PURCHASE is one call of `buy_exact`: a cover in part makes one for all its steps of a
+  token, a whole cover one for each token. An action that covers in several rounds makes
+  several, and the limit is each purchase's own.
+
+WHAT FOLLOWS FROM IT (said here, nothing is built around it):
+
+- THE COVERED PAY THE POOL'S PRICE WHERE A DEEPER BOOK WOULD HAVE BEEN CHEAPER, and never
+  more than the pool alone would have cost them (an order is bought from only where its
+  price is the better; rounding of a fill aside). A loan is tested against the pool alone
+  when it opens, whatever the orders hold: no cover was ever promised the orders. No loss is
+  booked by it.
+- THE ORDERS PASSED STAY RESTING, now on the near side of the pool's price: asks under it
+  after a cover that bought base, bids over it after one that bought quote. No invariant
+  forbids that (the book's own is bid under ask). The next taker of that side meets them
+  first, at their own prices, as he meets any better order; a trade back into the pool pays
+  the no chase bands while the cover's row stands.
+- WHERE THE POOL ALONE CANNOT SUPPLY THE REST the purchase is short, as it is where no order
+  rests at all: a cover in part is then made whole instead, and a whole cover that is short
+  is the alarm `fault: cover unsupplied`, both as before.
+
+THE TESTED DESIGN HAS NO LIMIT: a finding of the judge, as the level limit of a take is
+(`a_covers_level_limit_is_this_models_alone`). The stream made for it
+(`scenarios2::cover_limit_stream`) has one whole cover of 1,001,036 base whose purchase
+passes two asks. At 32 levels the two models agree at every step: 80,732 and 50,000 from the
+asks, 870,304 from the pool, for 152,438,254 quote. At ONE level this model buys the 80,732
+and 920,304 from the pool, for 152,439,474: 1,220 atoms more (2 of them fee) and 1 more of
+charge, and the second ask rests whole. With the limit planted away the two agree again. No
+other stream or play of the judge moved, and `ex-vec gen` wrote no other file again: none
+had a cover past its limit.
+
+COST: at most `max_levels` fills a purchase, whatever the book holds.
+
+HELD BY `tests/cover_accounting.rs`
+(`a_forced_cover_buys_from_as_many_orders_as_a_take_and_the_rest_from_the_pool`: four small
+asks on the cover's way; at 32 levels it buys from all four; at two levels from the first two
+and no more; and every figure of that cover, and the pool after it, are those of the same
+cover with only the first two asks in the book) and by the vector
+`stage2/cover-limit-rest-from-pool`, NEW (the stream, with the configuration at one level).
+PLANTED (`fault.rs`, the family `cover-limit`): `CvNoLevelLimit` (a purchase buys from every
+order on its way, as before) and `CvLimitStopsShort` (at the limit the purchase ends, and
+the cover is not supplied).
+
+## 25 Dec: THE DUST FRONT: SMALL ORDERS STOOD ON PURPOSE BEFORE A COVER'S LEVEL LIMIT (a reading; nothing is built)
+
+THE QUESTION. A purchase of a forced cover buys from at most `max_levels` (32) levels and
+takes the rest from the pool alone (the section above). Somebody can stand 32 very small
+orders at the best prices on purpose, so that a cover spends its limit on them and buys the
+rest from the pool, past deeper orders that rest behind. What it costs him, what it brings
+him and what it can cost the covered, from the rules as they are. Reading and arithmetic:
+no rule, no test and no file of vectors moves with this section.
+
+(a) THE LEAST A RESTING ORDER MAY BE, AND WHAT 32 OF THEM ARE.
+
+- There is a least size, and it is NOT the least take's figure. A resting order is held by
+  N5 (`math::minb`, `too_small`; `placeLimit` asks it of the whole amount, and of a
+  remainder before it rests): at least `max(1, ceil(10^basePrecision / m))` base atoms, `m`
+  the price's ten-bit mantissa (512 to 1023), and worth at least one quote atom. That is
+  between 1/1023 and 1/512 of ONE WHOLE BASE TOKEN, whatever the token; its worth is a
+  whole base token's price divided by `m`.
+- The least take (`math::least_take`: the configuration's `min_take`, 10,000 atoms as a
+  chain begins, held to one whole token of the token the take pays with) is asked of `take`
+  alone. A cover's purchase is held by neither figure.
+- In figures. The cover streams' market (4 decimals, a price of 152): 17 atoms an order,
+  2,584 quote atoms; 32 of them 544 base atoms, about 82,700 quote atoms, before a cover of
+  1,001,036 base. The plays' market (8 decimals, 54,000 a token, mantissa 691): 144,718
+  atoms an order, about 78 of the quote token; 32 of them about 0.0463 of a token, about
+  2,500.
+- To stand them costs the placing and nothing else: what an order offers stays its maker's
+  until it is bought, and a maker pays no fee (N4: the taker's fee is on top of what
+  reaches him). Filled, each pays him its own asking price: neither gain nor loss on the
+  small orders themselves. Any taker fills them first as well, so in a busy market he
+  stands them again all day.
+
+WHAT THE FRONT NEEDS: 32 DIFFERENT PRICES. The limit counts levels, and a level is a price:
+a small order at a price where another order rests joins that level and uses no count. So
+the 32 best prices must each be held, and every order that rests at one of them is still
+bought from. Only orders FURTHER than the 32nd price are passed, and only by a purchase
+that moves the pool's price that far. THE GRID (part 1 (d); margin is open only where the
+band is, so it is asked wherever a cover can be) sets how near 32 prices can lie: ten bits
+within 1% of the slow average (a step of 1/m, 0.1% to 0.2% of the price), one bit fewer
+for each doubling of the distance, never under four; asked when an order is PLACED, and an
+order stays where it rests when the average moves away.
+
+- Laid over time, as the average passed each price: 32 prices can lie within 3.1% of price
+  (mantissas near 1023) to 6.2% (near 512). No front is nearer than that.
+- Laid at once: within about 4.9% at the densest (the pool 2% on the near side of its
+  average, so that the purchase walks through the average; mantissas near 1000), and about
+  22% at the coarsest (mantissas near 600).
+- Laid at once with the pool AT its average: 23 to 31 grid prices lie within 64% on one
+  side, and the 32nd between 67% and 250% away. (These counts and the two of the line
+  above are made by hand, at eleven mantissas from 512 to 1000; no test holds them.)
+- A purchase moves the pool's price by the ratio `r` when it has bought `1 - 1/sqrt(r)` of
+  the pool's reserve from the pool: 1.5% of the reserve for 3.1% of price, 2.4% for 4.9%,
+  3.0% for 6.2%, 22.6% for 67%. SO A PURCHASE OF LESS THAN ABOUT 1.5% OF THE POOL'S RESERVE
+  OF THE TOKEN IT BUYS NEVER REACHES ITS LIMIT BY SMALL ORDERS, however they are laid.
+- The limit is each purchase's own: an action that covers in several rounds meets a front
+  of 32 once, in its first purchase, which buys it whole.
+
+(b) WHAT MAKES HIM STAND THEM AGAIN, AND WHAT HE GETS.
+
+- Nothing stands them again. A purchase that reaches its limit has bought each of the 32
+  levels whole (that is what used the count), so after every such cover he places up to 32
+  orders anew. For the 32 fills he gets his 32 asking prices and nothing else: no part of
+  a cover's fee or charge is a maker's.
+- WHAT THE FRONT MOVES is where the payment of the covered goes. What they pay more goes
+  INTO THE POOL, to those who provide it, by their shares. The makers behind the front are
+  not bought from, and rest on the near side of the pool's price, first in line for the
+  next taker of that side, whoever he is. The pool's price ends further than it would
+  have; a trade back into the pool pays the no chase bands while the cover's row stands
+  (600 s as a chain begins), so for that time it gets no more than the price before the
+  cover, and after it the fee alone, for anybody.
+- So he gains by it only as a provider of the pool (his share of what the covered paid
+  more), or as one of those who trade the gap shut afterwards, with no place before
+  anybody else.
+
+(c) THE MOST THE COVERED CAN LOSE BY IT.
+
+- THE BOUND is the pool alone. With `X` the pool's reserve of the token bought, `P` its
+  price and `D` bought from the pool: the pool alone costs `P * D * X / (X - D)`, a book
+  endlessly deep at the pool's own price `P * D`; so the most a front can cost is the part
+  `D / (X - D)` of the purchase. Past a front that spans the ratio `r`, with
+  `D1 = X * (1 - 1/sqrt(r))` bought on the way through it: `(D - D1) / (X - D)` of the
+  rest, against a deep order resting right behind the front.
+- THE STREAM'S FIGURE (`cover_limit_stream`; its pool is made with 1,000,000,000 base): at
+  one level 1,220 atoms more on 152,438,254, eight parts in a million: 50,000 of the
+  1,001,036 came from the pool and not from the second ask. Had no order rested at all,
+  against a book endlessly deep at the price the purchase began at: about 0.1%, the cover
+  being 0.1% of the reserve.
+- IT SCALES WITH what the purchase buys past the front against what the pool has left of
+  that token (in money, with the square of what is bought). A purchase of 1% of the
+  reserve: nothing, it does not reach the limit. Of 10%, past the nearest front, with a
+  deep order right behind it: about 9.4% more on the rest, about 8% on the whole. Of 25%:
+  about 31% on the rest. Of 50% (a token's debt may be half the reserve, `debtLimitPpm`):
+  about double.
+- NO LOSS IS BOOKED BY IT: a loan is tested against the pool alone when it opens. What the
+  covered lose is collateral they would have kept with the deeper book.
+
+IN SHORT. The front is cheap to stand: 32 orders of a thousandth of a token each, paid
+back at their own prices. It cannot touch a purchase under about 1.5% of the pool's
+reserve, nor any order within the 32 best prices. It can cost a large cover dearly where
+deep orders rest behind it and the pool is thin beside them: up to the price of the pool
+alone. NOT SETTLED HERE, AND NOTHING IS BUILT AROUND IT: whether it is to be answered is
+asked before this series is offered; the rule above stands as built. (Two ways named here
+at first do NOT keep what the limit is for: a least size for a level to count, since a
+level that is not counted is still walked; a limit by amount, since an amount is no count
+of work.)
+
+A RANGE OF LEVELS IN ONE STEP (a reading asked the same day; nothing is built). TODAY the
+book's index is a side's occupied prices in order (`BookTable`: one seek for the best). A
+level has a generation row and ITS OWN LEDGER ROW; a fill writes the one, moves tokens out
+of the other and says an event: only the makers' side is lazy (`acc`). TO ADD: a tree of
+sums over the grid's 66,048 prices (base offered, rounded worth; a path of 4 to 17 rows
+written at every placing, cancel and fill); a mark "bought whole" on its nodes, read by
+every claim, placing and seek; ONE ledger row for a side's levels; one event a range, each
+reader of fills deriving its own. TESTED RESULTS: the same in meaning, not to the atom (pool
+leg and fee are rounded once a level in both), unless 32 levels are walked as today and the
+rest is a range. SIZE: a part of its own (book, ledger rows, vectors, plugin's picture).
+
+## 25 Dec: GROUPS OF BORROWERS A TOKEN: 16 AS A MARKET IS MADE, AND 16 AT THE MOST
+
+SETTLED on 25 Dec. `stepsMax` was 32 (the tested model's `max_ratio_levels`) with no top:
+rule 21 asked only that it be at least 1.
+
+THE RULE.
+
+- A MARKET IS MADE WITH 16 (`margin::STEPS_MOST`, the default of `PositionParams`).
+- RULE 21: `bad params` for `stepsMax` over 16, as for 0. So a token never has more than 16
+  groups of borrowers, and the bounded rounds of a cover, which count from the same figure
+  (`2 * stepsMax + 8` before an action, `4 * stepsMax + 8` in a gap), have a top too.
+- NOTHING ELSE CHANGES. While a step is free a borrower is filed by the ladder. With all of
+  a token's groups in use he joins the nearest group in use that counts less collateral
+  than he has (the rule of 22 Dec), now from the 17th on where it was the 33rd.
+
+THE DIRECTION OF THE JOIN (asked with this change; held, not new). A borrower joins only a
+group whose count for his units is AT MOST what he has (`margin.rs`, the filing:
+`counted(answers, r) <= has`, the greatest such `r`); with less than every group counts he
+is refused `needs more collateral`. A group that counts less collateral a unit comes to its
+line sooner. So a joiner is covered NO LATER than on a step of his own, a little sooner, and
+what he holds beyond the group's count stays free; nobody stands past the line of what he
+really holds. Held by `tests/margin.rs`
+`with_no_step_free_a_borrower_joins_the_nearest_group_that_counts_less_than_he_has`: her
+forced-cover price in the group she joins against the price she would have on a step of her
+own (the check "joined, she is covered no later than on a step of her own would be", new
+with this change), PLANTED `JnHigher` (she joins the group above, which counts more than
+she has): red there. (`JnLowest` stays with the check of which group she joins.)
+
+THE WORST CASE AT 16 (the formulas of 21 Dec, "THE COST OF COVERS", S = `stepsMax`): one
+action in all `186 S + 376` runs of a cover, 3,352 where it was 6,328; `44 S + 93` runs of
+the action, 797 (1,501); `10 S + 24` rounds keep a cover, 184 (344); up to `14 S + 40`
+purchases, 264 (488), each filling at most `max_levels` levels since the level limit of
+this day. Measured then: a cover is kept in one round.
+
+THE TESTED MODEL has 32 and no top; it holds its groups in use to the figure
+(`T/model.rs` 1344) and counts its rounds from it (`T/model/r4.rs` 520, `T/model.rs` 2014).
+The judge makes it with this model's figure in ONE place (`Both::with_in`, named in the
+head's list): the two are compared at 16 on both sides. NO STREAM AND NO PLAY PARTS BY IT:
+the judge whole is as it was, 54 tests, none red.
+
+THE VECTORS, WRITTEN AGAIN ONCE. Every file that carries the parameters: 129 (105 of
+`vectors/` by `ex-vec gen`; the 24 of `tests/vectors-2`, whose input steps name every
+parameter: their 32 was set to 16 and the answers written by `ex-vec write`). 511 lines
+`"stepsMax": 32` are 16. Two files moved beyond those lines:
+- `stage2/margin-loan-refusals` gained a step: `stepsMax` 17 is refused `bad params`; the
+  next `setParams` sets 16, the most, where it set 32.
+- `tests/vectors-2/part-cover-many-steps` (inputs kept): twenty-four borrowers stood on
+  more steps than a token may now have. The first twenty-two stand on sixteen; xena and
+  yuri, who opened a 17th and an 18th (506, 508), join the group at step 504; carol, at her
+  settling, stays with bob on 474 where a step of her own (530) was free before; the second
+  cover takes bob and carol together. No action is refused; 95 places moved. It is the one
+  file that reaches the top: a cover in part across all sixteen groups, with joiners.
+
+HELD BY `tests/margin.rs` `a_token_has_sixteen_groups_of_borrowers_at_the_most` (a market
+is made with 16; 1 and 16 are taken; 17 is `bad params`) and the vectors above. PLANTED:
+`MgStepsNoTop` (`fault.rs`, the family `margin`: `stepsMax` over the most is taken), red in
+that test and caught by `margin-loan-refusals`; the default, by the run before the change
+(red: "a market is made with `stepsMax` 32").

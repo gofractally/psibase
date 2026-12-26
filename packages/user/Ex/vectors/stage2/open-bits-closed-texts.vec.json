@@ -56,7 +56,7 @@
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 500000,
                 "stepCapPpm": 1000000,
-                "stepsMax": 32,
+                "stepsMax": 16,
                 "minBorrow": 10000,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
@@ -88,16 +88,15 @@
     },
     { "time": 1001, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     { "time": 1002, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
-    { "time": 1003, "sender": "bob", "action": "withdrawMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     {
-      "time": 1004,
+      "time": 1003,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": { "refused": "margin not open" }
     },
     {
-      "time": 1005,
+      "time": 1004,
       "sender": "bob",
       "action": "placeLimit",
       "args": {
@@ -105,10 +104,10 @@
       },
       "expect": { "refused": "margin not open" }
     },
-    { "time": 1006, "sender": "alice", "action": "claimExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
-    { "time": 1007, "sender": "alice", "action": "cancelExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
+    { "time": 1005, "sender": "alice", "action": "claimExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
+    { "time": 1006, "sender": "alice", "action": "cancelExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
     {
-      "time": 1008,
+      "time": 1007,
       "sender": "alice",
       "action": "exitPool",
       "args": { "market": 1, "shares": "1000000", "atLeast": { "base": "0", "quote": "0" } },
@@ -123,17 +122,17 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1008, "0", "28535145055", "3081795665940"]
+            "fields": [1, "1870079266324480", 1007, "0", "28535145055", "3053260520885"]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1008]
+            "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1007]
           }
         ]
       }
     },
     {
-      "time": 1009,
+      "time": 1008,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "46000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
@@ -141,17 +140,17 @@
         "refused": null,
         "result": { "base": "46000000", "quote": "4822035677", "fee": "4826863", "levels": 0, "stopped": 0, "surcharge": "0" },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826862540", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "f": "4826863", "t": "42949672960" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "t": "42949672960" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826862540", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "f": "4826863", "t": "38654705664" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "t": "38654705664" } }
         ],
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1009, "0", "28535145055", "3110330810995"]
+            "fields": [1, "1870079266324480", 1008, "0", "28535145055", "3081795665940"]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "953000000", "104722035677", "999000000", "0", "4826863", 1009]
+            "fields": [1, "953000000", "104722035677", "999000000", "0", "4826863", 1008]
           },
           {
             "name": "traded",
@@ -164,15 +163,15 @@
               "46000000",
               0,
               { "m": 3687186175, "x": -25 },
-              1009,
-              "42949672960"
+              1008,
+              "38654705664"
             ]
           }
         ]
       }
     },
     {
-      "time": 1010,
+      "time": 1009,
       "sender": "carol",
       "action": "poke",
       "args": { "market": 1 },
@@ -183,13 +182,13 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870143075260389", 1010, "0", "28535145055", "3139450144306"]
+            "fields": [1, "1870143075260389", 1009, "0", "28535145055", "3110914999251"]
           }
         ]
       }
     },
     {
-      "time": 1011,
+      "time": 1010,
       "sender": "ex",
       "action": "setOpen",
       "args": { "bits": 34 },
@@ -205,16 +204,16 @@
         ]
       }
     },
-    { "time": 1012, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
+    { "time": 1011, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     {
-      "time": 1013,
+      "time": 1012,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": { "refused": "margin not open" }
     },
     {
-      "time": 1014,
+      "time": 1013,
       "sender": "bob",
       "action": "placeLimit",
       "args": {
@@ -272,7 +271,7 @@
         "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": { "clock": { "time": 1010, "slow": "1870143075260389", "variance": "0", "sample": "28535145055", "sum": "3139450144306", "deviation": "15490000", "sellLimit": "1024207978", "buyLimit": "102436892760" } }
+            "market": { "clock": { "time": 1009, "slow": "1870143075260389", "variance": "0", "sample": "28535145055", "sum": "3110914999251", "deviation": "15490000", "sellLimit": "1024207978", "buyLimit": "102436892760" } }
           }
         }
       },

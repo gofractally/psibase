@@ -24,7 +24,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
 | 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
-| 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
+| 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED; since 24, COLLECTED too). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 | 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE; the margin level, `Owes.level` and the two quotes' `levelAfter`. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
 | 15 | A market's short names | Section 19: `create_market` has two more arguments, last and optional (`base_name`, `quote_name`); `Market.baseName`, `quoteName` ("" where none); the refusal kind BAD_NAME. |
 | 16 | Forced covers on the tape | Section 22.6: `Trade.cover` (Boolean, the last field): true, the row of `trades` is a forced cover's. |
@@ -1457,9 +1457,10 @@ now and the forced-cover price. How the service files a loan is in
   which the wallet's plugin adds after its ONE question, the one a
   withdrawal asks. It is in their balance when it is applied. A No to
   the wallet's question drops the transaction: nothing is sent, and
-  the amount is still in the margin account. The plugin does not send
-  `ex.withdrawMargin`: what `ex` itself pays into a person's own
-  balance waits in the wallet until they accept it (met on a node,
+  the amount is still in the margin account. `ex` has no single action
+  for it (25 Dec: `withdrawMargin`, which the plugin did not send, left
+  the service; what `ex` itself paid into a person's own balance
+  waited in the wallet until they accepted it, met on a node,
   `ui/e2e/ex-walk-margin.mjs`). The quote of that move (`marginMove`
   MARGIN to WALLET) is `toSpot`'s. The history has the two movements'
   lines: a MOVE to SPOT and a WITHDRAW.
@@ -1839,8 +1840,8 @@ ACTIONS the plugin sends, each only when a person pressed:
   `(market: u32, token: u32, amount: u64)`. A deposit to a margin
   account is the deposit's steps and `toMargin` in one transaction;
   out of a margin account to the person's own balance is `toSpot` and
-  the person's own transfer home in one transaction (18.1).
-  `withdrawMargin` is not sent.
+  the person's own transfer home in one transaction (18.1). (`ex` has
+  no `withdrawMargin`: it left the service on 25 Dec.)
 
 REFUSALS. The page is given a kind where the refusal's text ENDS with
 one of the model's texts, so the service must refuse in these words:
@@ -1895,10 +1896,14 @@ each figure is said so the service can get it the same way:
   when the proceeds went to the margin account or a loan was paid
   back. The line is written ALSO when the action paid no proceeds out
   and only paid a loan back.
-- MOVED (new): `toMargin`, `toSpot`, `withdrawMargin`. `base` or
+- MOVED (new): `toMargin`, `toSpot`. `base` or
   `quote`: the atoms moved, under the token moved, the other 0; `to`:
-  MARGIN, SPOT or WALLET; `mode` MARGIN. A move in of the token owed
-  pays the loan: its `repaid` and `interest` say so.
+  MARGIN or SPOT; `mode` MARGIN. A move in of the token owed
+  pays the loan: its `repaid` and `interest` say so. (25 Dec: NO LINE
+  SAYS "TO THE WALLET". The index's number 3 said it while one action
+  moved funds there; nothing writes it, the readers know two
+  destinations, and a line given that number or that name is read as
+  one that names a place nobody knows.)
 - ENTERED, EXITED: as today; `mode` SPOT, the figures 0.
 - COVERED (new, part 3; section 22.4): ONE LINE FOR EACH EVENT 15, OF
   THE ACCOUNT THE EVENT IS SENT TO, which is the covered one and not
@@ -1959,7 +1964,7 @@ must compare at the same time, or allow that atom.
   `order`; `token` and `amount`: what was borrowed, `token` being the
   line's `loanToken` (nothing is worked out from the side here);
   `incoming` true (the loan came into the margin account).
-- MOVE: `token`, `amount`; `to` MARGIN, SPOT or WALLET; `incoming` only
+- MOVE: `token`, `amount`; `to` MARGIN or SPOT; `incoming` only
   to MARGIN.
 - A payment's interest is said where it was paid, on the line of the
   action that paid (a FILL, a PAYOUT, a MOVE), by the service's figure.
@@ -1970,8 +1975,9 @@ must compare at the same time, or allow that atom.
   are the terminal's own choice, kept near the words the page has on
   its margin panel ("Borrowed", "Borrowed for this order", "Repaid"),
   and the page's builder may take them or the coordinator change them:
-  - `Moved to margin`, `Moved to spot`, `Moved to wallet`: a MOVE, by
-    its `to`; the amount with `+` into the margin account and `−` out.
+  - `Moved to margin`, `Moved to spot`: a MOVE, by its `to`; the amount
+    with `+` into the margin account and `−` out. (Out to the wallet is
+    two lines: `Moved to spot`, then `Withdraw`.)
   - `Borrowed for order #7`: a BORROW; its amount is what was borrowed.
   - Under a margin line that borrowed or paid back, each on a line of
     its own with its amount in the loan's token: `Borrowed` (not under
@@ -3532,3 +3538,154 @@ WHAT NO TEST TELLS APART:
   twenty-eight people). That fold is unproven.
 - A cover made after a hand-over in the same action is held in the
   plugin's own tests (23.5), not in the join.
+
+## 24. Applied is not done: a collection only (2026-12-25)
+
+THE SERVICE'S RULE. At the most one action may collect from covered
+borrowers (`collectMost`), its payment still short, an action that is
+not a claim nor a move is accepted AS A COLLECTION ONLY: it keeps its
+market's clock step and the hand-overs it made, does nothing else of
+what was asked, and ANSWERS so. Every such action answers `Outcome<T>`:
+`Done(T)` with the answer it had before, or `Collected(n)`, n at least
+1. With nobody to hand over for it is refused whole, as before. The
+transaction is in a block either way. So the service's actions are of
+two sorts for the plugin:
+
+- TWO SHAPES (of those the plugin sends: `placeLimit`, `take`,
+  `cancel`, `cancelAll`, `enterPool`, `exitPool`): only the action's
+  own answer says whether what was asked was done. The plugin sends
+  each as the first action of a transaction of its own (`submit::<T>`).
+- ONE SHAPE (`claim`, `createMarket`, `open`, and the moves `toMargin`
+  and `toSpot`): done, or the whole transaction is refused. The service
+  never accepts a move as a collection only (its notes, the section of
+  25 Dec), so a transaction that holds a move beside the person's own
+  transfer (`through_wallet`: a deposit and then `toMargin`; `toSpot`
+  and then the transfer out) is all or nothing.
+
+WHAT THE PLUGIN SAYS OF IT (`api::Receipt`):
+
+- `state` gains `COLLECTED`, with `collected` (for how many it handed
+  over). No reader of `state` takes it for applied.
+- `outcome`, of an APPLIED receipt: `DONE`: IT IS KNOWN that what was
+  asked was done. For an action of two shapes that is its own answer;
+  for an action of one shape, that its transaction is in a block
+  (`submit_plain`, `through_wallet`); for an intent that sends nothing
+  (an expiry, a stop, the leave to read the wallet), that the plugin
+  did it itself. `UNREAD`: an answer was handed that is not what the
+  action answers, and nothing is said of what became of it. ABSENT: an
+  action of two shapes whose ANSWER WAS NOT HANDED; "applied" is all
+  that is known.
+- ONE function makes the receipt of a two-shape action,
+  `wire::receipt(applied, answer)`, from what the host library's
+  `Applied::answer::<wire::Outcome<T>>(k)` gives: `Ok(Some(..))`,
+  `Ok(None)`, `Err`.
+
+UNTIL THE HOST HANDS A PLUGIN ITS ACTIONS' ANSWERS THE PLUGIN IS HANDED
+NONE. `lib.rs::handed` is the one line that waits (its body becomes
+`done.answer::<wire::Outcome<T>>(k)`; nothing else changes), and the
+applied receipt of every two-shape action says "applied" and no more.
+On this base a view cannot tell a collection only from an action that
+was done: its lists show that nothing of what was asked changed.
+
+WHAT THE VIEWS SAY, the page and the terminal in the same words. THE
+RULE: a word shown to a trader says only what the view knows.
+
+- `APPLIED` with `DONE`: the word of what was done, as before ("Order
+  placed", "Cancelled", ...).
+- `APPLIED` with NO OUTCOME: that it was sent, and nothing of its
+  effect, by what was asked: "Order submitted", "Cancel submitted",
+  "Transfer submitted", "Pool entry submitted", "Pool exit submitted",
+  and "Submitted" for anything else. Never "placed", "cancelled",
+  "done", nor a figure of an outcome; a cancel of every order does not
+  say that more are left. The form is cleared as after any applied
+  send; what became of it is what the live rows show (the order among
+  the open orders, the line in History).
+- `COLLECTED`: "Collected from N covered borrowers. Your order was not
+  placed: send it again." (an order), "... Your request did not go
+  through: send it again." (anything else); said as a thing that did
+  not happen, and the form keeps what was typed.
+- `UNREAD`: "Sent. The result could not be read: check your orders and
+  balances."
+
+The exchange's plugin opens every transaction of its own, those through
+the wallet too (the wallet's plugin only adds the person's transfer),
+so a trader meets "submitted" only where the node's reply carried no
+answers.
+
+WHAT IS NOT BUILT:
+
+- BEFORE THE SEND NOTHING WARNS. The picture does not learn how many
+  covered borrowers are behind and what they owe the pool's row, so the
+  plugin's preview cannot say that an order would collect only. (The
+  service's read `coverLineAfter` says it; the plugin asks no read for
+  a preview.)
+- The stops and the expiries the plugin sends by itself
+  (`send_permitted`), and a reached stop sent by a press, take an
+  applied transaction for done: one that only collected is counted as
+  done and is not sent again by itself. Once answers are handed they
+  are to read the outcome too.
+- `cancel_all`'s `more` is still the plugin's own read (12); it comes
+  from the action's answer once answers are handed.
+
+TESTS. `tests/intents.rs`:
+`a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer`
+and `a_collection_only_is_a_receipt_of_its_own` (the model's own play
+`cover-collect-for-payment` on the played exchange, `Host::played`; the
+terminal view's test of the same play sends the sale again, and it is
+placed). The answers are the played host's stand-in
+for the host's `Applied.answers`, kept in one place
+(`tests/common/mod.rs`: `Host::answers`, `Host::answer`,
+`Host::handed`, `packed_answer`). ON THE REAL SERVICE the bytes every
+served action answers are read by the plugin's wire types and passed
+through `wire::receipt`, at every such action of every chain test
+(`tests/src/bench.rs`, `plugin_reads`).
+
+DONE WITH NO ANSWER READ, each in a test named `..._with_no_answer_read`:
+a claim and the leave to read the wallet (`tests/intents.rs`); a move
+alone, and the four transactions made with the wallet (a deposit, a
+deposit into a margin account, a withdrawal from one, a withdrawal;
+`tests/margin.rs`); an expiry, a stop placed, a stop cancelled
+(`tests/auto.rs`). THE WORDS OF "NO ANSWER HANDED": the terminal view's
+five tests named `..._with_no_answer_handed_...`
+(`cli-view/tests/screen.rs`, `Open::handed` off); the page's ten tests
+named "... does not say what became ..." (`ui/src/app.test.tsx`: both
+order forms, an order's Cancel, Cancel all, a transfer into margin, a
+pool entry, a pool exit, a sale of pool shares, a position's close, an
+order's Collect), on the played hooks' `unanswered` control
+(`ui/src/hooks-dummy.test.ts`). (From THIS plugin a transfer and a
+collect always say `DONE`: "Transfer submitted" and "Submitted" are the
+views' rule kept whole, for a receipt that says no outcome, and are met
+with this plugin by no action.)
+
+PLANTED, each run and put back, each red at an assertion of its own:
+
+- in `wire::receipt`: no answer handed is said as `DONE`; a done answer
+  says nothing; a collected answer is said as done; an answer that
+  cannot be read is said as `DONE` (`tests/intents.rs`, the two tests
+  above);
+- `wire::Outcome`'s two shapes in the other order (`plugin_reads`, on
+  the real service: the plugin cannot read where the service said done);
+- in the terminal view (`cli-view/tests/screen.rs`, the two tests of a
+  collection only): the `COLLECTED` receipt is not told apart (today's
+  view would say an empty refusal); it clears the form; it leaves the
+  form locked, so Enter sends nothing; every ask is worded as an order;
+  the `UNREAD` receipt is said as placed;
+- on the page (`ui/src/app.test.tsx`, `ui/src/hooks-live.test.ts`): a
+  `COLLECTED` receipt is taken for applied (the spot form, the margin
+  form and an order's Cancel each say done); a form that clears; one
+  borrower worded as many; the `UNREAD` words not said; the receipt's
+  count, `DONE`, or `UNREAD` not handed on by the mapping; a count that
+  was not said handed on;
+- done with no answer read, in the plugin: `submit_plain` says applied
+  and no more (the claim, the moves); `through_wallet` says applied and
+  no more (the four transactions with the wallet); each of the four
+  intents that send nothing says applied and no more;
+- the words of "no answer handed", in the terminal view: a receipt with
+  no outcome is worded as done (an order "Order placed", a cancel "Order
+  cancelled", a cancel of all "Orders cancelled"); the note that more
+  orders are open is said of a cancel of all not known to be done; every
+  ask is worded as an order;
+- and on the page: the caller's done word is said without `DONE` (nine
+  of the ten tests; the Collect then says "Collected"); the word does
+  not go by what was asked (every one "Submitted"); the played hooks
+  never say `DONE`, never stop being unanswered, or ignore the control.

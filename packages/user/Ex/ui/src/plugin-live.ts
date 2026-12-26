@@ -142,8 +142,9 @@ const text = (e: unknown) => (e instanceof Error ? e.message : typeof e === "obj
 export const intent = <K extends keyof Methods & string>(method: K, args: Methods[K]["args"]): Promise<Receipt> =>
     (plugin().call as (method: K, args: Methods[K]["args"]) => Promise<Receipt>)(method, args).then(
         // (`more`: only where the plugin said it, which is after an applied `cancel_all`. `kind`: only of a refusal the plugin
-        // knows by kind. `block`: only where the plugin named the block the action was applied in.)
-        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}), ...(typeof r.block === "number" ? { block: r.block } : {}) }),
+        // knows by kind. `block`: only where the plugin named the block the action was applied in. `collected`: only of a
+        // collection only. `outcome`: only where the plugin said what the action's own answer says became of it.)
+        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}), ...(typeof r.block === "number" ? { block: r.block } : {}), ...(typeof r.collected === "number" ? { collected: r.collected } : {}), ...(r.outcome === "DONE" || r.outcome === "UNREAD" ? { outcome: r.outcome } : {}) }),
         // HOW THE WALLET'S QUESTION ENDED, where it ended with no answer, is not read here yet: the common library says
         // it from PR 2891 on (`undecidedHow(e)`), which this tree does not have. AT THE MERGE-UP the next line gets
         // `undecided: undecidedHow(e) ?? undefined` and this file the import; nothing else changes. Until then such an

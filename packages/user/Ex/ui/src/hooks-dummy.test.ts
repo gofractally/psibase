@@ -367,9 +367,17 @@ describe("cancel all", () => {
         const d = dummy();
         await more(d, 29);
         expect((await ids(d, 1)).length).toBe(32);
-        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null, block: expect.any(Number) });
+        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null, outcome: "DONE", block: expect.any(Number) });
         const all = await d.cancel_all(1);
         expect([all.state, all.more, await ids(d, 1)]).toEqual(["APPLIED", false, []]);
+    });
+    it("a receipt played as unanswered is applied and says nothing of what became of its action; the next one says done again", async () => {
+        const d = dummy();
+        const before = await ids(d, 1);
+        d.unanswered();
+        const receipt = await d.cancel(before[0]);
+        expect([receipt.state, "outcome" in receipt]).toEqual(["APPLIED", false]);
+        expect((await d.cancel(before[1])).outcome).toBe("DONE");
     });
 });
 

@@ -104,26 +104,26 @@ pub(super) struct Replay {
     fed: [usize; 2],
     /// `coverLineAfter`, by kind of action ([`ACTIONS`]): asked; refused
     /// as the action then was; a line said, and read again after the
-    /// action really done.
-    after: [[usize; 3]; 6],
+    /// action really done; answered "would collect only", as the action
+    /// then was (collected, not done).
+    after: [[usize; 4]; 5],
     /// The play is one in which a second's interest moves no line (its
     /// name begins `line-after-`): the chain's two answers are held to
     /// each other; and how often they were, by kind of action.
     direct: bool,
-    shown: [usize; 6],
+    shown: [usize; 5],
 }
 
 /// The kinds of action the line is asked for, as the test counts them. The
-/// read knows ONE kind for a move out of the margin row (`FROM_MARGIN`); it
-/// is asked before a move back to the spot row and before a withdrawal to
-/// the wallet, and the two are counted apart: the one kind must be right
-/// for both.
-const ACTIONS: [&str; 6] = [
+/// read knows ONE kind for a move out of the margin row (`FROM_MARGIN`),
+/// and there is one such action: the move back to the spot row (from there
+/// the person's own transfer takes funds to the wallet, and that moves no
+/// line).
+const ACTIONS: [&str; 5] = [
     "take",
     "resting order",
     "move into the margin row",
     "move back to the spot row",
-    "withdrawal to the wallet",
     "cancel",
 ];
 
@@ -195,11 +195,11 @@ impl Replay {
             tape: [0; 2],
             blocks: BTreeSet::new(),
             fed: [0; 2],
-            after: [[0; 3]; 6],
+            after: [[0; 4]; 5],
             direct: vector["name"]
                 .as_str()
                 .is_some_and(|name| name.starts_with("line-after-")),
-            shown: [0; 6],
+            shown: [0; 5],
         })
     }
 
@@ -571,13 +571,12 @@ impl Replay {
                 );
                 (1, num(&o["market"]) as u32, text)
             }
-            "toMargin" | "toSpot" | "withdrawMargin" => {
+            "toMargin" | "toSpot" => {
                 // (The read knows two kinds: into the margin row, and out
-                // of it, wherever the funds go.)
+                // of it.)
                 let (kind, which) = match action {
                     "toMargin" => (2, "TO_MARGIN"),
-                    "toSpot" => (3, "FROM_MARGIN"),
-                    _ => (4, "FROM_MARGIN"),
+                    _ => (3, "FROM_MARGIN"),
                 };
                 let text = format!(
                     "move: {{ kind: {which}, token: {}, amount: {} }}",
@@ -592,7 +591,7 @@ impl Replay {
                 let Some(o) = self.m.orders.get(&order) else {
                     return Ok(None);
                 };
-                (5, o.market, format!("cancel: {{ order: {order} }}"))
+                (4, o.market, format!("cancel: {{ order: {order} }}"))
             }
             _ => return Ok(None),
         };
@@ -604,12 +603,13 @@ impl Replay {
         }
         let acted = ex_model::vector::action(action, args)
             .map_err(|e| format!("the model beside the chain: {e}"))?;
+        use ex_model::cover::LineAfter;
         let want = self.m.cover_line_after(time, &name, market, &acted);
-        if matches!(want, Ok(None)) && self.m.position(&name, market).is_none() {
+        if matches!(want, Ok(LineAfter::Line(None))) && self.m.position(&name, market).is_none() {
             return Ok(None);
         }
         let query = format!(
-            "{{ me(user: \"{who}\") {{ coverLineAfter(market: {market}, action: {{ {text} }}) {{ refused line {{ {LINE} }} }} }} }}"
+            "{{ me(user: \"{who}\") {{ coverLineAfter(market: {market}, action: {{ {text} }}) {{ refused collects line {{ {LINE} }} }} }} }}"
         );
         let got = self
             .asked(run, who, &query)
@@ -627,7 +627,8 @@ impl Replay {
         }
         match want {
             Err(refusal) => {
-                if got["refused"] != json!(refusal) || !line.is_null() {
+                if got["refused"] != json!(refusal) || !line.is_null() || !got["collects"].is_null()
+                {
                     return Err(format!(
                         "the line after the action: {name} is answered {got}, the model's own read says the refusal `{refusal}`"
                     ));
@@ -635,9 +636,21 @@ impl Replay {
                 self.after[kind][1] += 1;
                 Ok(None)
             }
-            Ok(l) => {
+            // WOULD COLLECT ONLY: how many, no refusal, and NO LINE (none is
+            // the line after what was asked).
+            Ok(LineAfter::Collects(n)) => {
+                if got["collects"] != json!(n) || !got["refused"].is_null() || !line.is_null() {
+                    return Err(format!(
+                        "the line after the action: {name} is answered {got}, the model's own read says it would collect only, for {n}"
+                    ));
+                }
+                self.after[kind][3] += 1;
+                Ok(None)
+            }
+            Ok(LineAfter::Line(l)) => {
                 let want = line_of(l);
-                let wrong = (!got["refused"].is_null() || !same(&want, &line)).then(|| {
+                let refused = !got["refused"].is_null() || !got["collects"].is_null();
+                let wrong = (refused || !same(&want, &line)).then(|| {
                     format!(
                         "the line after the action: {name} is answered {got}, the model's own read says the line {want} (at {time})"
                     )
@@ -737,9 +750,7 @@ impl Replay {
     }
 
     /// A play in which the chain's two answers are held to each other
-    /// shows that of every kind of action: of a move back to the spot row
-    /// AND of a withdrawal to the wallet, which the read is asked as one
-    /// kind.
+    /// shows that of every kind of action.
     pub(super) fn shown(&self) -> R<()> {
         match (0..ACTIONS.len()).find(|k| self.direct && self.shown[*k] == 0) {
             Some(k) => Err(format!(
@@ -847,8 +858,8 @@ impl Replay {
     pub(super) fn said(&self) -> String {
         let (h, a) = (self.held, self.after);
         format!(
-            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind), {} rows of the tape ({} of forced covers), {} candles of a minute and {} pool points with no cover in them; the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, move out to the wallet {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
-            h[0], h[1], h[2], h[3], h[4], h[5], self.tape[0], self.tape[1], self.fed[0], self.fed[1], a[0], a[1], a[2], a[3], a[4], a[5], self.shown
+            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind), {} rows of the tape ({} of forced covers), {} candles of a minute and {} pool points with no cover in them; the line after an action (asked, refused, read again after the action, would collect only): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
+            h[0], h[1], h[2], h[3], h[4], h[5], self.tape[0], self.tape[1], self.fed[0], self.fed[1], a[0], a[1], a[2], a[3], a[4], self.shown
         )
     }
 }

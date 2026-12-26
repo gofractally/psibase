@@ -152,6 +152,7 @@ faults! {
     MgCostNotKept = "", "what the position cost is not written";
     MgResidualDropped = "", "the rounding of a payment booked nowhere";
     MgStepsMaxOff = "", "more occupied steps than the cap";
+    MgStepsNoTop = "margin", "`stepsMax` is taken over the most rule 21 allows: any number of groups a token";
     MgPoolAfterTrade = "margin", "the opening test reads the pool after the action's own trade";
     MgStepCapOff = "", "a step holds any debt";
     MgDebtLimitOff = "", "a loan past the debt limit";
@@ -176,6 +177,8 @@ faults! {
     CvFillsUnpaid = "cover-stream", "the orders a cover bought from are not paid: the pool's row keeps it";
     CvChargeNotBooked = "cover-stream", "a cover's charge is taken from the covered and counted in no pot";
     CvDustNotBooked = "cover-stream", "what a cover's rounding leaves is taken and booked nowhere";
+    CvNoLevelLimit = "cover-limit", "a cover's purchase has no level limit: it buys from every order on its way";
+    CvLimitStopsShort = "cover-limit", "at the level limit a cover's purchase ends: what is still to buy is not bought from the pool";
     ChaseNotWritten = "chase", "a cover that bought from the pool writes no chase row";
     ChaseTopForgotten = "chase", "a cover inside a standing window takes the pool's price before it for the top, though the standing price is further";
     ChaseFallNotStraight = "chase", "the standing price stays at the top until the window ends, not falling in a straight line";
@@ -311,7 +314,6 @@ faults! {
     CaCancelAllUnhanded = "", "a cancelAll that reaches a margin order goes on from the sender's position as its row stands: nothing is handed over first";
     CaInUnhanded = "", "toMargin goes on from the sender's position as its row stands: nothing is handed over first";
     CaOutUnhanded = "", "toSpot goes on from the sender's position as its row stands: nothing is handed over first";
-    CaWithdrawUnhanded = "", "withdrawMargin goes on from the sender's position as its row stands: nothing is handed over first";
     CaKeptForgotten = "", "a position is brought to date with its units as its row has them, whatever its group's covers took";
     CaUnitsRoundDown = "", "a position's units are rounded down when it is brought to date: to the borrower";
     CaLeftoverKept = "", "what the roundings left of a group's units stays in the token's units when the group's last member leaves: nobody's";
@@ -338,7 +340,11 @@ faults! {
     JnAlways = "", "he joins a group in use though a step is free";
     JnExtraLocked = "", "no step is free: only a loan joins a group in use; a take-out of what he holds beyond his group's count is refused";
     JnQuoteFreeStep = "", "the forced-cover price quoted before he confirms is worked out as if a step were free, not for the group he would join";
-    CaRefusalCollects = "", "an action refused at the most it may collect keeps the hand-overs its collection made: a refused action changes the state";
+    CaRefusedAtMost = "", "an action at the most it may collect is refused whole and keeps none of the hand-overs it made (the rule before 25 Dec): sent again it finds the state it found";
+    CaCollectedNone = "", "an action at the most it may collect that handed over for nobody is accepted as a collection all the same: a collection of nothing, and sending it again gets no further";
+    CaCollectedNotKept = "", "an action accepted as a collection only says how many it handed over for and keeps none of it: sent again it finds the state it found";
+    CaCollectedNoClock = "", "an action accepted as a collection only keeps its hand-overs and not its market's clock step";
+    CaReadCollected = "", "the read of the forced-cover line an action would leave answers, for an action that would collect only, the line the collection leaves and not that it would collect: a quote to be taken for the line after what was asked";
     CaManyUnitFewer = "", "a position brought to date for more than one cover stands one unit under what the one arithmetic gives";
     CaUnitOver = "", "a position brought to date for a cover stands one unit over what the one arithmetic gives";
     CaAtomBack = "", "a covered row keeps one atom of collateral more than its units count: an atom is handed to a member";
@@ -362,7 +368,7 @@ faults! {
     CaExecutesFirst = "", "an action whose payment needs more than a row holds while covered borrowers are behind collects nothing for it: the transfer is tried";
     CaCollectsPastMost = "", "an action collects for its payment past the most one action may: for as many as its payment needs";
     CaCollectsMore = "", "an action collects for its payment from one more than it needs";
-    CaOldRefusal = "", "an action at the most it may collect, the row still short, is refused with the old text `pool is owed collateral`";
+    CaOldRefusal = "", "an action at the most it may collect with nobody to hand over for is refused with the old text `pool is owed collateral`";
     CaMostAnyNumber = "", "`collectMost` is accepted over the most rule 21 allows";
     CaReadPastMost = "", "the read of what the pool can pay in one action counts the hand-overs of everybody who is behind, past the most one action makes";
     CaReadForgetsPot = "", "the read of what the pool holds once everybody has handed over forgets what its row owes the orders' row";

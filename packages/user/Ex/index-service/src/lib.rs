@@ -277,7 +277,7 @@ pub mod tables {
         pub interest: u64,
         /// The token of the loan; 0: the action neither borrowed nor paid back.
         pub token: u32,
-        /// `ex::index::TO_MARGIN`, `TO_SPOT`, `TO_WALLET`; 0: no move.
+        /// `ex::index::TO_MARGIN`, `TO_SPOT`; 0: no move.
         pub to: u8,
     }
     impl LoanRow {

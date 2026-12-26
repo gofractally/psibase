@@ -215,11 +215,6 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             token: small(a, "token")?,
             amount: big(a, "amount")?,
         },
-        "withdrawMargin" => Action::WithdrawMargin {
-            market: small(a, "market")?,
-            token: small(a, "token")?,
-            amount: big(a, "amount")?,
-        },
         "tokens.transfer" => Action::TokensTransfer {
             token: small(a, "token")?,
             from: address(a, "from")?,
@@ -330,14 +325,6 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             "toSpot",
             json!({ "market": market, "token": token, "amount": s(amount) }),
         ),
-        Action::WithdrawMargin {
-            market,
-            token,
-            amount,
-        } => (
-            "withdrawMargin",
-            json!({ "market": market, "token": token, "amount": s(amount) }),
-        ),
         Action::TokensTransfer {
             token,
             from,
@@ -377,6 +364,8 @@ fn answer(a: &Answer) -> Value {
         Answer::Enter(e) => {
             json!({ "shares": s(e.shares), "sold": pair(e.sold), "bought": pair(e.bought), "fee": s(e.fee), "paidIn": pair(e.paid_in), "returned": pair(e.returned), "levels": e.levels })
         }
+        // (Its own shape: no reader takes it for what the action answers when it is done.)
+        Answer::Collected(n) => json!({ "collected": n }),
     }
 }
 

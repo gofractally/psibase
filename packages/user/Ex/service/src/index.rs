@@ -148,15 +148,35 @@ pub const LINE_EXITED: u8 = 4;
 /// 1): `side` and `order` are the resting order's; `loan.borrowed` is what
 /// it borrowed. `traded_base`, `traded_quote`, `fee`, `px` and `seq` are 0.
 pub const LINE_BORROWED: u8 = 5;
-/// The sender MOVED funds (`toMargin`, `toSpot`, `withdrawMargin`):
+/// The sender MOVED funds (`toMargin`, `toSpot`):
 /// `traded_base` or `traded_quote` is the atoms moved, under the token
 /// moved, the other 0; `loan.to` says where to.
 pub const LINE_MOVED: u8 = 6;
 
-/// `Loan.to`: where a move went. 0: the line is no move.
+/// `Loan.to`: where a move went. 0: the line is no move. (THERE IS NO
+/// NUMBER 3: it said "to the sender's own balance" while one action moved
+/// funds there; nothing writes it, and it is not given to another
+/// destination.)
 pub const TO_MARGIN: u8 = 1;
 pub const TO_SPOT: u8 = 2;
-pub const TO_WALLET: u8 = 3;
+
+/// Where a move went, as a reader of a line names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum To {
+    Margin,
+    Spot,
+}
+
+/// THE DESTINATION A LINE'S NUMBER NAMES (`Loan.to`), for every reader of
+/// a line: one place. None: 0, the line is no move; and a number that
+/// names no destination.
+pub fn to(number: u8) -> Option<To> {
+    match number {
+        TO_MARGIN => Some(To::Margin),
+        TO_SPOT => Some(To::Spot),
+        _ => None,
+    }
+}
 
 /// THE MARGIN PART OF A LINE: there, the line's mode is MARGIN (the action
 /// paid from or into the sender's margin rows, or moved funds); not there,
