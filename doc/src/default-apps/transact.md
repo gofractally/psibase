@@ -85,6 +85,14 @@ A token made before this rule carries no number, so it is nobody: the person sig
 A request that needs no sign-in and comes with a token that has ended is answered as it is with
 no token. A request that needs a sign-in is answered `401`, as it is with no token.
 
+**Who is shown a token.** No app's service: the HTTP server service takes the authentication
+headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)
+and tells the service the account instead. `/common/...` on every host is answered by
+`common-api`, never by the host's own service. So the doors that take a token as a VALUE are
+`common-api`'s, and each asks the same lookup of it: at `/common/set-host-cookie` a token that
+has ended is refused as any value that is no session (`403`, "Not a session of this network",
+for the cookie `SESSION` with a max age above 0). Removing that cookie needs no session.
+
 **What moves the number.** The rule of thumb: whatever makes a NEW sign-in under the old keys
 refused also ends the sign-ins made before.
 
