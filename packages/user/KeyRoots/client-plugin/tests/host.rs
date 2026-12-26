@@ -422,6 +422,33 @@ fn review_key_asks_the_person_for_the_directorys_own_view_whatever_the_app() {
 }
 
 #[test]
+fn the_persons_yes_through_review_key_from_the_apps_own_plugin_adopts_the_new_row() {
+    let mut host = with_bobs_changed_row();
+    // (The second choice: "Use the new key".)
+    host.says = 1;
+    let said = host.review_key(APP, "bob", APP);
+    let after = host.key_of(APP, "bob", APP);
+    // ADOPTED: the answer is true, the person was asked once, and THE NEW ROW IS THE KEY IN USE, which the app is
+    // answered from now on.
+    assert_eq!(
+        (
+            said,
+            &host.asked[..],
+            after.state,
+            after.kind,
+            &after.key[..]
+        ),
+        (
+            Ok(true),
+            &[BOBS_ROW.to_string()][..],
+            key_state::KEY,
+            key_kind::PLAIN,
+            &plain(&published(0), "two")[..]
+        )
+    );
+}
+
+#[test]
 fn key_of_is_refused_to_another_apps_plugin_and_puts_an_ask_for_the_app_itself_which_is_made_once()
 {
     let mut host = Host::start();
