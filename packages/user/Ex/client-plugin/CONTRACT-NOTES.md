@@ -2195,7 +2195,8 @@ must compare at the same time, or allow that atom.
 - THE TERMINAL VIEW (`cli-view/src/model.rs`, `Screen::History`) words
   them. THE PAGE'S HISTORY HAS NO WORDS FOR THESE LINES YET, so these
   are the terminal's own choice, kept near the words the page has on
-  its margin panel ("Borrowed", "Borrowed for this order", "Repaid"),
+  its margin panel ("Borrowed", "Repaid"; its mock-up then had
+  "Borrowed for this order" too, which has left the page since),
   and the page's builder may take them or the coordinator change them:
   - `Moved to margin`, `Moved to spot`: a MOVE, by its `to`; the amount
     with `+` into the margin account and `−` out. (Out to the wallet is

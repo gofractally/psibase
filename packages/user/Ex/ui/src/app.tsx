@@ -131,7 +131,7 @@ export function App() {
         return next < 0 ? [...list, own] : [...list.slice(0, next), own, ...list.slice(next)];
     }, [own, everywhere]);
     // (the mock-up's alone: lending; `margin` here is the market's lending side)
-    const extras = useLive(`extras:${who}`, user && (stage2 || features.order_loan) ? () => hooks.order_extras : null) ?? [];
+    const extras = useLive(`extras:${who}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
     const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.lending_market(id) : null) ?? null;
     // THE MARKET'S MARGIN IS OPEN: the plugin says so of the market (`MarginMarket.open`). Spot / Margin is offered by
     // the form where this is so, and nowhere else.

@@ -190,7 +190,7 @@ const N = (v: bigint): number => Number(v);
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 type Lv = Level & { lendable: Quantity };
-type Ord = Omit<Order, "auto" | "mode" | "cancel_repays" | "claim_repays"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"]; /** An order of the Margin account: what of `remaining` is a loan, taken when it was posted. */ loan: Quantity };
+type Ord = Omit<Order, "auto" | "mode" | "cancel_repays" | "claim_repays"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"] };
 type Ent = Omit<Entry, "final">;
 type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: number };
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T; the product K its pool keeps (X * Y when it was made and after each entry and exit). */
@@ -449,7 +449,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         return {
             id, market: mk, side, kind: lend && stage2 ? "LEND" : "STANDARD", price: p, remaining: sell ? B(left * unit(s.base)) : B(left * px * unit(s.quote)),
             claimable: sell ? B(base * filled * px * unit(s.quote)) : B(base * filled * unit(s.base)), expires, open: true, autoOn: true, due: false,
-            mode: "SPOT", earning: false, interest: lend && stage2 ? B(left * (sell ? unit(s.base) : px * unit(s.quote)) * 0.0021) : 0n, notice_ends: null, after_notice: null, loan: 0n,
+            mode: "SPOT", earning: false, interest: lend && stage2 ? B(left * (sell ? unit(s.base) : px * unit(s.quote)) * 0.0021) : 0n, notice_ends: null, after_notice: null,
         }; // prettier-ignore
     }
     function addToLevel(mk: MarketId, side: Side, price: Price, amount: bigint, lendable: boolean) {
@@ -591,7 +591,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // 0.05 BTC of the person's own is the collateral; the 2,500 USD of the order are a loan, taken when it was posted
             margin.set(3, btc(0.05));
             borrowed.set(2, usd(2500));
-            const o: Ord = { ...makeOrder(9120n, MARGIN_MARKET, "BUY", 31, 0.04, 0, false, null), remaining: usd(2500), mode: "MARGIN", loan: usd(2500) };
+            const o: Ord = { ...makeOrder(9120n, MARGIN_MARKET, "BUY", 31, 0.04, 0, false, null), remaining: usd(2500), mode: "MARGIN" };
             orders.push(o);
             addToLevel(o.market, o.side, o.price, o.remaining, false);
         } else if (cover) {
@@ -1086,8 +1086,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const filled = (o.remaining * (was.remaining - (is?.remaining ?? 0n))) / was.remaining;
             if (filled <= 0n) continue;
             o.remaining -= filled;
-            // (what the order's own funds paid for is filled first: the loan is of what still waits)
-            o.loan = min(o.loan, o.remaining);
             // (a bid taken whole is paid the base its whole quote buys, rounded up)
             const got = o.side === "SELL" ? quoteFloor(filled, o.price) : (is ? baseFloor : baseCeil)(filled, o.price);
             if (o.remaining <= 0n) o.open = false;
@@ -1134,8 +1132,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (q.rests > 0n && g) {
             const offered = buy ? quoteCeil(q.rests, g) : q.rests;
             // (an order of the Margin account: what the account does not hold of it is a loan, TAKEN NOW)
-            const loan = pays(order.mode, buy ? m.quote : m.base, offered);
-            const o: Ord = { id: nextOrder++, market: m.id, side: order.side, kind: order.kind, price: g, remaining: offered, claimable: 0n, expires: order.expires, open: true, autoOn: order.auto, due: false, mode: order.mode, earning: false, interest: 0n, notice_ends: null, after_notice: null, loan };
+            pays(order.mode, buy ? m.quote : m.base, offered);
+            const o: Ord = { id: nextOrder++, market: m.id, side: order.side, kind: order.kind, price: g, remaining: offered, claimable: 0n, expires: order.expires, open: true, autoOn: order.auto, due: false, mode: order.mode, earning: false, interest: 0n, notice_ends: null, after_notice: null };
             orders.push(o);
             addToLevel(m.id, order.side, g, offered, order.kind === "LEND");
             edges(m);
@@ -1494,7 +1492,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
         features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true, profit: true } : {
             stage2, lending: stage2,
-            ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true, margin_first: true } : null),
+            ...(marginShow ? { margin: true, margin_stops: true, profit: true, order_most: true, margin_level: true, margin_first: true } : null),
         })), // prettier-ignore
         now,
         sign_in() {
@@ -1535,7 +1533,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (marginShow && id !== MARGIN_MARKET) return null;
             return stage2 && m ? { id, borrowed: m.borrowed, utilisation: m.utilisation, rate: m.rate, edge: m.edge, notice: NOTICE } : null;
         }), // prettier-ignore
-        order_extras: open<OrderExtra[]>(["ORDERS", "BOOK", "SESSION"], () => (user && stage2 ? orders.map((o) => ({ id: o.id, mode: o.mode, earning: o.earning, interest: o.interest, notice_ends: o.notice_ends, after_notice: o.after_notice, ...(marginShow && o.loan > 0n ? { borrowed: o.loan } : null) })) : [])),
+        order_extras: open<OrderExtra[]>(["ORDERS", "BOOK", "SESSION"], () => (user && stage2 ? orders.map((o) => ({ id: o.id, mode: o.mode, earning: o.earning, interest: o.interest, notice_ends: o.notice_ends, after_notice: o.after_notice })) : [])),
         exit: (market) => open<Exit | null>(["EXITS", "SESSION"], () => (user ? (exits.find((e) => e.market === market) ?? null) : null)),
         lend_quote: (order) => open<LendQuote>(["POOL", "BOOK", "BALANCES", "ORDERS", "POSITIONS"], () => ({ earning: plan(order, null).earning })),
         cancel_exit: (market) => send(delay, () => {

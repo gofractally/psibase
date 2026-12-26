@@ -36,11 +36,11 @@
 // ("Borrows now"), and interest runs while it waits.
 //
 // WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the Stop
-// tab and stops of a position, "Borrowed for this order". (The margin level as a figure, Max and a position's profit
-// or loss have flags too: the plugin answers them, and they are on on a network.)
+// tab and stops of a position. (The margin level as a figure, Max and a position's profit or loss have flags too:
+// the plugin answers them, and they are on on a network.)
 import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Profit, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
+import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Profit, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
 import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
@@ -1105,7 +1105,7 @@ const BoxIcon = () => <svg viewBox="0 0 48 48" fill="none" stroke="currentColor"
  */
 export const openPositions = (positions: Position[]) => positions.filter((p) => p.owes);
 /** A row for each market in which the person owes: what the position is, how it stands, and what can be done about it. */
-export function MarginPositions(props: { positions: Position[]; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
+export function MarginPositions(props: { positions: Position[]; orders: Order[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
     const page = usePage();
     const owing = openPositions(props.positions);
     // (accounts that could not be read are not "no open position": the pane's mark, and its one button)
@@ -1115,7 +1115,7 @@ export function MarginPositions(props: { positions: Position[]; orders: Order[];
 }
 const armed = (stops: Stop[], market: MarketId) => stops.filter((s) => s.market === market && s.mode === "MARGIN" && (s.state === "ARMED" || s.state === "ASK"));
 
-function PositionRow({ position, orders, extras, stops, open }: { position: Position; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
+function PositionRow({ position, orders, stops, open }: { position: Position; orders: Order[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
     const page = usePage(), { features } = page, id = position.market, m = page.markets.find((x) => x.id === id), owes = position.owes; // prettier-ignore
     const mm = useLive(`mg-mkt:${id}`, () => page.hooks.margin_market(id)) ?? null;
     const worked = useWorked(id);
@@ -1151,18 +1151,16 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 {features.margin_stops && <div className="stat"><small>Stop loss</small><b data-sl>{sl ? px.text(px.ratio(sl.trigger)) : "—"}</b></div>}
                 {features.margin_stops && <div className="stat"><small>Take profit</small><b data-tp>{tp ? px.text(px.ratio(tp.trigger)) : "—"}</b></div>}
             </div>
-            {/* a waiting order of the account: what its cancel would pay back of the loan; in the mock-up, the loan it carries (taken when it was posted) */}
+            {/* a waiting order of the account: what its cancel would pay back of the loan */}
             {waiting.map((o) => {
-                const lent = features.order_loan ? (extras.find((e) => e.id === o.id)?.borrowed ?? 0n) : 0n, sell = o.side === "SELL", of = sell ? m.base : m.quote; // prettier-ignore
+                const sell = o.side === "SELL";
                 // (what its cancel would pay back is the plugin's to say: where it says none of it (null), nothing is said of a repayment, and no nought)
                 const back = o.cancel_repays;
-                if (lent <= 0n && (back === null || back <= 0n)) return null;
+                if (back === null || back <= 0n) return null;
                 return (
                     <div className="pwait" key={String(o.id)} data-wait={String(o.id)}>
                         <span className="pwo"><span className={"tag " + (sell ? "s" : "b")}>{sell ? "Sell" : "Buy"}</span> <Of>{px.base(sell ? o.remaining : baseFloor(o.remaining, o.price))} <Tok t={m.base} m={m} /></Of> at {px.grid(o.price)}</span>
-                        {lent > 0n
-                            ? <span className="stat"><small>Borrowed for this order</small><Loan owed={lent} token={of} m={m} /></span>
-                            : <span className="stat"><small>Cancel repays</small><b data-back>≈ {read(back ?? 0n, t)} <Tok t={t} m={m} /></b></span>}
+                        <span className="stat"><small>Cancel repays</small><b data-back>≈ {read(back, t)} <Tok t={t} m={m} /></b></span>
                     </div>
                 ); // prettier-ignore
             })}
@@ -1693,18 +1691,16 @@ function StopsSheet({ market: id, close }: { market: MarketId; close: () => void
 
 /**
  * OPEN ORDERS: under a waiting order of the Margin account, what its cancel would pay back of the loan (`repays`: the
- * plugin's `cancel_repays`); in the mock-up (`features.order_loan`) the loan it carries too. Nothing where there is neither.
+ * plugin's `cancel_repays`). Nothing where it would pay back none.
  */
-export function OrderLoanRow({ order, extra, market, repays, span }: { order: Order; extra: OrderExtra | undefined; market: Market; repays: Repays | null; span: number }) {
-    const page = usePage(), lent = page.features.order_loan && order.mode === "MARGIN" ? (extra?.borrowed ?? 0n) : 0n; // prettier-ignore
-    if (lent <= 0n && !repays) return null;
-    const sell = order.side === "SELL", t = sell ? market.base : market.quote; // prettier-ignore
+export function OrderLoanRow({ order, repays, span }: { order: Order; repays: Repays | null; span: number }) {
+    if (!repays) return null;
     return (
         <tr className="oloan" data-loan={String(order.id)}>
             <td colSpan={span}>
                 <div className="oline">
-                    <span>{lent > 0n && <>Borrowed for this order <Loan owed={lent} token={t} m={market} /></>}</span>
-                    {repays && <span data-repays={String(order.id)}>Cancel repays <b>{repays.drawn}</b></span>}
+                    <span />
+                    <span data-repays={String(order.id)}>Cancel repays <b>{repays.drawn}</b></span>
                 </div>
             </td>
         </tr>

@@ -131,7 +131,7 @@ const form = formOf(market);
 
 describe("a position, on a network", () => {
     it("says what is owed, the interest it runs at (the plugin's rate, as an APR, and no money a day), the collateral and the forced-cover price as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not answer", async () => {
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} stops={[]} open={() => undefined} />);
         // (a loan of the base token: a short of what is owed)
         expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), text(".pos [data-coll]")]).toEqual(["Short", coin(owes.amount, 1), coin(owes.amount, 1), has(position.held.base, 1) + " · " + has(position.held.quote, 2)]);
         // THE LOAN'S COST IS ITS RATE, the plugin's (`rate_ppm`), on the loan's line after an "@", as an APR; the cell holds
@@ -156,9 +156,9 @@ describe("a position, on a network", () => {
         // (the plugin's answer of the play, with the plugin's words of a level low down: `near`, and `holds` false with it)
         const near: Position = { ...position, owes: { ...owes, level: 1_050_000, holds: false, near: true } }, under: Position = { ...near, owes: { ...near.owes!, near: false } }; // prettier-ignore
         const row = () => [document.querySelector(".pos")!.getAttribute("data-standing"), text(".pos .plevel .tag"), document.querySelector(".pos [data-liq]")!.className];
-        const rows = await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[near]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        const rows = await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[near]} orders={[]} stops={[]} open={() => undefined} />);
         expect(row()).toEqual(["near", "▲ Near liq. price", "warnink"]);
-        await rows.again((m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await rows.again((m) => <m.MarginPositions positions={[under]} orders={[]} stops={[]} open={() => undefined} />);
         expect(row()).toEqual(["under", "Under " + times(side.open_margin_ppm), ""]);
         // THE FORM'S HEAD says the same of the same loan, beside the level's figure
         const head = () => [text("#mhead .mlv .tag"), text("#mlevel b"), document.querySelector("#mliqnow")!.className];
@@ -169,7 +169,7 @@ describe("a position, on a network", () => {
     });
 
     it("says what the loan has won or lost as the plugin answered it: a shape and a sign with the amount, in the quote token, and the share, cut and never rounded up; a dash in no colour where the plugin says none; and nothing of it where its flag is off", async () => {
-        const row = (p: Position) => (m: typeof import("./components/margin")) => <m.MarginPositions positions={[p]} orders={[]} extras={[]} stops={[]} open={() => undefined} />;
+        const row = (p: Position) => (m: typeof import("./components/margin")) => <m.MarginPositions positions={[p]} orders={[]} stops={[]} open={() => undefined} />;
         const figure = () => [text(".pos [data-pl]"), document.querySelector(".pos [data-pl]")!.className];
         /** The plugin's amount as the page writes one of the quote token (two places), and its share cut to hundredths of a percent (the test's own writing). */
         const won = owes.profit!, money = about(units(won.amount, 2), 2, 2), cut = (ppm: number) => (Math.floor(ppm / 100) / 100).toFixed(2) + "%"; // prettier-ignore
@@ -189,7 +189,7 @@ describe("a position, on a network", () => {
 
     it("the profit figure is a button with a sign that it can be pressed, and a pointer resting on it is told what the figure counts; pressed, its guide: the price now as the row says it and the interest so far as the plugin says it, what is counted and what is not; it closes by its own close, by Escape and by a press outside it, the keys back on the figure, and a press inside it leaves it open", async () => {
         const FIGURE = ".pos .ppl", at = () => document.querySelector(FIGURE) as HTMLElement, guide = (part: string) => text(`#pguide [data-part="${part}"]`), onFigure = () => document.activeElement === at(); // prettier-ignore
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[]} stops={[]} open={() => undefined} />);
         expect([at().tagName, at().getAttribute("title"), at().getAttribute("aria-expanded"), !!at().querySelector(".q"), document.querySelector("#pguide")]).toEqual(["BUTTON", "Interest so far counted in, the closing fee left out", "false", true, null]);
         await press(FIGURE);
         expect([text("#pguide h3"), at().getAttribute("aria-expanded")]).toEqual(["Profit / loss", "true"]);
@@ -214,16 +214,16 @@ describe("a position, on a network", () => {
     });
 
     it("the guide of a figure the plugin does not say (a dash) says that nothing of the loan has traded yet, and no price and no interest", async () => {
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, profit: null } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, profit: null } }]} orders={[]} stops={[]} open={() => undefined} />);
         await press(".pos .ppl");
         const guide = (part: string) => text(`#pguide [data-part="${part}"]`);
         expect([guide("none"), guide("price"), guide("interest"), guide("counts")]).toEqual(["Nothing of the loan has traded yet.", null, null, "Interest so far counted in, the closing fee left out."]);
     });
 
     it("a waiting order of which the plugin says no repayment (null, where the account's rows could not be said) has no repayment line and never a nought; one it says a repayment of has its line", async () => {
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[{ ...orders[0], cancel_repays: null }]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[{ ...orders[0], cancel_repays: null }]} stops={[]} open={() => undefined} />);
         expect([document.querySelector(".pos .pwait"), text(".pos [data-waiting]")]).toEqual([null, "1 waiting order"]);
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} stops={[]} open={() => undefined} />);
         expect(document.querySelectorAll(".pos .pwait [data-back]").length).toBe(1);
     });
 
@@ -232,22 +232,22 @@ describe("a position, on a network", () => {
         // (and a day's interest and a rate that no sum of the page's joins: the rate drawn is the plugin's rate, read)
         // (and what is owed far over what was borrowed: the row says what is owed, the interest in it)
         const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n, rate_ppm: 123_400, level: 1_180_000, amount: owes.borrowed * 2n } };
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos [data-borrowed] [data-owed]"), text(".pos [data-size]")]).toEqual([coin(owes.borrowed * 2n, 1), coin(owes.borrowed * 2n, 1)]);
         expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Withdraw: 1.25x needed"]);
         expect((document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width).toBe("18%");
         // (25,000.00 of the quote token for 10.0000 of the base token: 2,500 for one)
         expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] .cost")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 after a day's interest", "@ 12.34% APR"]);
         // THE PLUGIN'S LARGEST FIGURE stands for itself and anything over: said so, and the bar no fuller than full.
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width]).toEqual(["over 4,294x", "100%"]);
         // NO PRICE BRINGS A COVER (the plugin says none): no Liq. price, and no dash or zero in its place.
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, at: null, in_a_day: null } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, at: null, in_a_day: null } }]} orders={[]} stops={[]} open={() => undefined} />);
         expect([document.querySelector(".pos [data-liq]"), document.querySelector(".pos [data-drift]"), /Liq\. price|—/.test(text(".pos .pgrid") ?? "")]).toEqual([null, null, false]);
     });
 
     it("the play to a forced cover: a purchase on a loan has the plugin's forced-cover price and the same a day on; after the exchange sold some of the collateral the row says the plugin's new price, less held and less owed, and that the collateral does not carry the loan", async () => {
-        const row = (p: Position) => mount("", LIVE, { margin_market: () => (h: (v: MarginMarket) => void) => (h(coverSide), () => undefined), positions: () => (h: (v: Position[]) => void) => (h([p]), () => undefined) } as unknown as Partial<ExHooks>, (m) => <m.MarginPositions positions={[p]} orders={[]} extras={[]} stops={[]} open={() => undefined} />, [coverMarket]); // prettier-ignore
+        const row = (p: Position) => mount("", LIVE, { margin_market: () => (h: (v: MarginMarket) => void) => (h(coverSide), () => undefined), positions: () => (h: (v: Position[]) => void) => (h([p]), () => undefined) } as unknown as Partial<ExHooks>, (m) => <m.MarginPositions positions={[p]} orders={[]} stops={[]} open={() => undefined} />, [coverMarket]); // prettier-ignore
         const held = (p: Position) => `${amount(p.held.base, 8)} issuer.#1`, owed = (p: Position) => `${about(units(p.owes!.amount, 4), 4)} issuer.#2`; // prettier-ignore
         await row(bought);
         const before = [text(".pos [data-liq]"), text(".pos [data-drift]")];
@@ -1100,7 +1100,7 @@ describe("the Close sheet: all of a position, and what stands after", () => {
     });
 
     it("while the close's word is waited for, the position's row says the press is being worked: marked busy, with its bar, from the receipt until the word, however the wait ends; no other market's row is marked, nothing in the row is turned off, and a close whose word is said with its receipt marks nothing", async () => {
-        const rows = (m: typeof import("./components/margin")) => <m.MarginPositions positions={[short(0), { ...short(0), market: 2 }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />;
+        const rows = (m: typeof import("./components/margin")) => <m.MarginPositions positions={[short(0), { ...short(0), market: 2 }]} orders={[]} stops={[]} open={() => undefined} />;
         const both = (m: typeof import("./components/margin")) => <>{rows(m)}{sheet(m)}</>; // prettier-ignore
         /** Of each market's row: whether it says it is busy, and how many bars it draws. */
         const marks = () => [1, 2].map((id) => [document.querySelector(`[data-pos="${id}"]`)!.getAttribute("aria-busy"), document.querySelectorAll(`[data-pos="${id}"] .pwork`).length]);
@@ -1735,13 +1735,13 @@ describe("the entries to the transfer, and the word collateral", () => {
 
     it("a position's row: Add collateral opens the transfer into the account, Withdraw the transfer out of it; Withdraw is off with its reason where the funds do not carry the loan", async () => {
         const opened: Opened[] = [];
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[]} extras={[]} stops={[]} open={(sheet) => void opened.push(sheet)} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[]} stops={[]} open={(sheet) => void opened.push(sheet)} />);
         expect([text(".pos [data-add]"), text(".pos [data-out]"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled]).toEqual(["Add collateral", "Withdraw", false]);
         await press(".pos [data-add]");
         await press(".pos [data-out]");
         expect(opened).toEqual([{ kind: "move", market: 1, dir: "in" }, { kind: "move", market: 1, dir: "out" }]);
         const under: Position = { ...position, owes: { ...owes, holds: false, level: 1_180_000 } };
-        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} stops={[]} open={() => undefined} />);
         expect([(document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual([true, "Withdraw: 1.25x needed"]);
     });
 });

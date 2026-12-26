@@ -97,7 +97,7 @@ export function Account(props: {
             <div id="acct" key={tab} className={pool ? "poolpane" : undefined}>
                 {!page.user ? <Empty icon={<UserIcon />} />
                     : tab === "orders" ? <Orders {...props} />
-                    : tab === "positions" ? <MarginPositions positions={props.positions} orders={props.orders} extras={props.extras} stops={props.stops} open={props.openMargin} />
+                    : tab === "positions" ? <MarginPositions positions={props.positions} orders={props.orders} stops={props.stops} open={props.openMargin} />
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "lending" ? <Lending {...props} />
                     : tab === "history" ? <History market={props.market} tail={tail ?? []} known={tail !== null} unread={props.unread} kept={props.kept} orders={props.orders} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
@@ -108,7 +108,7 @@ export function Account(props: {
 }
 
 // ------------------------------------------------------------ open orders
-function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; positions: Position[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
+function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positions: Position[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
     const page = usePage(), { hooks, features } = page; // prettier-ignore
     const [leaving, setLeaving] = useState<Set<OrderId>>(new Set());
     // One "Cancel all" cancels 32 orders at the most. Where its receipt says that more of the person's are still open in
@@ -209,7 +209,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                     {props.orders.slice().reverse().map((o) => {
                         const m = M(o.market);
                         if (!m) return null;
-                        const px = prices(m), sell = o.side === "SELL", x = props.extras.find((e) => e.id === o.id), gone = leaving.has(o.id); // prettier-ignore
+                        const px = prices(m), sell = o.side === "SELL", gone = leaving.has(o.id); // prettier-ignore
                         const left = sell ? o.remaining : baseFloor(o.remaining, o.price);
                         const gets = sell ? m.quote : m.base;
                         const due = o.auto === "DUE";
@@ -217,7 +217,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const ends = expiryWords(o.auto, o.expires === null ? "" : shortStamp(o.expires).replace(/ /g, "\u00a0"));
                         const when = <>{due ? <span className="tag wait">{ends.says}</span> : ends.says}{ends.whileOpen && <span className="l2">{ends.whileOpen}</span>}</>; // prettier-ignore
                         const mark = () => props.setMarked(props.marked === o.id ? null : o.id);
-                        // (an order of the Margin account: what its cancel pays back of the loan; under it, the loan it carries)
+                        // (an order of the Margin account: what its cancel pays back of the loan, said under it)
                         const repays = features.margin ? cancelRepays(o, m, props.positions, page.markets) : null;
                         return (
                             <Fragment key={String(o.id)}>
@@ -250,7 +250,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                     <button className="mini" data-cancel={String(o.id)} disabled={gone} onClick={(e) => { e.stopPropagation(); void cancel(o, repays?.words ?? null); }}>Cancel</button>
                                 </td>
                             </tr>
-                            {features.margin && <OrderLoanRow order={o} extra={x} market={m} repays={repays} span={7} />}
+                            {features.margin && <OrderLoanRow order={o} repays={repays} span={7} />}
                             </Fragment>
                         ); // prettier-ignore
                     })}

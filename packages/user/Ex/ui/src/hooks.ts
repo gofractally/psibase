@@ -557,7 +557,6 @@ export type Settings = {
  * figures; offered in a market whose margin is open (`MarginMarket.open`).
  * `stage2`: over dummy data, the Stop order type in Spot and the pool's exit over 24 h; `lending` goes with it.
  * `lending`: the Lending tab, the Lend order kind and its tag, "Give notice".
- * `order_loan`: "Borrowed for this order" on a waiting margin order (without it its row says what a cancel repays).
  * `margin_stops`: the Stop tab of the margin form and "Stop / take profit" of a position.
  * `profit`: a position's profit or loss, a button that opens its guide (`Owes.profit`: the plugin's, on on a network).
  * `order_most`: Max and the percent buttons of the margin form (`order_most`: asked at a press, on on a network).
@@ -566,7 +565,7 @@ export type Settings = {
  * `margin_first` (the sample page of a margin state alone): where the address names no form, the form opens on Margin.
  */
 export type Features = {
-    stage2: boolean; margin?: boolean; lending?: boolean; order_loan?: boolean; margin_stops?: boolean;
+    stage2: boolean; margin?: boolean; lending?: boolean; margin_stops?: boolean;
     profit?: boolean; order_most?: boolean; margin_level?: boolean; margin_first?: boolean;
 }; // prettier-ignore
 
@@ -681,11 +680,8 @@ export type LendingMarket = {
     edge: { bid: Price | null; ask: Price | null };
     notice: number;
 };
-/**
- * What the mock-up adds to an open order. `borrowed` (an order of the Margin account; `Features.order_loan`): what of
- * the order's `remaining` is a LOAN, taken when the order was posted; absent: none of it.
- */
-export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null; borrowed?: Quantity };
+/** What the mock-up adds to an open order (lending: what it earns, and its notice). */
+export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
 /** Shares on their way out of a pool that lends. */
 export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
 /** What a Lend order would add to its `Quote`. `earning`: where it would rest it is inside the earning threshold; null: it would not rest, or is no Lend order. */
