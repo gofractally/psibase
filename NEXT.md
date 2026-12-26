@@ -174,7 +174,10 @@ browser on this set: WebKit, the steps that need outside hosts, and the runs of 
 management. The node programs of the runs were built on macOS at `6651ee0133`, an earlier
 commit of this line: the node's sources differ between it and this tip only in the tester
 and in tests. The terminal client's walk was run on a chain started from the set of
-`78c6020377` with 34 faults planted one after another: every one was red at its own line. No
+`78c6020377` and passed. It was run again 34 times, each time with one line's expected value
+changed, and each time that line was red: this shows that the run reaches each of those lines
+and reads something there. It does NOT show that a fault of the product would be seen (an
+earlier text of this file said "34 faults planted"; that was too much). No
 chain has run on the node program written in C++ since a claim names code.
 
 Red on this tip, and known:
