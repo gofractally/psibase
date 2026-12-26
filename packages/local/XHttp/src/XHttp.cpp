@@ -458,9 +458,11 @@ namespace
          auto&       session = found.session;
          user    = SystemService::http_detail::sessionUser(session.user, session.bearer, req);
          visitor = std::move(session.anon);
+         // (a cookie is spoken of where it speaks: the one rule, of which
+         // sessionUser above is the account's half)
          tokenPassedOver =
              found.bearerPassedOver ||
-             (found.cookiePassedOver && !SystemService::http_detail::crossOrigin(req));
+             (found.cookiePassedOver && SystemService::http_detail::sessionSpeaks(false, req));
       }
       if (user && chainHost &&
           SystemService::http_detail::betweenHosts(req, rootHost, host).refused)
