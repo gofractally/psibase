@@ -1348,6 +1348,38 @@ mod tests {
 
     const K1_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
     const R1_PARAMS: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const P384_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+
+    /// What the verify-384 service does with a claim's key, a transaction
+    /// id and a proof, or the step that refuses them: the steps of
+    /// `verify_message` in packages/system/VerifyP384/core, in its order
+    /// (tests/p384.rs has the same rule; this one says which step).
+    fn verify_384(spki: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), &'static str> {
+        use p384::ecdsa::signature::hazmat::PrehashVerifier;
+        use p384::elliptic_curve::scalar::IsHigh;
+        if proof.len() != 96 {
+            return Err("the proof is not 96 bytes");
+        }
+        let point = crate::ec_point(spki, crate::KeyType::Secp384r1)
+            .ok_or("the key is not a P-384 SubjectPublicKeyInfo")?;
+        let prefix = if point.len() == 97 {
+            0x04
+        } else {
+            0x02 | (point[0] & 1)
+        };
+        if point[0] != prefix {
+            return Err("the point is in a form that is not accepted");
+        }
+        let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
+            .map_err(|_| "the point is not on the curve")?;
+        let signature =
+            p384::ecdsa::Signature::from_slice(proof).map_err(|_| "r or s is out of range")?;
+        if bool::from(signature.s().is_high()) {
+            return Err("s is high");
+        }
+        key.verify_prehash(&sha2::Sha384::digest(id), &signature)
+            .map_err(|_| "not the key's signature over SHA-384 of the id")
+    }
 
     /// n / 2 for the curve of `pubkey`
     fn half_order(pubkey: &[u8]) -> [u8; 32] {
@@ -1487,7 +1519,7 @@ mod tests {
             session
                 .login(UserType::User, Some(&AuthPin::from_str(PIN).unwrap()))
                 .unwrap();
-            for (label, params) in keys {
+            for (label, params) in keys.into_iter().chain([("p384", &P384_PARAMS[..])]) {
                 session
                     .generate_key_pair(
                         &Mechanism::EccKeyPairGen,
@@ -1553,5 +1585,62 @@ mod tests {
                 "{label}: the token never returned a high-S signature"
             );
         }
+
+        // A P-384 key on the token signs for verify-384, whose rule is not
+        // the 256-bit verifiers': the digest is SHA-384 of the transaction
+        // id, and the proof is 96 bytes (gofractally/psibase#3360). Every
+        // proof is put to that rule; the refusals are counted by the step
+        // that refused.
+        let uri =
+            format!("pkcs11:token=psibase-test;object=p384?module-path={module}&pin-value={PIN}");
+        let signer = load_private_key(&uri).unwrap();
+        let claim = signer.get_claim();
+        assert_eq!(claim.service, crate::VERIFY_384);
+        let pubkey = claim.rawData;
+        let mut refused = std::collections::BTreeMap::<&str, u32>::new();
+        for i in 0u32..64 {
+            let data = i.to_le_bytes();
+            let id: [u8; 32] = Sha256::digest(data).into();
+            if let Err(why) = verify_384(&pubkey, &id, &signer.sign(&data)) {
+                *refused.entry(why).or_default() += 1;
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "verify-384 refuses proofs of the token's P-384 key, of 64: {refused:?}"
+        );
+
+        // What the token returns for that digest before normalization. If
+        // these were all high-S or all low-S, the loop above would not have
+        // met both.
+        let mut modules = PKCS11ModuleSet::instance().lock().unwrap();
+        let (context, sessions) = modules.get_or_create(module.clone()).unwrap();
+        let slot = context.get_slots_with_initialized_token().unwrap()[0];
+        let session = get_session(context, sessions, slot)
+            .unwrap()
+            .lock()
+            .unwrap();
+        let key = extract_first(
+            session
+                .find_objects(&[
+                    Attribute::Class(ObjectClass::PRIVATE_KEY),
+                    Attribute::Label("p384".into()),
+                ])
+                .unwrap(),
+        )
+        .unwrap();
+        let high = (0u32..64)
+            .filter(|i| {
+                use p384::elliptic_curve::scalar::IsHigh;
+                let digest = sha2::Sha384::digest(Sha256::digest(i.to_le_bytes()));
+                let raw = session.sign(&Mechanism::Ecdsa, key, &digest).unwrap();
+                let raw = p384::ecdsa::Signature::from_slice(&raw).unwrap();
+                bool::from(raw.s().is_high())
+            })
+            .count();
+        assert!(
+            high > 0 && high < 64,
+            "p384: the token returned {high} high-S signatures of 64"
+        );
     }
 }
