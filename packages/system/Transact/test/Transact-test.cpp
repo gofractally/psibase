@@ -2227,6 +2227,14 @@ TEST_CASE("The answer to a pushed transaction says that the token it carried was
 // went by the last, `no-store` in any of them was enough: the first of
 // the two answers got the sign. The second passes before and after, and
 // fails where the rule goes by the first.
+//
+// A WORD INSIDE A QUOTED STRING IS NO DIRECTIVE. `Cache-Control` is a list
+// whose members are parted by commas, and a member may carry a quoted
+// string with commas of its own. `public, max-age=60, ext="a, no-store,
+// b"` has three members and none of them is `no-store`: a cache may keep
+// that answer, so it gets no sign. Before the list was read with its
+// quoted strings stepped over, it was cut at every comma, the piece
+// ` no-store` counted, and the answer got the sign.
 TEST_CASE("No answer that a cache may keep says that a token was passed over")
 {
    SignIns f;
@@ -2275,6 +2283,9 @@ TEST_CASE("No answer that a cache may keep says that a token was passed over")
    // and the one the rule goes by. Kept by the last: no sign.
    CHECK(valuesOf(leftAlone(whoHost, "/kept-by-the-last"), "Cache-Control") ==
          std::vector<std::string>{"no-store", "max-age=60"});
+   // `no-store` only inside a quoted string: kept, so no sign
+   CHECK(valuesOf(leftAlone(whoHost, "/kept-with-a-quoted-word"), "Cache-Control") ==
+         only("public, max-age=60, ext=\"a, no-store, b\""));
    // Not kept by the last: the sign, and the two headers as they were
    {
       const auto reply = fetch(t, whoHost, "/not-kept-by-the-last", {bearer(kept)});

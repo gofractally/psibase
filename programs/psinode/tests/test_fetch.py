@@ -371,6 +371,21 @@ class TestFetch(unittest.TestCase):
             server.more_headers = [('Cache-Control', 'max-age=60'), ('Cache-Control', 'no-store')]
             self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
                              (['no-store'], ['Basic realm="up", Bearer error="invalid_token"']))
+
+            # A WORD INSIDE A QUOTED STRING IS NO DIRECTIVE. The members of
+            # `Cache-Control` are parted by commas, and a member may carry
+            # a quoted string with commas of its own. This value has three
+            # members and none is `no-store`: a cache may keep the answer,
+            # so it gets no sign.
+            #
+            # Before the list was read with its quoted strings stepped
+            # over, it was cut at every comma and the piece ` no-store`
+            # counted: the answer carried the sign. Fails if a comma
+            # inside a quoted string parts the list.
+            quoted = 'public, max-age=60, ext="a, no-store, b"'
+            server.more_headers = [('Cache-Control', quoted)]
+            self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                             ([quoted], ['Basic realm="up"']))
         finally:
             server.shutdown()
             t.join()

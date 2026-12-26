@@ -33,6 +33,10 @@ struct GetUser : psibase::Service
          result.headers = {{"Cache-Control", "no-store"}, {"Cache-Control", "max-age=60"}};
       else if (path == "/not-kept-by-the-last")
          result.headers = {{"Cache-Control", "max-age=60"}, {"Cache-Control", "no-store"}};
+      // `no-store` inside a quoted string: no directive, only the text of
+      // one
+      else if (path == "/kept-with-a-quoted-word")
+         result.headers = {{"Cache-Control", "public, max-age=60, ext=\"a, no-store, b\""}};
       else if (path == "/unchanged")
       {
          result.status = HttpStatus::notModified;
