@@ -17,6 +17,8 @@
 // (On a chain whose certificate is the developer CA's, as tools/page-load/boot-chain.sh
 // boots one, also NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem: three steps ask the node
 // from this script's own process, which trusts only what Node does.)
+// ON A CHAIN OF A RUN'S OWN CA (client-host-chain.mjs beside this file boots one and runs this walk on it): PSIBASE_CA=<that
+// CA's folder>. Chromium then takes only what presents that CA's key, and the outside host's certificate is signed by it.
 //
 // Every step asserts what it says and prints PASS or FAIL.
 //
@@ -31,7 +33,7 @@
 // up to the initial amount; on a network that does not bill they print one
 // SKIP line and assert nothing.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -61,13 +63,19 @@ const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
+// PSIBASE_CA: the folder of a CA made for the run (`ca.pem`; `ca.key` for the outside host below). Chromium is told
+// that CA's KEY and nothing else: it takes a server that presents a certificate with that key, which the node does by
+// sending the CA's certificate after its own (as signin-lib.mjs and production-walk.mjs `trustOnly` have it). Without
+// PSIBASE_CA nothing is told, and the browser trusts what the system does.
+const runCa = process.env.PSIBASE_CA;
+const trusted = runCa ? [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(new X509Certificate(fs.readFileSync(path.join(runCa, "ca.pem"))).publicKey.export({ type: "spki", format: "der" })).digest("base64")}`] : [];
 // (Kept from when a harness document did not come from the node: Chrome
 // will not let such a page embed a frame from a loopback address unless its
 // local-network check is off. A page the node serves needs no such flag.)
 const browser = await chromium.launch({
     executablePath: exe,
     headless: true,
-    args: ["--disable-features=LocalNetworkAccessChecks"],
+    args: ["--disable-features=LocalNetworkAccessChecks", ...trusted],
 });
 const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
 // (`page` is the visitor's window. A sign-up ends in another: the vault's, where the passkey is made and which goes
@@ -1378,8 +1386,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // SITE than the network's (`outside.localhost`; run this against a network under another domain, such
             // as <name>.lvh.me), https with a certificate of the developer CA that signs names under .localhost
             // (OUTSIDE_CA, default ~/.psibase-dev-ca: each developer CA is constrained to its own domain). Without
-            // that CA's key: one SKIP line.
-            const ca = process.env.OUTSIDE_CA ?? path.join(os.homedir(), ".psibase-dev-ca");
+            // that CA's key: one SKIP line. With PSIBASE_CA the default is that run CA, and the server presents the
+            // CA's certificate after its own: the browser was told that CA's key, and finds it in what is sent.
+            const ca = process.env.OUTSIDE_CA ?? runCa ?? path.join(os.homedir(), ".psibase-dev-ca");
             if (!fs.existsSync(path.join(ca, "ca.key"))) {
                 console.log(`SKIP OUTSIDE: the steps of a request to a host outside the network were not run: no developer CA for .localhost in ${ca} (OUTSIDE_CA)`);
             } else {
@@ -1392,7 +1401,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 execFileSync("openssl", ["x509", "-req", "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "ca.srl"), "-CAcreateserial", "-days", "2", "-extfile", cnf, "-extensions", "v3_leaf", "-out", path.join(dir, "cert.pem")], { input: csr, stdio: ["pipe", "pipe", "pipe"] });
                 /** Every request the outside host got: its method, path, headers and body. */
                 const got = [];
-                const server = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "cert.pem")) }, (req, res) => {
+                const presented = Buffer.concat([fs.readFileSync(path.join(dir, "cert.pem")), ...(runCa ? [fs.readFileSync(path.join(ca, "ca.pem"))] : [])]);
+                const server = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: presented }, (req, res) => {
                     const parts = [];
                     req.on("data", (d) => parts.push(d));
                     req.on("end", () => {
