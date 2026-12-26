@@ -20,8 +20,9 @@ if [ -z "$UBUNTU_BUILD_VER" ]; then
   exit 1
 fi
 
-cd ${WORKSPACE_ROOT}
-git submodule update --init --recursive
+cd "${WORKSPACE_ROOT}"
+git submodule update --init --recursive -- external/
+python3 tools/fetch-apps.py
 python3 tools/fetch-apps.py --check
 python3 tools/test-fetch-apps.py
 export CCACHE_DIR=${WORKSPACE_ROOT}/.caches/ccache

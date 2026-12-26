@@ -14,12 +14,12 @@ done
 [ ! -L "$WORKSPACE_ROOT/.envrc" ] && ln -sr "$WORKSPACE_ROOT/.vscode/.envrc" "$WORKSPACE_ROOT/.envrc"
 
 # Install dependencies and configure VSCode SDKs
-cd "$WORKSPACE_ROOT"
+cd "$WORKSPACE_ROOT" || exit 1
+# Initialize app sources without checking out a different commit over local work.
+git submodule update --init --recursive -- external/ || exit 1
+python3 tools/fetch-apps.py --workspace || exit 1
 yarn
 yarn dlx @yarnpkg/sdks vscode || echo "warning: yarn sdks generation failed; skipping"
-
-# Update submodules
-git submodule update --init --recursive
 
 # Symlink optional agent configuration(s)
 CONF_DIR=".cursor"
