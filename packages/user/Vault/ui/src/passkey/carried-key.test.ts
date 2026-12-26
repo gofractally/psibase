@@ -72,6 +72,8 @@ interface Place {
 let transit: Map<string, string>;
 let asked: string[];
 let cookies: Map<string, string>;
+/** The browser does not keep what a script of the vault's writes into the cookies: a write changes nothing. */
+let jarRefuses: boolean;
 let now: Place;
 
 /** Everything that follows runs in `place`: its window and its database are the ones found. */
@@ -102,11 +104,13 @@ beforeEach(() => {
     transit = new Map();
     asked = [];
     cookies = new Map();
+    jarRefuses = false;
     vi.stubGlobal("document", {
         get cookie() {
             return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
         },
         set cookie(text: string) {
+            if (jarRefuses) return;
             const [name, value] = text.split(";")[0].split("=");
             cookies.set(name.trim(), value);
         },
@@ -356,6 +360,45 @@ describe("THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER SINCE THE FRAME KEPT ITS KE
         const key = await signedIn(own, "alice", 0x2a);
         await finish(frame, "alice", await seal(own, request, "alice"));
         expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(key), epoch: 2 }]);
+    });
+});
+
+// THE EPOCH THAT DID NOT MOVE. An account's epoch is a cookie of the vault's host, written by script, and nothing says a
+// browser keeps what a frame writes there. `raiseEpoch` wrote and looked no further. A sign-out told to a frame of the
+// vault's then deleted that frame's own key and answered that the account was forgotten, while every copy of its keys
+// under another page still stood, by an epoch that had not moved.
+describe("THE BROWSER DOES NOT KEEP THE RAISED EPOCH (its cookie is refused): the sign-out is not said to be done", () => {
+    const signOut = (frame: Place, account: string) => at(frame).ops.passkeyOp({ op: "pk/forget-account", account });
+
+    it("`raiseEpoch` SAYS WHETHER THE EPOCH MOVED, read back from the browser: by one where the browser keeps the cookie; not where it does not; and not for a name that is no account's", async () => {
+        const frame = await open(false);
+        frame.epoch.presentEpoch("alice");
+        expect(frame.epoch.raiseEpoch("alice")).toBe(true);
+        expect(frame.epoch.epochs()).toEqual({ alice: 2 });
+        jarRefuses = true;
+        expect(frame.epoch.raiseEpoch("alice")).toBe(false);
+        jarRefuses = false;
+        expect(frame.epoch.raiseEpoch("no account")).toBe(false);
+    });
+
+    it("`pk/forget-account` FAILS IN WORDS where the epoch did not move, HAVING DONE ALL THE REST: the frame's own key of the account is gone, and the node was asked to end the host's session", async () => {
+        const own = await open(true);
+        await signedIn(own, "alice", 0x2a);
+        const frame = await open(false);
+        await finish(frame, "alice", await seal(own, await begin(frame, "alice"), "alice"));
+        const before = kept(frame).length;
+        jarRefuses = true;
+        asked.length = 0;
+        await expect(signOut(frame, "alice")).rejects.toThrow("This browser did not keep what the vault has to remember about alice");
+        expect([before, kept(frame).length]).toEqual([1, 0]);
+        expect(asked).toEqual(["POST /common/end-session"]);
+    });
+
+    it("WHERE THE BROWSER KEEPS IT the sign-out is answered as it was, and the account's epoch has moved by one", async () => {
+        const frame = await open(false);
+        frame.epoch.presentEpoch("alice");
+        await expect(signOut(frame, "alice")).resolves.toEqual({});
+        expect(cookies.get("__Host-VE-alice")).toBe("2");
     });
 });
 

@@ -409,7 +409,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/keeps-account-key":
             // (By the account's epoch as it reads NOW: a key from before the account last left this browser is not kept.)
             return { kept: await keepsAccountKey(String(request.account), epochs()) };
-        case "pk/forget-account":
+        case "pk/forget-account": {
             await forgetAccountKey(String(request.account));
             await dropGrant(String(request.account));
             // And the request this frame keeps waiting for the account's signing key to be carried to it
@@ -420,12 +420,16 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
             // passkey before it hands the account's keys on again.
-            raiseEpoch(String(request.account));
+            // WHETHER THE EPOCH MOVED is read back from the browser. Where it did not, those copies stand on, and
+            // the account is not answered to be forgotten: said below, once all the rest is done.
+            const raised = raiseEpoch(String(request.account));
             // And whatever is in transit for this host (transit.ts) goes
             // now, not when its two minutes are up: the node clears a
             // host's transit values where that host's session is ended.
             await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
+            if (!raised) throw new Error(`This browser did not keep what the vault has to remember about ${String(request.account)}: copies of its keys under other pages still stand.`);
             return {};
+        }
         case "pk/place":
             return { shared: await seesOwnPage() };
         case "pk/otk-waits":
