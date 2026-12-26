@@ -118,7 +118,7 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// and never the large-window extension. What is stated with it is the
 /// module's own length.
 ///
-/// Every Rust tool and plugin compresses with this. An id names these
+/// The Rust tools that compress use this; not every sender does. An id names these
 /// compressed bytes, not the module: the same module compressed in
 /// another place (another encoder, another version of this one, or
 /// another build of it: at this quality the encoder weighs its choices in

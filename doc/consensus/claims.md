@@ -143,7 +143,7 @@ are not stored is refused until someone stores the same bytes again.
 (`vectors/code-id.json`.)
 
 **The key and its checker are a pair.** An auth service that stores an account's keys
-(`auth-sig`; `auth-multi` for a member that is a key, written and not built) stores the
+(`auth-sig`; `auth-multi` for a member that is a key, built in Rust) stores the
 `codeId` beside each key and accepts a claim only if `verifier` and `rawData` are that pair.
 It holds the code of that id, so that the code stays stored (section 5, "Who keeps the
 bytes"). Moving a key to newer verify code is the account's own act; no upload by anyone else
@@ -554,9 +554,10 @@ admission. Verify code reading its transaction is therefore not part of this set
 | a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
 | the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
-| the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | written, not built | no C++ build |
+| the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run by the Rust node's tests on its stored module; its own tests in the tester are compiled, not run | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
-| the same in the relay and its checker `verify-rly` (with step 5), in the node-local services that check a signature themselves, and in the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
+| the same in the relay and its checker `verify-rly` (with step 5) and in the node-local services that check a signature themselves (`claims-build.md`, 3.3) | not yet | not yet |
+| the signers (`claims-build.md`, 3.4) | built in part: the Rust tools, the tester library and the node tests' Python signer form claims by code id (the tester's and the Python signer's use is compiled, or run without a node, only); the plugins, the pages and the terminal client are not in this tree | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |

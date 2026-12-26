@@ -1394,7 +1394,8 @@ that.
 The stored modules were rebuilt in the commits that changed their sources (each
 `build.sh`). With the checkers' part: `verify-k1` 108,902 bytes (was 108,042),
 `verify-r1` 97,955 (97,102), `verify-bls` 137,427 (137,041). With this part: `setcode`
-168,565 (was 162,869), `auth-sig` 229,548 (228,039 before the services moved),
+168,565 (was 162,869), `auth-sig` 229,548 (228,039 before the services moved; 229,711 since a claim holds every
+role its key has in the record, gofractally/psibase#3322),
 `producers` 207,397 (207,002 before the services moved), `verify-bls` 137,711 (its
 `verifyPop` answers `true`), and `credentials` 172,851, new among the stored modules
 (`packages/system/Credentials/service/build.sh`). With the stored size read from the
@@ -1471,14 +1472,16 @@ entry of the default checker account of its key's type; no entry: it cannot sign
 type of key on this chain. It must be readable with no session, because the first claim a
 new person signs (sign-up, an invite) is of this row and that person's browser has none. It
 says nothing that a signed-in reader could not read from `setcode`. One reading for every
-signer: the vault's pages, the sign-in pages, the terminal, the plugins' library. NOT BUILT:
-a path of the `common-api` service, which has a C++ build only.
+signer: the vault's pages, the sign-in pages, the terminal, the plugins' library. WRITTEN IN
+C++, NOT BUILT OR RUN YET: a path of the `common-api` service, which has a C++ build only
+(`packages/user/CommonApi/src/CommonApi.cpp`; its test holds the answer to
+`vectors/checkers.json`).
 
 **The reading of row 3:** `setcode`'s query, `code(account)`, members `codeHash`, `vmType`,
 made by a signed-in host about the account an app's plugin named. The test there: the row
 is there, `codeHash` not zero, `vmType` 0, and no flag (rule 3); the id is the first 8
-bytes of `codeHash`. A host that reads a STANDARD checker's id this way, while
-`/common/checkers` is not built, asks the flag as well (member `flags`): without it an
+bytes of `codeHash`. A host that reads a STANDARD checker's id this way, until
+`/common/checkers` is built and run, asks the flag as well (member `flags`): without it an
 account that anybody made under a standard checker's name would be read as one.
 
 The readers of the two are held to one vector file.
@@ -1586,7 +1589,7 @@ The readers of the two are held to one vector file.
   since chosen another auth service is read like any other.
 
 **What the chain offers for this:** the auth service's record with the stored pair (built
-in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (not built);
+in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (written in C++, not built or run yet);
 the holds of rule 4 (built in Rust; their query not built).
 
 Tests (hosts): a transaction signed for a stored key whose checker's account has since
@@ -1600,7 +1603,7 @@ the three readers of an id give the vector's bytes.
 ### 3.5 A service has a claim checked: `call` in the run mode `verify`
 
 BUILT IN RUST: in the Rust node, the flag value, the rules below and the tests at the end
-(the ten of this text and one with a real checker); in the Rust library, the one function
+(the fifteen listed there); in the Rust library, the one function
 that asks and reads the answer (`checker_accepts`), with a stand-in service the node's
 tests run (test 12). NOT built: the node program written in C++, which follows this text
 (it refuses the flag's value with `Invalid call flags: 3`); the move of the services
@@ -2079,8 +2082,9 @@ to fail by a fault (the last five rows of the table).
     room for three both are taken, each is then free, and a service the run has not
     entered is refused.
 15. `the_abort_maximum_is_the_tables` (in `tests/host_api_table.rs`; point 15): the
-    number the node cuts an abort at is `MAX_ABORT_BYTES` of `host-api.json`, the table
-    both node programs build from.
+    number the node cuts an abort at is `MAX_ABORT_BYTES` of `host-api.json`. The Rust
+    node's number is a constant of its own, which this test holds to the table; the node
+    program written in C++ has no such number yet.
 
 Faults put into the node after the change was committed, one at a time, each caught by
 the test named and by no test of another thing but where said. The first ten rows are the
