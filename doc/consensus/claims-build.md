@@ -866,11 +866,132 @@ The stored modules were rebuilt in the commits that changed their sources (each
 (`packages/system/Credentials/service/build.sh`). None holds a folder path of the
 machine that built it.
 
-### 3.4 The signers (the browser's and the terminal's hosts; the owner's answer is asked)
+### 3.4 The signers (the browser's and the terminal's hosts)
 
-A signer reads the pair the auth service stored and puts its id in the claim. Which app may
-attach which proof stays by account, with one added refusal by hash, unless the owner says
-otherwise (board ask `2026-12-25-ea-evidence-by-code-id`).
+WRITTEN, NOT BUILT. Read twice against the browser's and the terminal's hosts by the
+session that builds them. No byte of the chain changes here but one path (below): this is
+what whoever forms a transaction must put into a claim's 8 bytes, and where it reads them.
+It joins the happy-path branch together with 3.2 and 3.3, because a chain of 3.2 takes no
+claim that names an account. Which app may attach which proof (row 3) stays by account,
+with one added refusal by id (rule 4), unless the owner says otherwise (board ask
+`2026-12-25-ea-evidence-by-code-id`).
+
+**Three kinds of claim, three sources of the id.**
+
+| The claim is for | Its 8 bytes are | Who puts them there, reading what |
+|---|---|---|
+| 1. a key an auth service has stored for the account (`auth-sig`: `owner`, `active`, a prior owner key; a role's keys) | the id stored WITH that key | whoever forms the claim reads the account's record, the pair (`verifier`, `key`), and takes its id. Never worked out from the checker account's name: the stored id may be of code that account no longer holds |
+| 2. a key no auth service has stored: a credential's key, a recovery key, a key proven for the first time (sign-up, an invite) | the id of the code that the key type's default checker account holds NOW (the first 8 bytes of its `codeHash`; the rule `is_current_checker` of 3.3 takes it) | whoever forms the claim reads it from the chain when the transaction is formed, each time |
+| 3. a proof an app attaches with a checker of its own (evidence) | the id of the code the checker account the app's plugin NAMED holds now | the HOST, never the plugin: the plugin names an account, as today; the host decides by that account, reads its code's id and writes it into the claim |
+
+**The reading of row 2: `GET /common/checkers`,** answered by every host as the head is
+(`GET /common/tapos/head`), to anybody, as bytes, never kept (`no-store`):
+
+```
+Checkers = Checker, Checker, ...       16 bytes each, nothing before, between or after
+Checker  = account 8 bytes, codeId 8 bytes
+```
+
+No count and no length: the answer's size is 16 times the number of entries, and no entry
+is zero bytes (answered `200` with the content type all the same). A reader refuses the
+whole answer where its size is not a multiple of 16, where a `codeId` is zero, or where an
+account is there twice. Two accounts with the same `codeId` are taken (they hold the same
+code).
+
+One entry for each account of the table of verifiers (`psibase::verifier`) that is a
+verifier of this chain (its code row is there and carries the flag `isVerify`, `codeHash`
+not zero, `vmType` 0: the test K3 of 3.3 makes), in the table's order; `codeId` is the first
+8 bytes of that `codeHash`. An account that fails the test has no entry: a name of the table
+is not enough, because anybody can make an account a chain does not have. A signer takes the
+entry of the default checker account of its key's type; no entry: it cannot sign with that
+type of key on this chain. It must be readable with no session, because the first claim a
+new person signs (sign-up, an invite) is of this row and that person's browser has none. It
+says nothing that a signed-in reader could not read from `setcode`. One reading for every
+signer: the vault's pages, the sign-in pages, the terminal, the plugins' library. NOT BUILT:
+a path of the `common-api` service, which has a C++ build only.
+
+**The reading of row 3:** `setcode`'s query, `code(account)`, members `codeHash`, `vmType`,
+made by a signed-in host about the account an app's plugin named. The test there: the row
+is there, `codeHash` not zero, `vmType` 0, and no flag (rule 3); the id is the first 8
+bytes of `codeHash`. A host that reads a STANDARD checker's id this way, while
+`/common/checkers` is not built, asks the flag as well (member `flags`): without it an
+account that anybody made under a standard checker's name would be read as one.
+
+The readers of the two are held to one vector file.
+
+**Rules.**
+
+1. For rows 1 and 2 a claim's id is 8 BYTES from where it is formed to the packed
+   transaction. The interfaces that carry a key's claim today carry the checker as an
+   account's name in text (`verify-service: string` in the Transact plugins' `claim`
+   record, and what the `auth-sig`, `credentials`, `auth-recover` and `multi-auth` plugins
+   hand in; a role's keys on their way through the host): that member becomes the 8 bytes.
+   Nothing on the way turns a name into an id or shows an id as an account's name.
+2. For row 3 the member stays the account's NAME up to the host, because the host's rule
+   is about accounts (not a key checker; the app's own account or one of its owner's
+   package; what the person is shown) and an id names no one account. Only the host writes
+   the id. A plugin that handed in an id could show one account and name another's code.
+3. **No flag for evidence.** A host does not ask whether the account an app's plugin
+   named has the flag `isVerify`. The node reads no flag for a transaction's claim (3.2),
+   and the flag says "one of the chain's own verify services" (a standard checker of
+   keys, a checker of producers' signatures: 3.3, K3), which an app's checker is not.
+   What "a checker of the app's" rests on is the account (the host's rule, unchanged) and
+   that it holds code the chain runs (the reading above). The flag is asked where a KEY's
+   checker is decided (rows 1 and 2): by the chain's services when a key is settled or
+   used, and in what `/common/checkers` lists.
+4. **Evidence never names a key checker, by id.** A host refuses evidence whose id is one
+   that a key's claim could carry: the ids the standard checker accounts hold now, and
+   every id an auth service has ever stored with a key. The second is `setcode`'s table
+   of holds (3.3): an auth service holds the code of every id it stores a key with and
+   never lets go, so the holds of `auth-sig` (and of `auth-multi` when it is built) are
+   that record, and nothing is kept twice. It is the record the owner's page speaks of
+   ("the chain keeps that record and only ever adds to it"). BUILT in the Rust `setcode`
+   and `auth-sig`; the query a host reads it by is NOT built (`setcode`'s query service
+   has a C++ build only). Until a host can read it, it holds the ids the standard checker
+   accounts hold now and the ids in the sender's own record: that is the whole rule on a
+   chain where no standard checker's code has been replaced.
+5. **No kept id, no second signature.** An id of row 2 or 3 is read when the transaction
+   is formed, every time (the head is read then anyway). A transaction refused because
+   its claim's code is gone or has changed is shown as refused; nothing signs again by
+   itself.
+6. **What a person is shown about a stored key's checker:** the checker account's name
+   where the stored id is the id of the code that one of the key type's allowed checker
+   accounts holds now; otherwise that the key is checked by code no standard checker
+   account holds any more, with the id in the pages' form for code (the fingerprint words
+   over its 8 bytes, which are the beginning of the words of the code's hash). No key or
+   id a person reads or types is plain hex. The record holds no account beside the id:
+   8 more bytes for every key of every account, to show a name that the two readings
+   above already give in the usual case.
+7. The constant that names `verify-k1` in key DERIVATION (the vault's label) is not a
+   claim: it stays the account's number for good. Its two uses part here.
+
+**The places that form a claim** (found by reading; the hosts' session's list):
+
+- Row 1: the `auth-sig` plugin (`signer::claim_of`; it reads the record already); the
+  browser host's read of `active { key verifier }` (its fallback to a constant goes); the
+  sign-in pages' owner-level transaction (a constant today); the terminal's vault daemon
+  (`prepare` names the default checker for every signature today and reads no record);
+  a role's keys from the `multi-auth` plugin through the host. A member's key that is NEW
+  to an `auth-multi` record takes its id from `/common/checkers`, one that stays takes it
+  from the record (3.3).
+- Row 2: the `credentials` and `auth-recover` plugins; the vault's sign-up and invite
+  pages, which form and sign their own transactions.
+- Row 3: the Transact plugin's `evidence`, the broker (carries it by name), the browser
+  host's and the terminal client's evidence rule.
+- The terminal's tools that sign (`psibase`, the test tools, the Python tests' signer)
+  follow rows 1 and 2.
+
+**What the chain offers for this:** the auth service's record with the stored pair (built
+in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (not built);
+the holds of rule 4 (built in Rust; their query not built).
+
+Tests (hosts): a transaction signed for a stored key whose checker's account has since
+been given other code is taken (the stored id is used); a credential's transaction formed
+before the checker's account was given other code is refused, shown as refused, and taken
+when the person forms it again; evidence whose account holds a copy of a key checker's
+code is refused, for today's code and for code a key was once stored with; evidence from
+an account with no flag is taken; no interface of rows 1 and 2 carries a checker as text;
+the three readers of an id give the vector's bytes.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 
