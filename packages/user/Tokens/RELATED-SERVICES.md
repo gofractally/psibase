@@ -84,7 +84,7 @@ Its events have readers (`packages/user/Nft/service/src/events.rs`): a change is
 
 A price that adjusts itself: per NFT, a counter of how often something happened in a time window, a target range, and a figure that steps up when demand is above the range and down when below, with a floor. Actions: `create`, `increment`, `set_targets`, `set_window`, `set_floor`, `set_ppm`, `delete`, and reads (`get`, `get_diff`, `get_targets`). Only the owner of the NFT may change its settings.
 
-It priced symbols by length. That use is gone with `symbol`. Its user today is the billing service (`packages/system/VirtualServer/service/src/tables/rate_limit_pricing.rs`, `disk.rs`), which prices resources with it and holds the NFT of each record. Nothing in the Tokens package calls it.
+It priced symbols by length. That use is gone with `symbol`. The billing service was its user after that; billing now keeps its three price adjusters as records in its own rows (`packages/system/VirtualServer/service/src/adjuster.rs`, gofractally/psibase#2599) and calls no service for a price. Nothing in the Tokens package calls it.
 
 ## Who else works with tokens
 
