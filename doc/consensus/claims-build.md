@@ -15,7 +15,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
-| 4 | Verify runs metered; the budget enforced and billed | to come |
+| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below); the engine's count built in Rust, the rest to come |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -1119,6 +1119,352 @@ when the person forms it again; evidence whose account holds a copy of a key che
 code is refused, for today's code and for code a key was once stored with; evidence from
 an account with no flag is taken; no interface of rows 1 and 2 carries a checker as text;
 the three readers of an id give the vector's bytes.
+
+## Step 4: the budget, metered and billed
+
+WRITTEN OUT, AND NOT BUILT, except the engine's setting of 4.1 (built and tested in the Rust
+node's engine crate; nothing runs under it yet). Each part below says BUILT or NOT BUILT.
+The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
+`rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
+the node's part: what is counted, where the pair lives, the order of the checks and their
+texts, and where the stated gas goes. Until it is built a node accepts any `claimBudget`,
+and what bounds a claim's run is what 3.2 says under that heading.
+
+ONE POINT IS TO BE DECIDED BEFORE THE REST IS BUILT: 4.1, "What the engine can count".
+The engine cannot count exactly "one unit for each operator executed". What it counts,
+the same on every node, is written there, and the rest of this step is written against
+it.
+
+### 4.1 The unit: what is counted in verify mode
+
+Gas is counted for the run of a claim's code named by id (3.2), and for nothing else of
+the node: not for a transaction's actions, not for a producer's claim (a listed verify
+service), not for a query. It is counted from the moment the claim's code is entered (its
+start function, if it has one) to the end of the check, across every code the check
+enters. Making an instance (its memory, its data segments, its tables, its globals) is not
+counted: that is what `setup` is charged for.
+
+**What the engine can count** (the engine is the one both native node programs link; gas
+is its fuel, with the cost of each operator set by the node; BUILT as the engine setting
+`Costs::EveryOperator`, tested in `rust/node/psizam/src/engine/config.rs`):
+
+| What runs | Units |
+|---|---|
+| any operator but the two below, in code that is reached (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
+| `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
+| a function of the module that BEGINS TO RUN, whoever entered it: a `call` or `call_indirect` of the module, or the node entering an export (`called`, `start`, the start function, `psibase_alloc`) | 1 more |
+| `memory.fill`, `memory.copy`, `memory.init` | 1 more for each byte |
+| `memory.grow` that is granted | 1 more for each page asked for (a refused one: nothing more) |
+| `table.fill`, `table.copy`, `table.init`, and `table.grow` that is granted | 1 more for each element |
+
+So a call to a function of the module costs 2 before the function's own operators: 1 for
+`call`, 1 for the function. THAT SECOND UNIT, AND THE UNITS OF THE BULK OPERATORS, ARE
+MORE THAN `claims.md` SECTION 7 SAYS ("one unit for each WebAssembly operator"), and the
+nothing for `else` and `end` is less, if they are read as operators. The engine has no
+setting that leaves the function's unit out; the bulk units could be set to nothing, and
+then one unit would buy a fill of the whole memory. Proposed: gas is this count, and
+section 7 is changed to say so (it names the point as to be decided until then). A
+second implementation can follow it: it is a count over the operators executed and the
+functions entered, with nothing of the engine in it.
+(The engine's own table, which the index threads' gas is, counts nothing for `nop`, `drop`,
+`block`, `loop`, `return` and `unreachable` either. It is NOT used for claims.)
+
+The other way, READ FROM THE ENGINE'S SOURCE AND NOT MEASURED: set the cost of the four
+call operators (`call`, `call_indirect`, `return_call`, `return_call_indirect`) to 0, so
+that the function's own unit stands for the operator that called it; have the node add 1
+for a call to the node, and hand a run 1 more each time the node itself enters an export.
+That counts the operators and nothing for a function, at the price of two corrections in
+the node that both implementations must make alike. It does not settle the bulk
+operators: whatever is chosen, section 7 has to say what a filled or copied byte costs.
+
+The count does not hang on how the engine is set (the profile, service debugging, a pool
+of instances: tested), on the machine, or on the clock.
+
+**The node's calls** (NOT BUILT). On top of the 1 the engine counts for the `call` operator
+that makes it, a call to the node costs 500, taken before the call is looked at, and then
+1 for each byte the node copies out of or into the caller's memory:
+
+| Call | Besides the 500 |
+|---|---|
+| `call` | the bytes of the arguments given; then the bytes of the answer written to the caller (the callee's return value, or the text of its abort) |
+| `getResult` | the bytes written to the caller |
+| `setRetval`, `writeConsole` | the bytes given |
+| `importHandles` | the bytes written to the caller (the empty list, packed) |
+| `exportHandles` | the bytes of the list given |
+| `sha256` | 20 for each byte hashed, in place of 1; nothing for the 32 bytes written |
+| `abortMessage` | NOTHING, not the 500 either: it ends the run |
+| each of the 33 calls that 3.2 refuses | the 500, then the call's refusal |
+
+The bytes written to a caller are those the destination rule writes (`host-api.md`,
+section 1): at most the size of the destination the caller gave, or all of them where
+the caller's `psibase_alloc` makes room; the operators `psibase_alloc` executes for that
+are counted like any others. A hashed byte costs 20 because it takes that much longer
+than a copied one (the index threads' measurement, `SHA256_BYTE`); section 7 names the
+copied byte only. What the claim's own code is handed when it is entered (the packed
+`VerifyArgs`) is not counted: `setup` covers it. The arguments a callee is handed are
+the bytes its caller paid for in `call`.
+
+A call the run cannot pay for is refused with `a run is over the budget` (4.4), before the
+call is looked at where it is the 500, and before the bytes are copied where it is they.
+
+**`setup`** (NOT BUILT) is the flat charge for making one code ready in one check:
+finding it, loading it (compiling it, on a node that does not hold it compiled) and making
+its one instance. It is the same whatever a node had to do: a node that holds the module
+compiled and one that compiles it charge the same. One check makes each code ready once
+(3.2, "The count"), so:
+
+- the `setup` of the claim's own code is not drawn from the run: the transaction's budget
+  holds one `setup` for each of its claims before anything runs (4.3, B2);
+- a code the run calls draws `setup` from the run the first time the check enters it:
+  after the callee is found (V2, V3 of 3.2; code the chain does not hold draws nothing
+  and refuses as 3.2 says) and before it is loaded. A second call to it, and a call of a
+  code to its own id, draw nothing.
+
+### 4.2 The pair `L` and `setup`: native table 32 (NOT BUILT)
+
+```
+claimGasTable = 32           database `native`, objective
+key           = (table u16, index u8 = 0)                    3 bytes, as keys are written:
+                                                             0020 | 00
+ClaimGasRow   = limit u64, setup u64,                        the pair in force
+                previousLimit u64, previousSetup u64,        the pair before it
+                changeBlock u32                              the block that changed it
+                                                             definitionWillNotChange: 36 bytes
+```
+
+One row, the record of `claims.md`, section 7. NO ROW is the record of a chain that never
+set a pair: the library's provisional pair as both pairs (`DEFAULT_LIMIT` 4,294,967,296,
+`DEFAULT_SETUP` 100,000) and `changeBlock` 0. The numbers stay settings: a chain changes
+them by writing the row, and nothing in the node holds them but that default.
+
+- **Who writes it.** A service with a write handle to `native`, which only a privileged
+  service can open. The node holds the row to the rule below when it is put, whether or
+  not the put's condition holds (as for every row of `native` a service writes), and
+  counts it for storage as any such row.
+- **The put**, checked in this order, with `before` the record there (the default record
+  where there is no row) and `block` the number of the block the transaction is in:
+
+  | # | Check | Refused with |
+  |---|---|---|
+  | G1 | the value is exactly a packing of the row | `ClaimGasRow has invalid format` |
+  | G2 | the key is the table's one key | `ClaimGasRow has incorrect key` |
+  | G3 | where the row's pair is `before`'s pair: its previous pair and `changeBlock` are `before`'s (the same record put again: nothing changes) | `ClaimGasRow changes its record without its pair` |
+  | G4 | where the pair differs: `before`'s two pairs are equal, or `block - before.changeBlock` is at least 1,048,576 (`may_change`) | `the claim gas pair changed less than 1,048,576 blocks ago` |
+  | G5 | and the row is `before` changed in this block: its previous pair is `before`'s pair, and `changeBlock` is `block` (`changed`) | `ClaimGasRow does not record its change` |
+
+  No value of `limit` or `setup` is refused. A pair nobody can meet (a `setup` above the
+  `limit`) refuses every transaction that has a claim: the service that writes the row
+  answers for its numbers.
+- **A removal is refused:** `the claim gas record is not removed`. (The removal of a key
+  that has no row is nothing, as everywhere in `native`.)
+- **A state delta.** A put of the row is accepted where G1 and G2 hold; a removal is
+  refused (`Unrecognized key in nativeConstrained`, as for tables 30 and 31). As every
+  row check of a delta it looks at the row alone: that the record changed by the rule is
+  held by the nodes that ran the blocks.
+- **A snapshot** brings the row as it is. A row that does not unpack fails every check
+  of a transaction's budget on the node that reads it.
+- **Which pair a transaction is held to.** The block a transaction names is the one whose
+  id is in the record of recent blocks at its `refBlockIndex` (2.2); its number is the
+  first 4 bytes of that id, most significant first. With the row read from the state the
+  proofs are checked on (the state at the start of the block): a named block before
+  `changeBlock` is held to the previous pair, any other to the pair in force
+  (`in_force`). The block that changes the pair has number `changeBlock`: transactions in
+  it name earlier blocks and are held to the pair their signers read.
+- **The head a signer reads** (2.1, `SigningHead`) carries the pair in force for the
+  block it names, from this row. NOT BUILT: `Transact` answers the default pair until
+  its `signingHead` reads the row (three lines of `signing_head` in its Rust build).
+- NOT BUILT, and not the node's: an action of a system service by which the producers
+  write the row. A test writes it with a privileged test service.
+
+### 4.3 The budget of a transaction: the checks, in their order (NOT BUILT)
+
+One function of the node checks ALL the proofs of one transaction (it replaces the check
+of one claim at a time, which every caller made in a loop: a block that is applied, a
+producer taking a transaction from its queue, the tester, the replay tool). It is made on
+the state at the start of the block, and for EVERY transaction, also one with no claim.
+In this order, the first that fails refusing the transaction:
+
+| # | Check | Refused with |
+|---|---|---|
+| B0 | the block the transaction names is held (2.3) | `the transaction names a block this chain does not hold` |
+| B0a | it has as many proofs as claims | `proofs and claims must have same size` |
+| B1 | no claim: `claimBudget` is 0 (and the check ends here, accepted, with 0 gas) | `a transaction with no claim states the budget 0` |
+| B2 | `n * setup` is at most `gas`, with `n` the number of claims and `gas` the stated gas under the pair of 4.2 (`run_limit`; the product is taken in more than 64 bits) | `the budget is under the setup of its claims` |
+| B3 | each claim in the order of the claims: V1 to V5 of 3.2, its run held to `R = gas - n * setup` (4.4) | 3.2's texts; `a run is over the budget` |
+| B4 | what the runs used, added up (in more than 64 bits), is at most `R` | `the runs together are over the budget` |
+
+Accepted, the function answers `gas`, the whole stated amount: what the sender is billed
+(4.7). The texts of B1, B2, B4 and of a run over are the library's (`claim_gas::Refusal`).
+
+- A claim whose run is over `R` is refused in B3, as that claim's refusal: so a
+  transaction with a run over `R` and a sum over `R` is refused for the run
+  (`claim_gas::settle` has the same order).
+- **Side by side or in turn.** Every run is given the same `R`, whatever the others used:
+  no run's limit hangs on another run. A node may therefore run the claims of a
+  transaction in any order or at once. THE VERDICT AND ITS TEXT ARE THOSE OF CHECKING IN
+  THE ORDER OF THE CLAIMS: the refusal is that of the first claim, in that order, which is
+  refused by itself; only where none is are the runs added up (B4). A node that checks in
+  turn may stop at the first claim that is refused. No node may refuse for the sum before
+  every claim has passed by itself.
+- What this costs a node: a transaction of `n` claims can make it run up to `n * R`
+  before B4 refuses it, and a refused transaction is billed nothing. `n` is at most
+  `gas / setup`. That is the price of "side by side" in section 7; a node's own
+  pre-check (4.6) is where such a transaction is turned away early.
+
+### 4.4 The limit of one run, held exactly (NOT BUILT; the engine's part is tested)
+
+`used` is what a run counted by 4.1, from its entry to its end, the `setup` of each code
+it called included and its own `setup` not. A run is over where `used > R`.
+
+The engine does not stop at the operator that passes a limit: it looks at the gas left
+where a function begins, at the head of each turn of a loop and after a bulk operator,
+and stops a run that has by then used AS MUCH AS it was given, or more. So a run given
+`R` could end having used a few units more. The node therefore gives each run `R + 1`
+(`R` where that does not fit 64 bits) and counts it over where
+
+- the engine stopped it for gas, or
+- a charge of the node (4.1: a call's 500, its bytes, a callee's `setup`) was more than
+  it had left, or
+- it ended, in whatever way, with nothing left.
+
+Each of the three is so exactly when `used > R`, and a run that ends with something
+left has used exactly `R + 1` less what is left. A run that is over is refused with
+`a run is over the budget`, whatever else it did: returned `true`, returned anything
+else, aborted.
+
+ONE THING IS THE ENGINE'S AND NOT THE RULE'S: a run that goes over `R` and then FAILS BY A
+TRAP (an out-of-bounds access, a division by zero, ...) before the engine has looked
+again is refused with the trap's text where the engine had not yet written its count
+down. Refused either way; only the text differs, and both native node programs run the
+same engine. (An abort is a call to the node, where the count is exact: an abort after
+`R` is passed is `a run is over the budget`.)
+
+Gas is carried from code to code: when verify code calls other code the callee goes on
+with what the caller has left, and the caller with what the callee left, whether the
+callee is another instance or the caller's own (a code that calls its own id, or is
+called back).
+
+### 4.5 A node's own shortcut under the budget (NOT BUILT)
+
+3.2's token stands for a run only where everything the outcome hangs on is the same.
+With a budget the outcome hangs on what the run USED. So:
+
+- a posted verify run (a node's pre-check) is metered like any run of a claim's code, and
+  its token is the 32 bytes of 3.2's hash followed by `used` as 8 bytes, least
+  significant first. The hash is over `used` too (a last member of the hashed record);
+- a check that is handed a token makes V1 to V3 as before, takes `used` from the token's
+  last 8 bytes, and takes the token where its first 32 bytes are the hash of what this
+  state gives with that `used`. The claim is then held to `R` by that `used` (over:
+  `a run is over the budget`) and `used` goes into the sum of B4, exactly as if the run
+  had been made here;
+- as before, a run that called other code leaves a token that stands for nothing: what
+  it used hangs on the pair too (a callee's `setup`).
+
+`used` of a run that called nothing hangs on the code, the arguments and the limits for
+proofs, which the hash already names: it is the same on every node. So a node with a
+token and a node without reach the same verdict, with the same text.
+
+The pre-check has no transaction in hand, only the claim's action. It gives the run the
+larger `limit` of the record's two pairs, as a bound of its own: no transaction can give
+one run more. Its time limit stays: it is the node's own and decides no block.
+
+A token is the node's own matter (3.2): its form is no rule between nodes. `RTransact`
+hands tokens on as bytes and needs no change for the 8 more.
+
+### 4.6 A sign-in, a block, a producer
+
+- **A node applying a block** sets no time limit on a claim's run and needs none: gas
+  ends every run, the same on every node. No clock decides whether a block is taken.
+  NOT BUILT.
+- **A producer** taking a transaction from its queue makes the same check. Its own time
+  limit for proofs (`proof-timeout-ms`), where it has set one, stays: by it a producer
+  declines a transaction it could have taken, which is no rule of the chain. NOT BUILT.
+- **A sign-in** names no block and is held to the pair in force (`in_force` with no
+  block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
+  (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
+  it cannot be built in the node alone: a sign-in is checked by a node-local service
+  (`RTransact`), which today calls a checker's account itself and by id needs "a checker
+  run by id from a service" (3.3, "Not in this part"). When that part is written, a
+  sign-in's claims are checked by the function of 4.3 with no block named. What the
+  node's part can show until then: the pair in force for no block is the current pair
+  after a change (the library's `in_force`, held to the vector file's `inForce`).
+
+### 4.7 Billing: where the stated gas goes (NOT BUILT)
+
+How processor time is billed today: the node pushes nothing. `Transact`'s
+`processTransaction`, after the actions and the callbacks and only where resource
+monitoring is on and authority is enforced, reads the time (`CpuLimit::getCpuTime`) and
+calls `VirtualServer::useCpuSys(sender, nanoseconds)`, then `finishTx`.
+
+The stated gas needs nothing of the node either: `Transact` has the transaction (its
+`claimBudget`), reads table 32 and the record of recent blocks from `native`, and
+computes `gas = claim_gas::gas(in_force(record, named block).limit, claimBudget)` with
+the library's functions, the ones the node's check used. It reads the row in the middle
+of the block and the node read it at the block's start; the change rule (4.2, G4) makes
+the two agree: a transaction of the block that changed the pair names an earlier block
+and is held to the previous pair by both.
+
+The hand-off is the call `Transact` already makes: `useCpuSys(sender, nanoseconds,
+proofGas)`, the gas as a third argument, the whole stated amount and not what the runs
+used. A transaction that was refused for its proofs never reaches `Transact`, so nothing
+is billed for it.
+
+What is missing, exactly:
+
+1. `Transact` (Rust build): the computation above and the third argument (about ten
+   lines of `process_transaction` in `service-rs/src/state.rs`); its stored test module
+   rebuilt.
+2. `VirtualServer`: the action's third argument, and A PRICE for the second processor
+   resource. It prices nanoseconds today (`RateLimitPricing` for `Cpu`); what a unit of
+   proof gas costs, whether it shares the processor's price curve or has one, its
+   settings and its line in a billing event are the billing service's rule and its
+   owner's decision. Nothing here invents one.
+3. The same in the C++ builds of both services.
+
+### 4.8 Tests
+
+BUILT (the engine crate, `cargo test -p psizam --features engine --lib`):
+
+1. `what_each_cost_table_counts`: nine small modules counted by hand under the engine's
+   own table and under `Costs::EveryOperator`: one operator; the operators the engine's
+   table has free; `return`; a function that begins to run; `if` with either arm; a loop
+   of 100 turns and of none; a fill of 4,096 bytes.
+2. `the_count_is_the_same_however_the_engine_is_set`: both profiles, service debugging,
+   a pool.
+3. `a_limit_is_exact_when_the_call_is_given_one_more`: a run of 908 units ends when it
+   is given 904 to 907 (the engine does not look after 903), and for every limit from
+   898 to 911 "given one more, failed or nothing left" is exactly "used more than the
+   limit".
+
+NOT BUILT, each to be seen failing before its code (the node's `native_functions`
+tests unless said):
+
+4. The vector file through the node's own functions: `budget` (each case as a
+   transaction whose checkers use exactly the stated amounts), `inForce` and `change`
+   (through table 32's put, block by block).
+5. Claims and budget 0; `n * setup` over the stated gas; no claim and a budget.
+6. A checker that uses `R - 1`, `R` and `R + 1`.
+7. Two claims whose runs are each within `R` and together over; a run over and a sum
+   over (refused for the run).
+8. A checker that calls a second code: the callee's `setup` drawn once, also when it is
+   called twice; a call to its own id draws nothing.
+9. The same verdict and `used` with a token and without; a token whose `used` is not the
+   run's is not taken; a run that called other code is run again.
+10. The same verdict and text with the claims in either order.
+11. Table 32: G1 to G5 each with its text, the removal, the default record, a state
+    delta's row.
+12. The pair at the named block and the pair in force after a change.
+13. The node's calls: each call of 4.1's table costs what the table says.
+14. That an accepted transaction's whole stated gas reaches `useCpuSys`: with 4.7.
+
+### 4.9 The other half
+
+What the native node program written in C++ and the C++ services have to do for this
+step, from this text and the vector file: the engine's setting (the cost table of 4.1,
+through the shim, with "give `R + 1`"); the charges of the node's calls; `setup` for a
+called code; table 32 with G1 to G5 and its delta check; the one function of 4.3 in
+place of the check of one claim; the token of 4.5 (its own form, the same rule); the
+library's `claim_gas` twin (step 2.1); `Transact` and `VirtualServer` (4.7).
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

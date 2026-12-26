@@ -648,6 +648,37 @@ never changed them) nothing can be forgotten and they may change in any block. A
 held to the current pair.
 (`vectors/claim-gas.json`: the patterns, the pair in force, the change rule, the sums.)
 
+What the lines above leave open, as step 4 writes it out (`claims-build.md`, "Step 4", has
+each point with its exact refusal texts and says what of it is built):
+
+- **The count of an operator is TO BE DECIDED** (step 4, 4.1). The engine both native node
+  programs link counts 1 for each operator executed but `else` and `end`, 1 more for each
+  function that begins to run, and 1 more for each byte, page or element of a bulk operator
+  (`memory.fill`, `memory.copy`, `memory.grow`, ...). It cannot leave the function's unit
+  out. The first line of this section stands until that is decided.
+- A call to the node costs its 500 before the call is looked at, also where the call is
+  refused. Its bytes are those the node copies out of or into the caller's memory; a byte
+  `sha256` hashes costs 20 in place of 1. `abortMessage` costs nothing.
+- A checker that a run calls draws `setup` from that run once in one check: the first time
+  it is entered, after it is found and before it is loaded. A call of a code to its own id
+  draws nothing.
+- Before anything runs, in this order: the named block is held; there are as many proofs
+  as claims; no claim states 0; `n * setup` is at most `gas`.
+- A run is over where it used more than `gas - n * setup`, exactly, wherever the engine
+  happens to stop it. Every run is given that same limit, whatever the other runs used.
+- The verdict is that of checking the claims in their order: the first claim that is
+  refused by itself refuses the transaction, with its own text. Only where none is are the
+  runs added up. So a run over is said before a sum over.
+- A node's own earlier check of a claim may stand for a run only with what that run used,
+  which is held to the limit and added to the sum as if the run were made again.
+- The record of the pair is one row of the node (native table 32), written by a privileged
+  service and held to the change rule by the node when it is put. A chain that never wrote
+  it has the provisional pair as both pairs, changed at block 0. A change records the pair
+  before it and the number of its block; the row is not removed.
+- The number of the block a transaction names is the first 4 bytes of the id it names.
+- The service Transact hands `gas` to the billing service in the call it makes for
+  processor time. What a unit of gas costs is the billing service's rule.
+
 ## 8. What a signer does, in order
 
 1. The person says yes. Nothing a person waits on comes after this.
