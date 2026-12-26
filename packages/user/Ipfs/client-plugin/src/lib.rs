@@ -745,14 +745,12 @@ impl ApiHandler for Files {
         // shown, and is only held against it.
         let kept = node::site(&me.to_string(), None).await?.kept;
         let Some(cid) = Cid::parse(&kept) else {
-            return Err(Error::of(
-                kind::REFUSED,
+            return Err(Error::new(
                 "There is no folder at /site of your files to publish.",
             ));
         };
         if folder != kept {
-            return Err(Error::of(
-                kind::REFUSED,
+            return Err(Error::new(
                 "The folder at /site of your files changed since it was shown here. Look at it again, then publish it.",
             ));
         }

@@ -2618,9 +2618,11 @@ fn a_folder_that_is_not_the_one_kept_at_site_now_is_not_published() {
     open(&mut host, "/");
     let start = seen(&host);
     let refusal = publish_site(&mut host, EMPTY_FOLDER).unwrap_err();
-    assert!(
-        refusal.contains("There is no folder at /site of your files to publish."),
-        "{refusal}"
+    // (The plugin's own refusal, in its own words: a sentence with no
+    // kind in front, which a view shows as it is.)
+    assert_eq!(
+        refusal,
+        "There is no folder at /site of your files to publish."
     );
     assert_eq!(
         seen(&host),
@@ -2635,7 +2637,7 @@ fn a_folder_that_is_not_the_one_kept_at_site_now_is_not_published() {
     let refusal = publish_site(&mut host, &one).unwrap_err();
     assert_eq!(
         refusal,
-        "refused: The folder at /site of your files changed since it was shown here. Look at it again, then publish it."
+        "The folder at /site of your files changed since it was shown here. Look at it again, then publish it."
     );
     assert_eq!(
         seen(&host),
