@@ -199,6 +199,20 @@ instance's current action. Database reads never set or clear it.
 - INVARIANT: an execution that is aborting never succeeds, whatever its callers do or return
   (transaction, callback, verify run, index event alike). So none of this is consensus.
 - For index services and callbacks the abort bytes go nowhere.
+- A CALL IN THE CALLBACK MODE, ON A NODE THAT APPLIES A BLOCK, LEAVES NO MARK OF AN ABORT ON
+  THE TRANSACTION (gofractally/psibase#3326). `call` with the flag value 2 is answered there
+  what the block recorded. The node runs the callee all the same, with code of its own where
+  it has some in the chain's place, and whatever that run ends with is the node's own
+  business and is dropped: an abort of the callee, an abort below it of which the callee was
+  told, a callee that was told and went on (by a host call or by returning), a trap, a limit.
+  Only a timeout comes out. When the run has ended, what the node knows of aborts is put back
+  to what it was when the call began: that the execution is aborting, the abort that began
+  it, that the failure in flight is a service's own, and the bytes of the last abort. So the
+  caller is told of no abort from that run and goes on as it did on the node that produced
+  the block; a failure the node raises afterwards is the node's and no abort handed to a
+  caller; and an abort the transaction's own services make afterwards is theirs, named by
+  itself. On a node that PRODUCES nothing is dropped: the run's failure reaches the caller as
+  any callee's does. (Built in the Rust node; the node program written in C++ follows.)
 
 ### Types
 - Schema: an `errors` member beside `actions`: the service's error type, ONE pSSZ variant per

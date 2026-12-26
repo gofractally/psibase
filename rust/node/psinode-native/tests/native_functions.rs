@@ -1716,9 +1716,9 @@ mod callback_mode {
 /// Here the call fails on the applying node in two ways. The service
 /// called aborts: dropped, and the node agrees with the block. The service
 /// called is told of the abort of a service IT called, and aborts in its
-/// turn: that has to be dropped the same way. (As the node is, the second
-/// leaves the transaction aborting on that node, which then refuses a
-/// block the producer made: this test fails until that is mended.)
+/// turn: that has to be dropped the same way. (As the node was, the second
+/// left the transaction aborting on that node, which then refused a block
+/// the producer had made: gofractally/psibase#3326.)
 #[test]
 fn a_node_that_applies_a_block_drops_a_callbacks_failure_that_began_in_its_callee() {
     use callback_mode::*;
