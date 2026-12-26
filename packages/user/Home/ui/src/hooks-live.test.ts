@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, ErasedSaid, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, Watch } from "./hooks";
 import { type FuelAnswer, type MoneyAnswer, OF_ANOTHER, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
 import { PREPARED } from "./prepared";
 import providerQuery from "./queries/profiles/provider.graphql";
@@ -44,6 +44,7 @@ const door = () => {
         /** Each time the frame was asked what the person was not told of: the way to answer it. */
         missed: [] as ((said: SignedMissed) => void)[],
     };
+    const erase = { asked: [] as ((taken: boolean) => void)[], sent: [] as ((said: ErasedSaid) => void)[] };
     const way: Door = {
         ask: (app, method, args) => {
             asked.push([app, method, args]);
@@ -102,6 +103,10 @@ const door = () => {
             signed.sent.push({ did: "told", ids: [...ids] });
             return Promise.resolve(signed.says);
         },
+        // ERASING WHAT THIS BROWSER KEPT, as the supervisor's frame is asked for it: each asking of whether it takes the
+        // word (the way to say so), and each word sent (the way to answer it).
+        eraseTaken: (then) => void erase.asked.push(then),
+        eraseKept: () => new Promise((said) => void erase.sent.push(said)),
     };
     return {
         way,
@@ -112,6 +117,7 @@ const door = () => {
         heard,
         background,
         signed,
+        erase,
         answers: (with_: typeof answer) => void (answer = with_),
         tells: (app: string, event: string, block?: number) => (heard.get(`${app} ${event}`) ?? []).forEach((handler) => handler(block, undefined)),
     };
@@ -1336,5 +1342,70 @@ describe("the record of what this browser sent: who may read it is the superviso
         const timers = vi.getTimerCount();
         vi.advanceTimersByTime(10 * 60_000);
         expect([timers, signed.lists.length]).toEqual([0, 1]);
+    });
+});
+
+describe("erasing what this browser kept: the supervisor's frame does it, asked through the dock's one frame of it", () => {
+    /** Whoever asks whether the word is taken, and everything they are told. */
+    const asking = (hooks: HomeHooks) => {
+        const said: boolean[] = [];
+        return { said, stop: hooks.eraseTaken((now) => void said.push(now)) };
+    };
+    it("BEFORE THE DOCK HAS ITS SUPERVISOR: nothing is said of whether the word is taken, and an erasing is answered `not-taken`", async () => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        const { said } = asking(hooks);
+        expect([said, await hooks.eraseKept()]).toEqual([[], { ok: false, why: "not-taken" }]);
+    });
+    it.each([true, false])("THE DOOR IS ASKED ONCE, when the dock has its supervisor; what its frame says (%s) is told to whoever asked before, and at once to whoever asks after", (taken) => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        const early = asking(hooks);
+        const plugins = door();
+        hooks.connect(plugins.way);
+        const before = [...early.said];
+        plugins.erase.asked[0](taken);
+        const late = asking(hooks);
+        expect([plugins.erase.asked.length, before, early.said, late.said]).toEqual([1, [], [taken], [taken]]);
+    });
+    it("whoever asks after the dock has its supervisor and before its frame has said is told nothing until it says", () => {
+        const { hooks, erase } = made();
+        const { said } = asking(hooks);
+        const before = [...said];
+        erase.asked[0](true);
+        expect([before, said]).toEqual([[], [true]]);
+    });
+    it("whoever stopped asking is told nothing", () => {
+        const { hooks, erase } = made();
+        const { said, stop } = asking(hooks);
+        stop();
+        erase.asked[0](true);
+        expect(said).toEqual([]);
+    });
+    it("ANOTHER SUPERVISOR'S FRAME: what the one before said holds no longer (whoever asks is told nothing until the new one says), and a late word of the one before is told to nobody", () => {
+        const { hooks, erase } = made();
+        erase.asked[0](true);
+        const next = door();
+        hooks.connect(next.way);
+        const { said } = asking(hooks);
+        erase.asked[0](false);
+        const before = [...said];
+        next.erase.asked[0](true);
+        expect([before, said]).toEqual([[], [true]]);
+    });
+    it("THE WORD IS THE DOOR'S OWN: sent once, nothing is answered before its frame answers, and then what it answered", async () => {
+        const { hooks, erase } = made();
+        const said: ErasedSaid[] = [];
+        void hooks.eraseKept().then((word) => void said.push(word));
+        await turn();
+        const before = [...said];
+        erase.sent[0]({ ok: false, why: "not-erased" });
+        await turn();
+        expect([erase.sent.length, before, said]).toEqual([1, [], [{ ok: false, why: "not-erased" }]]);
+    });
+    it("NOTHING HERE RUNS ON A CLOCK: asking and sending set no timer", () => {
+        vi.useFakeTimers();
+        const { hooks } = made();
+        asking(hooks);
+        void hooks.eraseKept();
+        expect(vi.getTimerCount()).toBe(0);
     });
 });

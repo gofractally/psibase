@@ -756,3 +756,77 @@ describe("what the person was not told of, as the dummy keeps and lists it", () 
         expect([without, again, await dummy.hooks.signedMissed(), watching(dummy.hooks.signedList).items[0].data?.length]).toEqual([[{ ok: true, missed: [], more: false }, { ok: false, why: "no-answer" }], { ok: true, missed: [ROW(1)], more: false }, { ok: true, missed: [], more: false }, 1]);
     });
 });
+
+describe("erasing what this browser kept: the supervisor's side, as the dummy answers it", () => {
+    const ID = "ab".repeat(32);
+    /** A dummy whose supervisor keeps something of each kind for the account: a background switch, a line on who may read the record, and a row of a transaction not sent from here. */
+    const kept = () => {
+        const dummy = hooksDummy();
+        dummy.data.background = [{ app: "mail", on: true, reason: "Fetch new mail", at: 1 }];
+        dummy.data.signed = [{ app: "activity", allowed: true, at: 2 }];
+        dummy.signedFound(ID, { at: 3 });
+        const lists = { background: watching(dummy.hooks.backgroundList), signed: watching(dummy.hooks.signedList) };
+        /** How many of each the supervisor keeps now, and how many apps each list last handed. */
+        const now = () => [dummy.data.background.length, dummy.data.signed.length, dummy.data.elsewhere.length, lists.background.items.at(-1)?.data?.length, lists.signed.items.at(-1)?.data?.length];
+        return { dummy, now };
+    };
+    const asking = (dummy: ReturnType<typeof hooksDummy>) => {
+        const said: boolean[] = [];
+        return { said, stop: dummy.hooks.eraseTaken((taken) => void said.push(taken)) };
+    };
+    const turn = async () => {
+        for (let i = 0; i < 4; ++i) await Promise.resolve();
+    };
+
+    it("its frame takes the word: whoever asks is told so at once", () => {
+        expect(asking(hooksDummy()).said).toEqual([true]);
+    });
+    it("a frame that has not come up says nothing; when it is put to say, whoever asked is told, and whoever stopped asking is not", () => {
+        const dummy = hooksDummy();
+        dummy.eraseTakes(undefined);
+        const [one, gone] = [asking(dummy), asking(dummy)];
+        gone.stop();
+        const before = [...one.said];
+        dummy.eraseTakes(false);
+        expect([before, one.said, gone.said]).toEqual([[], [false], []]);
+    });
+    it("THE WORD: answered that all of it is gone, and it is: the supervisor keeps none of the three, and whoever watches its lists is handed them empty; kept among what Home did", async () => {
+        const { dummy, now } = kept();
+        const before = now();
+        const said = await dummy.hooks.eraseKept();
+        expect([before, said, now(), dummy.done]).toEqual([[1, 1, 1, 1, 1], { ok: true }, [0, 0, 0, 0, 0], [{ did: "eraseKept", with: undefined }]]);
+    });
+    it.each([
+        { ok: false, why: "not-erased" },
+        { ok: false, why: "not-the-dock" },
+    ] as const)("put to answer a failure (%o): answered so, and nothing the supervisor keeps is gone", async (failure) => {
+        const { dummy, now } = kept();
+        dummy.eraseSays(failure);
+        expect([await dummy.hooks.eraseKept(), now()]).toEqual([failure, [1, 1, 1, 1, 1]]);
+    });
+    it("PUT TO ANSWER NOTHING YET: the erasing runs, and nothing is gone; the answer that is put then ends it, and what it says holds", async () => {
+        const { dummy, now } = kept();
+        dummy.eraseSays();
+        const said: unknown[] = [];
+        void dummy.hooks.eraseKept().then((word) => void said.push(word));
+        await turn();
+        const running = [[...said], now()];
+        dummy.eraseSays({ ok: true });
+        await turn();
+        expect([running, said, now()]).toEqual([[[], [1, 1, 1, 1, 1]], [{ ok: true }], [0, 0, 0, 0, 0]]);
+    });
+    it("a frame that does not take the word, or has not come up: `not-taken`, and nothing is gone", async () => {
+        const { dummy, now } = kept();
+        dummy.eraseTakes(false);
+        const refused = await dummy.hooks.eraseKept();
+        dummy.eraseTakes(undefined);
+        expect([refused, await dummy.hooks.eraseKept(), now()]).toEqual([{ ok: false, why: "not-taken" }, { ok: false, why: "not-taken" }, [1, 1, 1, 1, 1]]);
+    });
+    it("from the start again: its frame takes the word and answers that all is gone", async () => {
+        const dummy = hooksDummy();
+        dummy.eraseTakes(false);
+        dummy.eraseSays({ ok: false, why: "not-erased" });
+        dummy.reset();
+        expect([asking(dummy).said, await dummy.hooks.eraseKept()]).toEqual([[true], { ok: true }]);
+    });
+});

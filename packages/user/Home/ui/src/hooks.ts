@@ -179,15 +179,49 @@ export interface SignedHooks {
     signedTold(ids: readonly string[]): Promise<SignedSaid>;
 }
 
+// ---- erasing what this browser kept: the supervisor's frame does it, in its own storage (Supervisor host/erase-dock.ts) ----
+/**
+ * Why "Erased" is not said. The frame's own two words: `not-erased` (a part could not be emptied; the others are gone)
+ * and `not-the-dock` (the word was not taken: nothing was erased). And two of Home's: `not-taken` (the frame has not
+ * come up, or does not know the word: nothing was sent) and `refused` (an answer that is none of these). NONE OF THEM
+ * IS SHOWN: Home says each in its own plain words (erase-core.ts `ERASE_WORDS.why`).
+ */
+export type ErasedWhy = "not-erased" | "not-the-dock" | "not-taken" | "refused";
+/** The frame's answer to the word. `ok`: all of it is gone. */
+export type ErasedSaid = { ok: true } | { ok: false; why: ErasedWhy };
+
+/**
+ * WHAT HOME'S SETTINGS ASK OF THE SUPERVISOR TO ERASE WHAT THIS BROWSER KEPT (what the person and their apps saved on
+ * this device, for every account): one word and its answer. Both sets of hooks answer: the live ones through the frame
+ * of the supervisor's host that Home holds (carry.ts), the dummy from its sample.
+ */
+export interface EraseHooks {
+    /**
+     * WHETHER THE SUPERVISOR'S FRAME TAKES THE WORD, as its hello says. `onSaid` is handed it when it is known (at
+     * once, where it is by now) and NOTHING UNTIL THEN: a frame that has not come up has not said. The function
+     * returned stops it.
+     */
+    eraseTaken(onSaid: (taken: boolean) => void): () => void;
+    /**
+     * `erase-kept`: the frame erases, in its own storage, and answers when that has ended. Never rejects. NOTHING ENDS
+     * THE WAIT BUT THE FRAME'S ANSWER. Where the word would not be taken (`eraseTaken` said no, or nothing yet) it is
+     * not sent, and this is answered `not-taken` at once.
+     */
+    eraseKept(): Promise<ErasedSaid>;
+}
+
 /**
  * The dock's way to the apps' plugins (carry.ts): a question, which only reads (`ask`); what the person does in the
  * dock's own UI (`intent`: the one call a plugin may have a transaction signed for); an event, a channel kept open
- * for events, a live query. And its way to the supervisor's own records: of background transactions, and of which
- * apps may read what this browser sent.
+ * for events, a live query. And its way to the supervisor's own records: of background transactions, of which apps
+ * may read what this browser sent, and the word that erases what this browser kept.
  */
-export type Door = Pick<Carrier, "ask" | "intent" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold">;
+export type Door = Pick<
+    Carrier,
+    "ask" | "intent" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold" | "eraseTaken" | "eraseKept"
+>;
 
-export interface HomeHooks extends BackgroundHooks, SignedHooks {
+export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     /** The dock has its one supervisor: the way to the plugins from here on. (The dummy asks nothing of it.) */
     connect(door: Door): void;
     /**
