@@ -12,7 +12,9 @@ use psibase::*;
 const APP: AccountNumber = Wrapper::SERVICE;
 /// A provider's secret, as its daemon would hold it (never on the chain).
 const SEED: &str = "0707070707070707070707070707070707070707070707070707070707070707";
-const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+/// (No two of its bytes are the same: a digest said with its bytes moved,
+/// or with one of them repeated, is then another digest.)
+const DIGEST: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
 
 /// Why a call failed, in the service's own words.
 fn refused<T: std::fmt::Debug>(result: Result<T, psibase::Error>) -> String {
@@ -140,6 +142,208 @@ fn a_key_is_published_once_by_the_provider_its_owner_chose(
         (stored.owner, stored.provider, stored.public_root),
         (bridge, alice, root)
     );
+    Ok(())
+}
+
+/// What `merkle.emit` is called with (the partition, the key, the value,
+/// the days), as the call packs it.
+type Emit = psibase::services::merkle::action_structs::emit;
+
+/// Every `merkle.emit` a transaction made: who called it, and its packed
+/// arguments.
+fn merkle_events(trace: &TransactionTrace) -> Vec<(AccountNumber, Vec<u8>)> {
+    fn events(action: &ActionTrace, found: &mut Vec<(AccountNumber, Vec<u8>)>) {
+        if action.action.service == account!("merkle")
+            && action.action.method == MethodNumber::from("emit")
+        {
+            found.push((action.action.sender, action.action.rawData.to_vec()));
+        }
+        for inner in &action.inner_traces {
+            if let InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                events(inner, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    trace
+        .action_traces
+        .iter()
+        .for_each(|action| events(action, &mut found));
+    found
+}
+
+/// A REQUEST IS SAID AS A PROVABLE EVENT (gofractally/psibase#2732): one
+/// merkle event, emitted by this service, under the key a daemon finds it
+/// by (01, then the request's id, the highest byte first), kept 30 days,
+/// whose value is the request's record in bytes: its id, its key's id,
+/// the provider's account, the path, THE DIGEST AS ITS 32 BYTES and the
+/// public key as its 33. A daemon signs by that leaf and its proof, and
+/// by nothing its node says: so every part a signature depends on is in
+/// it, and nothing in it is text.
+///
+/// A key request gets no event (what answers it is a public key, the same
+/// whoever asks).
+///
+/// The faults this catches: a request with no event (no daemon could ever
+/// prove it, so none would sign); an event under another key, kept for
+/// fewer days, or said by a caller's word and not by this service; a
+/// value that leaves out, or says otherwise, any part of what is signed
+/// (a daemon would then sign something the chain never asked for).
+#[psibase::test_case(packages("Signing"))]
+fn a_request_is_said_as_a_provable_event(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _, bridge) = chain_with_providers(&chain)?;
+    let asked = Wrapper::push_from(&chain, bridge).newKey(alice);
+    assert!(merkle_events(&asked.trace).is_empty(), "a key request");
+    let key = asked.get()?;
+    made_final(&chain);
+    let root = signing_core::public_key(SEED, key).unwrap();
+    Wrapper::push_from(&chain, alice)
+        .publishKey(key, root.clone())
+        .get()?;
+
+    let asked = Wrapper::push_from(&chain, bridge).requestHash(key, vec![0, 9], DIGEST.to_string());
+    let said = merkle_events(&asked.trace);
+    let request = asked.get()?;
+    assert_eq!(request, 1);
+    assert_eq!(said.len(), 1, "one event a request");
+    let (emitter, arguments) = &said[0];
+    assert_eq!(*emitter, APP, "the leaf's emitter is whoever called merkle");
+    let said: Emit = psio::from_pssz(arguments).expect("merkle.emit's arguments");
+    assert_eq!((said.thread, said.days), (0, 30));
+    assert_eq!(said.key, [1, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(said.key, signing_core::request_key(request));
+    let value = said.value;
+
+    // THE VALUE, each part spelled out here and not taken from the row.
+    let digest: [u8; 32] = core::array::from_fn(|at| 0xa0 + at as u8);
+    let public_key = signing_core::child_public(&root, &[0, 9]).unwrap();
+    let expected = signing_core::Requested {
+        id: 1,
+        key: 1,
+        provider: alice.value,
+        path: psio::pssz::BoundedList(vec![0, 9]),
+        digest,
+        public_key: signing_core::public_bytes(&public_key).unwrap(),
+    };
+    assert_eq!(signing_core::Requested::read(&value), Ok(expected.clone()));
+    assert_eq!(value, expected.packed());
+    // (The digest and the key are there as bytes: their hex text is not.)
+    let has = |needle: &[u8]| value.windows(needle.len()).any(|w| w == needle);
+    assert!(has(&digest) && has(&expected.public_key));
+    assert!(!has(DIGEST.as_bytes()) && !has(public_key.as_bytes()));
+    // The row says the same request, as before.
+    let stored = Wrapper::push_from(&chain, bridge)
+        .getRequest(request)
+        .get()?;
+    assert_eq!(
+        (
+            stored.key,
+            stored.provider,
+            stored.path,
+            stored.hash,
+            stored.public_key
+        ),
+        (1, alice, vec![0, 9], DIGEST.to_string(), public_key)
+    );
+
+    // A second request is a second event, under its own key.
+    let again = Wrapper::push_from(&chain, bridge).requestHash(key, vec![], "cd".repeat(32));
+    let said = merkle_events(&again.trace);
+    assert_eq!(again.get()?, 2);
+    assert_eq!(said.len(), 1);
+    let said: Emit = psio::from_pssz(&said[0].1).expect("merkle.emit's arguments");
+    assert_eq!(said.key, [1, 0, 0, 0, 0, 0, 0, 0, 2]);
+    let second = signing_core::Requested::read(&said.value).unwrap();
+    assert_eq!(
+        (second.id, second.path.0.len(), second.digest),
+        (2, 0, [0xcd; 32])
+    );
+    Ok(())
+}
+
+/// A WAITING REQUEST IS SAID AGAIN, BY ANYONE, IN THE SAME BYTES
+/// (gofractally/psibase#2732). A daemon proves a request from the
+/// producers it has followed to; a request whose first event can no
+/// longer be proven is said again in a block of today, and the daemon
+/// that reads the second event reads the first one's request.
+///
+/// The faults this catches: a second event that says anything else than
+/// the first (another digest, path or key would be signed on the chain's
+/// word); one said for a request that is answered, or for none (an event
+/// nobody is waiting for); a row changed by the asking (the request's own
+/// block is what `publishSig` holds a signature back for); and an action
+/// only the owner can call (the owner is an app: it has no hand to ask
+/// with when a provider's daemon falls behind).
+#[psibase::test_case(packages("Signing"))]
+fn a_waiting_request_is_said_again_by_anyone_in_the_same_bytes(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    let passer_by = account!("carol");
+    chain.new_account(passer_by)?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    made_final(&chain);
+    Wrapper::push_from(&chain, alice)
+        .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+        .get()?;
+    let asked = Wrapper::push_from(&chain, bridge).requestHash(key, vec![0, 9], DIGEST.to_string());
+    let first = merkle_events(&asked.trace);
+    let request = asked.get()?;
+    assert_eq!(first.len(), 1);
+    let row = |chain: &Chain| {
+        let r = Wrapper::push_from(chain, bridge)
+            .getRequest(request)
+            .get()
+            .unwrap();
+        (
+            r.id,
+            r.key,
+            r.provider,
+            r.path,
+            r.hash,
+            r.public_key,
+            r.requested_block,
+            r.signature,
+            r.complete,
+        )
+    };
+    let before = row(&chain);
+    made_final(&chain);
+
+    // Somebody who owns nothing here asks, some blocks later: one event,
+    // by this service, and every byte of the first one's call (the
+    // partition, the key, the value, the days).
+    let again = Wrapper::push_from(&chain, passer_by).sayAgain(request);
+    let second = merkle_events(&again.trace);
+    again.get()?;
+    assert_eq!(second, first);
+    assert_eq!(second[0].0, APP);
+    // The row is as it was: the block it names is still the first one's.
+    assert_eq!(row(&chain), before);
+    // And again, as often as it is asked.
+    let third = Wrapper::push_from(&chain, bob).sayAgain(request);
+    assert_eq!(merkle_events(&third.trace), first);
+    third.get()?;
+
+    // No request: refused.
+    assert!(refused(
+        Wrapper::push_from(&chain, passer_by)
+            .sayAgain(request + 1)
+            .get()
+    )
+    .contains("Unknown hash request"));
+
+    // An answered request is not said again.
+    let signature = signing_core::sign(SEED, key, &[0, 9], DIGEST).unwrap();
+    Wrapper::push_from(&chain, alice)
+        .publishSig(request, signature)
+        .get()?;
+    assert!(refused(
+        Wrapper::push_from(&chain, passer_by)
+            .sayAgain(request)
+            .get()
+    )
+    .contains("Signing request is not waiting"));
     Ok(())
 }
 

@@ -17,6 +17,10 @@ const crates = {
     psibase_macros: "rust/psibase_macros",
     psibase_service: "rust/psibase_service",
     psio: "external/psio/rust/psio",
+    // The provider's daemon checks a request's proof with the relay's own
+    // checks (offchain/daemon/src/proof.rs).
+    "relay-core": "packages/user/Relay/core",
+    "merkle-core": "packages/user/Merkle/core",
 };
 for (const path of Object.values(crates)) {
     if (!existsSync(join(source, path, "Cargo.toml"))) {

@@ -1,4 +1,10 @@
 //! Generic signature-only daemon. Depends only on cryptography, HTTP and Psibase submission.
+// What a request is signed on from here on (gofractally/psibase#2732). A
+// pass does not call it yet: that is the next step, and until then only
+// its tests do.
+#[allow(dead_code)]
+mod proof;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
