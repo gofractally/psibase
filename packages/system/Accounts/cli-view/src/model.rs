@@ -517,19 +517,26 @@ fn rows(facts: &[(&str, String)]) -> Vec<String> {
         .collect()
 }
 
-/// What is known of a file the person chose. Its hash is the file's own, as
-/// it was read on this device.
+/// What is known of a file the person chose. Its size is of the bytes the
+/// plugin read: of a file longer than any program that is one byte past the
+/// most, and the rest was not read. Its hash is the CHAIN'S: of the code the
+/// file is sent as, under the name a request's hash has, so that the person
+/// compares it with what the chain holds afterwards.
 fn facts(chosen: &Chosen) -> Vec<(&'static str, String)> {
+    let most = accounts_client_api::MAX_CODE as u64;
     let mut facts = vec![
         ("File", chosen.name.clone()),
         (
             "Size",
-            format!("{} ({} bytes)", size_words(chosen.size), chosen.size),
+            match chosen.size > most {
+                true => format!("more than {} ({most} bytes)", size_words(most)),
+                false => format!("{} ({} bytes)", size_words(chosen.size), chosen.size),
+            },
         ),
     ];
     if !chosen.code_hash.is_empty() {
         facts.push((
-            "File fingerprint (SHA-256)",
+            "Code hash (SHA-256 of the stored code)",
             fingerprint_words(&chosen.code_hash),
         ));
     }
@@ -579,13 +586,14 @@ pub fn lines(model: &Model) -> Vec<String> {
         lines.push("  a   Allow".to_string());
         lines.push("  d   Don't allow".to_string());
         lines.push(String::new());
-        // The hash of a request is the chain's: of the code as it is stored, not of a file.
+        // The hash of a request is the chain's: of the code as it is stored, not of a file. Its size is what
+        // the app STATED for the code and nobody checked: it is named so, and nothing here calls the code a program.
         lines.extend(details(
             model,
             &[
                 ("Asked", when(request.asked_at)),
                 (
-                    "Size of the new program",
+                    "Size stated for the code",
                     format!(
                         "{} ({} bytes)",
                         size_words(request.size as u64),
