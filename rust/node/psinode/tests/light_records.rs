@@ -729,6 +729,19 @@ fn join_with(
     parts: &[Part],
     claimed: Option<&StateChecksum>,
 ) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
+    join_with_rows(source, headers, head, &[], parts, claimed)
+}
+
+/// `join_with`, with `native` as more rows of the state's `native`
+/// database, in the one part that has its status row.
+fn join_with_rows(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    native: &[(Vec<u8>, Vec<u8>)],
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
     let dir = tempfile::tempdir().unwrap();
     let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
     let mut chain = ForkDb::new(system_context.clone()).unwrap();
@@ -774,7 +787,11 @@ fn join_with(
                 DbId::Native as u32,
                 Vec::new(),
                 Vec::new(),
-                [(key.as_slice(), value.as_slice())].into_iter(),
+                [(key.as_slice(), value.as_slice())].into_iter().chain(
+                    native
+                        .iter()
+                        .map(|(key, value)| (key.as_slice(), value.as_slice())),
+                ),
             )
             .map_err(|e| e.to_string())?;
         for (db, low, high, rows) in parts {
@@ -2976,6 +2993,140 @@ fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
     // Bytes that are no row of limits.
     assert_eq!(
         load(&[(key(PROOF_WASM_CONFIG_TABLE), vec![1, 2, 3])]),
+        refused("WasmConfigRow has invalid format")
+    );
+}
+
+/// THE LIMITS OF A STATE A PEER SENDS ARE HELD TO WHAT A BLOCK COULD HAVE
+/// WRITTEN, as those of a file's state are (the test above;
+/// doc/consensus/claims-build.md, 4.3, "Where limits are held"). The rows
+/// of a snapshot that comes from a peer are stored as they come, with no
+/// service's write (`ForkDb::add_to_snapshot`). The two rows of limits
+/// among them are held to the check of that write where the snapshot is
+/// applied (`ForkDb::apply_snapshot`): after its signatures and its
+/// checksum, and before anything of the node is changed. A snapshot that
+/// fails is refused in the words the file's loader has for it, and the
+/// node is as it was: at its start, with nothing recorded.
+///
+/// The snapshot is the one of
+/// `a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_changes`
+/// (the state of block 10 of a chain, signed by two of its producers,
+/// who have no key) with rows of limits added to its state; the checksum
+/// its producers signed is that of the state with those rows.
+#[test]
+fn a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let key = |table| psio::to_key(&WasmConfigRow::key(table));
+    let row = |change: &dyn Fn(&mut WasmConfigRow)| {
+        let mut row = WasmConfigRow::default();
+        change(&mut row);
+        psio::to_pssz(&row)
+    };
+    // The number of the head the node has after it was given the
+    // snapshot, or what the snapshot was refused with.
+    let given = |more: &[(Vec<u8>, Vec<u8>)]| -> Result<u32, String> {
+        let (_dir, chain, result) = join_with_rows(&source, &headers, 10, more, &[], None);
+        match result {
+            Ok(_) => Ok(chain.get_head().blockNum),
+            Err(refused) => {
+                // (nothing of a refused snapshot is the node's)
+                nothing_recorded(&chain);
+                Err(refused)
+            }
+        }
+    };
+    let refused = |words: &str| {
+        Err(format!(
+            "Snapshot holds limits no block could have written: {words}"
+        ))
+    };
+    // Rows a block could have written: both tables with the defaults of
+    // the type (for proofs that is 512 pages, the most their limits may
+    // allow), the proofs' table at its own default, each stack at its
+    // floor, and 513 pages for services.
+    assert_eq!(
+        given(&[
+            (key(TRANSACTION_WASM_CONFIG_TABLE), row(&|_| ())),
+            (key(PROOF_WASM_CONFIG_TABLE), row(&|_| ())),
+        ]),
+        Ok(10)
+    );
+    assert_eq!(
+        given(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            psio::to_pssz(&WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE))
+        )]),
+        Ok(10)
+    );
+    assert_eq!(
+        given(&[
+            (
+                key(TRANSACTION_WASM_CONFIG_TABLE),
+                row(&|r| {
+                    r.vmOptions.max_stack_bytes = 24;
+                    r.vmOptions.max_pages = 513;
+                })
+            ),
+            (
+                key(PROOF_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 48)
+            ),
+        ]),
+        Ok(10)
+    );
+    // Rows no block could have written.
+    assert_eq!(
+        given(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_stack_bytes = 0)
+        )]),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "no stack for proofs"
+    );
+    assert_eq!(
+        given(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_pages = 513)
+        )]),
+        refused("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        "a page more than the limits for proofs may allow"
+    );
+    assert_eq!(
+        given(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_stack_bytes = 23)
+        )]),
+        refused("wasm configuration: max_stack_bytes is 23, under its floor of 24"),
+        "a byte less stack for services than the entry of a transaction costs"
+    );
+    assert_eq!(
+        given(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.numExecutionMemories = 0)
+        )]),
+        refused("numExecutionMemories too small for a service to run"),
+        "no execution memory, for services"
+    );
+    // The first of the two that fails is the one that is said (the
+    // limits for services are asked first).
+    assert_eq!(
+        given(&[
+            (
+                key(TRANSACTION_WASM_CONFIG_TABLE),
+                row(&|r| r.numExecutionMemories = 65)
+            ),
+            (
+                key(PROOF_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 0)
+            ),
+        ]),
+        refused("numExecutionMemories too big")
+    );
+    // Bytes that are no row of limits.
+    assert_eq!(
+        given(&[(key(PROOF_WASM_CONFIG_TABLE), vec![1, 2, 3])]),
         refused("WasmConfigRow has invalid format")
     );
 }
