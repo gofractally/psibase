@@ -30,7 +30,9 @@ makes two accounts whose keys are in a scratch vault, and shows six things:
      DEFAULT (bob: a P-256 key stored with verify-br1, where the default of
      the type is verify-r1) signs in and has one transaction applied. The
      claim of a stored key names the checker the account's record holds
-     beside that key, read from the node just before each signing
+     beside that key (8 bytes: the id of the code that checks it; the walk
+     holds them to the ids `clpsi checkers` reads from the node's list),
+     read from the node just before each signing by a prepared question
      (rust/clpsi/src/checker.rs); the auth service counts no other claim. A
      client that names the default checker of the key's type for every key
      is refused by the node at this step, at the sign-in;
@@ -89,8 +91,10 @@ HOST = 'clpsi-new-form.localhost'
 LOG = os.environ.get('CLPSI_WALK_LOG')
 # Where an account stands with the network's token, as the tokens service says: no row until it accepts it.
 BALANCE = 'query { address(tokenId: 1, trustee: "%s", beneficiary: "%s", kind: 0, tag: "0") { amount } }'
-# What an account's auth-sig record holds beside its owner key and beside its active key: the checker each is stored with.
-RECORD = 'query { account(name: "%s") { owner { verifier } active { verifier } } }'
+# What an account's auth-sig record holds beside its owner key and beside its active key: `checker`, the 8 bytes each is
+# stored with (the id of the code that checks its signatures; in a text answer a list of 8 numbers). The walk asks in
+# text: it has no compiler for the prepared question clpsi posts to /pql. clpsi's own asking is what steps 1 to 5 run.
+RECORD = 'query { account(name: "%s") { owner { checker } active { checker } } }'
 # clpsi's line in its own log for every claim it makes for a key (rust/clpsi/src/checker.rs, `TakenFrom`): whose claim,
 # and where its checker was taken from. Nothing else is in it: no key, no checker.
 CLAIM = "the claim's checker for "
@@ -213,6 +217,25 @@ class Walk:
         """The auth-sig service's answer to RECORD for `account`, asked by the walk itself as nobody."""
         status, body = self.ask('auth-sig', 'POST', '/graphql', body=(RECORD % account).encode(), headers={'Content-Type': 'application/graphql'})
         return '%d %s' % (status, body.decode(errors='replace').strip())
+
+    @staticmethod
+    def beside(answer):
+        """The 8 bytes an answer of `stored` shows beside the owner key and beside the active key, each as 16 hex digits;
+        None where the answer is no record with them."""
+        try:
+            record = json.loads(answer.split(' ', 1)[1])['data']['account']
+            return [bytes(record[place]['checker']).hex() for place in ('owner', 'active')]
+        except (IndexError, KeyError, TypeError, ValueError):
+            return None
+
+    def checker(self, name):
+        """The id of the code the checker account `name` holds now, as `clpsi checkers` reads it from the node's own list
+        (GET /common/checkers): 16 hex digits."""
+        said = self.clpsi('checkers', name)
+        found = re.fullmatch(r'([0-9a-f]{16})\n', said.stdout)
+        if said.returncode != 0 or not found:
+            raise Failed('clpsi checkers %s: exit %d: %s' % (name, said.returncode, (said.stderr or said.stdout).strip()[-400:]))
+        return found.group(1)
 
     def claims(self):
         """Every line of clpsi's own log that says where a claim's checker was taken from, in the log's order."""
@@ -374,12 +397,18 @@ class Walk:
 
         say()
         say('5. AN ACCOUNT WHOSE KEY IS STORED WITH ANOTHER CHECKER THAN ITS TYPE\'S DEFAULT: clpsi login bob, then one transaction')
+        ids = dict((name, self.checker(name)) for name in ('verify-r1', 'verify-br1'))
+        for name in ('verify-r1', 'verify-br1'):
+            say('   the node lists for %s, as `clpsi checkers` reads it, the code %s' % (name, ids[name]))
+        if ids['verify-r1'] == ids['verify-br1']:
+            raise Failed('the node lists one code for verify-r1 and for verify-br1: this step cannot tell their claims apart')
         held = dict((account, self.stored(account)) for account in ('alice', 'bob'))
         for account in ('alice', 'bob'):
             say('   the node says of %s\'s record, asked by the walk itself: %s' % (account, held[account]))
-        if (held['alice'].replace(' ', '').count('"verifier":"verify-r1"') != 2
-                or held['bob'].replace(' ', '').count('"verifier":"verify-br1"') != 2):
-            raise Failed('the node does not show verify-r1 beside both of alice\'s keys and verify-br1 beside both of bob\'s')
+        if (self.beside(held['alice']) != [ids['verify-r1']] * 2
+                or self.beside(held['bob']) != [ids['verify-br1']] * 2):
+            raise Failed('the node does not show the id of verify-r1\'s code beside both of alice\'s keys and the id of '
+                         'verify-br1\'s beside both of bob\'s')
         signed = self.signing('the sign-in as bob', FROM_RECORD % ('bob', 'owner'), 'login', 'bob')
         say('   exit %d' % signed.returncode)
         said(signed)
