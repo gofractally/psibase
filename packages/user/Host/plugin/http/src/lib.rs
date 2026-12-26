@@ -98,6 +98,75 @@ fn bytes_answer(sent: Result<BridgeTypes::HttpResponse, Error>) -> Result<Vec<u8
     Get::bytes_of(res.status, res.body).map_err(|why| make_error(&why))
 }
 
+/// THE BODY OF WHAT A POST CAME BACK WITH, where the answer's status is 2xx
+/// (get.rs, `answered`: the one look at the status, the same as for the two
+/// gets and in the same words). A request that failed is that failure AS IT
+/// CAME, its code with it: the `transact` plugin tells a refused push by
+/// the code of the host's error.
+fn posted(
+    sent: Result<BridgeTypes::HttpResponse, Error>,
+) -> Result<Option<BridgeTypes::BodyTypes>, Error> {
+    let res = sent?;
+    get::answered(res.status, res.body).map_err(|why| make_error(&why))
+}
+
+/// WHAT `post` ANSWERS, from what its one request came back with: the body
+/// of an answer of status 2xx, whatever its type. All that `post` does
+/// after `do_post` is here, so that it is under a test.
+fn post_answer(sent: Result<BridgeTypes::HttpResponse, Error>) -> Result<BodyTypes, Error> {
+    // TODO: post should return Option<BodyTypes> because not all posts return a body
+    match posted(sent)? {
+        Some(body) => Ok(body.into()),
+        None => Err(make_error("Http response body absent")),
+    }
+}
+
+/// WHAT `post-graphql-get-json` ANSWERS, from what its one request came
+/// back with: the JSON text of an answer of status 2xx that has no
+/// `errors`. An answer with `errors` is a failure that says them; an
+/// answer that is not 2xx is a failure in the words of the status, and its
+/// body is not read as an answer to the query, with `errors` or without.
+fn graphql_answer(sent: Result<BridgeTypes::HttpResponse, Error>) -> Result<String, Error> {
+    let Some(BridgeTypes::BodyTypes::Json(body)) = posted(sent)? else {
+        return Err(make_error("Invalid graphql response: 'body' must be JSON"));
+    };
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| make_error(&e.to_string()))?;
+    if json["errors"].is_null() {
+        Ok(body)
+    } else {
+        Err(make_error(&format!(
+            "Graphql query error: {}",
+            &json["errors"].to_string()
+        )))
+    }
+}
+
+/// WHAT `get-ws-ticket` ANSWERS, from what its one request came back with:
+/// the `ticket` of an answer of status 2xx, which is JSON. `token`: the
+/// visitor's session token, which a ticket must not hold.
+fn ticket_answer(
+    sent: Result<BridgeTypes::HttpResponse, Error>,
+    token: &str,
+) -> Result<String, Error> {
+    let Some(BridgeTypes::BodyTypes::Json(body)) = posted(sent)? else {
+        return Err(make_error(
+            "Invalid ws-ticket response: 'body' must be JSON",
+        ));
+    };
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| make_error(&e.to_string()))?;
+    let ticket = json["ticket"]
+        .as_str()
+        .ok_or_else(|| make_error("Invalid ws-ticket response: missing 'ticket'"))?;
+    if ticket.contains(token) {
+        return Err(make_error(
+            "Invalid ws-ticket response: ticket contains session token",
+        ));
+    }
+    Ok(ticket.to_string())
+}
+
 fn assert_active_app_caller(context: &str) -> String {
     let sender = CallContext::get_sender();
     let active_app = CallContext::get_active_app();
@@ -111,28 +180,14 @@ fn assert_active_app_caller(context: &str) -> String {
 }
 
 impl Api for HostHttp {
+    // (Every answer handed back here is of status 2xx: the one look at the
+    // status is `get::answered`, and all five go through it.)
     fn post_graphql_get_json(graphql: String) -> Result<String, Error> {
-        let res = do_post(
+        graphql_answer(do_post(
             CallContext::get_sender(),
             "graphql".to_string(),
             BodyTypes::Graphql(graphql),
-        )?;
-
-        if let Some(BridgeTypes::BodyTypes::Json(body)) = res.body {
-            let json: serde_json::Value =
-                serde_json::from_str(&body).map_err(|e| make_error(&e.to_string()))?;
-
-            if json["errors"].is_null() {
-                return Ok(body);
-            } else {
-                return Err(make_error(&format!(
-                    "Graphql query error: {}",
-                    &json["errors"].to_string()
-                )));
-            }
-        }
-
-        Err(make_error("Invalid graphql response: 'body' must be JSON"))
+        ))
     }
 
     fn post(request: PostRequest) -> Result<BodyTypes, Error> {
@@ -144,16 +199,9 @@ impl Api for HostHttp {
                 "A plugin does not post to this endpoint: the node's common routes are the supervisor's",
             ));
         }
-        let res = do_post(CallContext::get_sender(), endpoint, request.body)?;
-
-        // TODO: post should return Option<BodyTypes> because not all posts return a body
-        match res.body {
-            Some(body) => Ok(body.into()),
-            None => Err(make_error("Http response body absent")),
-        }
+        post_answer(do_post(CallContext::get_sender(), endpoint, request.body))
     }
 
-    // (Both look at the status: an answer that is not 2xx is a failure in words.)
     fn get_json(endpoint: String) -> Result<String, Error> {
         json_answer(do_get(CallContext::get_sender(), endpoint, Get::Json))
     }
@@ -176,28 +224,14 @@ impl Api for HostHttp {
         };
 
         let body = serde_json::json!({ "app": app, "service": service, "path": path }).to_string();
-        let res = do_post(
-            "wsauth".to_string(),
-            "ws-ticket".to_string(),
-            BodyTypes::Json(body),
-        )?;
-
-        let Some(BridgeTypes::BodyTypes::Json(body)) = res.body else {
-            return Err(make_error(
-                "Invalid ws-ticket response: 'body' must be JSON",
-            ));
-        };
-        let json: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| make_error(&e.to_string()))?;
-        let ticket = json["ticket"]
-            .as_str()
-            .ok_or_else(|| make_error("Invalid ws-ticket response: missing 'ticket'"))?;
-        if ticket.contains(&token) {
-            return Err(make_error(
-                "Invalid ws-ticket response: ticket contains session token",
-            ));
-        }
-        Ok(ticket.to_string())
+        ticket_answer(
+            do_post(
+                "wsauth".to_string(),
+                "ws-ticket".to_string(),
+                BodyTypes::Json(body),
+            ),
+            &token,
+        )
     }
 }
 
@@ -309,6 +343,209 @@ mod tests {
         assert_eq!(
             words(bytes_answer(failed())),
             Err("the supervisor could not send it".to_string())
+        );
+    }
+
+    /// What a POST handed back, as text a test can hold: its type and its
+    /// content.
+    fn posted_body(answer: Result<BodyTypes, Error>) -> Result<String, String> {
+        words(answer).map(|body| match body {
+            BodyTypes::Json(text) => format!("json {text}"),
+            BodyTypes::Text(text) => format!("text {text}"),
+            BodyTypes::Graphql(text) => format!("graphql {text}"),
+            BodyTypes::Bytes(bytes) => format!("bytes {bytes:?}"),
+        })
+    }
+
+    /// THE FAULT: what `post-graphql-get-json` or `post` answers is taken
+    /// from the body alone, whatever status it came under (both did so).
+    /// Every read of a query service by a plugin goes through the first: a
+    /// node's refusal under a 404 is JSON and has no `errors`, so it was
+    /// handed back as the answer to the query, and a plugin read its
+    /// missing `data` as "nothing there". An answer that is not 2xx is a
+    /// failure in words, the same words the two gets use, and its body is
+    /// not read as an answer: not for `errors` either.
+    #[test]
+    fn neither_post_hands_back_the_body_of_an_answer_that_is_not_2xx() {
+        let refusal = r#"{"error":"no such endpoint"}"#;
+        let with_errors = r#"{"errors":[{"message":"not for you"}]}"#;
+        let data = r#"{"data":{"record":null}}"#;
+        for status in [301, 400, 401, 403, 404, 502, 503] {
+            for body in [refusal, with_errors, data] {
+                let said = Err(format!("the node answered {status}: {body}"));
+                assert_eq!(
+                    words(graphql_answer(came(
+                        status,
+                        Some(Body::Json(body.to_string()))
+                    ))),
+                    said,
+                    "{status} {body}"
+                );
+                assert_eq!(
+                    posted_body(post_answer(came(
+                        status,
+                        Some(Body::Json(body.to_string()))
+                    ))),
+                    said,
+                    "{status} {body}"
+                );
+                // The same words as a get, for the same answer.
+                assert_eq!(
+                    words(json_answer(came(
+                        status,
+                        Some(Body::Json(body.to_string()))
+                    ))),
+                    said,
+                    "{status} {body}"
+                );
+            }
+            assert_eq!(
+                posted_body(post_answer(came(status, Some(Body::Bytes(vec![7; 5]))))),
+                Err(format!(
+                    "the node answered {status}, with 5 bytes that are not words"
+                )),
+                "{status}"
+            );
+            assert_eq!(
+                posted_body(post_answer(came(status, None))),
+                Err(format!("the node answered {status} and said nothing")),
+                "{status}"
+            );
+            assert_eq!(
+                words(graphql_answer(came(status, None))),
+                Err(format!("the node answered {status} and said nothing")),
+                "{status}"
+            );
+        }
+
+        // A 2xx is the answer, as before: a body of any type from `post`...
+        for (body, said) in [
+            (Body::Json(data.to_string()), format!("json {data}")),
+            (Body::Text("done".to_string()), "text done".to_string()),
+            (Body::Bytes(vec![1, 2]), "bytes [1, 2]".to_string()),
+        ] {
+            assert_eq!(posted_body(post_answer(came(200, Some(body)))), Ok(said));
+        }
+        assert_eq!(
+            posted_body(post_answer(came(204, None))),
+            Err("Http response body absent".to_string())
+        );
+        // ...and from the query the JSON that has no `errors`.
+        assert_eq!(
+            words(graphql_answer(came(
+                200,
+                Some(Body::Json(data.to_string()))
+            ))),
+            Ok(data.to_string())
+        );
+        assert_eq!(
+            words(graphql_answer(came(
+                200,
+                Some(Body::Json(with_errors.to_string()))
+            ))),
+            Err(r#"Graphql query error: [{"message":"not for you"}]"#.to_string())
+        );
+        assert_eq!(
+            words(graphql_answer(came(200, Some(Body::Text("x".to_string()))))),
+            Err("Invalid graphql response: 'body' must be JSON".to_string())
+        );
+        assert_eq!(
+            words(graphql_answer(came(200, None))),
+            Err("Invalid graphql response: 'body' must be JSON".to_string())
+        );
+    }
+
+    /// THE FAULT: a ticket taken from an answer that is not 2xx (the node's
+    /// refusal, if it parses and has a `ticket`), or a ticket that holds
+    /// the visitor's session token handed on.
+    #[test]
+    fn a_ticket_is_taken_only_from_an_answer_of_status_2xx() {
+        let ticket = r#"{"ticket":"t-17"}"#;
+        assert_eq!(
+            words(ticket_answer(
+                came(200, Some(Body::Json(ticket.to_string()))),
+                "session"
+            )),
+            Ok("t-17".to_string())
+        );
+        for status in [401, 403, 404, 503] {
+            assert_eq!(
+                words(ticket_answer(
+                    came(status, Some(Body::Json(ticket.to_string()))),
+                    "session"
+                )),
+                Err(format!("the node answered {status}: {ticket}")),
+                "{status}"
+            );
+        }
+        assert_eq!(
+            words(ticket_answer(
+                came(
+                    200,
+                    Some(Body::Json(r#"{"ticket":"a-session-b"}"#.to_string()))
+                ),
+                "session"
+            )),
+            Err("Invalid ws-ticket response: ticket contains session token".to_string())
+        );
+        assert_eq!(
+            words(ticket_answer(
+                came(200, Some(Body::Json("{}".to_string()))),
+                "session"
+            )),
+            Err("Invalid ws-ticket response: missing 'ticket'".to_string())
+        );
+        assert_eq!(
+            words(ticket_answer(
+                came(200, Some(Body::Bytes(vec![1]))),
+                "session"
+            )),
+            Err("Invalid ws-ticket response: 'body' must be JSON".to_string())
+        );
+    }
+
+    /// THE FAULT: the failure of a POST's request said as this relay's own
+    /// (its code lost, its producer replaced). The `transact` plugin tells
+    /// a push the node refused by the CODE of the host's error (500, with
+    /// the node's answer as its message): that error is handed on as it
+    /// came, by every one of the three.
+    #[test]
+    fn a_post_that_failed_is_that_failure_with_its_code() {
+        let failed = || {
+            Err(Error {
+                code: 500,
+                producer: host::types::types::PluginId {
+                    service: "supervisor".to_string(),
+                    plugin: "bridge".to_string(),
+                },
+                message: "the node's answer to the push".to_string(),
+            })
+        };
+        let whole = |error: Error| {
+            (
+                error.code,
+                error.producer.service,
+                error.producer.plugin,
+                error.message,
+            )
+        };
+        let as_it_came = (
+            500,
+            "supervisor".to_string(),
+            "bridge".to_string(),
+            "the node's answer to the push".to_string(),
+        );
+        assert_eq!(
+            post_answer(failed()).map(|_| ()).map_err(whole),
+            Err(as_it_came.clone())
+        );
+        assert_eq!(
+            graphql_answer(failed()).map_err(whole),
+            Err(as_it_came.clone())
+        );
+        assert_eq!(
+            ticket_answer(failed(), "session").map_err(whole),
+            Err(as_it_came)
         );
     }
 }

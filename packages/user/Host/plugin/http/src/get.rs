@@ -12,6 +12,11 @@
 //! words for both ([`Get::json_of`], [`Get::bytes_of`], [`not_answered`]).
 //! The supervisor hands an answer of any status but 500 on as it came, body
 //! and all, so the status has to be looked at here.
+//!
+//! THE LOOK AT THE STATUS IS ONE FUNCTION ([`answered`]), AND IT IS THE
+//! RELAY'S FOR EVERY ANSWER, not for a GET alone: what `post`,
+//! `post-graphql-get-json` and `get-ws-ticket` hand back goes through it
+//! too (lib.rs), in the same words.
 
 use crate::bindings::supervisor::bridge::types::BodyTypes;
 use crate::helpers::normalize_endpoint;
@@ -52,6 +57,24 @@ pub fn not_answered(status: u32, body: Option<&BodyTypes>) -> String {
             words.chars().take(MOST_WORDS).collect::<String>()
         ),
     }
+}
+
+/// THE ONE LOOK AT THE STATUS, for every answer this relay hands a plugin:
+/// the body of an answer whose status is 2xx, as it came (none: it had
+/// none).
+///
+/// AN ANSWER THAT IS NOT 2xx IS NO ANSWER TO WHAT WAS ASKED, whatever its
+/// body is. A node refuses in JSON too (`{"error": ...}` under a 404), and
+/// in bytes, and a refusal that parses is read on as if it were the thing:
+/// the root domain a person signs in with, a manifest, a list of 16-byte
+/// entries, the `data` of a query. It is a failure, in words, with the
+/// status and what the node said ([`not_answered`]): the same words
+/// whichever call asked.
+pub fn answered(status: u32, body: Option<BodyTypes>) -> Result<Option<BodyTypes>, String> {
+    if !(200..300).contains(&status) {
+        return Err(not_answered(status, body.as_ref()));
+    }
+    Ok(body)
 }
 
 impl Get {
@@ -97,34 +120,20 @@ impl Get {
         }
     }
 
-    /// WHAT `get-json` HANDS BACK: the JSON text of an answer of status 2xx.
-    ///
-    /// AN ANSWER THAT IS NOT 2xx IS NO ANSWER TO WHAT WAS ASKED, whatever
-    /// its body is. A node refuses in JSON too (`{"error": ...}` under a
-    /// 404), and what a plugin reads through this goes on: the root domain
-    /// goes into the transaction a person signs in with, a package's
-    /// manifest decides what is installed. It is a failure, in words, with
-    /// the status and what the node said ([`not_answered`]): the same rule
-    /// and the same words as [`Get::bytes_of`].
+    /// WHAT `get-json` HANDS BACK: the JSON text of an answer of status 2xx
+    /// ([`answered`]). What a plugin reads through this goes on: the root
+    /// domain goes into the transaction a person signs in with, a package's
+    /// manifest decides what is installed.
     pub fn json_of(status: u32, body: Option<BodyTypes>) -> Result<String, String> {
-        if !(200..300).contains(&status) {
-            return Err(not_answered(status, body.as_ref()));
-        }
-        Self::json(body).map_err(str::to_string)
+        Self::json(answered(status, body)?).map_err(str::to_string)
     }
 
-    /// WHAT `get-bytes` HANDS BACK: the bytes of an answer of status 2xx.
-    ///
-    /// AN ANSWER THAT IS NOT 2xx IS NO ANSWER TO WHAT WAS ASKED, whatever
-    /// its body is. Bytes that came under a 404 are the node's refusal and
-    /// not the thing asked for: a reader of 16-byte entries would read any
-    /// such body whose size is a multiple of 16 as a list. It is a failure,
-    /// in words, with the status and what the node said ([`not_answered`]).
+    /// WHAT `get-bytes` HANDS BACK: the bytes of an answer of status 2xx
+    /// ([`answered`]). Bytes that came under a 404 are the node's refusal
+    /// and not the thing asked for: a reader of 16-byte entries would read
+    /// any such body whose size is a multiple of 16 as a list.
     pub fn bytes_of(status: u32, body: Option<BodyTypes>) -> Result<Vec<u8>, String> {
-        if !(200..300).contains(&status) {
-            return Err(not_answered(status, body.as_ref()));
-        }
-        Self::bytes(body).map_err(str::to_string)
+        Self::bytes(answered(status, body)?).map_err(str::to_string)
     }
 }
 
