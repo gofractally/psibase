@@ -9,6 +9,37 @@ pub(super) fn changed() {
     CHANGED.with(Signal::notify_all);
 }
 
+// Project first, then sort: neither unrelated grants nor catalog order
+// may affect the bytes observed by a delegated caller.
+pub(super) fn revision(catalog: &super::Catalog, caller: &str) -> String {
+    let mut rows = Vec::new();
+    for connection in &catalog.connections {
+        for grant in &connection.grants {
+            let (app, repo) = grant.parts(connection);
+            if app == caller && (!grant.write || connection.write) {
+                rows.push((repo, grant.write, &grant.id, &connection.version));
+            }
+        }
+    }
+    rows.sort_unstable();
+    let data = serde_json::to_vec(&rows).expect("strings and booleans serialize");
+    digest(&data)
+}
+
+pub(super) async fn access_revision() -> pcp::Result<String> {
+    let caller = super::app()?;
+    let user = super::user()?;
+    let signal = CHANGED.with(Signal::clone);
+    // serve suppresses byte-identical items, including all changes to
+    // other apps' grants. This path only reads the local catalog.
+    pcp::live::serve(&signal, || async {
+        let catalog = read().await?;
+        super::check(super::user()? == user && super::app()? == caller)?;
+        Ok(revision(&catalog, &caller))
+    })
+    .await
+}
+
 #[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject)]
 pub struct Permission {
     pub app: String,
@@ -94,7 +125,11 @@ pub(super) fn generation(catalog: &super::Catalog) -> String {
         .map(|c| c.version.as_str())
         .collect::<Vec<_>>()
         .join("/");
-    ipfs_core::sha256(versions.as_bytes())
+    digest(versions.as_bytes())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    ipfs_core::sha256(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()

@@ -196,7 +196,8 @@ export function explorer(root, connections, call, upgrade) {
     order = "updated",
     generation = 0,
     next = 1,
-    loading = false,
+    loading = null,
+    profileRevision = 0,
     problem = "";
   const entries = new Map();
   for (const c of connections)
@@ -217,10 +218,11 @@ export function explorer(root, connections, call, upgrade) {
     return JSON.parse(r.body);
   }
   async function profile() {
+    const revision = ++profileRevision;
     profileBlock.replaceChildren(el("span", "Checking profile…", "subtle"));
     try {
       const answer = await call("profile", { repo: selected.repo });
-      if (!live()) return;
+      if (!live() || revision !== profileRevision) return;
       if (answer.state === "upgrade") {
         profileBlock.replaceChildren(
           el("strong", "GitHub profile"),
@@ -267,7 +269,7 @@ export function explorer(root, connections, call, upgrade) {
       if (!account && connections.length > 1)
         profileBlock.append(el("small", "Profile for " + selected.repo));
     } catch (e) {
-      if (!live()) return;
+      if (!live() || revision !== profileRevision) return;
       profileBlock.replaceChildren(
         el("strong", "Profile unavailable"),
         action("Retry profile", profile),
@@ -308,11 +310,13 @@ export function explorer(root, connections, call, upgrade) {
   }
   async function fetchPage() {
     if (loading || !next || !account) return;
-    loading = true;
+    const request = Symbol();
+    loading = request;
     problem = "";
     if (!detail) paint();
     try {
       const page = await read("*", { op: "repositories", page: next });
+      if (loading !== request) return;
       if (!Array.isArray(page) || page.length > 100) throw Error();
       for (const r of page) {
         if (!/^[a-z0-9-]+\/[a-z0-9._-]+$/i.test(r.full_name)) continue;
@@ -323,9 +327,10 @@ export function explorer(root, connections, call, upgrade) {
       }
       next = page.length === 100 ? next + 1 : 0;
     } catch (e) {
+      if (loading !== request) return;
       problem = status(e.code);
     }
-    loading = false;
+    loading = null;
     if (!live()) return;
     groupList();
     if (!detail) paint();
@@ -343,6 +348,9 @@ export function explorer(root, connections, call, upgrade) {
     title.append(" ", count);
     const refresh = action("Refresh", () => {
       if (account) {
+        // A pending page belongs to the old list. Ignore both late rows
+        // and errors so they cannot overwrite the fresh first page.
+        loading = null;
         next = 1;
         entries.clear();
         for (const c of connections)

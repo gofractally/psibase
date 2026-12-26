@@ -7,6 +7,9 @@ psibase_client_plugin::interface! {
     pub trait Api = "github" {
         fn login(user: String, service: String, chain: String);
         fn status(repo: String) -> String;
+        /// Stream an opaque revision of the initiating app's own grants.
+        /// The revision is for cache invalidation only. Authorize operations separately.
+        fn access_revision() -> String;
         fn authorize(repo: String, write: bool) -> String;
         /// Ask once for the authenticated GitHub login and numeric user ID.
         /// Open /?request=<id> in @github. Only the initiating app may poll.

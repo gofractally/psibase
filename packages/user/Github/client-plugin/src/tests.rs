@@ -429,3 +429,57 @@ fn clone_door_can_only_create_and_populate_new_local_branches() {
         assert!(!clone_request(&q));
     }
 }
+
+#[test]
+fn access_revision_tracks_only_the_callers_grants() {
+    let mut catalog = Catalog::default();
+    let snapshot = |c: &Catalog| live::revision(c, "pside");
+    let empty = snapshot(&catalog);
+    assert_eq!(empty.len(), 64);
+    assert!(empty
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+
+    let version = random().unwrap();
+    catalog.bind(ALL, &version, true).unwrap();
+    let mut request = Ask {
+        who: "alice".into(),
+        deciding: false,
+        reviewed: None,
+        subject: None,
+        app: "pside2".into(),
+        repo: REPO.into(),
+        write: false,
+        expires: 1,
+        answer: None,
+    };
+    catalog.allow(&request, &version).unwrap();
+    assert_eq!(snapshot(&catalog), empty);
+
+    // A narrow grant on a broad token uses the composite app/repo key.
+    request.app = "pside".into();
+    catalog.allow(&request, &version).unwrap();
+    let narrow = snapshot(&catalog);
+    assert_ne!(narrow, empty);
+    request.repo = ALL.into();
+    catalog.allow(&request, &version).unwrap();
+    let both = snapshot(&catalog);
+    assert_ne!(both, narrow);
+    catalog.revoke(REPO, "pside2");
+    catalog
+        .bind("other/private", &random().unwrap(), false)
+        .unwrap();
+    catalog.connections[0].grants.reverse();
+    catalog.connections.reverse();
+    assert_eq!(snapshot(&catalog), both);
+
+    let mut changed = catalog.clone();
+    changed.connections.last_mut().unwrap().version = random().unwrap();
+    assert_ne!(snapshot(&changed), both);
+    catalog.allow(&request, &version).unwrap();
+    assert_ne!(snapshot(&catalog), both);
+    catalog.revoke(ALL, "pside");
+    assert_eq!(snapshot(&catalog), narrow);
+    catalog.revoke(REPO, "pside");
+    assert_eq!(snapshot(&catalog), empty);
+}

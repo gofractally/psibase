@@ -42,6 +42,7 @@ export const clientPlugin=()=>({
   switch(method){
    case "settings":return JSON.stringify({user:who,repos,generation:String(generation)});
    case "request":
+    if(window.expiredRequest)throw Error("private request error");
     if(args.id==="b".repeat(32)) return JSON.stringify({user:who,app:"contacts",kind:"identity",identity:{login:"octocat",id:"72"},usable:true});
     if(args.id!==id||who!=="alice")throw Error();
     return JSON.stringify({user:who,app:"pside",repo:"studio/tickets",write:true,usable:repos.some(r=>r.repo==="studio/tickets")});
@@ -52,17 +53,32 @@ export const clientPlugin=()=>({
       [{app:"pside",repo:"*",write:false},{app:"git",repo:"studio/tickets",write:false}]:[]});
     generation++;emit();return JSON.stringify({ready:true});
    case "decide":
+    if(window.expiredRequest)throw Error("private decision error");
     if(args.id==="b".repeat(32))return;
     if(args.id!==id||!args.allow)throw Error();
     repos[1].grants.push({app:"pside",write:true});emit();
     return;
-   case "profile":return JSON.stringify(window.legacy?{state:"upgrade"}:{state:"ready",profile:{name:"Alex Morgan",login:"octocat",id:"72",followers:41,following:16,bio:"Developer tooling and open source.",location:"Austin, TX",company:"Studio"}});
+   case "profile":
+     if(window.pagination && !window.releaseProfile) {
+       await new Promise(resolve=>{window.releaseProfile=resolve});
+       return JSON.stringify({state:"upgrade"});
+     }
+     return JSON.stringify(window.legacy?{state:"upgrade"}:{state:"ready",profile:{name:"Alex Morgan",login:"octocat",id:"72",followers:41,following:16,bio:"Developer tooling and open source.",location:"Austin, TX",company:"Studio"}});
    case "extend_profile":window.legacy=false;return JSON.stringify({ready:true});
    case "browse":{
      const o=JSON.parse(args.operation);
      const sha=n=>String(n).repeat(40);
      const data=body=>JSON.stringify({status:200,body:JSON.stringify(body)});
      if(o.op==="repositories"){
+       if(window.pagination){
+         window.pagination.push(o.page);
+         if(o.page===1)return data(Array.from({length:100},(_,i)=>({full_name:"org/demo-"+i})));
+         if(!window.releasePage) {
+           await new Promise(resolve=>{window.releasePage=resolve});
+           return data([{full_name:"org/obsolete"}]);
+         }
+         return data([{full_name:"org/current"}]);
+       }
        if(window.expired) return JSON.stringify({status:401});
        if(window.delay)await new Promise(resolve=>setTimeout(resolve,250));
        return data([
@@ -270,7 +286,30 @@ for (const engine of ["chromium", "webkit"]) {
     await page.emulateMedia({ colorScheme: "dark" });
     await shot("repos-mobile");
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    // The user refreshes while page 2 and the old profile are in flight.
     await page.evaluate(() => {
+      window.pagination = [];
+    });
+    const refresh = page.getByText("Refresh", { exact: true });
+    const more = page.getByText("Load more repositories", { exact: true });
+    await refresh.click();
+    await more.click();
+    await page.waitForFunction(() => !!window.releasePage && !!window.releaseProfile);
+    await refresh.click();
+    await more.waitFor();
+    await el("explore").getByText("@octocat").waitFor();
+    await page.evaluate(() => {
+      window.releasePage();
+      window.releaseProfile();
+    });
+    await more.click();
+    await page.locator(".repo-title").filter({ hasText: "current" }).waitFor();
+    assert.equal(await page.locator(".repo-title").count(), 101);
+    assert.equal(await page.locator(".repo-title").filter({ hasText: "obsolete" }).count(), 0);
+    assert(await el("explore").getByText("@octocat").isVisible());
+    assert.deepEqual(await page.evaluate(() => window.pagination), [1, 2, 1, 2]);
+    await page.evaluate(() => {
+      window.pagination = null;
       window.expired = true;
       window.legacy = true;
     });
@@ -360,6 +399,47 @@ for (const engine of ["chromium", "webkit"]) {
         1,
       );
     }
+    // Expired links leave a way back into the app and never echo URL fields.
+    await page.goto("https://github.test/?request=" + "c".repeat(32) + "&app=impostor");
+    await el("request-error").waitFor();
+    assert.equal(await el("allow").count(), 0);
+    assert(!(await page.locator("body").innerText()).includes("impostor"));
+    await el("retry-request").click();
+    await page.waitForFunction(() => window.seen.filter(([m]) => m === "request").length === 2);
+    await el("dismiss-request").click();
+    await el("settings-toggle").waitFor();
+    assert.equal(await page.evaluate(() => window.seen.some(([m]) => m === "decide")), false);
+    if (live) {
+      await page.evaluate(() => window.fail());
+      await page.getByText("Retry", { exact: true }).click();
+      await el("settings-toggle").waitFor();
+      assert.equal(await el("request-error").count(), 0);
+    }
+
+    // A credential rotation invalidates the reviewed identity. An expired
+    // decision on the local fixture must also require a fresh user action.
+    await page.goto("https://github.test/?request=" + "b".repeat(32));
+    await el("question").waitFor();
+    await page.evaluate(() => {
+      window.expiredRequest = true;
+      if (!window.noLive) window.rotate();
+    });
+    if (!live) await el("allow").click();
+    await el("request-error").waitFor();
+    assert.equal(await el("permission-source").count(), 0);
+    assert.equal(await el("allow").count(), 0);
+    assert.doesNotMatch(await page.locator("body").innerText(), /octocat|private .* error/);
+    await page.evaluate(() => {
+      window.expiredRequest = false;
+    });
+    await el("retry-request").click();
+    await el("question").waitFor();
+    assert.equal(
+      await page.evaluate(() => window.seen.filter(([m]) => m === "decide").length),
+      live ? 0 : 1,
+    );
+    await el("allow").click();
+    await el("back").waitFor();
     assert.deepEqual(errors, []);
     console.log(
       engine,

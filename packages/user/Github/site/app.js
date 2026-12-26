@@ -30,6 +30,7 @@ function normalize(value, allowUrl = false) {
 const initial = {
   pending: /^[a-f0-9]{32}$/.test(request),
   ask: null,
+  requestFailed: false,
   busy: false,
   manage: false,
   coverage: "all",
@@ -58,6 +59,14 @@ function reduce(s, event) {
       return { ...s, busy: true, message: "", review: null };
     case "end":
       return { ...s, busy: false };
+    case "requestFailed":
+      // A rejected lookup or decision invalidates the entire prior review.
+      // Retry only reads the request. A new explicit decision is required.
+      return { ...initial, pending: true, requestFailed: true };
+    case "retryRequest":
+      return { ...s, requestFailed: false };
+    case "dismissRequest":
+      return { ...initial, pending: false };
     case "ask": {
       const r = event.ask;
       const identity = r.kind === "identity";
@@ -108,6 +117,25 @@ function reduce(s, event) {
     default:
       throw Error("Unknown GitHub view transition.");
   }
+}
+
+function UnavailableRequest({ retry, dismiss }) {
+  return h(
+    "section",
+    { id: "approval", "aria-labelledby": "request-error" },
+    h("h2", { id: "request-error", role: "alert" }, "Couldn’t confirm this access request"),
+    h(
+      "p",
+      null,
+      "The request may have expired or the connection may have changed. Retry to review it again. If it’s still unavailable, dismiss it and start a new request in the other app.",
+    ),
+    h(
+      "div",
+      { className: "actions" },
+      h("button", { id: "retry-request", className: "primary", onClick: retry }, "Retry"),
+      h("button", { id: "dismiss-request", onClick: dismiss }, "Dismiss request"),
+    ),
+  );
 }
 
 function Review({ review, cancel, proceed }) {
@@ -456,7 +484,7 @@ function Session({ account, connections: rows, generation, acceptRequest, consum
     pending: acceptRequest && initial.pending,
   });
   const lock = useRef(false);
-  const { pending, busy, refresh, profile, back, message } = state;
+  const { pending, requestFailed, busy, refresh, profile, back, message } = state;
   const connected = rows.length > 0;
   const sources = JSON.stringify(rows.map(({ repo, write }) => ({ repo, write })));
   const credential = JSON.stringify([generation, sources]);
@@ -468,7 +496,7 @@ function Session({ account, connections: rows, generation, acceptRequest, consum
     ? ask && (ask.kind === "identity" ? ask.state === "missing" : !ask.usable)
     : !showing;
   useEffect(() => {
-    if (!pending || ask || busy) return;
+    if (!pending || ask || busy || requestFailed) return;
     let active = true;
     account
       .call("request", { id: request })
@@ -479,12 +507,12 @@ function Session({ account, connections: rows, generation, acceptRequest, consum
         dispatch({ type: "ask", ask: r, stamp });
       })
       .catch(() => {
-        if (active && account.current()) dispatch({ type: "message", text: failure });
+        if (active && account.current()) dispatch({ type: "requestFailed" });
       });
     return () => {
       active = false;
     };
-  }, [account, pending, ask, busy, stamp]);
+  }, [account, pending, ask, busy, stamp, requestFailed]);
 
   const say = (text) => dispatch({ type: "message", text });
   async function run(fn) {
@@ -503,7 +531,12 @@ function Session({ account, connections: rows, generation, acceptRequest, consum
   function decide(allow) {
     if (!ask || (allow && !ask.usable)) return;
     run(async () => {
-      await account.call("decide", { id: request, allow });
+      try {
+        await account.call("decide", { id: request, allow });
+      } catch {
+        if (account.current()) dispatch({ type: "requestFailed" });
+        return;
+      }
       consume();
       await account.changed();
       dispatch({ type: "decided", allow, app: ask.app });
@@ -603,11 +636,19 @@ function Session({ account, connections: rows, generation, acceptRequest, consum
     h(
       "div",
       { id: "message", role: "status" },
-      message || (pending && !ask ? "Checking the access request…" : ""),
+      message || (pending && !ask && !requestFailed ? "Checking the access request…" : ""),
     ),
     h(
       "div",
       { id: "content", inert: busy },
+      requestFailed &&
+        h(UnavailableRequest, {
+          retry: () => dispatch({ type: "retryRequest" }),
+          dismiss: () => {
+            consume();
+            dispatch({ type: "dismissRequest" });
+          },
+        }),
       ask && h(AccessRequest, { ask, decide, upgrade }),
       back &&
         h(

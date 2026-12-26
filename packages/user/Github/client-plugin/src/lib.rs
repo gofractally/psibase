@@ -499,6 +499,9 @@ impl ApiHandler for Github {
     async fn status(&self, repo: String) -> Result<String> {
         status(&scope(&repo)?, &app()?).await
     }
+    async fn access_revision(&self) -> Result<String> {
+        live::access_revision().await
+    }
     async fn authorize(&self, repo: String, write: bool) -> Result<String> {
         let app = app()?;
         let repo = scope(&repo)?;
