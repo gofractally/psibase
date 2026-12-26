@@ -70,6 +70,12 @@ pub const CODE_ID_TABLE: NativeTable = 31;
 /// row, which a service writes.
 pub const CLAIM_GAS_TABLE: NativeTable = 32;
 
+/// The further code entries of accounts ([`CodeEntriesRow`]): objective,
+/// in the `native` database; one row an account, beside its code row,
+/// which a service writes (`setcode`) and the node holds to its canonical
+/// form ([`CodeEntriesRow::canonical`]).
+pub const CODE_ENTRY_TABLE: NativeTable = 34;
+
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
 /// The key of the row of one slot of the record of recent blocks: the
@@ -736,6 +742,151 @@ impl CodeRow {
     pub const IS_REPLACEMENT: u64 = 1u64 << 32;
     pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {
         (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, self.codeNum)
+    }
+}
+
+/// The kind of the entry that names the folder of an app's pages and
+/// plugins ([`CodeEntry::kind`]). The node gives no kind any meaning: it
+/// stores the hashes and never opens, runs or judges what they name.
+pub const SITE_KIND: u8 = 1;
+
+/// One further code entry of an account: something of the kind `kind`
+/// whose hash is `hash`. Kind 0 is no entry's kind: it stands for the
+/// account's own program, which is in its code row ([`CodeRow`]).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CodeEntry {
+    pub kind: u8,
+    pub hash: Checksum256,
+}
+
+/// The further code entries of one account (gofractally/psibase#3374): one
+/// row of the `native` database, table [`CODE_ENTRY_TABLE`] (34), key
+/// [`code_entries_key`], beside the account's code row. Written by a
+/// service with a write handle to `native` (`setcode`); the node holds
+/// every put to the canonical form, whoever makes it
+/// ([`CodeEntriesRow::canonical`]). An account with no entry has no row.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CodeEntriesRow {
+    pub account: AccountNumber,
+    pub entries: Vec<CodeEntry>,
+}
+
+/// Why bytes under a key are not a row of [`CODE_ENTRY_TABLE`]
+/// ([`CodeEntriesRow::canonical`]): one rule each, in the order they are
+/// looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotCodeEntries {
+    /// The bytes are not exactly the packing of a row: they do not read
+    /// as one, or they hold a byte that packing the row would not write.
+    Format,
+    /// The key is not the key of the row's account.
+    Key,
+    /// The row has no entry: an account with no entry has no row.
+    NoEntry,
+    /// An entry has kind 0.
+    KindZero,
+    /// An entry's hash is 32 zero bytes.
+    ZeroHash,
+    /// An entry's kind is not above the kind of the entry before it.
+    KindsNotRising,
+}
+
+impl std::fmt::Display for NotCodeEntries {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotCodeEntries::Format => "CodeEntriesRow has invalid format",
+            NotCodeEntries::Key => "CodeEntriesRow has incorrect key",
+            NotCodeEntries::NoEntry => {
+                "CodeEntriesRow has no entry: an account with no entry has no row"
+            }
+            NotCodeEntries::KindZero => {
+                "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row"
+            }
+            NotCodeEntries::ZeroHash => "CodeEntriesRow has an entry whose hash is all zeros",
+            NotCodeEntries::KindsNotRising => "CodeEntriesRow's kinds do not strictly rise",
+        })
+    }
+}
+
+impl std::error::Error for NotCodeEntries {}
+
+impl CodeEntriesRow {
+    pub const DB: DbId = DbId::Native;
+
+    pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {
+        code_entries_key(self.account)
+    }
+
+    /// The hash of the row's entry of the kind `kind`, if it has one. Of a
+    /// row in canonical form: the kinds rise, so it is found by halving.
+    pub fn entry(&self, kind: u8) -> Option<&Checksum256> {
+        self.entries
+            .binary_search_by_key(&kind, |entry| entry.kind)
+            .ok()
+            .map(|at| &self.entries[at])
+            .map(|entry| &entry.hash)
+    }
+
+    /// THE CANONICAL FORM of a row of [`CODE_ENTRY_TABLE`]: the row that
+    /// `value` under `key` is, or the first rule it breaks. The one check:
+    /// the node makes it at every put of a row of the table, the service
+    /// that writes the rows makes it of what it reads and of what it puts,
+    /// and the tests call it.
+    ///
+    /// 1. `value` is exactly the packing of a row ([`crate::exact_pssz`]):
+    ///    nothing the type does not have, and no byte too many.
+    /// 2. `key` is the key of the row's account ([`code_entries_key`]).
+    /// 3. The row has at least one entry. An account with no entry has no
+    ///    row: whoever removes the last entry removes the row.
+    /// 4. No entry has kind 0, and none a hash of 32 zero bytes.
+    /// 5. The kinds strictly rise: one entry a kind, in one order.
+    ///
+    /// So a row has at most 255 entries, and an account's entries have
+    /// exactly one row of bytes.
+    pub fn canonical(key: &[u8], value: &[u8]) -> Result<CodeEntriesRow, NotCodeEntries> {
+        let row: CodeEntriesRow = crate::exact_pssz(value).map_err(|_| NotCodeEntries::Format)?;
+        if key != psio::to_key(&code_entries_key(row.account)).as_slice() {
+            return Err(NotCodeEntries::Key);
+        }
+        if row.entries.is_empty() {
+            return Err(NotCodeEntries::NoEntry);
+        }
+        let mut before = 0u8;
+        for entry in &row.entries {
+            if entry.kind == 0 {
+                return Err(NotCodeEntries::KindZero);
+            }
+            if entry.hash == [0u8; 32] {
+                return Err(NotCodeEntries::ZeroHash);
+            }
+            if entry.kind <= before {
+                return Err(NotCodeEntries::KindsNotRising);
+            }
+            before = entry.kind;
+        }
+        Ok(row)
     }
 }
 
@@ -2048,6 +2199,13 @@ pub fn code_prefix() -> KeyPrefixType {
 pub fn code_key(codeNum: AccountNumber) -> (NativeTable, NativeIndex, AccountNumber) {
     (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, codeNum)
 }
+/// The key of the row of an account's further code entries
+/// ([`CodeEntriesRow`]): the table (2 bytes), the index (1 byte), the
+/// account (8 bytes) as the key of its code row has it ([`code_key`]): 11
+/// bytes.
+pub fn code_entries_key(account: AccountNumber) -> (NativeTable, NativeIndex, AccountNumber) {
+    (CODE_ENTRY_TABLE, NATIVE_TABLE_PRIMARY_INDEX, account)
+}
 pub fn code_by_hash_key(
     codeHash: &Checksum256,
     vmType: u8,
@@ -2680,5 +2838,205 @@ mod storage_cost_tests {
     fn it_is_a_constant_function() {
         const COST: u64 = storage_cost(28, 100);
         assert_eq!(COST, 204);
+    }
+}
+
+#[cfg(test)]
+mod code_entries_tests {
+    use super::*;
+
+    fn alice() -> AccountNumber {
+        "alice".parse().unwrap()
+    }
+
+    fn hash(byte: u8) -> Checksum256 {
+        [byte; 32]
+    }
+
+    fn row(account: AccountNumber, entries: &[(u8, u8)]) -> CodeEntriesRow {
+        CodeEntriesRow {
+            account,
+            entries: entries
+                .iter()
+                .map(|(kind, byte)| CodeEntry {
+                    kind: *kind,
+                    hash: hash(*byte),
+                })
+                .collect(),
+        }
+    }
+
+    fn key_of(account: AccountNumber) -> Vec<u8> {
+        psio::to_key(&code_entries_key(account))
+    }
+
+    /// What the check says of `row` packed, under its own account's key.
+    fn checked(row: &CodeEntriesRow) -> Result<CodeEntriesRow, NotCodeEntries> {
+        CodeEntriesRow::canonical(&key_of(row.account), &psio::to_pssz(row))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn the_key_is_the_table_the_index_and_the_account_as_the_code_rows() {
+        // alice is 0x0917_8f00_0000_0000 as a number; a key has it most
+        // significant byte first, after the table (34 = 0x0022) and the
+        // index (0).
+        assert_eq!(alice().value, 0x0917_8f00_0000_0000);
+        assert_eq!(hex(&key_of(alice())), "00220009178f0000000000");
+        // The code row's key of the same account differs in the table only.
+        let code = psio::to_key(&code_key(alice()));
+        assert_eq!(hex(&code), "00020009178f0000000000");
+        assert_eq!(key_of(alice())[2..], code[2..]);
+    }
+
+    #[test]
+    fn a_row_in_canonical_form_is_taken_and_its_bytes_are_these() {
+        let one = row(alice(), &[(SITE_KIND, 0xab)]);
+        let packed = psio::to_pssz(&one);
+        assert_eq!(hex(&packed), WORKED_EXAMPLE);
+        assert_eq!(packed.len(), 54);
+        assert_eq!(checked(&one), Ok(one.clone()));
+        // Every kind there is, in rising order: the most a row holds.
+        let all: Vec<(u8, u8)> = (1..=255u8).map(|kind| (kind, kind)).collect();
+        let full = row(alice(), &all);
+        assert_eq!(full.entries.len(), 255);
+        assert_eq!(psio::to_pssz(&full).len(), 16 + 38 * 255);
+        assert_eq!(checked(&full), Ok(full.clone()));
+        // Kinds need not be next to each other.
+        let some = row(alice(), &[(1, 9), (7, 9), (255, 1)]);
+        assert_eq!(checked(&some), Ok(some.clone()));
+    }
+
+    /// `{ account: alice, entries: [{ kind: 1, hash: 32 bytes of 0xab }] }`,
+    /// packed: 54 bytes. Each entry more is 38 bytes more: its place in
+    /// the list (4), the size of its fixed part (1), its kind (1) and its
+    /// hash (32).
+    const WORKED_EXAMPLE: &str = concat!(
+        // the row's fixed part is 12 bytes
+        "0c000000",
+        // account: alice, least significant byte first
+        "00000000008f1709",
+        // entries: they begin 12 bytes after the start of the fixed part
+        "0c000000",
+        // the list, a place for each entry: the first begins at byte 4
+        "04000000",
+        // the entry's fixed part is 33 bytes
+        "21",
+        // kind
+        "01",
+        // hash
+        "abababababababababababababababababababababababababababababababab",
+    );
+
+    #[test]
+    fn bytes_that_are_not_exactly_a_packed_row_are_refused() {
+        let packed = psio::to_pssz(&row(alice(), &[(1, 0xab), (2, 0xcd)]));
+        let key = key_of(alice());
+        let format = Err(NotCodeEntries::Format);
+        assert_eq!(CodeEntriesRow::canonical(&key, &[]), format);
+        // One byte too many, and one too few.
+        let mut longer = packed.clone();
+        longer.push(0);
+        assert_eq!(CodeEntriesRow::canonical(&key, &longer), format);
+        let shorter = &packed[..packed.len() - 1];
+        assert_eq!(CodeEntriesRow::canonical(&key, shorter), format);
+        // A MEMBER THE TYPE DOES NOT HAVE, after `entries`: one more place
+        // in the row's fixed part, and its byte at the end. A reader that
+        // skips what it does not know reads the same row from it.
+        let fixed = u32::from_le_bytes(packed[..4].try_into().unwrap()) as usize;
+        let (head, entries) = packed.split_at(4 + fixed);
+        let mut wider = ((fixed + 4) as u32).to_le_bytes().to_vec();
+        wider.extend_from_slice(&head[4..4 + 8]);
+        wider.extend_from_slice(&((fixed + 4) as u32).to_le_bytes());
+        wider.extend_from_slice(&((fixed + 4 + entries.len()) as u32).to_le_bytes());
+        wider.extend_from_slice(entries);
+        wider.push(7);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
+            Some(row(alice(), &[(1, 0xab), (2, 0xcd)])),
+            "the bytes built here are a row with one member more"
+        );
+        assert_eq!(CodeEntriesRow::canonical(&key, &wider), format);
+    }
+
+    #[test]
+    fn a_row_under_another_key_than_its_accounts_is_refused() {
+        let one = row(alice(), &[(1, 0xab)]);
+        let packed = psio::to_pssz(&one);
+        let wrong = Err(NotCodeEntries::Key);
+        let bob = key_of("bob".parse().unwrap());
+        assert_eq!(CodeEntriesRow::canonical(&bob, &packed), wrong);
+        // The account's key in the code table is not its key in this one.
+        let code = psio::to_key(&code_key(alice()));
+        assert_eq!(CodeEntriesRow::canonical(&code, &packed), wrong);
+        // Nor is a key that goes on after the account.
+        let mut longer = key_of(alice());
+        longer.push(0);
+        assert_eq!(CodeEntriesRow::canonical(&longer, &packed), wrong);
+        assert_eq!(CodeEntriesRow::canonical(&[], &packed), wrong);
+    }
+
+    #[test]
+    fn a_row_with_no_entry_is_refused() {
+        assert_eq!(checked(&row(alice(), &[])), Err(NotCodeEntries::NoEntry));
+    }
+
+    #[test]
+    fn an_entry_of_kind_0_is_refused() {
+        let zero = Err(NotCodeEntries::KindZero);
+        assert_eq!(checked(&row(alice(), &[(0, 0xab)])), zero);
+        assert_eq!(checked(&row(alice(), &[(0, 0xab), (1, 0xab)])), zero);
+    }
+
+    #[test]
+    fn an_entry_whose_hash_is_all_zeros_is_refused() {
+        let zero = Err(NotCodeEntries::ZeroHash);
+        assert_eq!(checked(&row(alice(), &[(1, 0)])), zero);
+        assert_eq!(checked(&row(alice(), &[(1, 0xab), (2, 0)])), zero);
+        // One byte that is not zero is a hash.
+        let mut almost = row(alice(), &[(1, 0)]);
+        almost.entries[0].hash[31] = 1;
+        assert_eq!(checked(&almost), Ok(almost.clone()));
+    }
+
+    #[test]
+    fn kinds_that_do_not_strictly_rise_are_refused() {
+        let order = Err(NotCodeEntries::KindsNotRising);
+        // A kind twice, with the same hash and with another.
+        assert_eq!(checked(&row(alice(), &[(1, 0xab), (1, 0xab)])), order);
+        assert_eq!(checked(&row(alice(), &[(1, 0xab), (1, 0xcd)])), order);
+        // Falling.
+        assert_eq!(checked(&row(alice(), &[(2, 0xab), (1, 0xcd)])), order);
+        assert_eq!(checked(&row(alice(), &[(1, 1), (3, 3), (2, 2)])), order);
+    }
+
+    #[test]
+    fn each_rule_is_refused_in_words_of_its_own() {
+        let all = [
+            NotCodeEntries::Format,
+            NotCodeEntries::Key,
+            NotCodeEntries::NoEntry,
+            NotCodeEntries::KindZero,
+            NotCodeEntries::ZeroHash,
+            NotCodeEntries::KindsNotRising,
+        ];
+        let texts: std::collections::BTreeSet<String> =
+            all.iter().map(|refusal| refusal.to_string()).collect();
+        assert_eq!(texts.len(), all.len());
+        assert!(texts.iter().all(|text| text.starts_with("CodeEntriesRow")));
+    }
+
+    #[test]
+    fn an_entry_is_found_by_its_kind() {
+        let some = row(alice(), &[(1, 9), (7, 8), (255, 1)]);
+        assert_eq!(some.entry(1), Some(&hash(9)));
+        assert_eq!(some.entry(7), Some(&hash(8)));
+        assert_eq!(some.entry(255), Some(&hash(1)));
+        assert_eq!(some.entry(0), None);
+        assert_eq!(some.entry(2), None);
+        assert_eq!(some.entry(254), None);
     }
 }
