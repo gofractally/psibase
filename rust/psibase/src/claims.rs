@@ -434,7 +434,7 @@ pub mod claim_gas {
         /// What the run used under `pair`, beyond the claim's own setup.
         /// (Each product fits 128 bits; their sum is held at the largest
         /// number where it does not, which is over every limit.)
-        pub fn used(&self, pair: Pair) -> u128 {
+        pub const fn used(&self, pair: Pair) -> u128 {
             (self.counted as u128)
                 .saturating_add(self.called as u128 * pair.setup as u128)
                 .saturating_add(self.pages as u128 * page(pair.setup) as u128)
@@ -695,14 +695,19 @@ impl SigningHead {
         claim_gas::budget(self.pair(), &vec![claim_gas::SIGNATURE_CHECK; signatures])
     }
 
-    /// THE BUDGET BY THE TYPES OF THE KEYS, under this head's pair: the
+    /// THE BUDGET BY THE TYPES OF THE KEYS, UNDER THIS HEAD'S PAIR: the
     /// pattern for a transaction whose claims are for `keys` (each the DER
     /// SubjectPublicKeyInfo of a key, as its claim holds it), one for each
     /// claim in the claims' order. It covers, for each key, one `setup`
-    /// and what the check of a key of its type needs
-    /// ([`crate::key_signature_budget`], which says what is refused: bytes
-    /// that are no key of a known type, a type whose check is not
-    /// measured, more than the chain's whole limit).
+    /// and what the check of a key of its type needs under this pair: its
+    /// counted units, and the pages of its checker's instance at this
+    /// head's price for a page ([`claim_gas::page`] of its `setup`), which
+    /// is what a node of this chain charges them. One claim for each key
+    /// and no other: a transaction with a claim that is for no key states
+    /// its budget itself ([`crate::key_check_needs_under`] and a need for
+    /// each other claim). What is refused, [`crate::key_signature_budget`]
+    /// says: bytes that are no key of a known type, a type whose check is
+    /// not measured, more than the chain's whole limit.
     pub fn key_signature_budget<K: AsRef<[u8]>>(
         &self,
         keys: impl IntoIterator<Item = K>,

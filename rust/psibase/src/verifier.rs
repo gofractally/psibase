@@ -20,6 +20,7 @@
 //!   stored with its key (auth-sig): the id of the code the key's verifier
 //!   held when the key was stored. The default verifier is `verifier_for`.
 
+use crate::claim_gas::{self, Pair, Run};
 use crate::{account_raw, AccountNumber, CodeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,24 +117,35 @@ impl KeyType {
     }
 
     /// What a signer states for ONE check of a signature of a key of this
-    /// type, beyond the chain's `setup`: the need of the type's default
-    /// verifier ([`check_need`]). A type whose default verifier has no
-    /// need is refused in words that name the TYPE
+    /// type, beyond the chain's `setup`, IN ITS TWO PARTS: the need of the
+    /// type's default verifier ([`check_need_parts`]). Under a pair it is
+    /// [`CheckNeed::under`]. A type whose default verifier has no need is
+    /// refused in words that name the TYPE
     /// ([`NoCheckNeed::TypeNotMeasured`]): whoever signs holds a key and
     /// knows its type, not the account of a verifier. All three types
     /// have a need today.
-    pub fn check_need(self) -> Result<u64, NoCheckNeed> {
+    pub fn check_need_parts(self) -> Result<CheckNeed, NoCheckNeed> {
         need_of_type(self, self.verifier())
+    }
+
+    /// [`check_need_parts`](Self::check_need_parts) UNDER THE DEFAULT
+    /// PAIR: one number, with the pages at the default `setup`. For a
+    /// chain with the default pair; under any other, a signer asks the
+    /// parts under the pair it read.
+    pub fn check_need(self) -> Result<u64, NoCheckNeed> {
+        Ok(self
+            .check_need_parts()?
+            .under(crate::claim_gas::DEFAULT_PAIR))
     }
 }
 
 /// The need of a key of `key_type` whose check is `verifier`'s
-/// ([`check_need`]), and where that has none the refusal said of the
-/// type. [`KeyType::check_need`] is its one use, with the type's default
-/// verifier; it takes the verifier so that the refusal can be shown with a
-/// verifier that is not measured while every default is.
-fn need_of_type(key_type: KeyType, verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
-    check_need(verifier).map_err(|_| NoCheckNeed::TypeNotMeasured(key_type))
+/// ([`check_need_parts`]), and where that has none the refusal said of
+/// the type. [`KeyType::check_need_parts`] is its one use, with the type's
+/// default verifier; it takes the verifier so that the refusal can be
+/// shown with a verifier that is not measured while every default is.
+fn need_of_type(key_type: KeyType, verifier: AccountNumber) -> Result<CheckNeed, NoCheckNeed> {
+    check_need_parts(verifier).map_err(|_| NoCheckNeed::TypeNotMeasured(key_type))
 }
 
 /// If `spki` is exactly the DER SubjectPublicKeyInfo of a key of the given
@@ -377,48 +389,93 @@ pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
 
 /// WHAT ONE CHECK BY A VERIFIER NEEDS, in the gas of a claim
 /// (doc/consensus/claims.md, section 7): what a signer states for a claim
-/// that the verifier's code checks, beyond the chain's `setup`. One number
-/// for each verifier, and this is the one place they are: every signer of
-/// this library asks here ([`check_need`]) for the verifier of the key it
-/// signs with, and a verifier with no number here gets no guess.
+/// that the verifier's code checks, beyond the chain's `setup`. One need
+/// for each verifier, and this is the one place they are: a signer asks
+/// here for the verifier of the key it signs with, and a verifier with no
+/// need here gets no guess.
 ///
 /// THEY ARE A SIGNER'S STATEMENT, NOT CONSENSUS: a node holds a
 /// transaction to the budget its header states, whatever its signer went
-/// by. EACH IS MADE BY ONE RULE ([`need_by_the_rule`]) from one figure,
-/// recorded beside it: the most the node drew from the budget for a check
-/// by the Rust build of the verifier that the Rust node's tests store,
-/// over accepted and refused inputs (32 keys and hashes, each key in both
-/// its forms, each refused for another hash and for another key, and what
-/// is refused before the arithmetic; 8 keys for verify-bls and for
-/// verify-384). It is everything a run is held to beyond its setup: the
-/// engine's count, the one call to the node an accepted check makes, and
-/// a page for each 64 KiB of memory the checker's instance holds, AT THE
-/// DEFAULT `setup` (250,000 a page: 1 page for verify-k1, verify-r1 and
-/// verify-bls, 17 for verify-384)
-/// (doc/consensus/claims-build.md, 4.1, "Measured" and "Memory"; the Rust
-/// node's test `what_the_stored_checkers_use` pins the counts and holds
-/// each figure here to its measurement).
+/// by. EACH IS MADE BY ONE RULE ([`need_by_the_rule`]) from one run,
+/// recorded beside it: the costliest the node made for a check by the
+/// Rust build of the verifier that the Rust node's tests store, over
+/// accepted and refused inputs (32 keys and hashes, each key in both its
+/// forms, each refused for another hash and for another key, and what is
+/// refused before the arithmetic; 8 keys for verify-bls and for
+/// verify-384). The run is recorded as a node keeps one ([`Run`]): the
+/// engine's count with the one call to the node an accepted check makes,
+/// no code called, and the 64 KiB pages of memory the checker's instance
+/// holds (doc/consensus/claims-build.md, 4.1, "Measured" and "Memory";
+/// the Rust node's test `what_the_stored_checkers_use` pins the counts
+/// and holds each figure here to its measurement).
 ///
-/// THE PAGES ARE STATED AT THE DEFAULT `setup`. A page costs a quarter of
-/// the chain's `setup`; on a chain whose `setup` is larger a check draws
-/// more for its pages than these numbers hold, and a signer there states
-/// what its checks need itself ([`crate::sign_transaction_stating`]).
+/// A NEED HAS TWO PARTS ([`CheckNeed`]), because a node charges the two
+/// by two rules: the count is the same under every pair, and a page costs
+/// the chain's `setup` divided by [`claim_gas::PAGES_A_SETUP`]. The need
+/// UNDER A PAIR is the units and each page at that pair's price
+/// ([`CheckNeed::under`]). Who states a budget under a pair states the
+/// needs under it: [`signature_budget`], [`key_signature_budget`], a head
+/// ([`crate::SigningHead::key_signature_budget`]), and the two that give
+/// the needs themselves ([`check_needs_under`], [`key_check_needs_under`]).
 ///
-/// OPEN: a number is of the code a verifier holds today. A verifier whose
+/// THE FUNCTIONS THAT TAKE NO PAIR STATE THE NEED UNDER THE DEFAULT PAIR
+/// ([`check_need`], [`key_check_need`], their plurals, and the four
+/// `VERIFY_*_NEED`): its pages at 250,000 each. On a chain whose `setup`
+/// is larger a check is charged more for its pages than that holds. OPEN:
+/// the library's own signer (`sign_transaction`, `sign_login`) asks
+/// [`key_check_need`] and counts the budget in the head's pair, so on
+/// such a chain it states less than its check is charged; the test
+/// `a_head_states_the_pages_of_a_check_at_its_own_setup` has the first
+/// setups at which that falls short.
+///
+/// OPEN: a need is of the code a verifier holds today. A verifier whose
 /// code is replaced by costlier code makes transactions that state the old
-/// need fail until the number here follows.
+/// need fail until the need here follows.
 ///
-/// THE MOST THE NODE DREW from the budget for a check by each verifier,
-/// under the default pair: the figure its need is made from
-/// ([`need_by_the_rule`]). The Rust node's test `what_the_stored_checkers_
-/// use` holds each to its measurement, to the unit. Each is the largest
-/// count with its call (5,051,522; 9,488,520; 299,540,819; 96,333,284)
-/// and 250,000 for each page of the instance (1, 1, 1 and 17).
-pub const VERIFY_K1_MEASURED: u64 = 5_301_522;
-pub const VERIFY_R1_MEASURED: u64 = 9_738_520;
+/// THE COSTLIEST RUN MEASURED for a check by each verifier: its count
+/// with its call, and the pages of its instance (1, 1, 1 and 17). None of
+/// the four calls other code.
+pub const VERIFY_K1_RUN: Run = Run {
+    counted: 5_051_522,
+    called: 0,
+    pages: 1,
+};
+pub const VERIFY_R1_RUN: Run = Run {
+    counted: 9_488_520,
+    called: 0,
+    pages: 1,
+};
 /// (`verifySys`, one key)
-pub const VERIFY_BLS_MEASURED: u64 = 299_790_819;
-pub const VERIFY_384_MEASURED: u64 = 100_583_284;
+pub const VERIFY_BLS_RUN: Run = Run {
+    counted: 299_540_819,
+    called: 0,
+    pages: 1,
+};
+pub const VERIFY_384_RUN: Run = Run {
+    counted: 96_333_284,
+    called: 0,
+    pages: 17,
+};
+
+/// What a node draws from the budget for `run` under the default pair
+/// ([`Run::used`]): the figure the rule is applied to.
+const fn drawn_under_the_default_pair(run: Run) -> u64 {
+    let drawn = run.used(claim_gas::DEFAULT_PAIR);
+    assert!(drawn <= u64::MAX as u128, "no check uses this much");
+    drawn as u64
+}
+
+/// THE MOST THE NODE DREW from the budget for a check by each verifier,
+/// UNDER THE DEFAULT PAIR: what its costliest run is charged there, the
+/// figure its need is made from ([`need_by_the_rule`]). The Rust node's
+/// test `what_the_stored_checkers_use` holds each to its measurement, to
+/// the unit. They are 5,301,522; 9,738,520; 299,790,819; 100,583,284:
+/// each count with its call, and 250,000 for each page of the instance.
+pub const VERIFY_K1_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_K1_RUN);
+pub const VERIFY_R1_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_R1_RUN);
+/// (`verifySys`, one key)
+pub const VERIFY_BLS_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_BLS_RUN);
+pub const VERIFY_384_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_384_RUN);
 
 /// THE ONE RULE EVERY NEED IS MADE BY: the most the node drew from the
 /// budget for a check by the checker, over accepted and refused inputs
@@ -433,13 +490,64 @@ pub const fn need_by_the_rule(measured: u64) -> u64 {
     need as u64
 }
 
-/// verify-k1: 7,000,000.
+/// WHAT ONE CHECK NEEDS, IN ITS TWO PARTS: what a signer states for it
+/// beyond the chain's `setup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckNeed {
+    /// Counted units, which are the same under every pair: with the
+    /// rule's room.
+    pub units: u64,
+    /// The 64 KiB pages of memory the checker's instance holds. A COUNT
+    /// and no price: what a page costs is asked where a pair is known
+    /// ([`claim_gas::page`]).
+    pub pages: u64,
+}
+
+impl CheckNeed {
+    /// THE PARTS THE ONE RULE MAKES of the costliest run measured. The
+    /// rule ([`need_by_the_rule`]) is applied to what the run is charged
+    /// under the default pair, pages and all. The pages are the run's;
+    /// the units are what is left of the rule's number after those pages
+    /// at the default price. So under the default pair the need is the
+    /// rule's number to the unit, and all the rule's room is in the
+    /// units.
+    pub const fn by_the_rule(measured: Run) -> CheckNeed {
+        assert!(
+            measured.called == 0,
+            "a checker that calls code needs a setup for each: a third part"
+        );
+        let whole = need_by_the_rule(drawn_under_the_default_pair(measured));
+        // (The pages at the default price are part of what the run is
+        // charged there, and the rule's number is not under that.)
+        let pages = measured.pages * claim_gas::page(claim_gas::DEFAULT_SETUP);
+        CheckNeed {
+            units: whole - pages,
+            pages: measured.pages,
+        }
+    }
+
+    /// THE NEED UNDER `pair`: the units, and each page at that pair's
+    /// price ([`claim_gas::page`] of its `setup`). Past 64 bits it is
+    /// held at the largest number: a page has a price there, so `setup`
+    /// is not 0, and no limit covers that need and a `setup`.
+    pub const fn under(self, pair: Pair) -> u64 {
+        let pages = self.pages as u128 * claim_gas::page(pair.setup) as u128;
+        let need = pages.saturating_add(self.units as u128);
+        if need > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            need as u64
+        }
+    }
+}
+
+/// verify-k1: 7,000,000 under the default pair.
 pub const VERIFY_K1_NEED: u64 = need_by_the_rule(VERIFY_K1_MEASURED);
-/// verify-r1: 13,000,000.
+/// verify-r1: 13,000,000 under the default pair.
 pub const VERIFY_R1_NEED: u64 = need_by_the_rule(VERIFY_R1_MEASURED);
-/// verify-bls (`verifySys`, one key): 390,000,000.
+/// verify-bls (`verifySys`, one key): 390,000,000 under the default pair.
 pub const VERIFY_BLS_NEED: u64 = need_by_the_rule(VERIFY_BLS_MEASURED);
-/// verify-384: 131,000,000.
+/// verify-384: 131,000,000 under the default pair.
 pub const VERIFY_384_NEED: u64 = need_by_the_rule(VERIFY_384_MEASURED);
 
 /// Verifiers WITH NO NEED HERE: no build of them is among the modules the
@@ -489,52 +597,69 @@ impl core::fmt::Display for NoCheckNeed {
 
 impl std::error::Error for NoCheckNeed {}
 
-/// The most the node drew from the budget for ONE check by `verifier`'s
-/// code under the default pair (its count, its call to the node and the
-/// pages of its instance): what its need is made from. An account with no
-/// number above is refused, as [`check_need`] refuses it.
-pub fn check_measured(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
+/// THE ONE TABLE: the costliest run measured for ONE check by
+/// `verifier`'s code, as a node keeps a run. The figure
+/// ([`check_measured`]) and the need ([`check_need_parts`]) are made from
+/// it. An account with no run here is refused: nothing is guessed for it.
+pub fn check_measured_run(verifier: AccountNumber) -> Result<Run, NoCheckNeed> {
     match verifier {
-        VERIFY_K1 => Ok(VERIFY_K1_MEASURED),
-        VERIFY_R1 => Ok(VERIFY_R1_MEASURED),
-        VERIFY_BLS => Ok(VERIFY_BLS_MEASURED),
-        VERIFY_384 => Ok(VERIFY_384_MEASURED),
-        other => check_need(other),
-    }
-}
-
-/// What a signer states for ONE check by `verifier`'s code, beyond the
-/// chain's `setup`. An account with no number above is refused: nothing
-/// is guessed for it.
-pub fn check_need(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
-    match verifier {
-        VERIFY_K1 => Ok(VERIFY_K1_NEED),
-        VERIFY_R1 => Ok(VERIFY_R1_NEED),
-        VERIFY_BLS => Ok(VERIFY_BLS_NEED),
-        VERIFY_384 => Ok(VERIFY_384_NEED),
+        VERIFY_K1 => Ok(VERIFY_K1_RUN),
+        VERIFY_R1 => Ok(VERIFY_R1_RUN),
+        VERIFY_BLS => Ok(VERIFY_BLS_RUN),
+        VERIFY_384 => Ok(VERIFY_384_RUN),
         other if NEED_NOT_MEASURED.contains(&other) => Err(NoCheckNeed::NotMeasured(other)),
         other => Err(NoCheckNeed::NotAVerifier(other)),
     }
 }
 
-/// [`check_need`] of each of `verifiers`, in their order: the needs of a
-/// transaction whose claims those verifiers check, one for each claim
-/// ([`crate::claim_gas::budget`]). One verifier without a need, and there
-/// are none.
+/// The most the node drew from the budget for ONE check by `verifier`'s
+/// code under the default pair (its count, its call to the node and the
+/// pages of its instance): what its need is made from. An account with no
+/// run above is refused, as [`check_need`] refuses it.
+pub fn check_measured(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
+    check_measured_run(verifier).map(drawn_under_the_default_pair)
+}
+
+/// What a signer states for ONE check by `verifier`'s code, beyond the
+/// chain's `setup`, IN ITS TWO PARTS ([`CheckNeed::by_the_rule`] of the
+/// costliest run measured). Under a pair it is [`CheckNeed::under`]. An
+/// account with no run above is refused: nothing is guessed for it.
+pub fn check_need_parts(verifier: AccountNumber) -> Result<CheckNeed, NoCheckNeed> {
+    check_measured_run(verifier).map(CheckNeed::by_the_rule)
+}
+
+/// [`check_need_parts`] UNDER THE DEFAULT PAIR: one number, with the pages
+/// at the default `setup`. For a chain with the default pair.
+pub fn check_need(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
+    Ok(check_need_parts(verifier)?.under(claim_gas::DEFAULT_PAIR))
+}
+
+/// [`check_needs_under`] the default pair.
 pub fn check_needs(verifiers: &[AccountNumber]) -> Result<Vec<u64>, NoCheckNeed> {
+    check_needs_under(claim_gas::DEFAULT_PAIR, verifiers)
+}
+
+/// What a check by each of `verifiers` needs under `pair`
+/// ([`check_need_parts`], [`CheckNeed::under`]), in their order: the needs
+/// of a transaction whose claims those verifiers check, one for each
+/// claim ([`claim_gas::budget`]). One verifier without a need, and there
+/// are none.
+pub fn check_needs_under(pair: Pair, verifiers: &[AccountNumber]) -> Result<Vec<u64>, NoCheckNeed> {
     verifiers
         .iter()
-        .map(|verifier| check_need(*verifier))
+        .map(|verifier| Ok(check_need_parts(*verifier)?.under(pair)))
         .collect()
 }
 
 /// What a signer states for ONE check of a signature of the key whose DER
-/// SubjectPublicKeyInfo is `spki`, beyond the chain's `setup`: the need of
-/// the default verifier of the key's type ([`verifier_for`]).
+/// SubjectPublicKeyInfo is `spki`, beyond the chain's `setup`, IN ITS TWO
+/// PARTS: the need of the default verifier of the key's type
+/// ([`KeyType::check_need_parts`]). Under a pair it is
+/// [`CheckNeed::under`].
 ///
 /// BY THE KEY'S TYPE, NOT BY THE ID ITS CLAIM NAMES. A transaction's claim
-/// names code by its id, and the numbers above are of the code that was
-/// measured, kept under its verifier's account: nothing here has a number
+/// names code by its id, and the runs above are of the code that was
+/// measured, kept under its verifier's account: nothing here has a need
 /// for an id. The id a signer is handed is that of the code the type's
 /// default verifier holds now, or the one stored with the key: the code a
 /// verifier allowed for the type held when the key was stored. So this is
@@ -544,19 +669,37 @@ pub fn check_needs(verifiers: &[AccountNumber]) -> Result<Vec<u64>, NoCheckNeed>
 /// that has verify-br1, its code stored with a P-256 key, which the id
 /// alone does not tell from verify-r1's). A caller that knows better
 /// states the need itself.
-pub fn key_check_need(spki: &[u8]) -> Result<u64, NoCheckNeed> {
-    key_type(spki).ok_or(NoCheckNeed::NoKeyType)?.check_need()
+pub fn key_check_need_parts(spki: &[u8]) -> Result<CheckNeed, NoCheckNeed> {
+    key_type(spki)
+        .ok_or(NoCheckNeed::NoKeyType)?
+        .check_need_parts()
 }
 
-/// [`key_check_need`] of each of `keys`, in their order: the needs of a
-/// transaction whose claims are for those keys, one for each claim
-/// ([`crate::claim_gas::budget`]). One key without a need, and there are
-/// none.
+/// [`key_check_need_parts`] UNDER THE DEFAULT PAIR: one number, with the
+/// pages at the default `setup`. For a chain with the default pair.
+pub fn key_check_need(spki: &[u8]) -> Result<u64, NoCheckNeed> {
+    Ok(key_check_need_parts(spki)?.under(claim_gas::DEFAULT_PAIR))
+}
+
+/// [`key_check_needs_under`] the default pair.
 pub fn key_check_needs<K: AsRef<[u8]>>(
     keys: impl IntoIterator<Item = K>,
 ) -> Result<Vec<u64>, NoCheckNeed> {
+    key_check_needs_under(claim_gas::DEFAULT_PAIR, keys)
+}
+
+/// What the check of a signature of each of `keys` needs under `pair`
+/// ([`key_check_need_parts`], [`CheckNeed::under`]), in their order: the
+/// needs of a transaction whose claims are for those keys, one for each
+/// claim ([`claim_gas::budget`]). One key without a need, and there are
+/// none. A signer whose transaction has other claims too adds a need for
+/// each of those, in the claims' order, and states the budget itself.
+pub fn key_check_needs_under<K: AsRef<[u8]>>(
+    pair: Pair,
+    keys: impl IntoIterator<Item = K>,
+) -> Result<Vec<u64>, NoCheckNeed> {
     keys.into_iter()
-        .map(|key| key_check_need(key.as_ref()))
+        .map(|key| Ok(key_check_need_parts(key.as_ref())?.under(pair)))
         .collect()
 }
 
@@ -587,13 +730,10 @@ impl std::error::Error for NoSignatureBudget {}
 /// The budget a signer states under `pair` for a transaction whose claims
 /// `verifiers` check, one for each claim in the claims' order: the
 /// smallest pattern that covers every `setup` and what every check needs
-/// ([`check_need`]). No claim: 0.
-pub fn signature_budget(
-    pair: crate::claim_gas::Pair,
-    verifiers: &[AccountNumber],
-) -> Result<u16, NoSignatureBudget> {
-    let needs = check_needs(verifiers).map_err(NoSignatureBudget::Need)?;
-    crate::claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(verifiers.len()))
+/// UNDER THAT PAIR ([`check_needs_under`]). No claim: 0.
+pub fn signature_budget(pair: Pair, verifiers: &[AccountNumber]) -> Result<u16, NoSignatureBudget> {
+    let needs = check_needs_under(pair, verifiers).map_err(NoSignatureBudget::Need)?;
+    claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(verifiers.len()))
 }
 
 /// THE BUDGET BY THE TYPES OF THE KEYS: what a signer states under `pair`
@@ -601,28 +741,35 @@ pub fn signature_budget(
 /// SubjectPublicKeyInfo of a key, as a claim holds it), one for each
 /// claim in the claims' order. It is the smallest pattern that covers,
 /// for each key, one `setup` and what the check of a key of its type
-/// needs ([`key_check_need`]): the sum of the needs and a `setup` a
-/// claim. No key: 0.
+/// needs UNDER THAT PAIR ([`key_check_needs_under`]): its units, and the
+/// pages of its checker's instance at that pair's price. No key: 0.
 ///
 /// A key is refused, and nothing is stated for any of them, where its
 /// bytes are no key of a type the table names
 /// ([`NoCheckNeed::NoKeyType`]) or its type's check is not measured
 /// ([`NoCheckNeed::TypeNotMeasured`], which names the type). A claim that
 /// is for no such key has no need here: a BLS key (it is no
-/// SubjectPublicKeyInfo; its verifier has a need, [`check_need`] of
+/// SubjectPublicKeyInfo; its verifier has a need, [`check_need_parts`] of
 /// [`VERIFY_BLS`]), an app's evidence, a carried proof. Whoever signs
 /// with one states the needs of its claims itself
-/// ([`crate::claim_gas::budget`]).
+/// ([`claim_gas::budget`]).
+///
+/// MORE CHECKS THAN THE CHAIN'S WHOLE LIMIT HOLDS are refused
+/// ([`NoSignatureBudget::OverTheLimit`]), counted BY THE NEED, which has
+/// the rule's room, and not by the use measured: under the default pair
+/// the 33rd P-384 key is refused, where the limit would hold 42 checks by
+/// the largest use measured. By design: a signer states what it holds its
+/// checks to need.
 ///
 /// A signer that holds the node's answer asks its head
 /// ([`crate::SigningHead::key_signature_budget`],
 /// [`crate::SigningHead::hash_tapos_for_keys`]).
 pub fn key_signature_budget<K: AsRef<[u8]>>(
-    pair: crate::claim_gas::Pair,
+    pair: Pair,
     keys: impl IntoIterator<Item = K>,
 ) -> Result<u16, NoSignatureBudget> {
-    let needs = key_check_needs(keys).map_err(NoSignatureBudget::Need)?;
-    crate::claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(needs.len()))
+    let needs = key_check_needs_under(pair, keys).map_err(NoSignatureBudget::Need)?;
+    claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(needs.len()))
 }
 
 #[cfg(test)]
