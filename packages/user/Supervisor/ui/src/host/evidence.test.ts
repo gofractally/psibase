@@ -34,10 +34,24 @@ type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
 const piece = (verifyService = "bridgev", claim: Uint8Array = Uint8Array.of(7, 7), proof: Uint8Array = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({ verifyService, claim, proof, by });
 
-/** A browser where alice is entered at every app; the host's list for the bridge is itself and `bridgev`. */
-const stores = (list: Record<string, string[] | undefined> | "none" | "throws" = { bridge: ["bridge", "bridgev"] }, asked: string[] = []): ConsentStores => ({
+/**
+ * THE IDS A KEY'S CLAIM MAY CARRY in these tests (./key-ids.ts), as the 8 bytes of a claim are read: one that the
+ * network's list of key checkers holds now, and one that only the sender's own record holds beside a key. Neither is
+ * the number of an account these tests name.
+ */
+const ID_LISTED = 0x2151c796bb4ba493n;
+const ID_RECORDED = 0x725b21ef4e9ea798n;
+const KEY_IDS: readonly bigint[] = [ID_LISTED, ID_RECORDED];
+
+/** A browser where alice is entered at every app; the host's list for the bridge is itself and `bridgev`; the ids a key's claim may carry are `keyIds` ("none": this place reads none). */
+const stores = (
+    list: Record<string, string[] | undefined> | "none" | "throws" = { bridge: ["bridge", "bridgev"] },
+    asked: string[] = [],
+    keyIds: ((user: string) => readonly bigint[]) | "none" = () => KEY_IDS,
+): ConsentStores => ({
     enteredAs: async () => "alice",
     autoFill: async () => ({ ok: true, setting: { token: 1, capacity: 1000n, thresholdPercent: 20 } }),
+    ...(keyIds === "none" ? {} : { keyIds: async (user: string) => keyIds(user) }),
     ...(list === "none"
         ? {}
         : {
@@ -309,7 +323,8 @@ describe("THE SIGNER'S BOUNDS: what the browser's key store signs with is less t
 
 describe("what leaves is what was checked: the claims and the proofs too (`whyNotSigned`, `sameSigned`)", () => {
     const tapos = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 3, claimBudget: 0x2000 };
-    const KEY: PackedClaim = { service: n("verify-sig"), data: Uint8Array.of(0xaa, 0xbb) };
+    /** The key store's claim: its 8 bytes are an id the list of key checkers holds (never an account's number). */
+    const KEY: PackedClaim = { service: ID_LISTED, data: Uint8Array.of(0xaa, 0xbb) };
     const SIGNATURE = Uint8Array.of(0x51, 0x67);
     /** What the key store did for this transaction: one signature, with that key. */
     const MADE = [{ key: KEY.data, signature: SIGNATURE }];
@@ -460,13 +475,57 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
             expect(whyNotSigned(bytes, checked, MADE), `absent written as ${absent}`).toMatch(/not the one that was checked: not a packed signed transaction/);
         }
     });
-    it("every key verifier's claim may be the first, when it is the key that signed", async () => {
+    it("A KEY'S CLAIM IS KNOWN BY ITS ID: an id the list holds, or one the sender's record holds, may be the first claim, when it is the key that signed", async () => {
         const checked = await checkedWith([]);
-        for (const key of KEY_VERIFIERS) {
-            const made = [{ key: Uint8Array.of(1), signature: SIGNATURE }];
-            expect(sameSigned(signed(actions, [{ service: n(key), data: Uint8Array.of(1) }], [SIGNATURE]), checked, made), key).toBe(true);
-            expect(sameSigned(signed(actions, [{ service: n(key), data: Uint8Array.of(2) }], [SIGNATURE]), checked, made), key).toBe(false);
+        const made = [{ key: Uint8Array.of(1), signature: SIGNATURE }];
+        for (const id of KEY_IDS) {
+            expect(whyNotSigned(signed(actions, [{ service: id, data: Uint8Array.of(1) }], [SIGNATURE]), checked, made), String(id)).toBeUndefined();
+            expect(sameSigned(signed(actions, [{ service: id, data: Uint8Array.of(2) }], [SIGNATURE]), checked, made), String(id)).toBe(false);
         }
+        // An id neither reading holds: not a key's.
+        expect(whyNotSigned(signed(actions, [{ service: ID_LISTED + 1n, data: Uint8Array.of(1) }], [SIGNATURE]), checked, made)).toMatch(/this account signs with a claim that is not a key's \(its 8 bytes are no id/);
+    });
+    it("ONE CONVENTION: a claim that names a key checker ACCOUNT by its number is not a key's claim, whichever account", async () => {
+        const checked = await checkedWith([]);
+        const made = [{ key: Uint8Array.of(1), signature: SIGNATURE }];
+        for (const name of KEY_VERIFIERS)
+            expect(whyNotSigned(signed(actions, [{ service: n(name), data: Uint8Array.of(1) }], [SIGNATURE]), checked, made), name).toMatch(/this account signs with a claim that is not a key's/);
+    });
+    it("EVIDENCE NEVER CARRIES AN ID A KEY'S CLAIM COULD CARRY: what leaves with one among its evidence is not sent, though it was checked so", async () => {
+        const plain = await checkedWith([evidence[0]]);
+        for (const id of KEY_IDS) {
+            // (Checked evidence whose claim carries the id, and exactly that leaving: held here on what leaves, whatever the check let through.)
+            const checked: Checked = { ...plain, evidence: [{ ...plain.evidence[0], claim: { service: id, data: evidence[0].claim } }] };
+            const bytes = signed(actions, [KEY, { service: id, data: evidence[0].claim }], [SIGNATURE, evidence[0].proof]);
+            expect(whyNotSigned(bytes, checked, MADE), String(id)).toBe("the transaction about to be sent is not the one that was checked: a claim that a key's claim could be stands among the evidence");
+        }
+    });
+    it("THE IDS ARE READ BY THE CHECK, EACH TIME, FOR THE SENDER: what the door holds a claim to is that check's reading, and nothing of the one before", async () => {
+        let ids: readonly bigint[] = [ID_LISTED];
+        const users: string[] = [];
+        const reading = stores(undefined, [], (user) => (users.push(user), ids));
+        const first = (await check(actions, {}, reading)) as Checked;
+        ids = [ID_RECORDED];
+        const second = (await check(actions, {}, reading)) as Checked;
+        expect([first.keyIds, second.keyIds, users]).toEqual([[ID_LISTED], [ID_RECORDED], ["alice", "alice"]]);
+        const made = [{ key: Uint8Array.of(1), signature: SIGNATURE }];
+        const claimOf = (id: bigint) => signed(actions, [{ service: id, data: Uint8Array.of(1) }], [SIGNATURE]);
+        // (Each claim against each check: taken by the check that read its id, "not a key's" by the other.)
+        const taken = ([id, checked]: [bigint, Checked]) => whyNotSigned(claimOf(id), checked, made) ?? "taken";
+        const notKey = expect.stringMatching(/signs with a claim that is not a key's/);
+        expect(([[ID_LISTED, first], [ID_RECORDED, first], [ID_LISTED, second], [ID_RECORDED, second]] as [bigint, Checked][]).map(taken)).toEqual(["taken", notKey, notKey, "taken"]);
+    });
+    it("WHERE THE IDS COULD NOT BE READ NOTHING IS SIGNED: the check refuses in the reader's words", async () => {
+        const failing = stores(undefined, [], () => {
+            throw new Error("this network does not say which code checks a key");
+        });
+        expect(await why(actions, {}, failing)).toBe("this network does not say which code checks a key: nothing is signed");
+    });
+    it("A PLACE THAT READ NO IDS sends nothing that carries a claim; a transaction with no claim (an account that signs with no key) leaves as before", async () => {
+        const unread = (await check(actions, {}, stores(undefined, [], "none"))) as Checked;
+        expect(unread.keyIds).toBeUndefined();
+        expect(whyNotSigned(signed(actions, [KEY], [SIGNATURE]), unread, MADE)).toBe("the transaction about to be sent is not the one that was checked: which code checks a key was not read where it was checked");
+        expect(whyNotSigned(signed(actions, [], []), unread, [])).toBeUndefined();
     });
 });
 

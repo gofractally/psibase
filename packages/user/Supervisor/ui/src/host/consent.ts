@@ -345,10 +345,12 @@ export const signerOutOfBounds = (evidence: Checked["evidence"]): string | undef
 };
 
 /**
- * The chain's key verifiers: what checks the signatures of accounts
- * (psibase_client_plugin::host::KEY_VERIFIERS; the `psibase` crate's
- * `KeyType::allowed_verifiers`). No evidence names one, whatever a package
- * lists; and the claim the key store adds is of one of these.
+ * The chain's key verifiers BY NAME: the accounts that check the signatures
+ * of accounts (psibase_client_plugin::host::KEY_VERIFIERS; the `psibase`
+ * crate's `KeyType::allowed_verifiers`). No evidence NAMES one, whatever a
+ * package lists. NAMES ONLY: a claim's 8 bytes are never compared with these
+ * accounts' numbers. Which claim is a key's is known by its id
+ * (`Checked.keyIds`, ./key-ids.ts).
  */
 export const KEY_VERIFIERS = [
     "verify-sig",
@@ -466,6 +468,14 @@ export type ConsentStores = {
      * that has no such reader sends nothing in the background.
      */
     background?(user: string, app: string): Promise<boolean>;
+    /**
+     * THE IDS A KEY'S CLAIM OF `user` MAY CARRY, read NOW (./key-ids.ts `readKeyIds`: the ids the network's list of
+     * key checkers holds, and the ids the user's own record holds beside a key). Asked by every check that would
+     * answer yes, last but for the vault; one that throws has not read them, and nothing is signed. A place that
+     * has no such reader answers a check without them, and no transaction that carries a claim leaves by it
+     * (`whyNotSigned`).
+     */
+    keyIds?(user: string): Promise<readonly bigint[]>;
 };
 export type { OwnKeys };
 
@@ -480,6 +490,13 @@ export type Checked = {
      * the signature). Empty: the transaction carries none.
      */
     evidence: { /** The verify service by its name, as it was checked. */ verifyService: string; claim: PackedClaim; proof: Uint8Array }[];
+    /**
+     * THE IDS A KEY'S CLAIM MAY CARRY, as THIS check read them (`ConsentStores.keyIds`; gofractally/psibase#3275):
+     * each a claim's 8 bytes as transaction.ts `claimsOf` reads them. What leaves is held to them (`whyNotSigned`):
+     * the key store's own claim carries one, and no evidence does. They are this check's and no other's: the next
+     * round's check reads them again. Absent: this place read none.
+     */
+    keyIds?: readonly bigint[];
 };
 export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string };
 
@@ -799,13 +816,30 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             // (More than the three that can be there: refused before the vault is asked.)
             if (suffix.length > SUFFIX_ORDER.length) return no(`publication: ${publicationShape(suffix, page, {})}`);
         }
-        /** The branch's own rules passed: what is left is the suffix's shape, with the vault's answer. */
+        /**
+         * WHAT A YES IS ANSWERED WITH: the checked transaction, and THE IDS A KEY'S CLAIM MAY CARRY as the network
+         * and the sender's own record say them NOW (`stores.keyIds`), which what leaves is held to. Read by every
+         * check that answers yes; where they could not be read nothing is signed, in the reader's words.
+         */
+        const withKeyIds = async (checked: Checked): Promise<CheckResult> => {
+            if (!stores.keyIds) return { ok: true, checked };
+            let keyIds: readonly bigint[];
+            try {
+                keyIds = [...(await stores.keyIds(user))];
+            } catch (e) {
+                return no(`${(e as Error)?.message ?? e}: nothing is signed`);
+            }
+            return { ok: true, checked: { ...checked, keyIds } };
+        };
+        /** The branch's own rules passed: what is left is the ids a key's claim may carry, and the suffix's shape, with the vault's answer. */
         const signed = async (checked: Checked): Promise<CheckResult> => {
+            const read = await withKeyIds(checked);
+            if (!read.ok) return read;
             if (suffix.length > 0) {
                 const wrong = publicationShape(suffix, page, await stores.ownKeys!(user, page));
                 if (wrong) return no(/^vault-locked: /.test(wrong) ? wrong : `publication: ${wrong}`);
             }
-            return { ok: true, checked };
+            return read;
         };
         /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
         const sessionOf = (app: string) => (dock ? session : app);
@@ -857,7 +891,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (words) return no(`the words a background transaction is sent under: ${words}`);
             if (!stores.background || (await stores.background(user, page)) !== true)
                 return no(switchOff(page, user));
-            return { ok: true, checked: { branch: "background", actions, evidence: [] } };
+            return withKeyIds({ branch: "background", actions, evidence: [] });
         }
 
         // JOINED: several apps' plugins built it, and each other app's plugin said the user allowed its actions.
@@ -966,7 +1000,8 @@ const cannotUse = (how: string) =>
  *   - its actions are the checked actions (`sameActions`);
  *   - claims = the key store's own claim, then exactly the checked
  *     evidence's claims, in order, each with the same verify service and
- *     bytes. The key store's own is ONE claim of a key verifier whose bytes
+ *     bytes. The key store's own is ONE claim of a key (its 8 bytes are an
+ *     id the check read: `Checked.keyIds`) whose bytes
  *     are THE KEY THE KEY STORE WAS ASKED TO SIGN WITH (`made`: exactly one
  *     signature was made for this transaction); or NONE, for an account
  *     whose auth service asks for no key (auth-any), and then the
@@ -975,10 +1010,10 @@ const cannotUse = (how: string) =>
  *     ANSWERED, byte for byte, then exactly the checked evidence's proofs.
  * So a transaction that was checked with no evidence leaves with at most
  * one claim and one proof, the key store's, and nothing a plugin said is
- * among them; and evidence never stands at claim 0. No evidence is of a
- * key verifier (the check refuses it; held here again on what leaves).
- * AN ACCOUNT THAT SIGNS ANOTHER WAY (its auth plugin answers a claim of a
- * verify service that is not a key verifier, or more than one claim; or a
+ * among them; and evidence never stands at claim 0. No evidence carries
+ * an id a key's claim could carry (held here on what leaves).
+ * AN ACCOUNT THAT SIGNS ANOTHER WAY (its auth plugin answers a claim whose
+ * id is not a key checker's, or more than one claim; or a
  * legacy plugin added a claim of its own) is refused here for EVERY client
  * plugin's transaction, and only here: after its signature was made (and
  * dropped: see supervisor.ts `checkOutgoing`). The words say so.
@@ -1007,12 +1042,19 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
         const { transaction, proofs } = read;
         if (!sameActions(transaction, checked)) return `${NOT_CHECKED}: its actions are not the checked actions`;
         const n = checked.evidence.length;
-        const keyClaim = (c: PackedClaim) => KEY_VERIFIERS.some((name) => c.service === accountNumber(name));
-        // The key store's own: one claim of a key verifier; or none, and then no evidence.
+        // A KEY'S CLAIM IS KNOWN BY ITS ID (gofractally/psibase#3275): its 8 bytes are one of the ids the check read
+        // (`Checked.keyIds`: what the network's key checkers hold now, and what the sender's own record holds beside
+        // a key). By nothing else: not by a checker account's number, and not by a list of names. A check that read
+        // none lets nothing leave that carries a claim.
+        const keyIds = checked.keyIds;
+        if (claims.length > 0 && keyIds === undefined) return `${NOT_CHECKED}: which code checks a key was not read where it was checked`;
+        const keyClaim = (c: PackedClaim) => keyIds !== undefined && keyIds.includes(c.service);
+        // The key store's own: one claim of a key; or none, and then no evidence.
         const own = claims.length - n;
         if (own < 0) return `${NOT_CHECKED}: checked evidence is missing from it`;
         if (own > 1) return cannotUse(`signs with ${own} claims of its own`);
-        if (own === 1 && !keyClaim(claims[0])) return cannotUse("signs with a claim that is not a key's (its verify service is not one of the chain's key verifiers)");
+        if (own === 1 && !keyClaim(claims[0]))
+            return cannotUse("signs with a claim that is not a key's (its 8 bytes are no id of code that checks a key on this network now, and none that this account's record holds beside a key)");
         if (own === 0 && n > 0)
             return `${NOT_CHECKED}: evidence: this account signs with no key, and evidence follows the signer's key claim: an account whose auth service asks for no key sends no evidence through the host`;
         if (proofs.length !== claims.length) return `${NOT_CHECKED}: it has ${claims.length} claim(s) and ${proofs.length} proof(s)`;
@@ -1022,8 +1064,8 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
             if (!same(claims[0].data, made[0].key)) return `${NOT_CHECKED}: its key claim is not the key the key store signed with`;
             if (!same(proofs[0], made[0].signature)) return `${NOT_CHECKED}: its first proof is not the signature the key store made`;
         }
-        // (No evidence is of a key verifier: the check refused it. Held here too, on what leaves.)
-        if (claims.slice(own).some(keyClaim)) return `${NOT_CHECKED}: a key verifier's claim stands among the evidence`;
+        // (No evidence carries an id a key's claim could carry. Held here, on what leaves, whatever was checked.)
+        if (claims.slice(own).some(keyClaim)) return `${NOT_CHECKED}: a claim that a key's claim could be stands among the evidence`;
         const sameEvidence = checked.evidence.every(
             (piece, i) => claims[own + i].service === piece.claim.service && same(claims[own + i].data, piece.claim.data) && same(proofs[own + i], piece.proof),
         );

@@ -109,8 +109,15 @@ const THE_HEAD = transactionBytes.readSigningHead(PACKED_HEAD);
 const signsFor = (packed: Uint8Array) => sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(packed)));
 /** Whether the test's `finish-tx` asks the host for the signing's head first, as every signer does. A case switches it off to show what then leaves: nothing. */
 const signer = { readsHead: true };
+/**
+ * THE IDS A KEY'S CLAIM MAY CARRY, as the frame reads them for a round's check (`Supervisor.readKeyIds`;
+ * host/key-ids.ts): here what the sender's record holds beside its key, as the signer of these tests claims it
+ * (`transactionFor`). A case gives another reading.
+ */
+const keyIds = { read: (_user: string): readonly bigint[] => [accountNumber("verify-sig")!] };
 afterEach(() => {
     signer.readsHead = true;
+    keyIds.read = () => [accountNumber("verify-sig")!];
 });
 /**
  * The packed `Transaction` a signer builds of these actions for the head: its header (the head's block, 8 seconds of
@@ -154,6 +161,7 @@ const supervisorWith = (
     const calls: Call[] = [];
     const supervisor = new Supervisor();
     supervisor.readHead = () => ({ status: 200, body: PACKED_HEAD });
+    supervisor.readKeyIds = async (user) => keyIds.read(user);
     let adds = 0;
     const callerNow = () =>
         (supervisor as unknown as { context?: { stack: { peek(depth: number): { service: string } | undefined } } }).context?.stack.peek(1)
@@ -354,6 +362,33 @@ describe("Supervisor.hostSubmit", () => {
         expect(adds.map((c) => c.params[0])).toEqual(["transfer", "burn"]);
         expect(adds.every((c) => c.caller === "tokens")).toBe(true);
         expect(pushed).toHaveLength(1);
+    });
+
+    it("THE KEY'S CLAIM IS HELD TO THE IDS THE ROUND'S CHECK READ (gofractally/psibase#3275): a claim whose id that reading lacks is not pushed", async () => {
+        keyIds.read = () => [n("verify-sig") + 1n];
+        const { supervisor, pushed } = supervisorWith("alice");
+        const ended = await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])).then(
+            () => "sent",
+            (e: Error) => e.message,
+        );
+        expect([ended, pushed.length]).toEqual([expect.stringMatching(/^host: the transaction about to be sent is not the one that was checked: this account signs with a claim that is not a key's/), 0]);
+    });
+
+    it("the ids are read for the sender by each round's check; where they cannot be read nothing is started and nothing is signed", async () => {
+        const users: string[] = [];
+        keyIds.read = (user) => (users.push(user), [n("verify-sig")]);
+        const first = supervisorWith("alice");
+        const checks = vi.spyOn(first.supervisor as unknown as { checkHostSubmit: (...a: unknown[]) => Promise<unknown> }, "checkHostSubmit");
+        await first.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        // (Two rounds: the first is cut off for the signature, and the transaction is made again.)
+        expect([users, checks.mock.calls.length, first.pushed.length]).toEqual([["alice", "alice"], 2, 1]);
+        keyIds.read = () => {
+            throw new Error("this network does not say which code checks a key");
+        };
+        const { supervisor, calls, pushed } = supervisorWith("alice");
+        const signedBefore = vault.request.mock.calls.length;
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/this network does not say which code checks a key: nothing is signed$/);
+        expect([txCalls(calls), pushed.length, vault.request.mock.calls.length - signedBefore]).toEqual([[], 0, 0]);
     });
 
     // A SEQUENCED TRANSACTION THAT LOST ITS SEQUENCE (gofractally/psibase#2512): the legacy `transact` plugin sent it,

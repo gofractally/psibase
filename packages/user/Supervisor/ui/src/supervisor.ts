@@ -1565,6 +1565,12 @@ export class Supervisor implements AppInterface {
     // (a test gives another). `signingClock`: the host's own clock, in ms, that a transaction's life is counted on.
     readHead: () => HeadAnswer = () => askNode(HEAD_PATH);
     signingClock: () => number = () => Date.now();
+    // `readKeyIds`: THE IDS A KEY'S CLAIM OF `user` MAY CARRY (host/key-ids.ts; gofractally/psibase#3275), read now
+    // from this origin's own node (its list of key checkers, and the user's own record through `ask`). Asked by
+    // every round's check (`checkHostSubmit`), whose answer the door holds that round's push to (consent.ts
+    // `whyNotSigned`); nothing of it is kept here. (A test gives another.)
+    readKeyIds: (user: string, ask: (service: string, query: string) => Promise<string | undefined>) => Promise<readonly bigint[]> = async (user, ask) =>
+        (await import("./host/key-ids")).readKeyIds(user, ask);
     private signing: Signing | undefined;
     private finishing = false;
 
@@ -1801,6 +1807,8 @@ export class Supervisor implements AppInterface {
             },
             // The vault's answer of before the first round, for this user and this page's app and nobody else.
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
+            // The ids a key's claim may carry, read by THIS round's check: what the round's push is held to.
+            keyIds: (u) => this.readKeyIds(u, ask),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
