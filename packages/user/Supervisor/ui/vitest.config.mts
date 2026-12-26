@@ -18,6 +18,9 @@ export default defineConfig({
         },
     },
     test: {
+        // The package's query step (prepare-queries.mjs), before any test file is loaded: a run started as
+        // `vitest run <file>` has the generated modules too. It does nothing where they are there and not stale.
+        globalSetup: ["./prepare-queries.mjs"],
         environment: "happy-dom",
         include: ["src/**/*.test.ts", "login-prompt/**/*.test.ts"],
         setupFiles: ["src/test/setup.ts"],

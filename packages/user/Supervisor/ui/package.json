@@ -4,10 +4,12 @@
     "version": "0.0.0",
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../if-build-needed.mjs ../../../../external/psio/js/src 'tsc -b --noEmit && vite build'",
+        "queries": "node prepare-queries.mjs",
+        "build": "node prepare-queries.mjs && node ../../../if-build-needed.mjs ../../../../external/psio/js/src 'tsc -b --noEmit && vite build'",
+        "typecheck": "node prepare-queries.mjs && tsc -b --noEmit --force",
         "lint": "eslint .",
         "preview": "vite preview",
-        "test": "vitest run"
+        "test": "node prepare-queries.mjs && vitest run"
     },
     "dependencies": {
         "@bytecodealliance/jco": "1.35.0",

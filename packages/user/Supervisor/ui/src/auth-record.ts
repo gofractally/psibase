@@ -13,6 +13,7 @@
 // (It imports the account codec's source, the prepared query and its small run time: the sign-in pages take it with
 // them, and none of the compiler.)
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+// (./generated/record.pql is not in the checkout: `yarn queries` makes it (../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
 import { type RecordData, recordQuery } from "./generated/record.pql";
 
 /** The record of one account, as the prepared query's answer gives it. */
