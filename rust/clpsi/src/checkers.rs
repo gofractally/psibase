@@ -48,7 +48,8 @@ pub struct Checker {
 pub struct Checkers(Vec<Checker>);
 
 /// How it is said that a node gave no table of checkers, before why.
-pub const NO_CHECKERS: &str = "the node's /common/checkers does not give the network's key checkers";
+pub const NO_CHECKERS: &str =
+    "the node's /common/checkers does not give the network's key checkers";
 
 /// How a client plugin that asked the host for the list (`key_checkers`) is
 /// told that there is none, before which of the three ways it is. Every
@@ -110,8 +111,12 @@ impl NoList {
 /// name that begins with it, not a parameter that holds it, not the empty
 /// text.
 fn says_bytes(content_type: &str) -> bool {
-    let media_type = content_type.split_once(';').map_or(content_type, |(before, _)| before);
-    media_type.trim().eq_ignore_ascii_case("application/octet-stream")
+    let media_type = content_type
+        .split_once(';')
+        .map_or(content_type, |(before, _)| before);
+    media_type
+        .trim()
+        .eq_ignore_ascii_case("application/octet-stream")
 }
 
 /// THE ONE TEST OF A NODE'S REPLY to `GET /common/checkers`: its status,
@@ -185,7 +190,10 @@ impl Checkers {
     /// holds no code the chain runs, and the network cannot check a key
     /// whose checker it is.
     pub fn entry(&self, account: AccountNumber) -> Option<Checker> {
-        self.0.iter().copied().find(|entry| entry.account == account)
+        self.0
+            .iter()
+            .copied()
+            .find(|entry| entry.account == account)
     }
 
     /// Every entry, in the table's order: every id a key's claim could
@@ -685,9 +693,7 @@ pub(crate) mod tests {
 
     /// The sentence with which a plugin is told `why` there is no list.
     fn not_said(why: &str) -> Result<Vec<u8>, String> {
-        Err(format!(
-            "the node did not say which code checks a key{why}"
-        ))
+        Err(format!("the node did not say which code checks a key{why}"))
     }
 
     /// ONLY THE LIST IS AN ANSWER, AND IT IS HANDED ON AS IT CAME: for
@@ -723,7 +729,11 @@ pub(crate) mod tests {
     fn a_plugin_is_told_the_status_and_the_nodes_words_where_it_is_not_200() {
         assert_eq!(
             [
-                handed(404, Some("text/plain"), b"The resource '/common/checkers' was not found"),
+                handed(
+                    404,
+                    Some("text/plain"),
+                    b"The resource '/common/checkers' was not found"
+                ),
                 handed(204, BYTES, b""),
                 handed(201, BYTES, b"made"),
                 handed(503, Some("text/html"), b" try later \n"),
@@ -743,7 +753,10 @@ pub(crate) mod tests {
     #[test]
     fn where_the_node_gave_no_words_nothing_follows_the_status() {
         assert_eq!(
-            [handed(404, None, b""), handed(500, Some("text/plain"), b" \r\n ")],
+            [
+                handed(404, None, b""),
+                handed(500, Some("text/plain"), b" \r\n ")
+            ],
             [not_said(" (404)"), not_said(" (500)")]
         );
     }
@@ -806,7 +819,8 @@ pub(crate) mod tests {
     /// (`starts_with`, `contains`) in place of compared with its media
     /// type.
     #[test]
-    fn a_content_type_that_begins_with_or_holds_the_media_type_is_not_bytes_and_is_quoted_as_it_came() {
+    fn a_content_type_that_begins_with_or_holds_the_media_type_is_not_bytes_and_is_quoted_as_it_came(
+    ) {
         let list = psio::to_pssz(&the_standard_checkers().to_vec());
         assert_eq!(
             [
@@ -844,7 +858,9 @@ pub(crate) mod tests {
     #[test]
     fn a_plugin_is_told_why_the_node_was_not_reached() {
         assert_eq!(
-            Err::<Vec<u8>, String>(NoList::NotReached("connection refused".to_string()).to_a_plugin()),
+            Err::<Vec<u8>, String>(
+                NoList::NotReached("connection refused".to_string()).to_a_plugin()
+            ),
             not_said(": it was not reached (connection refused)")
         );
     }

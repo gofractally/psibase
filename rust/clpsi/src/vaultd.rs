@@ -1484,8 +1484,8 @@ pub fn to_sign(mut transaction: psibase::Transaction, sign_for: &SignFor) -> Res
         bail!("{}", psibase::NOT_THE_HEADS_BLOCK);
     }
     let needs = vec![psibase::claim_gas::SIGNATURE_CHECK; transaction.claims.len()];
-    transaction.tapos.claimBudget = psibase::claim_gas::budget(sign_for.pair, &needs)
-        .ok_or_else(|| match needs.len() {
+    transaction.tapos.claimBudget =
+        psibase::claim_gas::budget(sign_for.pair, &needs).ok_or_else(|| match needs.len() {
             1 => anyhow!("{LIMIT_COVERS_NO_SIGNATURE}"),
             claims => {
                 anyhow!("the chain's limit for proofs does not cover {claims} signatures")
@@ -4340,7 +4340,8 @@ mod tests {
             Ok(_) => "it was made to sign".to_string(),
             Err(error) => error.to_string(),
         };
-        let not_the_block = "the transaction's header does not name the block it would be signed for";
+        let not_the_block =
+            "the transaction's header does not name the block it would be signed for";
         assert_eq!(
             [
                 refused(&another),

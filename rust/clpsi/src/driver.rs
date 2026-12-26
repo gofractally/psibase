@@ -4907,9 +4907,9 @@ impl Driver {
             // The transaction with the key's claim, naming the head's
             // block and stating its budget; its id; and what the key
             // signs, which is not the id.
-            let signing =
-                self.vault
-                    .prepare(&key, transaction, &SignFor::block(&head), &read)?;
+            let signing = self
+                .vault
+                .prepare(&key, transaction, &SignFor::block(&head), &read)?;
             // What reaches the vault is the broker's decision: 32 bytes,
             // for a transaction it handed out, once. clpsi only carries
             // them to the vault's process and the signature back.
@@ -7066,8 +7066,8 @@ pub(crate) mod tests {
     /// what the node answers for the checkers reaches the 8 bytes of the
     /// claim and nothing of the key.
     #[tokio::test]
-    async fn the_networks_key_checkers_are_read_for_every_signing_and_the_code_held_now_is_claimed(
-    ) {
+    async fn the_networks_key_checkers_are_read_for_every_signing_and_the_code_held_now_is_claimed()
+    {
         use crate::checker::tests::id;
         use crate::checkers::tests::{checkers_answer, holds, P384_HOLDS, R1_HOLDS};
         use psibase::VERIFY_R1;
@@ -7231,14 +7231,7 @@ pub(crate) mod tests {
             request: u64,
             evidence: Vec<Evidence>,
         ) -> String {
-            let serving = a_view_asks(
-                &mut self.driver,
-                &self.plugin,
-                &self.view,
-                2,
-                "shop",
-                local,
-            );
+            let serving = a_view_asks(&mut self.driver, &self.plugin, &self.view, 2, "shop", local);
             let actions = vec![host::Action {
                 method: "credit".to_string(),
                 data: vec![1, 2],
@@ -7419,7 +7412,9 @@ pub(crate) mod tests {
         shop.sends_with(7, 71, pieces).await;
         assert_eq!(
             shop.code_asked(),
-            [r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#]
+            [
+                r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#
+            ]
         );
     }
 
@@ -7480,7 +7475,8 @@ pub(crate) mod tests {
     ) {
         let mut shop = a_shop("evidence-no-code", her_key_alone, no_code_to_name()).await;
         for at in 0..4 {
-            shop.sends_with(7 + at, 71 + at, vec![a_piece("shop", 7)]).await;
+            shop.sends_with(7 + at, 71 + at, vec![a_piece("shop", 7)])
+                .await;
         }
         assert_eq!(
             (shop.pushed().len(), shop.story()),
@@ -7514,7 +7510,10 @@ pub(crate) mod tests {
         let mut shop = a_shop("evidence-words", her_key_alone, no_code_to_name()).await;
         let mut told = Vec::new();
         for at in 0..4 {
-            told.push(shop.sends_with(7 + at, 71 + at, vec![a_piece("shop", 7)]).await);
+            told.push(
+                shop.sends_with(7 + at, 71 + at, vec![a_piece("shop", 7)])
+                    .await,
+            );
         }
         assert_eq!(
             told,
@@ -7703,10 +7702,7 @@ pub(crate) mod tests {
         while shop.replies(65).is_empty() && Instant::now() < end {
             driver.step(Duration::from_millis(50)).await;
         }
-        let (how, body) = shop
-            .replies(65)
-            .pop()
-            .expect("shop's plugin is answered");
+        let (how, body) = shop.replies(65).pop().expect("shop's plugin is answered");
         let receipt: host::Applied = psio::from_pssz(&body).unwrap_or_else(|_| {
             panic!(
                 "not applied, {how}: {}",
@@ -12066,11 +12062,10 @@ pub(crate) mod tests {
     async fn a_plugin_is_given_the_key_checkers_by_one_request_to_transacts_host_as_nobody() {
         use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
         let list = psio::to_pssz(&the_standard_checkers().to_vec());
-        let (mut driver, plugin, _home, lines, requests) =
-            a_driver_on("checkers-asked", |_, _| {
-                checkers_answer(&the_standard_checkers())
-            })
-            .await;
+        let (mut driver, plugin, _home, lines, requests) = a_driver_on("checkers-asked", |_, _| {
+            checkers_answer(&the_standard_checkers())
+        })
+        .await;
         let answered = key_checkers_asked(&mut driver, &plugin, 1).await;
         let head = requests
             .lock()
@@ -12164,7 +12159,9 @@ pub(crate) mod tests {
         assert_eq!(
             answered,
             [
-                Err(format!("{NOT_SAID} (404): The resource '/common/checkers' was not found")),
+                Err(format!(
+                    "{NOT_SAID} (404): The resource '/common/checkers' was not found"
+                )),
                 Err(format!("{NOT_SAID} (503)")),
                 Err(format!("{NOT_SAID}: its answer is not bytes (text/html)")),
             ]
@@ -12226,11 +12223,10 @@ pub(crate) mod tests {
     async fn nothing_of_the_calls_body_is_read() {
         use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
         let list = psio::to_pssz(&the_standard_checkers().to_vec());
-        let (mut driver, plugin, _home, lines, requests) =
-            a_driver_on("checkers-body", |_, _| {
-                checkers_answer(&the_standard_checkers())
-            })
-            .await;
+        let (mut driver, plugin, _home, lines, requests) = a_driver_on("checkers-body", |_, _| {
+            checkers_answer(&the_standard_checkers())
+        })
+        .await;
         let bodies = [
             psio::to_pssz(&()),
             Vec::new(),
@@ -12255,11 +12251,7 @@ pub(crate) mod tests {
             .count();
         assert_eq!(
             (answered, lines.lock().unwrap().clone(), at_transact),
-            (
-                vec![Ok(list); 5],
-                vec![CHECKERS_LINE.to_string(); 5],
-                5
-            )
+            (vec![Ok(list); 5], vec![CHECKERS_LINE.to_string(); 5], 5)
         );
     }
 
@@ -12271,11 +12263,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn said_with_nobody_to_answer_the_key_checkers_are_not_asked_for() {
         use crate::checkers::tests::{checkers_answer, the_standard_checkers};
-        let (mut driver, plugin, _home, lines, _) =
-            a_driver_on("checkers-nobody", |_, _| {
-                checkers_answer(&the_standard_checkers())
-            })
-            .await;
+        let (mut driver, plugin, _home, lines, _) = a_driver_on("checkers-nobody", |_, _| {
+            checkers_answer(&the_standard_checkers())
+        })
+        .await;
         let nobody = key_checkers_asked(&mut driver, &plugin, 0).await;
         let somebody = key_checkers_asked(&mut driver, &plugin, 5).await;
         assert_eq!(

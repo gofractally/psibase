@@ -859,10 +859,7 @@ impl Node {
             }
         }
         if !status.is_success() {
-            let (code, words) = (
-                status.as_u16(),
-                query_refused_words(status.as_u16(), &body),
-            );
+            let (code, words) = (status.as_u16(), query_refused_words(status.as_u16(), &body));
             return Err(unread(format!("{code}: {words}")));
         }
         StoredKeys::read(account, &body)
@@ -922,8 +919,7 @@ impl Node {
     /// table ([`crate::checker::ForClaim`]) and nowhere else.
     pub async fn checkers(&self) -> Result<crate::checkers::Checkers, String> {
         let reply = self.checkers_asked().await;
-        crate::checkers::Checkers::of_reply(reply.as_deref())
-            .map_err(|why| format!("{why:#}"))
+        crate::checkers::Checkers::of_reply(reply.as_deref()).map_err(|why| format!("{why:#}"))
     }
 
     /// WHAT A SIGNER READS FOR ITS KEY'S CLAIM just before it signs for
@@ -1483,11 +1479,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
 
     /// The node's reply to a push, `outcome` at `level`, naming block 70,
     /// whose trace has `roots` as its top-level action traces.
-    fn a_reply_with(
-        level: &str,
-        outcome: &str,
-        roots: Vec<psibase::ActionTrace>,
-    ) -> PushReply {
+    fn a_reply_with(level: &str, outcome: &str, roots: Vec<psibase::ActionTrace>) -> PushReply {
         PushReply {
             level: level.to_string(),
             outcome: outcome.to_string(),
@@ -2592,10 +2584,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     Ok("t0ken".to_string()),
                     vec![number(psibase::VERIFY_R1), number(psibase::VERIFY_BR1)]
                 ),
-                (
-                    Ok("t0ken".to_string()),
-                    vec![id(R1_HOLDS), id(P384_HOLDS)]
-                ),
+                (Ok("t0ken".to_string()), vec![id(R1_HOLDS), id(P384_HOLDS)]),
             ]
         );
     }
@@ -2845,7 +2834,10 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let read = node.evidence_code(&[]).await;
         assert_eq!(
             (read, seen.lock().unwrap().clone()),
-            (crate::checker::EvidenceCode::default(), Vec::<String>::new())
+            (
+                crate::checker::EvidenceCode::default(),
+                Vec::<String>::new()
+            )
         );
     }
 
@@ -2987,7 +2979,13 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 let _ = socket.shutdown().await;
             }
         });
-        Node::new(&format!("http://psibase.localhost:{port}/"), None, None, false).unwrap()
+        Node::new(
+            &format!("http://psibase.localhost:{port}/"),
+            None,
+            None,
+            false,
+        )
+        .unwrap()
     }
 
     /// THE CONTENT TYPE IS READ AS IT CAME, whatever its bytes. A byte that

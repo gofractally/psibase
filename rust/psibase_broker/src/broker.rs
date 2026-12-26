@@ -6240,7 +6240,8 @@ mod tests {
     /// fronts is its own; an action of that same service which ANOTHER
     /// plugin added is not, though it is stamped alike.
     #[test]
-    fn an_action_stamped_as_the_openers_fronted_service_is_the_openers_only_if_the_opener_added_it() {
+    fn an_action_stamped_as_the_openers_fronted_service_is_the_openers_only_if_the_opener_added_it()
+    {
         let (mut broker, accounts, serving) = own_view("accounts");
         let other = Fake::default();
         broker.add_plugin("setcode", Box::new(other.clone()));
@@ -6455,7 +6456,8 @@ mod tests {
     /// plugin that only joined: one that joined cannot have the transaction
     /// handed out as its own, so there is nothing of it for a host to answer.
     #[test]
-    fn what_the_host_answers_a_shared_transaction_with_reaches_its_opener_and_no_plugin_that_joined() {
+    fn what_the_host_answers_a_shared_transaction_with_reaches_its_opener_and_no_plugin_that_joined(
+    ) {
         let mut p = purchase();
         p.tokens.send_next(host_request(
             "tx_add",

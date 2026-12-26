@@ -191,13 +191,17 @@ fn the_list_is_printed_a_line_for_each_entry_with_the_ids_bytes_in_their_order()
 /// THE FAULT: the id's bytes in reverse; a text that is no NAME taken for
 /// no account at all.
 #[test]
-fn one_accounts_id_is_printed_alone_whether_the_account_is_typed_as_a_name_or_as_its_numbers_text() {
+fn one_accounts_id_is_printed_alone_whether_the_account_is_typed_as_a_name_or_as_its_numbers_text()
+{
     let home = NoHome::of("one");
     let node = node_answering(three_checkers());
     assert_eq!(
         [
             clpsi(&home.0, &["-a", &node.address, "checkers", "verify-k1"]),
-            clpsi(&home.0, &["checkers", "#kbcdefghijkia", "-a", &node.address]),
+            clpsi(
+                &home.0,
+                &["checkers", "#kbcdefghijkia", "-a", &node.address]
+            ),
         ],
         [
             ran(0, "5a0f3c2b9e7d1846\n", ""),
@@ -229,7 +233,13 @@ fn an_id_as_an_accounts_text_is_its_bytes_as_a_little_endian_number_and_reads_ba
     let text_of = |account: &str| {
         let (code, printed, said) = clpsi(
             &home.0,
-            &["-a", &node.address, "checkers", account, "--as-account-text"],
+            &[
+                "-a",
+                &node.address,
+                "checkers",
+                account,
+                "--as-account-text",
+            ],
         );
         let back = AccountNumber::from_exact(printed.trim_end_matches('\n'))
             .ok()
@@ -292,7 +302,13 @@ fn an_account_whose_id_is_8_zero_bytes_holds_no_code_and_the_run_fails() {
             clpsi(&home.0, &["-a", &node.address, "checkers", "verify-k1"]),
             clpsi(
                 &home.0,
-                &["-a", &node.address, "checkers", "verify-k1", "--as-account-text"]
+                &[
+                    "-a",
+                    &node.address,
+                    "checkers",
+                    "verify-k1",
+                    "--as-account-text"
+                ]
             ),
         ],
         [
@@ -329,11 +345,7 @@ fn an_account_listed_twice_is_refused_and_the_first_is_not_taken() {
 fn bytes_that_are_no_list_are_refused_as_that() {
     let home = NoHome::of("nolist");
     let fifteen = psio::to_pssz(&vec![holds(VERIFY_K1, K1_HOLDS)])[..15].to_vec();
-    let node = node_answering(reply(
-        "200 OK",
-        Some("application/octet-stream"),
-        &fifteen,
-    ));
+    let node = node_answering(reply("200 OK", Some("application/octet-stream"), &fifteen));
     let no_list =
         "clpsi: the node's list of key checkers is not a list: its 15 bytes are not 16 for each checker\n";
     assert_eq!(
@@ -353,7 +365,10 @@ fn a_text_that_is_no_account_is_refused_before_the_node_is_asked() {
     let home = NoHome::of("typed");
     let node = node_answering(three_checkers());
     let runs = [
-        clpsi(&home.0, &["-a", &node.address, "checkers", "Not An Account"]),
+        clpsi(
+            &home.0,
+            &["-a", &node.address, "checkers", "Not An Account"],
+        ),
         clpsi(&home.0, &["-a", &node.address, "checkers", ""]),
     ];
     assert_eq!(
@@ -381,11 +396,7 @@ fn where_the_node_gives_no_list_the_run_fails_in_the_three_sentences_a_plugin_is
         Some("text/plain"),
         b"The resource '/common/checkers' was not found",
     ));
-    let a_page = node_answering(reply(
-        "200 OK",
-        Some("text/html"),
-        b"<html>sign in</html>",
-    ));
+    let a_page = node_answering(reply("200 OK", Some("text/html"), b"<html>sign in</html>"));
     const NOT_REACHED: &str =
         "clpsi: the node did not say which code checks a key: it was not reached (";
     // (Why it was not reached is the http client's own text: the sentence

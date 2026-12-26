@@ -285,7 +285,9 @@ impl StoredKeys {
         };
         let (account, place) = (self.account, pair.place);
         let Some(said) = &pair.beside else {
-            bail!("the network holds no checker beside {account}'s {place} key: nothing was signed");
+            bail!(
+                "the network holds no checker beside {account}'s {place} key: nothing was signed"
+            );
         };
         let checker = ClaimChecker::of_record(said).map_err(|why| {
             anyhow!("what the network holds beside {account}'s {place} key cannot be claimed ({why}): nothing was signed")
@@ -624,10 +626,7 @@ pub(crate) mod tests {
     /// What a signer for `account` read: the record of the answer `answer`,
     /// on the tests' network ([`the_standard_checkers`]).
     pub(crate) fn for_claim(account: &str, answer: &[u8]) -> ForClaim {
-        ForClaim::new(
-            stored(account, answer),
-            Ok(table(&the_standard_checkers())),
-        )
+        ForClaim::new(stored(account, answer), Ok(table(&the_standard_checkers())))
     }
 
     /// The 8 bytes a transaction's claim names its checker by, as the
@@ -946,7 +945,11 @@ pub(crate) mod tests {
     /// A RECORD OF ANOTHER SHAPE IS NOT READ AS FAR AS IT GOES: the key
     /// that signs would then be "not held" by a record that may hold it.
     fn read_record(account: Value) -> Result<StoredKeys, String> {
-        read(json!({ "data": { "account": account } }).to_string().as_bytes())
+        read(
+            json!({ "data": { "account": account } })
+                .to_string()
+                .as_bytes(),
+        )
     }
     fn good() -> Value {
         pair(&pem(&r1(0x11)), "verify-r1")
@@ -1008,8 +1011,16 @@ pub(crate) mod tests {
             Err(format!("what the network holds beside alice's owner key cannot be claimed ({said} is not a checker's name): nothing was signed"))
         };
         assert_eq!(
-            [beside(json!("Verify R1!")), beside(json!(7)), beside(json!({ "id": "00" }))],
-            [refused(r#""Verify R1!""#), refused("7"), refused(r#"{"id":"00"}"#)]
+            [
+                beside(json!("Verify R1!")),
+                beside(json!(7)),
+                beside(json!({ "id": "00" }))
+            ],
+            [
+                refused(r#""Verify R1!""#),
+                refused("7"),
+                refused(r#"{"id":"00"}"#)
+            ]
         );
     }
 
@@ -1227,7 +1238,10 @@ pub(crate) mod tests {
     #[test]
     fn a_text_that_names_no_account_is_refused_before_anything_is_asked() {
         assert_eq!(
-            [accounts(&["shop", "Not An Account"]), accounts(&["shop", ""])],
+            [
+                accounts(&["shop", "Not An Account"]),
+                accounts(&["shop", ""])
+            ],
             [
                 Err(r#"not a service: "Not An Account""#.to_string()),
                 Err(r#"not a service: """#.to_string()),
@@ -1272,7 +1286,11 @@ pub(crate) mod tests {
     fn each_account_is_read_from_its_own_row_of_the_answer() {
         let other = hash_of(id("77a79e4eef215b72"), 0x11);
         let answer = code_answer(&[code_row(A_HASH, 0), Value::Null, code_row(&other, 0)]);
-        let asked = [shop(), mall(), AccountNumber::from_exact("shop+255").unwrap()];
+        let asked = [
+            shop(),
+            mall(),
+            AccountNumber::from_exact("shop+255").unwrap(),
+        ];
         assert_eq!(
             [
                 read_names(&asked, &answer, asked[0]),
@@ -1281,7 +1299,10 @@ pub(crate) mod tests {
             ],
             [
                 Ok(id(ITS_ID)),
-                Err("mall has no code on this network: no evidence names it: nothing was signed".to_string()),
+                Err(
+                    "mall has no code on this network: no evidence names it: nothing was signed"
+                        .to_string()
+                ),
                 Ok(id("77a79e4eef215b72")),
             ]
         );
@@ -1392,7 +1413,10 @@ pub(crate) mod tests {
             let answer = record(
                 pair(&one, owner),
                 pair(&other, active),
-                priors.iter().map(|beside| pair(&pem(&r1(0x33)), beside)).collect(),
+                priors
+                    .iter()
+                    .map(|beside| pair(&pem(&r1(0x33)), beside))
+                    .collect(),
             );
             evidence_names_on(
                 &answer,
