@@ -24,8 +24,15 @@
 //! WHO IS ANSWERED: auth-sig's own view, and nobody else ([`own_view_only`],
 //! gofractally/psibase#3383). Every read here is made as the signed-in
 //! person, signed in to auth-sig; none of it leaves by another app's plugin.
+//!
+//! WHAT THE PLUGIN HOLDS of the signed-in account, and how the service's
+//! one event keeps it as the chain has it, is [`picture`]
+//! (gofractally/psibase#2712). The three calls of the interface do not
+//! answer from it: each of them reads the chain when it is called.
 
 pub use auth_sig_client_api as api;
+
+pub mod picture;
 
 use api::{ApiHandler, KeyInfo, Pending, Status};
 use psibase_client_plugin::{envelope, host, kind, AccountNumber, Error, Result};
@@ -431,6 +438,11 @@ fn own_view_only() -> Result<()> {
 
 impl ApiHandler for AuthSig {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // The service's events are followed from the sign-in on. Whose
+        // they are is the host's word for who is signed in (`host::user`),
+        // never what this call says: whoever sends it, nothing is followed
+        // as another account, and following that has begun begins once.
+        picture::start();
         Ok(())
     }
 
