@@ -43,6 +43,12 @@ pub const SERVICE: &str = "auth-multi";
 /// that list has no checker for the type. A checker of 8 zero bytes is
 /// refused both ways: they name no code.
 ///
+/// WHICH OF THE TWO A KEY IS, THE CALLER SAYS, by handing the checker in or
+/// not. The plugin does not look at the record: a key the record holds,
+/// handed in with `checker` empty, is taken for a new key (the plugin is
+/// not always shown the record, so it could not check this for every
+/// caller).
+///
 /// ONE STRUCT, BOTH WAYS, AND ONE MEMBER THAT GOES ONE WAY ONLY.
 /// `checker_account` is a name TO SHOW. `record` answers it. A page does
 /// not hand it back: it may be left out of a member that is handed in
