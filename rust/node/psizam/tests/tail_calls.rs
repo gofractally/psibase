@@ -16,9 +16,10 @@ mod support;
 use psizam::admission::{admit_with, Scope, VmOptions};
 use psizam::engine::testing::{run_scenario, Double};
 use psizam::engine::{
-    artifact_key, host_imports, stack_meter, ArtifactCache, CodeKey, EngineHandle, EngineOptions,
-    FloatProfile, Host, HostContext, HostError, HostResult, InstanceLimits, Module, ModuleCache,
-    ObtainError, Ptr, Runtime, Runtimes, Span, Value, TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
+    admits_tail_calls, artifact_key, host_imports, stack_meter, ArtifactCache, CodeKey,
+    EngineHandle, EngineOptions, FloatProfile, Host, HostContext, HostError, HostResult, Instance,
+    InstanceLimits, Module, ModuleCache, ObtainError, Ptr, Runtime, Runtimes, Span, Value,
+    STACK_USAGE_FOR_CALL, TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
 };
 use std::path::PathBuf;
 use support::{mutate, read_pack, Case};
@@ -1229,8 +1230,17 @@ macro_rules! refuse {
 macro_rules! refuse_all_but_get_sequence {
     () => {
         refuse! {
-            abort_message(text: Span) -> ();
             call(sender: u64, service: u64, method: u64, args: Span, flags: u64, dest: u32, dest_size: i32) -> i64;
+        }
+        refuse_all_but_get_sequence_and_call!();
+    };
+}
+
+/// Every host function but `getSequence` and `call`, refused.
+macro_rules! refuse_all_but_get_sequence_and_call {
+    () => {
+        refuse! {
+            abort_message(text: Span) -> ();
             get_result(dest: u32, dest_size: i32, offset: u32) -> i64;
             write_console(text: Span) -> ();
             clock_time_get(id: u32, time: Ptr<u64>) -> i32;
@@ -1847,6 +1857,222 @@ fn a_tail_call_the_cost_does_not_count_takes_no_room() {
     );
 }
 
+/// A host of two instances that call each other. `getSequence` notes where
+/// the machine's stack is and what budget remains; `call` enters the other
+/// instance: with `sender` 1 the peer this instance holds (its `reached`),
+/// with 0 the instance that entered this one and waits in its own `call`
+/// (its `again`).
+struct Pair {
+    notes: Vec<(usize, u32)>,
+    peer: Option<Box<Instance<Pair>>>,
+    /// In the peer: the context of the first instance's `call`, for as
+    /// long as that call is on the stack.
+    first: *mut HostContext<'static, Pair>,
+    /// In the peer: what the call back ended with.
+    back: Option<Result<(), String>>,
+}
+
+impl Pair {
+    fn new(peer: Option<Box<Instance<Pair>>>) -> Pair {
+        Pair {
+            notes: Vec::new(),
+            peer,
+            first: std::ptr::null_mut(),
+            back: None,
+        }
+    }
+}
+
+impl Host for Pair {
+    #[inline(never)]
+    fn get_sequence(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
+        let here = 0u8;
+        let address = std::hint::black_box(&here) as *const u8 as usize;
+        let remaining = cx.stack_remaining();
+        cx.host_mut().notes.push((address, remaining));
+        Ok(0)
+    }
+
+    fn call(
+        cx: &mut HostContext<'_, Self>,
+        sender: u64,
+        _service: u64,
+        _method: u64,
+        _args: Span,
+        _flags: u64,
+        _dest: u32,
+        _dest_size: i32,
+    ) -> HostResult<i64> {
+        // As the node's `call`: the service entered has what is left
+        // less 4,096.
+        let stack = cx.stack_remaining() - STACK_USAGE_FOR_CALL;
+        if sender == 1 {
+            let mut peer = cx.host_mut().peer.take().expect("a peer");
+            // (the lifetime is erased: the pointer is used only while
+            // this call is on the stack, below)
+            peer.host_mut().first = (cx as *mut HostContext<'_, Self>).cast();
+            let outcome = peer.run(stack, |peer| peer.call_dynamic("reached", &[]));
+            peer.host_mut().first = std::ptr::null_mut();
+            cx.host_mut().peer = Some(peer);
+            outcome.map_err(|e| HostError::msg(e.to_string()))?;
+        } else {
+            // SAFETY: set by the `call` of the first instance, which is
+            // further up this thread's stack, waits for the call that led
+            // here to return and does not touch its context until then.
+            let first = unsafe { &mut *cx.host().first };
+            let outcome = first.run(stack, |first| first.call_dynamic("again", &[]));
+            cx.host_mut().back = Some(outcome.map(|_| ()).map_err(|e| e.to_string()));
+        }
+        Ok(0)
+    }
+
+    refuse_all_but_get_sequence_and_call!();
+}
+
+/// The limit of the native stack is of one entry, and an instance that is
+/// called back runs on under the limit of its FIRST entry: what lies
+/// between the two entries, the frames of a service of another version
+/// among it, is under that one limit. So the engines of every version have
+/// the same limit, 8 native bytes for a byte of budget for ordinary frames
+/// and 2 for what tail calls add (tail-calls.md, section 5, ONE ENTRY): a
+/// service of version 0 or 1 that calls one of version 2, which calls it
+/// back, has the room of version 2's tail calls in its span.
+///
+/// On engines given a stack of 18 parts of 256 KiB, with a budget that does
+/// not run out: the first instance notes the stack, goes down 1,000 calls
+/// and calls the peer; the peer goes down 1,000 calls and reaches a
+/// function of forty parameters (by a tail call where it is of version 2),
+/// which notes the stack and calls back; the first instance, called back,
+/// goes down noting the stack at every level until the engine stops it.
+/// Its lowest note is 10 parts below its first, to within what lies
+/// between where the engine counts from and the first frame, whichever
+/// version it is of and whichever the peer.
+#[test]
+fn a_call_back_runs_under_the_limit_of_its_first_entry_the_same_for_every_version() {
+    const PART: u64 = 256 << 10;
+    const BUDGET: u32 = 16 << 20;
+    let forty = i64s(40, "(i64.const 1)");
+    let first_wat = r#"(module
+  (import "env" "getSequence" (func $note (result i64)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (func $down (param $n i64) (result i64)
+    (if (result i64) (i64.eqz (local.get $n))
+      (then (call $call (i64.const 1) (i64.const 0) (i64.const 0)
+        (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 0) (i32.const 0)))
+      (else (i64.add (i64.const 1)
+        (call $down (i64.sub (local.get $n) (i64.const 1)))))))
+  (func (export "first") (result i64)
+    (drop (call $note))
+    (call $down (i64.const 1000)))
+  (func $endless (result i64)
+    (drop (call $note))
+    (i64.add (i64.const 1) (call $endless)))
+  (func (export "again") (result i64)
+    (call $endless)))"#;
+    // `{reach}`: how `$wide` is reached, by a tail call or by a call.
+    let peer_wat = |reach: &str| {
+        format!(
+            r#"(module
+  (import "env" "getSequence" (func $note (result i64)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (func $wide (param {forty_params}) (result i64)
+    (drop (call $note))
+    (call $call (i64.const 0) (i64.const 0) (i64.const 0)
+      (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 0) (i32.const 0)))
+  (func $down (param $n i64) (result i64)
+    (if (result i64) (i64.eqz (local.get $n))
+      (then ({reach} $wide {forty}))
+      (else (i64.add (i64.const 1)
+        (call $down (i64.sub (local.get $n) (i64.const 1)))))))
+  (func (export "reached") (result i64)
+    (call $down (i64.const 1000))))"#,
+            forty_params = i64s(40, "i64"),
+        )
+    };
+    // The engine of a code version as the node makes it (`Runtimes::new`),
+    // given the small stack.
+    let engine_of = |version: u8| {
+        let options = EngineOptions {
+            native_stack: 18 * PART,
+            ..EngineOptions::unpooled(FloatProfile::of_vm_version(version).unwrap(), false)
+        };
+        if admits_tail_calls(version) {
+            options.with_tail_calls()
+        } else {
+            options
+        }
+    };
+    let limits = InstanceLimits::of(&VmOptions::default());
+    let instance_of = |version: u8, text: &str, host: Pair| {
+        let wasm = wat::parse_str(text).unwrap();
+        let costs = admit_with(&wasm, &VmOptions::default(), version, Scope::Module)
+            .unwrap()
+            .costs;
+        let runtime = Runtime::new(engine_of(version), &host_imports::<Pair>().unwrap()).unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
+        let mut instance = runtime.instantiate(&module, host, limits).unwrap();
+        instance.init_without_start(BUDGET).unwrap();
+        instance
+    };
+    for (first_version, peer_version) in [(0u8, 2u8), (1, 2), (2, 1), (2, 0)] {
+        let reach = if admits_tail_calls(peer_version) {
+            "return_call"
+        } else {
+            "call"
+        };
+        let peer = instance_of(peer_version, &peer_wat(reach), Pair::new(None));
+        let mut first = instance_of(first_version, first_wat, Pair::new(Some(Box::new(peer))));
+        first
+            .run(BUDGET, |first| first.call_dynamic("first", &[]))
+            .unwrap_or_else(|e| panic!("{first_version} {peer_version}: {e}"));
+        let what = format!("version {first_version} called back by version {peer_version}");
+        let peer = first.host().peer.as_ref().unwrap().host();
+        // The call back ended where the engine stopped it, not the budget:
+        // more than half of the budget was left at the lowest note.
+        assert!(
+            matches!(&peer.back, Some(Err(error)) if error.contains("stack overflow")),
+            "{what}: {:?}",
+            peer.back
+        );
+        let notes = &first.host().notes;
+        let (top, lowest) = (notes[0], notes[notes.len() - 1]);
+        assert!(lowest.1 > BUDGET / 2, "{what}: {} left", lowest.1);
+        // The frames of the peer lie between the two entries of the first
+        // instance: below where the first entry went down from, above
+        // where the call back began.
+        assert_eq!(peer.notes.len(), 1, "{what}");
+        assert!(
+            top.0 > peer.notes[0].0 && peer.notes[0].0 > notes[1].0,
+            "{what}"
+        );
+        // And the call back went down to the limit of the first entry: 10
+        // parts below it, and less than a quarter of a part short.
+        let reached = (top.0 - lowest.0) as u64;
+        // (Not held, printed: between the peer's note and the first note
+        // of the call back lie the host's own frames of one entry, this
+        // test's `call` and the engine's way in, and two small frames of
+        // wasm. Section 5, NOT SHOWN, says what that figure matters for.)
+        println!(
+            "{what}: the peer noted {} bytes below the first note, the call back began {} below \
+             the peer's note and reached {reached} below the first",
+            top.0 - peer.notes[0].0,
+            peer.notes[0].0 - notes[1].0
+        );
+        assert!(
+            reached <= 10 * PART && reached > 10 * PART - PART / 4,
+            "{what}: {reached} of {}",
+            10 * PART
+        );
+    }
+}
+
 /// The engines of versions 0 and 1 are configured without the proposal:
 /// they do not compile a tail call even where admission is not asked.
 #[test]
@@ -1881,6 +2107,9 @@ fn only_the_engine_of_version_2_compiles_a_tail_call() {
 /// on as with it off, under either float profile, for the modules of the
 /// engine's corpus. (The performance profile with the proposal on is the
 /// engine of version 2; the strict profile with it on is no version's.)
+/// And to the same machine code on an engine given another native stack,
+/// so another limit of one entry: the limit is no part of what is compiled
+/// (section 5: the engines of versions 0 and 1 have a new one).
 #[test]
 fn a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off() {
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
@@ -1907,6 +2136,15 @@ fn a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off() {
         let off = EngineHandle::new(EngineOptions::unpooled(profile, false)).unwrap();
         let on =
             EngineHandle::new(EngineOptions::unpooled(profile, false).with_tail_calls()).unwrap();
+        let other_limit = EngineHandle::new(EngineOptions {
+            native_stack: 36 << 20,
+            ..EngineOptions::unpooled(profile, false)
+        })
+        .unwrap();
+        assert_ne!(
+            other_limit.options().max_wasm_stack(),
+            off.options().max_wasm_stack()
+        );
         for (name, wasm) in &modules {
             let options = VmOptions::default();
             let costs = admit_with(wasm, &options, version, Scope::Module)
@@ -1924,11 +2162,15 @@ fn a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off() {
                     .text()
                     .to_vec()
             };
-            let (off, on) = (text(&off), text(&on));
+            let (off, on, other_limit) = (text(&off), text(&on), text(&other_limit));
             assert!(!off.is_empty());
             assert!(
                 off == on,
                 "{name} under {profile:?}: the machine code differs"
+            );
+            assert!(
+                off == other_limit,
+                "{name} under {profile:?}: the machine code differs with the limit of an entry"
             );
         }
     }
@@ -1955,18 +2197,18 @@ fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
         EngineOptions::pooled(FloatProfile::Performance, false, 4)
     );
     assert_eq!(engine_of(2), engine_of(1).with_tail_calls());
-    // What each is given of the native stack, in MiB: 16 bytes for a byte
-    // of the largest budget, and 2 more where the code may make tail
-    // calls; and wasmtime's own limit for one entry into a service: half
-    // of the 256, and the whole of the 32 more where the code may make
-    // tail calls (tail-calls.md, section 5).
-    assert_eq!(
-        [0, 1, 2].map(|version| engine_of(version).native_stack >> 20),
-        [256, 256, 288]
-    );
+    // What each is given of the native stack, in MiB, the same for every
+    // version: 18 bytes for a byte of the largest budget, and of them 10
+    // for one entry into a service, wasmtime's own limit: 8 for ordinary
+    // frames and 2 for what tail calls add, which an entry of a version
+    // without them may have in its span (tail-calls.md, section 5).
     assert_eq!(
         [0, 1, 2].map(|version| engine_of(version).max_wasm_stack() >> 20),
-        [128, 128, 160]
+        [160, 160, 160]
+    );
+    assert_eq!(
+        [0, 1, 2].map(|version| engine_of(version).native_stack >> 20),
+        [288, 288, 288]
     );
     for version in [0, 1, 2] {
         let unpooled = *runtimes.unpooled(version).unwrap().engine().options();

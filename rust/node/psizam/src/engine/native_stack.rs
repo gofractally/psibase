@@ -4,11 +4,10 @@
 //! outermost call into wasm on a thread moves to a mapped stack with an
 //! inaccessible page below it; calls nested inside it (a service calling a
 //! service) are already there and stay there. One stack per thread, kept
-//! between calls. Its size is the caller's: the node's engines ask for
-//! `mapped_native_stack` of what they are given, 288 MiB, whichever engine
-//! is entered first (the C++ maps the engine's `native_stack`, 256 MiB;
-//! the difference is the room of code version 2's tail calls, which a
-//! nested call may need whatever the outermost is).
+//! between calls. Its size is the caller's: the node's engines are all
+//! given the same, 288 MiB (the C++ maps 256 MiB; the difference is the
+//! room of code version 2's tail calls, which a nested call may need
+//! whatever version the outermost is of).
 //!
 //! The stack budget (`max_stack_bytes`) is what ends recursion; this stack
 //! only has to be large enough never to be what runs out first.

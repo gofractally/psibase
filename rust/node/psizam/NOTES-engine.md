@@ -194,8 +194,8 @@ assembles every file. The repository's `.gitignore` ignores `*.wat`;
 | `psizam_stack_meter` | true, always | shim:331 |
 | `psizam_unfused_madd` | true for the strict profile (code version 0) | shim:332; ECW:78-80 |
 | `epoch_interruption` | true | shim:333; ECW:82 |
-| `max_wasm_stack`, `async_stack_size` | 128 MiB: `native_stack / 2`. 160 MiB for the engines of code version 2, which is not half of their `native_stack` (288 MiB): it is the 128 and the whole 32 MiB that tail calls can add at the largest budget, so that one entry has 10 native bytes for a byte of budget where the others have 8 (`doc/consensus/tail-calls.md`, section 5) | shim:334-339; wrapper:600-601 |
-| native stack of the outermost call | mapped, one per thread, guard page below. The C++ maps 256 MiB; here 288 MiB, whichever engine is entered first, because calls nested on it may be into code version 2 (`MAPPED_NATIVE_STACK_BYTES`) | shim:622-693; WH:49; ECW:46, :81 |
+| `max_wasm_stack`, `async_stack_size` | 160 MiB, for the engines of every code version: 10 of the 18 parts of `native_stack` (288 MiB), 8 for ordinary frames and 2 for what the tail calls of code version 2 add, which a span that began in an instance of another version can hold (`doc/consensus/tail-calls.md`, section 5). The C++ has `native_stack / 2`, 128 MiB of 256 | shim:334-339; wrapper:600-601 |
+| native stack of the outermost call | mapped, one per thread, guard page below. The C++ maps 256 MiB; here every engine is given 288 MiB, because calls nested on it may be into code version 2 (`SERVICE_NATIVE_STACK_BYTES`) | shim:622-693; WH:49; ECW:46, :81 |
 
 Per store (shim:702-750; `Runtime::instantiate`): `StoreLimits` with
 `memory_size = max_pages × 65536`, `table_elements = max_table_elements`
@@ -388,7 +388,8 @@ live across its recursive call, `undercount_big` 1,000; both cost 16):
 
 The frames are about 704 and 7,900 native bytes for 16 budget bytes, 44 and
 494 native bytes per budget byte against the 16 that ECW:41-47 assumes. What
-stops the recursion is then wasmtime's own limit, `max_wasm_stack` = 128 MiB,
+stops the recursion is then wasmtime's own limit, `max_wasm_stack` = 128 MiB
+(160 MiB here since code version 2: `doc/consensus/tail-calls.md`, section 5),
 and the call still ends in a clean stack-overflow trap (no crash, on either
 implementation). But **how deep it gets is no longer a property of the wasm**:
 
@@ -416,7 +417,8 @@ operands after the block ends) and is a consensus change. **Raise with the
 owner.**
 
 A related arithmetic point: a 256 MiB native stack with `max_wasm_stack` of
-128 MiB means the 16-to-1 assumption really has 8-to-1 of room per store
+128 MiB (288 and 160 MiB here since code version 2) means the 16-to-1
+assumption really has 8-to-1 of room per store
 entry, and a nested service call starts a new 128 MiB allowance from wherever
 its caller was. I did not construct a case where nested calls together exceed
 the 256 MiB mapping; with undercounted frames it looks constructible, and the

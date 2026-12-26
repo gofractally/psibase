@@ -439,11 +439,7 @@ impl<T: 'static> Runtime<T> {
         limits: InstanceLimits,
     ) -> Result<Instance<T>, CallError> {
         let engine = &self.handle.engine;
-        // One stack on a thread serves the nested calls of every engine:
-        // it is mapped at the size of the largest, whichever is entered
-        // first.
-        let native_stack =
-            crate::engine::config::mapped_native_stack(self.handle.options.native_stack) as usize;
+        let native_stack = self.handle.options.native_stack as usize;
         let data = StoreData {
             host,
             memory: None,

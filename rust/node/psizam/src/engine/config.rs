@@ -22,92 +22,60 @@ use wasmtime::{
 pub const WASMTIME_REVISION: &str = "247586ca11665d00f79027e317dcf1914e2de5cf";
 
 // The native stack, by arithmetic from the largest `max_stack_bytes` a
-// chain may set, `C` (`doc/consensus/tail-calls.md`, section 5):
+// chain may set, `C` (`doc/consensus/tail-calls.md`, section 5). The
+// engines of every code version have the same two figures:
 //
-//                          versions 0 and 1     version 2
-//   one entry into wasm    8 x C  = 128 MiB     (8 + 2) x C  = 160 MiB
-//   the stack of a thread  16 x C = 256 MiB     (16 + 2) x C = 288 MiB
+//   one entry into wasm    (8 + 2) x C  = 160 MiB
+//   the stack of a thread  (16 + 2) x C = 288 MiB
 //
 // The limit wasmtime enforces is the one of an entry, and it traps with
 // the words the budget traps with, so the budget has to be what runs out
 // first. Ordinary frames are taken to need at most 8 native bytes for a
-// byte of budget (not proven: gofractally/psibase#2279); tail calls add
-// at most 2 (proven from the cost, given how the compiler passes
-// arguments), and those 2 are given beside the 8, not out of them.
+// byte of budget (not proven: gofractally/psibase#2279); the tail calls
+// of code version 2 add at most 2 (proven from the cost, given how the
+// compiler passes arguments), and those 2 are given beside the 8, not
+// out of them. An engine without tail calls is given the 2 as well: an
+// instance that is called back runs on under the limit of its first
+// entry, and what lies between the two entries may be code of version 2.
+//
+// (The C++ has 8 x C and 16 x C, 128 MiB and 256 MiB: `WasmtimeHost.hpp:49`
+// `serviceNativeStackBytes`, `ExecutionContextWasmtime.cpp:47`
+// `nativeBytesPerBudget`, `wasmtime_backend.hpp:600`. None of its code
+// versions has tail calls.)
 
-/// `serviceNativeStackBytes` (`WasmtimeHost.hpp:49`): the native stack an
-/// engine without tail calls (code versions 0 and 1) is given for the
-/// outermost call into wasm on a thread.
-pub const SERVICE_NATIVE_STACK_BYTES: u64 = 256 << 20;
+/// `C`: the largest `max_stack_bytes` the native stack is made for,
+/// 16 MiB. A unit test holds it to the ceiling admission has for the limit.
+pub const MAX_STACK_BYTES_CEILING: u64 = 16 << 20;
 
-/// `nativeBytesPerBudget` (`ExecutionContextWasmtime.cpp:47`): that stack
-/// holds this many bytes for every byte of `max_stack_bytes`.
-pub const NATIVE_BYTES_PER_BUDGET: u64 = 16;
+/// What the frames of ordinary calls are taken to need of the native stack
+/// for every byte of `max_stack_bytes`.
+pub const FRAME_NATIVE_BYTES_PER_BUDGET: u64 = 8;
 
-/// `C`: the largest `max_stack_bytes` that stack is made for, 16 MiB. A
-/// unit test holds it to the ceiling admission has for the limit.
-pub const MAX_STACK_BYTES_CEILING: u64 = SERVICE_NATIVE_STACK_BYTES / NATIVE_BYTES_PER_BUDGET;
-
-/// What ONE entry into wasm has of the 16: wasmtime's own limit for an
-/// entry is half of the stack (`wasmtime_backend.hpp:600`).
-pub const ENTRY_NATIVE_BYTES_PER_BUDGET: u64 = NATIVE_BYTES_PER_BUDGET / 2;
-
-/// What an engine with tail calls (code version 2) is given on top of
-/// either for every byte of `max_stack_bytes`: the room a function keeps
-/// for the arguments of the tail calls it makes, less than twice its cost.
+/// What tail calls add to that for every byte of `max_stack_bytes`: the
+/// room a function keeps for the arguments of the tail calls it makes,
+/// less than twice its cost.
 pub const TAIL_CALL_NATIVE_BYTES_PER_BUDGET: u64 = 2;
 
 /// The native bytes one entry into wasm has for every byte of
-/// `max_stack_bytes`: 8, and 10 where the code may make tail calls.
-pub const fn entry_native_bytes_per_budget(tail_calls: bool) -> u64 {
-    if tail_calls {
-        ENTRY_NATIVE_BYTES_PER_BUDGET + TAIL_CALL_NATIVE_BYTES_PER_BUDGET
-    } else {
-        ENTRY_NATIVE_BYTES_PER_BUDGET
-    }
-}
+/// `max_stack_bytes`, under every code version: 10.
+pub const ENTRY_NATIVE_BYTES_PER_BUDGET: u64 =
+    FRAME_NATIVE_BYTES_PER_BUDGET + TAIL_CALL_NATIVE_BYTES_PER_BUDGET;
 
 /// The native bytes the stack of a thread has for every byte of
-/// `max_stack_bytes`: 16, and 18 where the code may make tail calls.
-pub const fn native_bytes_per_budget(tail_calls: bool) -> u64 {
-    if tail_calls {
-        NATIVE_BYTES_PER_BUDGET + TAIL_CALL_NATIVE_BYTES_PER_BUDGET
-    } else {
-        NATIVE_BYTES_PER_BUDGET
-    }
-}
+/// `max_stack_bytes`: 18, the 10 of an entry and 8 more for all else that
+/// is on it (the frames of the host between the entries are).
+pub const NATIVE_BYTES_PER_BUDGET: u64 =
+    ENTRY_NATIVE_BYTES_PER_BUDGET + FRAME_NATIVE_BYTES_PER_BUDGET;
 
-/// wasmtime's limit for one entry into wasm (`max_wasm_stack`): 128 MiB,
-/// and 160 MiB where the code may make tail calls: the 128 and the whole
-/// of what tail calls can add at the largest budget.
-pub const fn entry_native_stack_bytes(tail_calls: bool) -> u64 {
-    MAX_STACK_BYTES_CEILING * entry_native_bytes_per_budget(tail_calls)
-}
+/// wasmtime's limit for one entry into wasm (`max_wasm_stack`), of the
+/// engines of every code version: 160 MiB.
+pub const ENTRY_NATIVE_STACK_BYTES: u64 = MAX_STACK_BYTES_CEILING * ENTRY_NATIVE_BYTES_PER_BUDGET;
 
-/// The native stack an engine is given: [`SERVICE_NATIVE_STACK_BYTES`]
-/// (256 MiB), and 288 MiB where its code may make tail calls: the 256 and
-/// the same 32 MiB more. Nested entries share it, and the budget they
-/// share bounds what all of them add.
-pub const fn service_native_stack_bytes(tail_calls: bool) -> u64 {
-    MAX_STACK_BYTES_CEILING * native_bytes_per_budget(tail_calls)
-}
-
-/// The stack a thread maps for its outermost call into wasm, whichever
-/// engine that call enters. Calls nested inside it stay on it, and a
-/// service of one version calls services of the others, so it is the
-/// largest any engine is given. (Mapped, not touched: it is address space
-/// until it is used.)
-pub const MAPPED_NATIVE_STACK_BYTES: u64 = service_native_stack_bytes(true);
-
-/// The size at which a thread maps that stack for an engine given
-/// `native_stack`; none for an engine that runs wasm where it is called.
-pub const fn mapped_native_stack(native_stack: u64) -> u64 {
-    if native_stack == 0 || native_stack > MAPPED_NATIVE_STACK_BYTES {
-        native_stack
-    } else {
-        MAPPED_NATIVE_STACK_BYTES
-    }
-}
+/// The native stack every engine is given for the outermost call into wasm
+/// on a thread: 288 MiB. Calls nested inside it stay on it, whatever
+/// version their code is of, and the budget they share bounds what all of
+/// them add. (Mapped, not touched: it is address space until it is used.)
+pub const SERVICE_NATIVE_STACK_BYTES: u64 = MAX_STACK_BYTES_CEILING * NATIVE_BYTES_PER_BUDGET;
 
 /// `pooledInstances()` without `PSIBASE_WASMTIME_POOL`
 /// (`ExecutionContextWasmtime.cpp:53`). Tuning, not consensus.
@@ -146,10 +114,8 @@ pub struct EngineOptions {
     pub pool_instances: u32,
     /// Table elements each pooled slot can hold.
     pub pool_table_elements: u32,
-    /// The native stack this engine's code is given, of the dedicated
-    /// stack the outermost call into wasm on a thread runs on (which is
-    /// mapped at [`mapped_native_stack`] of this); zero runs wasm on the
-    /// calling thread's stack.
+    /// The dedicated native stack the outermost call into wasm on a thread
+    /// runs on; zero runs wasm on the calling thread's stack.
     pub native_stack: u64,
     /// The compiled code counts what it executes (wasmtime's fuel: one for
     /// each wasm instruction but `nop`, `drop`, `block` and `loop`), and a
@@ -188,30 +154,22 @@ impl EngineOptions {
     }
 
     /// The same engine with the tail-call proposal on: code version 2's.
-    /// Its native stack is larger in the proportion of
-    /// [`native_bytes_per_budget`], 18 to 16: 288 MiB for the node's 256.
+    /// Nothing else of it is different: the native stack and the limit of
+    /// an entry are those of every version.
     pub fn with_tail_calls(self) -> EngineOptions {
         EngineOptions {
             tail_calls: true,
-            native_stack: self.native_stack / native_bytes_per_budget(self.tail_calls)
-                * native_bytes_per_budget(true),
             ..self
         }
     }
 
-    /// wasmtime's limit for one entry into wasm. Without tail calls, as
-    /// the C++ wrapper derives it (`wasmtime_backend.hpp:600`): half of
-    /// the native stack, 128 MiB of the node's 256. With tail calls it is
-    /// NOT half: it is 10 of the 18 parts the stack was made of, the 8 of
-    /// an entry without tail calls and the 2 that tail calls can add:
-    /// 160 MiB of the node's 288 ([`entry_native_stack_bytes`]). Half
-    /// would be 144 MiB, and take from what ordinary frames have.
+    /// wasmtime's limit for one entry into wasm, the same with and without
+    /// tail calls: 10 of the 18 parts the native stack is made of, 8 for
+    /// ordinary frames and 2 for what tail calls add: 160 MiB of the
+    /// node's 288 ([`ENTRY_NATIVE_STACK_BYTES`]). (The C++ wrapper has
+    /// half of its stack, `wasmtime_backend.hpp:600`: 8 of 16 parts.)
     pub fn max_wasm_stack(&self) -> u64 {
-        if self.tail_calls {
-            self.native_stack / native_bytes_per_budget(true) * entry_native_bytes_per_budget(true)
-        } else {
-            self.native_stack / 2
-        }
+        self.native_stack / NATIVE_BYTES_PER_BUDGET * ENTRY_NATIVE_BYTES_PER_BUDGET
     }
 
     /// The bits of `wasmFeatures` (`WasmtimeHost.hpp:37`) as the shim numbers
@@ -1100,113 +1058,88 @@ mod tests {
         let c = MAX_STACK_BYTES_CEILING;
         assert_eq!((u64::from(ceiling), c), (16 << 20, 16 << 20));
 
-        // Versions 0 and 1, as the C++ has them: a stack of 16 x C, and
-        // half of it for one entry.
+        // One entry: 8 for ordinary frames and the whole of what tail
+        // calls can add, 2, for every byte of the largest budget.
+        let (frames, room) = (
+            FRAME_NATIVE_BYTES_PER_BUDGET * c,
+            TAIL_CALL_NATIVE_BYTES_PER_BUDGET * c,
+        );
+        assert_eq!(ENTRY_NATIVE_STACK_BYTES, frames + room);
+        assert_eq!(ENTRY_NATIVE_STACK_BYTES, ENTRY_NATIVE_BYTES_PER_BUDGET * c);
+        // The stack: that, and what the C++ has beside one entry, as much
+        // again as ordinary frames have. Tail calls take none of it.
+        assert_eq!(
+            SERVICE_NATIVE_STACK_BYTES,
+            ENTRY_NATIVE_STACK_BYTES + frames
+        );
         assert_eq!(SERVICE_NATIVE_STACK_BYTES, NATIVE_BYTES_PER_BUDGET * c);
-        assert_eq!(
-            service_native_stack_bytes(false),
-            SERVICE_NATIVE_STACK_BYTES
-        );
-        assert_eq!(
-            entry_native_stack_bytes(false),
-            SERVICE_NATIVE_STACK_BYTES / 2
-        );
-
-        // Version 2: each of the two, and the whole of what tail calls can
-        // add at the largest budget, 2 x C.
-        let room = TAIL_CALL_NATIVE_BYTES_PER_BUDGET * c;
-        assert_eq!(
-            entry_native_stack_bytes(true),
-            entry_native_stack_bytes(false) + room
-        );
-        assert_eq!(
-            service_native_stack_bytes(true),
-            service_native_stack_bytes(false) + room
-        );
-        // A thread maps the larger, whichever engine is entered first.
-        assert_eq!(MAPPED_NATIVE_STACK_BYTES, service_native_stack_bytes(true));
-
-        for tail_calls in [false, true] {
-            // For a byte of budget, at the largest budget.
-            assert_eq!(
-                entry_native_bytes_per_budget(tail_calls) * c,
-                entry_native_stack_bytes(tail_calls)
-            );
-            assert_eq!(
-                native_bytes_per_budget(tail_calls) * c,
-                service_native_stack_bytes(tail_calls)
-            );
-            // What the stack has beside one entry at its limit is the
-            // same under every version: tail calls take none of it.
-            assert_eq!(
-                service_native_stack_bytes(tail_calls) - entry_native_stack_bytes(tail_calls),
-                8 * c
-            );
-        }
 
         // The numbers.
-        assert_eq!([false, true].map(entry_native_bytes_per_budget), [8, 10]);
-        assert_eq!([false, true].map(native_bytes_per_budget), [16, 18]);
         assert_eq!(
-            [false, true].map(entry_native_stack_bytes),
-            [128 << 20, 160 << 20]
+            [
+                FRAME_NATIVE_BYTES_PER_BUDGET,
+                TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
+                ENTRY_NATIVE_BYTES_PER_BUDGET,
+                NATIVE_BYTES_PER_BUDGET
+            ],
+            [8, 2, 10, 18]
         );
         assert_eq!(
-            [false, true].map(service_native_stack_bytes),
-            [256 << 20, 288 << 20]
+            [ENTRY_NATIVE_STACK_BYTES, SERVICE_NATIVE_STACK_BYTES],
+            [160 << 20, 288 << 20]
         );
     }
 
-    /// The engines are given those stacks, and wasmtime's own limit for
-    /// one entry is the one of the arithmetic: half of the stack without
-    /// tail calls, as it was, and with them the same and the whole of what
-    /// the stack has more.
+    /// The engines of every code version are given that stack, and
+    /// wasmtime's own limit for one entry is the one of the arithmetic,
+    /// with tail calls and without: an instance without them that is
+    /// called back runs under the limit of its first entry, and code with
+    /// them may lie between.
     #[test]
-    fn an_engine_with_tail_calls_is_given_the_larger_native_stack() {
-        for options in [
+    fn every_engine_has_the_one_stack_and_the_one_limit_of_an_entry() {
+        for plain in [
+            EngineOptions::unpooled(FloatProfile::Strict, false),
             EngineOptions::unpooled(FloatProfile::Performance, false),
             EngineOptions::unpooled(FloatProfile::Strict, true),
             EngineOptions::pooled(FloatProfile::Performance, false, 4),
             EngineOptions::pooled(FloatProfile::Performance, false, 4).metered(),
         ] {
-            assert_eq!(options.native_stack, 256 << 20);
-            assert_eq!(options.max_wasm_stack(), 128 << 20);
-            assert_eq!(options.max_wasm_stack(), entry_native_stack_bytes(false));
-            let tail = options.with_tail_calls();
-            assert_eq!(tail.native_stack, 288 << 20);
-            assert_eq!(tail.max_wasm_stack(), 160 << 20);
-            assert_eq!(tail.max_wasm_stack(), entry_native_stack_bytes(true));
-            assert_eq!(
-                tail.max_wasm_stack() - options.max_wasm_stack(),
-                tail.native_stack - options.native_stack
-            );
+            let tail = plain.with_tail_calls();
+            for options in [plain, tail] {
+                assert_eq!(options.native_stack, SERVICE_NATIVE_STACK_BYTES);
+                assert_eq!(options.max_wasm_stack(), ENTRY_NATIVE_STACK_BYTES);
+            }
+            // Tail calls are the one thing that differs.
+            assert!(tail.tail_calls && !plain.tail_calls);
             assert_eq!(
                 EngineOptions {
                     tail_calls: false,
-                    native_stack: options.native_stack,
                     ..tail
                 },
-                options
+                plain
             );
             // (asked twice, it is the same engine)
             assert_eq!(tail.with_tail_calls(), tail);
         }
-        // An engine that runs wasm where it is called has no stack to scale.
-        let none = EngineOptions {
-            native_stack: 0,
+        // Of any stack an engine is given, 10 parts of 18 are an entry's.
+        let small = EngineOptions {
+            native_stack: 18 << 20,
             ..EngineOptions::unpooled(FloatProfile::Performance, false)
         };
+        assert_eq!(small.max_wasm_stack(), 10 << 20);
+        assert_eq!(small.with_tail_calls().max_wasm_stack(), 10 << 20);
+        // An engine that runs wasm where it is called has no limit to set.
+        let none = EngineOptions {
+            native_stack: 0,
+            ..small
+        };
+        assert_eq!(none.max_wasm_stack(), 0);
         assert_eq!(none.with_tail_calls().native_stack, 0);
-        assert_eq!(mapped_native_stack(0), 0);
-        assert_eq!(mapped_native_stack(256 << 20), 288 << 20);
-        assert_eq!(mapped_native_stack(288 << 20), 288 << 20);
-        assert_eq!(mapped_native_stack(512 << 20), 512 << 20);
     }
 
     /// One stack on a thread serves the nested calls of every engine (a
-    /// service of version 1 calls one of version 2 on it), so a thread
-    /// whose first call enters an engine without tail calls maps the stack
-    /// an engine with them is given.
+    /// service of version 1 calls one of version 2 on it): a thread maps
+    /// the same stack whichever engine its first call enters.
     #[test]
     fn a_thread_maps_one_stack_for_the_engines_of_every_version() {
         use crate::engine::native_stack::idle_stack_bytes;
@@ -1229,7 +1162,10 @@ mod tests {
                 let mut instance = runtime.instantiate(&module, (), limits).unwrap();
                 instance.init_without_start(1 << 20).unwrap();
                 instance.call_dynamic("nothing", &[]).unwrap();
-                assert_eq!(idle_stack_bytes(), Some(MAPPED_NATIVE_STACK_BYTES as usize));
+                assert_eq!(
+                    idle_stack_bytes(),
+                    Some(SERVICE_NATIVE_STACK_BYTES as usize)
+                );
             })
             .join()
             .unwrap();
