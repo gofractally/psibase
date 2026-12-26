@@ -14,6 +14,13 @@
 // transactions, is derived here and kept in the vault's key store
 // (keystore.ts), where the plugins' `host:crypto` has it sign; its holder
 // can have it shown, on the vault's own page (page.ts `do=export`).
+//
+// What Supervisor's page CARRIES between two documents of the vault, where
+// a browser keeps them apart, is sealed to a key only the receiving one
+// has, and the page cannot open it: what a passkey unlocked, from the
+// vault's passkey page to its frame here (`pk/hop-begin`, `pk/hop-finish`),
+// and an account's active key, from the vault's page on the way into an
+// app to its frame here (`pk/key-begin`, `pk/key-finish`).
 import type { PasskeyLabel, PasskeyNotes } from "./labels";
 
 /** A public key as the chain stores it (hex DER), and its sequence number. */
@@ -108,6 +115,17 @@ export type PasskeyOp =
     | { op: "pk/otk-waits"; app: string }
     | { op: "pk/chosen"; app: string; account: string }
     /**
+     * The sign-in page GOES ON BY ITSELF into `app` as `account`, and its
+     * own record has the app entered as that account: the vault notes it
+     * for its own page, once and for two minutes (enter/again.ts), which
+     * gives the app's pages again what they were given before, where its
+     * own records say the same. Never sent for a press: that is `pk/chosen`.
+     * Answers `{ mark }`: the note's mark, which the sign-in page puts in the
+     * one address it sends the tab to (`en`), so that the note is that
+     * visit's and no other's.
+     */
+    | { op: "pk/entered"; app: string; account: string }
+    /**
      * On the way into `app` as `account`, with the request of the vault's
      * frame under the app's pages as it came (`request`, unread by the
      * page): where that frame says it already holds the account's grant,
@@ -136,6 +154,32 @@ export type PasskeyOp =
     | { op: "pk/intend"; params: Record<string, string> }
     /** Back from the passkey page with what it sealed for this frame (the address fragment's `pkg`): it is kept here under `handle`. */
     | { op: "pk/hop-finish"; handle: string; sealed: string }
+    /**
+     * Before the visitor is sent to the vault's page on the way into an app
+     * (`/grant.html`), as `account`: where this frame does not share that
+     * page's storage AND KEEPS NO SIGNING KEY FOR THE ACCOUNT (the account
+     * was made on the vault's own page, or what this frame kept is gone), a
+     * one-time request for the account's active key to be carried back
+     * sealed to this frame (`request`, to be passed on unread as `signer`).
+     * `{}` where storage is shared or a key is kept: nothing is to be
+     * carried. (gofractally/psibase#3252)
+     */
+    | { op: "pk/key-begin"; account: string }
+    /**
+     * Back from that page with what it sealed for this frame (the address
+     * fragment's `vk`): the account's active key is kept here, as `pk/adopt`
+     * keeps one, at the epoch it was handed on at. `{ kept }`: whether it
+     * was; where it was not (no request of this frame's for the account,
+     * nothing waiting with the node, not what was sealed, an epoch that has
+     * moved since), nothing is kept and the passkey is the way, as before.
+     */
+    | { op: "pk/key-finish"; account: string; sealed: string }
+    /**
+     * Back from that page with NOTHING for this frame to open (the visitor said no, nobody was there to ask, the
+     * page stopped or sealed nothing), or back in a tab that has no record of the round: the request this frame
+     * keeps waiting is dropped, whichever account it was made for. It is not kept past the round it was made for.
+     */
+    | { op: "pk/key-drop" }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }
     | { op: "pk/discard"; credentialId: string };
 

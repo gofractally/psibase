@@ -79,10 +79,14 @@ void load_local_packages(TransactionContext&           tc,
       {
          auto file = package.archive.getEntry(header);
 
-         std::vector<std::uint8_t> code(file.uncompressedSize());
-         file.read({reinterpret_cast<char*>(code.data()), code.size()});
+         std::vector<char> module(file.uncompressedSize());
+         file.read({module.data(), module.size()});
 
-         auto    codeHash = sha256(code.data(), code.size());
+         // The module is stored as code: compressed here, under the hash
+         // of the stream, with the module's length stated
+         // (doc/consensus/claims.md, section 5).
+         const auto stated   = compressCode(module, true);
+         auto       codeHash = sha256(stated.code.data(), stated.code.size());
          CodeRow codeRow{
              .codeNum  = account,
              .flags    = serviceInfo.parseFlags(),
@@ -92,12 +96,12 @@ void load_local_packages(TransactionContext&           tc,
          // is not admissible stops the load with the reason.
          // Code of a node-local service: it may import the host functions
          // of local services.
-         tc.admitCode(codeHash, {reinterpret_cast<const char*>(code.data()), code.size()}, 0,
-                      true);
+         tc.admitCode(codeHash, {module.data(), module.size()}, 0, true);
          tc.blockContext.db.kvPut(DbId::nativeSubjective, codeRow.key(), codeRow);
          CodeByHashRow codeByHashRow{
-             .codeHash = codeHash,
-             .code     = std::move(code),
+             .codeHash     = codeHash,
+             .inflatedSize = stated.inflatedSize,
+             .code         = {stated.code.begin(), stated.code.end()},
          };
          tc.blockContext.db.kvPut(DbId::nativeSubjective, codeByHashRow.key(), codeByHashRow);
 

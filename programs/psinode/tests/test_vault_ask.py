@@ -8,7 +8,7 @@ from zipfile import ZipFile
 import testutil
 from predicates import *
 from psinode import TransactionError
-from services import XAdmin
+from services import XAdmin, set_code_args
 
 # doc/consensus/host-api.md, section 17: the request `spki` of the name
 # `host`, the reply of a node that has no vault, and the reply to bytes that
@@ -132,8 +132,7 @@ class TestVault(unittest.TestCase):
         with ZipFile(package()) as contents:
             code = contents.read('service/x-vaultask.wasm')
         with self.assertRaises(TransactionError) as refused:
-            a.push_action(a.producer, 'setcode', 'setCode',
-                          {'service': a.producer, 'vmType': 0, 'vmVersion': 0, 'code': code.hex().upper()})
+            a.push_action(a.producer, 'setcode', 'setCode', set_code_args(a.producer, code))
         self.assertIn('imports env.vault, which is not a host function', str(refused.exception))
 
 

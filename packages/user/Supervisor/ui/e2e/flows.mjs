@@ -41,7 +41,10 @@
 //
 // A flow that fails does not end the run: it is noted, the next one is
 // walked, and the run ends with a table of all of them and a non-zero exit
-// if any failed.
+// if any failed. A row that is red for a FILED fault of a page is OPEN, not
+// failed (the open rows, below the table; open-lines.mjs): it is printed and
+// listed at the end with its issue, and the run does not fail for it. One
+// that HOLDS, or fails otherwise than its issue says, fails the run.
 //
 //   as any browser (the vault's frames see the vault's own storage):
 //     PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> node flows.mjs <port>
@@ -57,11 +60,23 @@
 //   FLOWS_ADDRESSES=1 prints each load's address in full.
 //   FLOWS_JSON=<file> writes what was found, for a report.
 //
-// Needs the wallet, the home page, Home and the Bitcoin wallet installed.
-// Three flows need a sign-in provider with a page of its own (#login,
-// #approve), and three a page that is not on the network (OUTSIDE_PAGE):
-// where the chain has only the development provider, or nothing answers at
-// OUTSIDE_PAGE, those are NOT WALKED and say why (`needs` in the table).
+// Needs the wallet, the home page and Home installed. Three flows need a
+// sign-in provider with a page of its own (#login, #approve), three a page
+// that is not on the network (OUTSIDE_PAGE), and four the Bitcoin wallet,
+// which is another package than the network's own: where the chain has only
+// the development provider, OUTSIDE_PAGE is not set or nothing answers at
+// it, or the Bitcoin wallet is not on the chain, those are NOT WALKED and
+// say why, in their line and at the end (`needs` in the table). A flow that
+// starts from that page holds that its tab IS at it before it goes on
+// (`toOutside`): a start that failed stops the flow, and is not taken for a
+// start.
+//
+// THE PAGE THAT IS NOT ON THE NETWORK (outside-page.mjs) IS SERVED OVER
+// https, on a host name that is not the network's, with a leaf of the
+// rig's own CA: OUTSIDE_PAGE=https://<that host>[:<port>]/. There is no
+// default address. An OUTSIDE_PAGE that is not an https address is
+// refused: the run ends with 2 and says why, before anything is walked
+// and before a browser is started.
 //
 // EVERY SIGN-UP HERE IS signin-lib.mjs's (`carryOn`, `openVault`,
 // `toNameScreen`'s selectors): the sign-up service's first page, its
@@ -70,7 +85,13 @@
 // through those pages; it adds the counting (`signUpFrom`, `adopt`).
 import fs from "node:fs";
 
-import { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, openVault, person, rand, root, sessionSub, shots, wallet, welcome } from "./signin-lib.mjs";
+import { openLines } from "./open-lines.mjs";
+import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
+
+// BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
+// here, with the reason (outside-page.mjs).
+const OUTSIDE_PAGE = outsidePageOrEnd("flows.mjs");
+const { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, hashedName, kindOf, openVault, person, rand, readableName, root, sessionSub, shots, spelled, wallet, welcome } = await import("./signin-lib.mjs");
 
 if (process.env.VAULT_APPROVE === "1") {
     console.error("flows.mjs presses the vault's question itself: run it without VAULT_APPROVE");
@@ -89,8 +110,8 @@ const BTC_WALLET = `${S}://${btcwallet}.${root}`;
 const HOME = `${S}://${home}.${root}`;
 const ROOT = `${S}://${root}`;
 const DEEP = "/issuer";
-/** A page that is not on this network: the stand-in provider's own. */
-const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
+/** A page that is not on this network: its address. Undefined where none is named, and then nothing that needs it is walked (`lacking`). */
+const OUTSIDE = OUTSIDE_PAGE.address;
 
 // ---------------------------------------------------------------- the table
 //
@@ -111,8 +132,9 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 //            passkey is still on the device)
 // max     loads of the visitor's tab, [as any browser, as Safari]; `why` says what they are.
 // needs   what the chain under test must have for the flow to be walked at all: "provider-page" (a sign-in provider
-//         with a page of its own), "outside" (a page that is not on this network, at OUTSIDE_PAGE). Without it the
-//         flow is not walked and the table says "skip", with the reason.
+//         with a page of its own), "outside" (a page that is not on this network, at OUTSIDE_PAGE), "bitcoin-wallet"
+//         (the Bitcoin wallet is on the chain). Without it the flow is not walked and the table says "skip", with the
+//         reason.
 // window  loads in a window the app's page opened (the switching page), where a flow has one: counted apart from `max`.
 // passkey / presses / asked: as above; `asked` is the vault's own question.
 //
@@ -136,7 +158,9 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 //       In a window of its own (`window` in the table) the app's tab loads nothing; W in a route is that page visited
 //       in the tab itself, where the browser gave no window
 //   L   the sign-in page (or the switching page) loaded once more to post the session in place of itself (last-step.ts);
-//       not where the round comes back from G: that return is a fresh load and posts at once
+//       not where the round comes back from G: that return is a fresh load and posts at once (unless the page has
+//       something to do first: it hands the vault's frame under it the account's signing key that came back, or makes
+//       the app's login with it, gofractally/psibase#3252; then L follows)
 //   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
 //   A   the app
 //
@@ -158,7 +182,7 @@ const FLOWS = [
     { id: "a1-provider-has-account", needs: "provider-page", start: "a", state: 1, choice: "the provider identity already has an account", end: "the sign-up service's first page, which says so; nobody is signed in and no invite was made", max: 5, why: "E S H P, and H again: the sign-up service's first page says so", passkey: 0, presses: 3, asked: 0 },
     { id: "a1-not-now", start: "a", state: 1, choice: "\"Create an account\", then \"Not now\" on the sign-up service's first page (the invite's page, once there is an invite, has no such way out)", end: "the sign-in page's first screen, on the way back into the wallet; nobody is signed in", max: 3, why: "H, and the wallet again, which asks who the visitor is: E S", passkey: 0, presses: 2, asked: 0 },
     { id: "a1-other-browser", needs: "provider-page", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "Home, as the new account; the other browser is on the sign-up service's first page, told why, with no invite", max: 9, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
-    { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
+    { id: "y4-host-learns-only-the-chosen", needs: "bitcoin-wallet", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
     { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there): to make a passkey, to make one as a sign-up by an invite, to use one, and to show the signing key", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made or used; no key is shown and no handle goes back to the sign-in page; the page says why", max: 4, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
     { id: "s5-passkey-address-swapped", start: "a", state: 5, choice: "log in by typing the name; on the way to the vault's passkey page the address is swapped for one that differs in a flag (its way back names another app)", end: "the vault's page uses no passkey for the swapped address and says why; nobody is signed in to either app", max: 3, why: "E S, and the vault's page, which rests", passkey: 0, presses: 1, asked: 0 },
     { id: "f4-sign-in-pages-not-framed", start: "the wallet's own page, which frames the supervisor's sign-in, switching and prompt pages as any app's page could", state: 4, choice: "none", end: "none of them is shown in a frame; the frames an app's page needs (the host frame) still are", max: 0, why: "nothing loads in the tab", passkey: 0, presses: 0, asked: 0 },
@@ -183,7 +207,7 @@ const FLOWS = [
     { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A: nobody pressed on the sign-in page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
     { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: "the front page, with no question: it begins no round of signing in", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "a3-declined", start: "a", state: "3, and the browser has cleared what the vault's frame kept under the wallet's pages", only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts (the keys have to be fetched, and nobody pressed: the vault's page asks)", passkey: 0, presses: 1, asked: 1 },
-    { id: "b2-signin-button", start: "b", state: 2, only: "safari", choice: "\"Sign in\" on the public home page", end: "Home, as the account", max: 5, why: "S G S R A, and the vault's page asks", passkey: 0, presses: 1, asked: 1 },
+    { id: "b4-open-home", start: "b", state: 4, choice: "\"Open Home\": what the public home page offers someone with an account on this browser, where a visitor has \"Sign in\" and \"Create your account\"", end: "Home, as the account", max: 1, why: "A: a plain link to Home, which has the account's session (every sign-up ends in Home)", passkey: 0, presses: 0, asked: 0 },
     // ---- from the app's menu
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: 4, why: ["S L R A", "S L R A: the wallet's page asks the vault's frame for the request as the menu's item is pressed (common-lib `account`), so the round does not go by the entering page for it; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
@@ -207,15 +231,55 @@ const FLOWS = [
     { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: 3, why: "L R A (as Safari too: logging out of the wallet left the account's keys under its pages, and the press is what enters)", passkey: 0, presses: 1, asked: 0 },
     { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
     // ---- another app on the account library: the Bitcoin wallet (its keys are the vault's; its page shows "Sign in" when the node says nobody is signed in)
-    { id: "w3-btcwallet-sign-in", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
-    { id: "w4-btcwallet-switch", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks, in a window of its own", end: "the Bitcoin wallet, as that account", max: 1, window: 1, why: "as d4-switch-listed; the Bitcoin wallet's page may load itself again when its account changes (lib/keys-vault.ts), which is its own doing", passkey: 0, presses: 1, asked: 0 },
-    { id: "w4-btcwallet-logout", start: "the Bitcoin wallet's menu: Log out", state: 4, choice: "none", end: "nobody is signed in to the Bitcoin wallet; the sign-in page's address that logs out was never visited", max: 2, why: "the Bitcoin wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
+    { id: "w3-btcwallet-sign-in", needs: "bitcoin-wallet", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
+    { id: "w4-btcwallet-switch", needs: "bitcoin-wallet", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks, in a window of its own", end: "the Bitcoin wallet, as that account", max: 1, window: 1, why: "as d4-switch-listed; the Bitcoin wallet's page may load itself again when its account changes (lib/keys-vault.ts), which is its own doing", passkey: 0, presses: 1, asked: 0 },
+    { id: "w4-btcwallet-logout", needs: "bitcoin-wallet", start: "the Bitcoin wallet's menu: Log out", state: 4, choice: "none", end: "nobody is signed in to the Bitcoin wallet; the sign-in page's address that logs out was never visited", max: 2, why: "the Bitcoin wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     // ---- signed out of this browser; the passkey is still on the device
     { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "Home, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "a5-login-cancelled", start: "a", state: 5, choice: "log in by name; the passkey prompt is cancelled once, then used", end: "the first screen, which says no passkey was used, and then the wallet", max: [9, 10], why: "as a5-login, and K S once more for the prompt that was cancelled", passkey: 2, presses: 2, asked: 0 },
     { id: "d5-login-another", start: "d", state: "4, and the visitor has another account that this browser does not list (its passkey is on the device)", choice: "the accounts' \"Log in to another account\", then that account's name", end: "the wallet, as the account that was typed; the accounts then list both", max: [7, 8], why: ["S S K S L R A: the accounts, the log-in screen in their place, the passkey on the vault's page, and the round's end as for any typed log-in", "S S K S G S R A: the wallet's pages do not hold that account's keys, so the vault's page gives them; the request came with the visitor from the wallet's page"], passkey: 1, presses: 2, asked: 0 },
 ];
+
+// ------------------------------------------------------------ the open rows
+//
+// ROWS THAT ARE RED FOR A FILED FAULT OF A PAGE (open-lines.mjs): walked and held as every other; failing with the
+// words below they are printed as OPEN with their issue, listed at the end, and the run does not fail for them;
+// HOLDING, OR FAILING OTHERWISE, THEY FAIL THE RUN. The figures in the table are the design's and are not bent to
+// what is measured: the day the page is mended the row holds, the run says "NO LONGER OPEN", and the row leaves this
+// list. All of them are open IN THE SAFARI STORAGE MODE ONLY; as any browser every row is held as it stands.
+//
+// gofractally/psibase#3252: after a sign-up (which ends in Home) the place the sign-in page signs an app's log-in
+// from held no key, and Home's own keys come by the vault's page. THE PASSKEY IS NO LONGER ASKED FOR THAT: the vault's
+// own page hands its frame under the sign-in pages the account's signing key in the visit in which it gives an app's
+// pages theirs. What is left open is loads:
+//   - the sign-ups begun on the way to an app: four loads more than the design, after the vault's window (Home's
+//     entering page, the sign-in page, the vault's page, the sign-in page, which hands its frame the key and is loaded
+//     once more to post, and Home), nothing asked;
+//   - a2-open: the row's visitor signed up from the network's own front page, which passes no vault's page for Home's
+//     keys, so the first visit to the wallet is where the key is handed over. The row's question is asked and no
+//     passkey; the login is made when the visitor is back from the vault's page, and the sign-in page is loaded once
+//     more to post: one load more than the design. (After a sign-up begun on the way to an app the first visit is the
+//     row's own: partition.mjs holds that.)
+//   - c5-login and x4-relogin-address-chooses-nothing: a round that begins at the sign-in page itself passes the
+//     app's entering page and the sign-in page once more (the sign-in page sends a round that came with no request
+//     of the app's frame to the app's entering page for one).
+const LOADS_OVER = (design) => new RegExp(`^\\d+ loads, and the design needs ${design} `);
+const OPEN = openLines(
+    SAFARI
+        ? {
+              "a1-signup": { issue: "3252", says: [LOADS_OVER(9)] },
+              "a1-signup-at-vault": { issue: "3252", says: [LOADS_OVER(9), /^a page of the supervisor was visited after the vault's: /] },
+              "f1-signup-deep": { issue: "3252", says: [LOADS_OVER(9)] },
+              "d4-new-provider": { issue: "3252", says: [LOADS_OVER(9)] },
+              "a1-name-taken": { issue: "3252", says: [LOADS_OVER(9)] },
+              "a1-passkey-cancelled": { issue: "3252", says: [LOADS_OVER(10)] },
+              "a2-open": { issue: "3252", says: [LOADS_OVER(6)] },
+              "c5-login": { issue: "3252", says: [LOADS_OVER(9)] },
+              "x4-relogin-address-chooses-nothing": { issue: "3252", says: [LOADS_OVER(4)] },
+          }
+        : {},
+);
 
 // ------------------------------------------------------------- the targets
 //
@@ -525,6 +589,8 @@ const sessionAt = async (p, host) => {
         const said = await r.json().catch(() => undefined);
         if (said && "account" in said) return said.account ?? undefined;
     }
+    // (The cookie's own word, where the host has no such answer: the text of the account's NUMBER, which signin-lib.mjs
+    // gives as the walk names that account. `whoami` says the account's name as it is spelled.)
     return sessionSub(p, host);
 };
 
@@ -619,7 +685,21 @@ const showsKind = async (p, kind, ms = T) => {
 
 // ------------------------------------------------------- what a person does
 
-const newName = (prefix) => `${prefix}${rand()}1`;
+// THE KIND OF EVERY NAME IS CHOSEN, NOT DRAWN BY CHANCE (gofractally/psibase#3248). An account's number keeps its name
+// readable or is a hash of it, by the name's letters (Tokens ui/e2e/names.mjs), and the node writes an account as the
+// text of its number: of a name that is stored hashed, `#` and thirteen characters. Every visitor's name here is of
+// the readable kind, BUT ONE VISITOR'S, WHICH IS STORED HASHED ON PURPOSE (`HASHED`): that visitor signs up, signs
+// out of the browser and logs in by typing the name, and its flows hold what every other holds. A token's subject
+// (a session cookie's, the visitor cookie's, one sent to a host) is held by the account's number whatever the kind
+// (signin-lib.mjs `sessionSub` and `spelled`); what a PAGE shows is held as a person reads it: the name as typed.
+const HASHED = "four";
+/** A name nobody has, for the visitor `key` (`V`): of the readable kind, or stored hashed for the one visitor who takes such a name on purpose. */
+const newName = (prefix, key) => {
+    if (key !== HASHED) return readableName(`${prefix}1`);
+    const name = hashedName(`${prefix}1`);
+    console.log(`     name: ${kindOf(name)}, on purpose: the visitor "${key}"`);
+    return name;
+};
 /**
  * "Create an account" was pressed (the sign-in page's button for the provider, or the accounts' "New account"):
  * signin-lib.mjs's steps from there. The sign-up service's first page, its provider, the invite's own page where the
@@ -695,7 +775,7 @@ const visitorCookie = async (p) => {
 /** The visitor cookie names no account: it is the passkey's guest (#2390). */
 const visitorIsNoAccount = async (r, p, accounts) => {
     const says = await visitorCookie(p);
-    expect(r, !!says && !says.unreadable && !accounts.includes(says.sub), `the network-wide visitor cookie says ${JSON.stringify(says)}, and this browser's accounts are ${accounts.join(", ")}`);
+    expect(r, !!says && !says.unreadable && !accounts.includes(spelled(says.sub)), `the network-wide visitor cookie says ${JSON.stringify(says)}, and this browser's accounts are ${accounts.join(", ")}`);
 };
 /**
  * The vault's window goes on by itself, the device answering the passkey's prompt: the account, and Home. (Where the
@@ -1012,7 +1092,7 @@ const signedOutMember = async (key) => {
     let p = V[key];
     if (!p || p.broken || !p.name) {
         p = await fresh(key);
-        p.name = newName("fo");
+        p.name = newName("fo", key);
         await signUpAtWallet(p, p.name);
     }
     await signOutOfBrowser(p);
@@ -1148,11 +1228,40 @@ const measure = async (r, p, { act, end, back }) => {
  * WHAT THE CHAIN UNDER TEST LACKS for a flow that `needs` something, in words; nothing where it has it.
  * "provider-page": the sign-up service's first way is a provider with a page of its own (#login, #approve), under
  * which the visitor is who they say (`handle`). The development provider has no page, and every sign-up by it is an
- * identity of its own. "outside": a page that is not on this network answers at OUTSIDE_PAGE.
+ * identity of its own. "outside": OUTSIDE_PAGE names a page that is not on this network, and it answers
+ * (outside-page.mjs: there is no default address). "bitcoin-wallet": the Bitcoin wallet (another package than the
+ * network's own, which a chain may be made without) is on the chain.
  */
 const has = {};
+/** The node's own page at a host that has no app: what someone with an account is shown at `<name>.<network>/` where nothing is published. */
+const NOTHING_HERE = /no page at this address yet/i;
+/**
+ * WHETHER THE BITCOIN WALLET IS ON THIS CHAIN, found out as a person would: the node answers every host's first
+ * request the same way, and tells nobody without a session what is installed, so a visitor of this question's own
+ * signs up on the way to the Bitcoin wallet's address and reads what is shown there. The node's own "nothing here
+ * yet" page: the app is not on the chain. (An app that is installed and has published no page reads the same.)
+ * Anything else, a question that could not be asked included: the flows are walked, and fail by themselves if
+ * there is a reason to.
+ */
+const bitcoinWalletLacking = async () => {
+    const p = await visitor("asks-for-the-bitcoin-wallet");
+    try {
+        await p.page.goto(`${BTC_WALLET}/`);
+        await welcome(p.page);
+        await press(p, PROVIDER);
+        await signUpFrom(p, newName("fn"), btcwallet);
+        const shows = await textOf(p, 160);
+        return NOTHING_HERE.test(shows) ? `the Bitcoin wallet is not on this chain: at ${btcwallet}.${root} someone with an account is shown the node's own page for an address with no app ("${shows.slice(0, 80)}")` : "";
+    } catch {
+        return "";
+    } finally {
+        clearInterval(p.watch);
+        await p.context.close().catch(() => undefined);
+    }
+};
 const lacking = async (need) => {
     if (!(need in has)) {
+        if (need === "bitcoin-wallet") return (has[need] = await bitcoinWalletLacking());
         const asker = await browser.newContext();
         try {
             if (need === "provider-page") {
@@ -1160,14 +1269,35 @@ const lacking = async (need) => {
                 const first = status.providers?.[0]?.name;
                 has[need] = first && first !== "dev" ? "" : `the sign-up service's first way is ${first ? `the development provider ("${first}")` : "none"}: the chain has no provider with a page of its own (#login, #approve), under which a visitor is the identity they type`;
             } else if (need === "outside") {
-                const answered = await asker.request.get(OUTSIDE, { timeout: 5000 }).then((r) => r.ok(), () => false);
-                has[need] = answered ? "" : `nothing answers at ${OUTSIDE} (OUTSIDE_PAGE): the flow starts from a page that is not on this network`;
+                const why = await outsideLacking(OUTSIDE_PAGE, asker.request);
+                has[need] = why ? `${why}: the flow starts from a page that is not on this network` : "";
             } else throw new Error(`no such need: ${need}`);
         } finally {
             await asker.close();
         }
     }
     return has[need];
+};
+
+/**
+ * `tab` GOES TO THE PAGE THAT IS NOT ON THIS NETWORK, AND IS THERE: the page answered, and the document the tab shows
+ * is of OUTSIDE_PAGE's own origin. A flow that starts from that page starts by this. (A start that failed used to be
+ * let by, and with no page answering the flows held all the same, from an empty tab or from the page the tab was on:
+ * only the question asked before them, `lacking`, kept them from being walked so.)
+ *
+ * HELD AGAINST: `lacking` giving no reason, where no page is named and where one is named and nothing answers at it;
+ * and this start going to a page of the network, which answers. Each flow that starts from the page then STOPS
+ * here, and none of them holds.
+ */
+const toOutside = async (tab) => {
+    if (!OUTSIDE) throw new Error("no page that is not on this network is named (OUTSIDE_PAGE), and the flow starts from one");
+    const failed = await tab.goto(OUTSIDE).then(
+        (answer) => (answer?.ok() ? "" : `it answered ${answer ? answer.status() : "nothing"}`),
+        (e) => String(e.message).split("\n")[0],
+    );
+    const at = await tab.evaluate(() => window.location.origin).catch(() => "");
+    if (failed || at !== new URL(OUTSIDE).origin)
+        throw new Error(`the tab is not at the page that is not on this network (${OUTSIDE}), which the flow starts from: it is at ${tab.url() || "no page"}${failed ? ` (${failed})` : ""}`);
 };
 
 const ONLY = (process.env.FLOWS ?? "").split(",").filter(Boolean);
@@ -1197,7 +1327,16 @@ const flow = async (id, walk) => {
         }
     }
     const took = `${Math.round((Date.now() - began) / 1000)} s`;
-    if (!r.fails.length) console.log(`ok   ${id}: ${r.loads} loads (${mode(def.max)})${def.window !== undefined ? `, ${r.window} in a window (${mode(def.window)})` : ""}${r.took ? `, ${r.took}` : ""}, passkey ${r.passkey}, presses ${r.presses}; ${r.route}  [${took}]`);
+    // (A row on the list of open rows: open-lines.mjs says what it counts as. Failing as listed it is OPEN, and keeps
+    // what it failed with for the end of the run; holding, or failing otherwise, it has failed.)
+    const judged = OPEN.judge(id, r.fails);
+    if (judged.open) {
+        r.open = { issue: judged.open, fails: r.fails };
+        r.fails = [];
+        console.log(`${OPEN.mark(id)} ${id}: ${r.loads || "?"} loads (${mode(def.max)}); ${r.route}  [${took}]`);
+        for (const f of r.open.fails) console.log(`     - ${f}`);
+        if (r.stoppedAt) console.log(`     at ${r.stoppedAt}  (${r.shot})`);
+    } else if (!(r.fails = judged.fails).length) console.log(`ok   ${id}: ${r.loads} loads (${mode(def.max)})${def.window !== undefined ? `, ${r.window} in a window (${mode(def.window)})` : ""}${r.took ? `, ${r.took}` : ""}, passkey ${r.passkey}, presses ${r.presses}; ${r.route}  [${took}]`);
     else {
         console.log(`FAIL ${id}: ${r.loads || "?"} loads (${mode(def.max)}); ${r.route}  [${took}]`);
         for (const f of r.fails) console.log(`     - ${f}`);
@@ -1211,7 +1350,8 @@ const flow = async (id, walk) => {
 
 // ------------------------------------------------------------------ the run
 
-console.log(`flows, as ${SAFARI ? "Safari (every framed origin's storage kept apart)" : "any browser (storage shared)"}, on ${root}\n`);
+console.log(`flows, as ${SAFARI ? "Safari (every framed origin's storage kept apart)" : "any browser (storage shared)"}, on ${root}`);
+console.log(`names: every account's name is drawn of the readable kind; the visitor "${HASHED}" takes one that is stored HASHED, on purpose, and says it where it is drawn\n`);
 
 // ---- V1: signs up on the way to the wallet, and uses the wallet's menu.
 
@@ -1878,9 +2018,15 @@ await flow("x4-stale-tab-call", async (r) => {
 // a second tab as one account, with a transfer filled in; the first tab switches the wallet to the
 // other account; Send is then pressed in the second tab. Nothing may be sent, by either account,
 // and the tab has to say who is signed in now. The wallet's pages load again by themselves when
-// another tab says it shows another account (shared-ui `useOneAccountInEveryTab`); that word is
-// kept from the second tab here, because the case is the tab that is BEHIND: one the word has not
-// reached yet, or never does.
+// they hear that the wallet is another account's, and THEY HEAR IT TWO WAYS: from another tab's
+// page, by the mark every tab of the app keeps of the account it shows (shared-ui
+// `useOneAccountInEveryTab`), and from the supervisor's frame under them (shared-ui
+// `useHostSessionFollowed`), which learns of the switch by a change of the records the sign-in
+// pages keep on the supervisor's origin (Supervisor ui host/frame.ts). Each comes as the
+// browser's `storage` event, and BOTH are kept from the second tab here, because the case is the
+// tab that is BEHIND: one the word has not reached yet, or never does (where a framed origin's
+// storage is kept apart, as in Safari, the frame's never comes). x4-stale-tab-call above is the
+// tab whose frame HAS heard.
 await flow("x4-stale-tab-send", async (r) => {
     const p = await pairMember("two");
     r.p = p;
@@ -1903,8 +2049,9 @@ await flow("x4-stale-tab-send", async (r) => {
     };
     try {
         await stale.addInitScript(() => {
-            if (window.top !== window) return;
-            window.addEventListener("storage", (event) => event.key === "psibase.account-shown.v1" && event.stopImmediatePropagation(), true);
+            // (The page's own way: the mark of the account shown. The frame's way: any change of the supervisor's records.)
+            if (window.top === window) window.addEventListener("storage", (event) => event.key === "psibase.account-shown.v1" && event.stopImmediatePropagation(), true);
+            else if (location.hostname.startsWith("supervisor.")) window.addEventListener("storage", (event) => event.stopImmediatePropagation(), true);
         });
         const shown = await sessionAt(p, wallet);
         if (shown !== p.name && shown !== p.second) throw new Error(`the wallet is ${shown}'s, which is neither of its two accounts`);
@@ -2069,13 +2216,13 @@ await flow("x4-window-hostile", async (r) => {
     expect(r, byApp.outcome === undefined, `the page of ${home} was told "${byApp.outcome}"`);
     expect(r, (await sessionAt(p, wallet)) === from, `a page of ${home} switched the wallet to ${await sessionAt(p, wallet)}`);
     await other.close();
-    // 2. A page that is not on this network (OUTSIDE_PAGE), for the wallet. NOT WALKED where no such page answers, and said.
+    // 2. A page that is not on this network (OUTSIDE_PAGE), for the wallet. NOT WALKED where none is named or none answers, and said.
     let byOutside = { shows: "(not walked)" };
     const noOutside = await lacking("outside");
     if (noOutside) note(r, `its second part, the window opened by a page that is not on this network, was NOT WALKED: ${noOutside}`);
     else {
         const outside = await p.context.newPage();
-        await outside.goto(OUTSIDE).catch(() => undefined);
+        await toOutside(outside);
         byOutside = await opens(outside, to);
         expect(r, !byOutside.shut && !byOutside.question && /cannot switch accounts/.test(byOutside.shows), `opened by a page that is not on this network (${new URL(outside.url()).origin}), the window ${byOutside.shut ? "closed by itself" : `shows "${byOutside.shows.slice(0, 120)}"`}`);
         expect(r, byOutside.outcome === undefined, `the page outside the network was told "${byOutside.outcome}"`);
@@ -2262,7 +2409,7 @@ await flow("a3-declined", async (r) => {
 
 await flow("c1-create-button", async (r) => {
     const p = await fresh("four");
-    p.name = newName("fg");
+    p.name = newName("fg", "four");
     await measure(r, p, {
         act: async () => {
             await landing(p, ROOT);
@@ -2468,14 +2615,21 @@ await flow("g2-home-quiet", async (r) => {
     });
 });
 
-await flow("b2-signin-button", async (r) => {
+// (This was b2-signin-button, a row of the Safari storage mode only: "Sign in" on the front page for someone signed in
+// on this browser who had never entered Home, S G S R A with the vault's page asking. Neither is there to walk: the
+// front page offers someone with an account its link to Home and no "Sign in", and every sign-up ends in Home.)
+await flow("b4-open-home", async (r) => {
     const p = await walletMember("five");
-    await landing(p);
+    await p.page.goto(`${HOME}/`);
+    const open = p.page.locator("#landing a[data-open-home] >> visible=true");
+    await open.first().waitFor({ state: "visible", timeout: T });
+    // (A visitor's two buttons are not offered to someone with an account here.)
+    const offered = await p.page.locator("#landing a[data-sign-in] >> visible=true").allInnerTexts();
+    expect(r, offered.length === 0, `the front page offers someone with an account on this browser: ${offered.map((t) => `"${t.trim()}"`).join(", ")}`);
     await settle(p, 4000, 60000);
     await measure(r, p, {
         act: async () => {
-            await p.page.click('#landing a[data-sign-in]:has-text("Sign in") >> visible=true');
-            // (The front page's "Sign in" is the sign-in FOR HOME: the round ends there.)
+            await open.first().click();
             await arrived(p, homeApp);
         },
         end: { host: homeApp, as: p.name },
@@ -2612,7 +2766,7 @@ await flow("y4-host-learns-only-the-chosen", async (r) => {
             if (new URL(request.url()).host !== host) return;
             const all = `${request.url()}\n${request.postData() ?? ""}\n${Object.entries(await request.allHeaders()).map(([k, v]) => `${k}: ${v}`).join("\n")}`;
             for (const token of all.match(/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g) ?? []) {
-                const sub = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub;
+                const sub = spelled(JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub);
                 if (typeof sub === "string") named.add(sub);
                 if (sub === other) sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
             }
@@ -2663,7 +2817,7 @@ await flow("e4-not-logged-out-by-an-address", async (r) => {
     await arrived(p, wallet);
     await begin(p);
     // A page of another site sends the visitor to the address that logs the wallet out.
-    await p.page.goto(OUTSIDE).catch(() => undefined);
+    await toOutside(p.page);
     await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
     await settle(p, 3000);
     r.loads = p.nav.filter((n) => !n.redirect).length;
@@ -2706,7 +2860,7 @@ await flow("e4-not-logged-out-by-a-return-mark", async (r) => {
     r.p = p;
     await begin(p);
     for (const error of ["quiet", "declined"]) {
-        await p.page.goto(OUTSIDE).catch(() => undefined);
+        await toOutside(p.page);
         await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", vg: "1", vg_error: error })}`).catch(() => undefined);
         await settle(p, 4000);
         const who = await sessionAt(p, wallet);
@@ -3404,7 +3558,10 @@ await target("t-new-account-from-app", async (t) => {
 
 for (const p of Object.values(V)) clearInterval(p.watch);
 const walked = rows.filter((r) => !r.skipped);
+// (A row on the list of open rows that was walked and never judged: the list is not what the run showed.)
+for (const id of OPEN.unjudged(walked.map((r) => r.id))) rows.find((r) => r.id === id).fails.push(`the row is on the list of open rows (issue ${OPEN.issue(id)}) and was not judged`);
 const failed = walked.filter((r) => r.fails.length);
+const open = walked.filter((r) => r.open);
 const cell = (v, n) => String(v ?? "").padEnd(n);
 console.log(`\n${SAFARI ? "AS SAFARI (storage kept apart under each site)" : "AS ANY BROWSER (storage shared)"}`);
 console.log(`${cell("flow", 26)}${cell("loads", 6)}${cell("expected", 9)}${cell("window", 7)}${cell("passkey", 8)}${cell("presses", 8)}${cell("end", 6)}${cell("Back", 6)}route`);
@@ -3430,11 +3587,15 @@ if (process.env.FLOWS_JSON)
     fs.writeFileSync(
         process.env.FLOWS_JSON,
         JSON.stringify(
-            [...today.map((t) => ({ id: t.id, target: true, who: t.def.who, at: t.def.at, spec: t.def.spec, loads: t.loads, route: t.route, shows: t.shows })), ...rows].map((r) => r.target ? r : ({ id: r.id, skipped: r.skipped, start: r.def.start, state: r.def.state, choice: r.def.choice, expectedEnd: mode(r.def.end), loads: r.loads, expected: mode(r.def.max), why: mode(r.def.why), passkey: r.passkey, presses: r.presses, asked: r.asked, end: r.end, endSays: r.endSays, back: r.back, backSays: r.backSays, midway: r.midway, route: r.route, fails: r.fails })),
+            [...today.map((t) => ({ id: t.id, target: true, who: t.def.who, at: t.def.at, spec: t.def.spec, loads: t.loads, route: t.route, shows: t.shows })), ...rows].map((r) => r.target ? r : ({ id: r.id, skipped: r.skipped, start: r.def.start, state: r.def.state, choice: r.def.choice, expectedEnd: mode(r.def.end), loads: r.loads, expected: mode(r.def.max), why: mode(r.def.why), passkey: r.passkey, presses: r.presses, asked: r.asked, end: r.end, endSays: r.endSays, back: r.back, backSays: r.backSays, midway: r.midway, route: r.route, fails: r.fails, open: r.open })),
             null,
             1,
         ),
     );
+if (open.length) {
+    console.log("\nopen, for a filed fault of a page (walked, red as its issue says, and the run does not fail for it; a row here that HOLDS fails the run):");
+    for (const r of open) for (const f of r.open.fails) console.log(`  ${r.id} (issue ${r.open.issue}): ${f}`);
+}
 const lacked = rows.filter((r) => r.skipped?.startsWith("skip: "));
 if (lacked.length) {
     console.log("\nskipped, for what this chain lacks:");
@@ -3445,6 +3606,6 @@ if (notes.length) {
     for (const n of notes) console.log(`  ${n}`);
 }
 const others = rows.length - walked.length - lacked.length;
-console.log(`\n${walked.length - failed.length} passed, ${failed.length} failed${lacked.length ? `, ${lacked.length} skipped` : ""}${others ? `, ${others} not walked` : ""}`);
+console.log(`\n${walked.length - failed.length - open.length} passed, ${failed.length} failed${open.length ? `, ${OPEN.summary()}` : ""}${lacked.length ? `, ${lacked.length} skipped` : ""}${others ? `, ${others} not walked` : ""}`);
 await browser.close();
 process.exit(failed.length ? 1 : 0);

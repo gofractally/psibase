@@ -2258,6 +2258,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_code",
  "psibase_macros",
  "psibase_names",
  "psio",
@@ -2346,6 +2347,7 @@ dependencies = [
  "async-graphql",
  "base16ct",
  "bitflags 2.13.2",
+ "brotli-decompressor",
  "chrono",
  "cipher",
  "crypto-common",
@@ -2393,6 +2395,14 @@ dependencies = [
  "wasm-encoder",
  "wasmparser",
  "zeroize",
+]
+
+[[package]]
+name = "psibase_code"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
 ]
 
 [[package]]

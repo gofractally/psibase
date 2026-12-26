@@ -295,10 +295,14 @@ namespace psibase
                {
                   const auto& [prefix, index, codeHash, vmType, vmVersion] = key;
                   after.kvPut(CodeByHashRow::db, key,
+                              // (a header states no size: it is read
+                              // from the stream, by the tester's decoder)
                               CodeByHashRow{.codeHash  = codeHash,
                                             .vmType    = vmType,
                                             .vmVersion = vmVersion,
-                                            .code      = pos->second->code});
+                                            .inflatedSize =
+                                                psibase::inflatedSizeOfHeaderCode(pos->second->code),
+                                            .code = pos->second->code});
                }
                else
                {

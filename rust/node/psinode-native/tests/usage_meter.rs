@@ -489,13 +489,7 @@ impl Chain {
             revision,
         };
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
-        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
-            service: name,
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code: code.to_vec(),
-        };
+        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService::of_module(name, flags, 1, code);
         let mut services = vec![service(
             psibase::TRANSACTION_SERVICE,
             CodeRow::IS_PRIVILEGED,
@@ -529,14 +523,9 @@ impl Chain {
         let (trace, pushed) = bc.push_transaction(trx, false, true);
         pushed.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
         // The node's own services: code rows in nativeSubjective
-        let code_hash = psibase::sha256(CONFORMANCE_WASM);
         bc.db.checkout_subjective().unwrap();
-        let code = CodeByHashRow {
-            codeHash: code_hash.clone(),
-            vmType: 0,
-            vmVersion: 1,
-            code: CONFORMANCE_WASM.to_vec(),
-        };
+        let code = CodeByHashRow::of_module(CONFORMANCE_WASM, 0, 1);
+        let code_hash = code.codeHash;
         bc.db
             .kv_put(DbId::NativeSubjective, &code.key(), &code)
             .unwrap();

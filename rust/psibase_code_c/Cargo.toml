@@ -1,0 +1,24 @@
+[package]
+name = "psibase_code_c"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The C interface of psibase_code: the one decoder of stored code, for the native node program written in C++"
+license.workspace = true
+
+# A static library the NATIVE node program written in C++, and native C++ tools,
+# link (include/psibase_code.h), and a Rust library so that this crate's own tests
+# call the same functions. NO WASM LINKS IT: a service, a plugin or a test that
+# runs as a wasm is of one language, and none of them decides what code is.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+# No workspace-hack here (rust/.config/hakari.toml): the static library must
+# hold the decoder and nothing else.
+[dependencies]
+psibase_code = { path = "../psibase_code", version = "0.29.0" }
+
+[dev-dependencies]
+serde_json = "1.0"

@@ -95,6 +95,7 @@ fn check_file(path: &Path, totals: &mut Totals) {
                         codeHash: key.2,
                         vmType: key.3,
                         vmVersion: key.4,
+                        inflatedSize: 0,
                         code: Vec::new(),
                     })
                 });

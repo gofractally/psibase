@@ -115,7 +115,7 @@ pub fn test_delete(b: &KvStore::Bucket, key: &str) {
 pub fn test_make_failed_tx() {
     use setcode::api::set_service_code;
     // Should always fail on the servive because `account` != sender
-    set_service_code("made-up-code", "made-up-code".as_bytes());
+    set_service_code("made-up-code", 12, "made-up-code".as_bytes());
 }
 
 pub fn test_make_successful_tx() {
@@ -123,7 +123,7 @@ pub fn test_make_successful_tx() {
     use setcode::api::set_service_code;
     // Should always succeed on the service because `account` == sender:
     // no code on one's own account
-    set_service_code(&get_current_user().unwrap(), &[]);
+    set_service_code(&get_current_user().unwrap(), 0, &[]);
 }
 
 struct KvTestsPlugin;

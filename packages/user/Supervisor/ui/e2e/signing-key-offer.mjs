@@ -15,13 +15,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SIGN_IN, T, app, carryOn, check, done, person, port, prompts, rand, record, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+import { SIGN_IN, T, accounts, app, carryOn, check, done, person, port, prompts, readableName, record, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
 const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 
-const K = `so${rand()}1`;
+const K = readableName("so1");
+accounts({ K });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "key-offer-"));
 const pair = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" });
 const keyFile = path.join(dir, `${K}.pem`);
