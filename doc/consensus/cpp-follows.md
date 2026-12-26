@@ -13,12 +13,13 @@ its twin. If this page and the code differ, the page is wrong: open an issue.
 
 ## On this branch now
 
-Nothing is listed. Every rule of consensus on this branch is in both node programs.
-(Batch 33 changed no rule of consensus and brought its own C++ with it.)
+One piece is listed: a rule for a node that applies a block, which the Rust node program
+has and the node program written in C++ does not have yet. Every other rule of consensus
+on this branch is in both node programs.
 
 | Piece | Rust side landed | What the C++ side lacks | Tests that fail there meanwhile | Issue | Twin landed |
 |---|---|---|---|---|---|
-| (none) | | | | | |
+| On a node applying a block, a callback's dropped failure leaves no abort marks | this pull request (commit cede04f7ac) | `libraries/psibase/native/src/TransactionContext.cpp:649-662` keeps `serviceAbort`, `abortError`, `aborting` and `firstAbort` after the dropped failure, so `NativeFunctions.cpp:1688` then fails the caller and the node refuses a block its producer made. To build: the four set aside before the `try` and put back on every way out by a guard declared BEFORE the `try` (`clearAltExecutionContexts` throws the timeout from inside the `catch`, `:155-161`); `failIfAborting()` called after `execCalledAction` inside the `try`; `atrace.error` set for a callee that was told of an abort and returned | none: none of the C++ test programs drives the case | gofractally/psibase#3326 | |
 
 What is being built ahead of this branch, with what the C++ side lacks there, is in
 `NEXT.md` on the branch `bytemaster/next`.

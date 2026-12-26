@@ -197,7 +197,9 @@ instance's current action. Database reads never set or clear it.
 - A failure the node raises (time, stack, memory, a trap, storage, gas, a refused host call)
   returns to no service and ends the transaction at once.
 - INVARIANT: an execution that is aborting never succeeds, whatever its callers do or return
-  (transaction, callback, verify run, index event alike). So none of this is consensus.
+  (transaction, callback, verify run, index event alike). So none of this is consensus. On a
+  node that applies a block the execution meant for a call in the callback mode is that call's
+  run alone: the run never succeeds, and the transaction that made the call goes on (below).
 - For index services and callbacks the abort bytes go nowhere.
 - A CALL IN THE CALLBACK MODE, ON A NODE THAT APPLIES A BLOCK, LEAVES NO MARK OF AN ABORT ON
   THE TRANSACTION (gofractally/psibase#3326). `call` with the flag value 2 is answered there
