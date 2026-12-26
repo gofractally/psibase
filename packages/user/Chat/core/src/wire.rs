@@ -890,7 +890,8 @@ pub struct RoomAnswer {
     pub room: RoomName,
     /// Notes: the note that says which message is pinned; that a message
     /// asked for by its id was taken back, in the line's place; and the
-    /// delete notes dated inside the stretch. At most `MAX_ANSWER_NOTES`.
+    /// delete notes dated inside the stretch, the newest first. At most
+    /// `MAX_ANSWER_NOTES`.
     #[psio(max = 65)]
     pub notes: Vec<RoomNote>,
     /// Lines: the pinned one, those asked for by their ids, then the

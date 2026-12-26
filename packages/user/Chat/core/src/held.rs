@@ -100,14 +100,26 @@
 //! lines of that stretch are ones the device holds.) A value that holds
 //! no slot asks neither: its first ask is everything.
 //!
+//! THE NOTES ABOVE ARE ASKED ON. An answer gives its delete notes the
+//! newest first, and no more than it holds of them. So when an answer to
+//! the notes' ask is FULL (`MAX_ANSWER_NOTES` notes), the ask is made
+//! again with its upper end at the time of the oldest delete note that
+//! answer gave, and so on down, until no answer is full or a full one
+//! gives none that is older. Counted for that are the delete notes dated
+//! inside the ask's range that the judge accepted, now or before: not
+//! the pin note, which an answer gives out of its order. Only an answer
+//! to the notes' ask that stands moves it, the first such that comes;
+//! and none of a writer the caller knows nothing of yet.
+//!
 //! ANSWERING ([`HeldRoom::answer`]). Only what a page of the answerer
 //! reads: a line that is held and has not ended. To a first ask the pin
 //! note and the pinned line, before anything else. Then the wanted: the
 //! line; of one that was taken back, the delete note. Then the range's
 //! lines, from its newest end; and the notes DATED inside the range: the
-//! pin note, the delete notes of lines this device held, those of lines
-//! it never held, each kind the newest first. No line after one that did
-//! not go in (for `most`, the counts or the frame), and no note after
+//! pin note, then the delete notes in ONE order, the newest first and of
+//! two of one time the one with the larger id, those of lines this device
+//! held and those of lines it never held alike. No line after one that
+//! did not go in (for `most`, the counts or the frame), and no note after
 //! one that did not. WHOLE: nothing was left out. START: whole, of a
 //! range with no `after`, by a device whose own state is Start.
 //!
@@ -127,10 +139,13 @@
 //! Nothing is taken of the answer of a peer numbered `ROOM_ASK_PEERS` or
 //! more: no ask went to it.
 //! LIMITS: a note written while a device was away reaches it only
-//! inside a range it asks, and of the notes above only as many as one
-//! answer holds; and lines in a gap that an answer filled from its
-//! newest end are asked on only while the lowest that came names
-//! another.
+//! inside a range it asks. Of the delete notes of ONE millisecond the
+//! notes' ask brings only as many as one answer holds. A peer can leave
+//! notes out, and the notes' ask goes on from the first full answer that
+//! came. The notes of a gap's range, and of what lies below the floor,
+//! that one answer could not give are asked by nobody. And lines in a
+//! gap that an answer filled from its newest end are asked on only while
+//! the lowest that came names another.
 //!
 //! EVERY BOUND, and what holds it:
 //! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
@@ -141,7 +156,7 @@
 //!   go; a live line or note of one more writer is not taken ([`Why::Busy`]);
 //! - what is remembered of asking: one request, and the ids missed when
 //!   it was noted, at most `keep` times `MAX_ROOM_AFTER`;
-//! - what is still to ask above: one place or one time;
+//! - what is still to ask above: one place or one range;
 //! - seen: nothing of its own. A line is seen while its slot is a Line or
 //!   Ended; a note while it is the holding pin note or the note of a Gone
 //!   slot or a mark. What could come again otherwise is stopped by a rule:
@@ -175,8 +190,8 @@ use crate::room::{
 };
 use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomKept, RoomKey,
-    RoomLine, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow, RoomRowWhat, MAX_ROOM_WANTED,
-    ROOM_ASK_PEERS, ROOM_AWAY_MS, ROOM_RATES,
+    RoomLine, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow, RoomRowWhat, MAX_ANSWER_NOTES,
+    MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_AWAY_MS, ROOM_RATES,
 };
 use crate::Id;
 use std::cmp::Reverse;
@@ -294,8 +309,11 @@ enum Above {
     /// The lines above this slot, the newest when it came back; and then
     /// the notes.
     Lines(RoomKey),
-    /// The notes dated from this time on.
-    Notes(u64),
+    /// The notes dated inside this range.
+    Notes(RoomRange),
+    /// They were asked: a full answer to that ask has the notes under it
+    /// asked.
+    Asked(RoomRange),
 }
 
 /// A line as a page reads it.
@@ -1098,26 +1116,29 @@ impl HeldRoom {
             return None;
         }
         // ABOVE, before every other and once each: the lines, then the
-        // notes, which are asked with no lines.
+        // notes' range that stands, which is asked with no lines.
         let above = match self.above {
-            Above::Nothing => None,
+            Above::Nothing | Above::Asked(_) => None,
             Above::Lines(newest) => {
-                self.above = Above::Notes(newest.at_ms.saturating_sub(ROOM_AWAY_MS));
+                let since = RoomKey {
+                    at_ms: newest.at_ms.saturating_sub(ROOM_AWAY_MS),
+                    id: [0; 16],
+                };
+                self.above = Above::Notes(RoomRange {
+                    after: Some(since),
+                    before: RoomKey::LAST,
+                });
                 Some(RoomRange {
                     after: Some(newest),
                     before: RoomKey::LAST,
                 })
             }
-            Above::Notes(at_ms) => {
-                self.above = Above::Nothing;
-                let since = RoomKey { at_ms, id: [0; 16] };
+            Above::Notes(notes) => {
+                self.above = Above::Asked(notes);
                 return Some(RoomAsk {
                     room: self.name.clone(),
                     wanted: vec![],
-                    range: Some(RoomRange {
-                        after: Some(since),
-                        before: RoomKey::LAST,
-                    }),
+                    range: Some(notes),
                     most: 0,
                 });
             }
@@ -1287,11 +1308,11 @@ impl HeldRoom {
                 Slot::Gone(id, note) => Some((note.note.at_ms, *id, note)),
                 _ => None,
             });
-            let mut gone: Vec<(u64, Id, &RoomNote)> = of_gone.collect();
-            gone.sort_by_key(|(at_ms, id, _)| Reverse((*at_ms, *id)));
-            let marks = self.marks.values().rev();
-            let marks = marks.map(|(_, id, note)| (note.note.at_ms, *id, note));
-            for (at_ms, id, note) in gone.into_iter().chain(marks) {
+            let of_marks = self.marks.values();
+            let of_marks = of_marks.map(|(_, id, note)| (note.note.at_ms, *id, note));
+            let mut deletes: Vec<(u64, Id, &RoomNote)> = of_gone.chain(of_marks).collect();
+            deletes.sort_by_key(|(at_ms, id, _)| Reverse((*at_ms, *id)));
+            for (at_ms, id, note) in deletes {
                 if range.dated(at_ms) {
                     giving.note(id, note);
                 }
@@ -1415,6 +1436,31 @@ impl HeldRoom {
                 if its_turn && self.ids.get(&id) == Some(&key) {
                     self.reached(key);
                 }
+            }
+        }
+        // THE NOTES ABOVE, ASKED ON: a full answer to their ask that stands
+        // has the notes asked that are dated up to the oldest delete note
+        // it gave, if that is older than the ask's upper end. Counted: the
+        // delete notes dated inside the ask's range that the judge
+        // accepted, now or before.
+        if let Above::Asked(step) = self.above {
+            let full = answer.notes.len() >= MAX_ANSWER_NOTES;
+            let given = answer.notes.iter().zip(&notes).filter(|(note, what)| {
+                let delete = matches!(note.note.what, RoomNoteWhat::Delete(_));
+                let refused = matches!(what, Outcome::Dropped(why) if *why != Dropped::Seen);
+                delete && step.dated(note.note.at_ms) && !refused
+            });
+            let oldest = given.map(|(note, _)| note.note.at_ms).min();
+            let older = oldest.filter(|at_ms| *at_ms < step.before.at_ms);
+            if let Some(at_ms) = older.filter(|_| range == Some(step) && full && !unknown) {
+                let before = RoomKey {
+                    at_ms,
+                    id: [0xff; 16],
+                };
+                self.above = Above::Notes(RoomRange {
+                    after: step.after,
+                    before,
+                });
             }
         }
         // A gap's ask that left the newest gap as it was: it is passed

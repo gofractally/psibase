@@ -1589,8 +1589,8 @@ fn an_answer_gives_the_wanted_and_the_range_from_its_newest_end_and_only_what_it
             answer(&[], &[2, 1], true, false)
         ]
     );
-    // THE NOTES DATED INSIDE THE RANGE, the times of its two ends with them: the pin note; the delete notes of
-    // lines this device held, the newest first; then those of lines it never held.
+    // THE NOTES DATED INSIDE THE RANGE, the times of its two ends with them: the pin note; then the delete
+    // notes in one order, the newest first, those of lines this device held and of lines it never held alike.
     let dated = |from: u64, to: u64| {
         let place = |halves: u64| RoomKey {
             at_ms: at(halves),
@@ -1605,7 +1605,7 @@ fn an_answer_gives_the_wanted_and_the_range_from_its_newest_end_and_only_what_it
         [dated(0, 1), dated(1, 2), dated(2, 4), dated(3, 3)],
         [
             answer(&[&gone8, &gone4], &[], true, false),
-            answer(&[&gone8, &mark], &[], true, false),
+            answer(&[&mark, &gone8], &[], true, false),
             answer(&[&pinning, &mark], &[], true, false),
             answer(&[], &[], true, false)
         ]
@@ -1614,7 +1614,7 @@ fn an_answer_gives_the_wanted_and_the_range_from_its_newest_end_and_only_what_it
     let first = asks(&[], Some(ALL), 3);
     assert_eq!(
         give(&device, &first),
-        answer(&[&pinning, &gone8, &gone4, &mark], &[2, 9, 7], false, false)
+        answer(&[&pinning, &mark, &gone8, &gone4], &[2, 9, 7], false, false)
     );
     // An ask for another room is not answered.
     let elsewhere = RoomAsk {
@@ -1678,7 +1678,7 @@ fn an_answer_is_held_to_one_frame_and_says_that_it_is_not_whole() {
         Some(answer(newest, vec![]))
     );
     // AND NO NOTE AFTER ONE THAT DID NOT GO IN. Eight lines and the SHORTER of two delete notes fill an answer
-    // to the byte. The longer one is tried first (it is of a line this device held), and does not go in.
+    // to the byte. The longer one is tried first (it is the newer), and does not go in.
     let short = delete(&carol, THEN + 30 * S, [7; 16]);
     let held = long(20, 1);
     let longer = own_delete(&alice, THEN + 40 * S, &held);
@@ -2400,5 +2400,186 @@ fn an_ask_goes_to_at_most_64_peers_and_nothing_is_taken_from_one_beyond_them() {
             (vec![], vec![Outcome::Left(Why::NotAsked)]),
             (vec![], vec![KEPT])
         ]
+    );
+}
+
+// ------------------------------------------------------ the notes above, asked on
+
+/// The notes' ask of a device that came back holding `newest` as its newest slot, with its upper end at this
+/// time (none: at the last place).
+fn notes_ask(newest: RoomKey, upto: Option<u64>) -> RoomAsk {
+    let since = RoomKey {
+        at_ms: newest.at_ms - 240 * S,
+        id: [0; 16],
+    };
+    let last = |at_ms: u64| RoomKey {
+        at_ms,
+        id: [0xff; 16],
+    };
+    asks(&[], Some((Some(since), upto.map_or(ALL.1, last))), 0)
+}
+
+/// When the delete of message `n` of [`deleted_while_away`] is dated.
+fn deleted_at(n: u16) -> u64 {
+    THEN + 200 * S + n as u64
+}
+
+/// Two devices that hold line 1 of `made`. While the first was away the second took deletes of the messages 1
+/// to 200, which nobody holds, a millisecond apart: more notes than three answers hold.
+fn deleted_while_away(made: &BTreeMap<u16, RoomLine>) -> (Device, Device) {
+    let admin = reads(&who(3), RIGHT_DELETE | RIGHT_PIN);
+    let away = Device::holding(256, false, made, &[1]);
+    let mut home = Device::holding(256, true, made, &[1]);
+    for n in 1..=200u16 {
+        let mut message = [0xd0; 16];
+        message[..2].copy_from_slice(&n.to_le_bytes());
+        let gone = delete(&who(3), deleted_at(n), message);
+        home.note(&gone, &admin, History, NOW);
+    }
+    (away, home)
+}
+
+#[test]
+fn of_two_delete_notes_of_one_time_an_answer_gives_the_one_with_the_larger_id_first() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    let made = chain(1, &[]);
+    let mut device = Device::holding(16, false, &made, &[1]);
+    // A delete of the line it holds and one of a message it never held, of one time.
+    let at_ms = THEN + 10 * S;
+    let mut two = vec![
+        delete(&carol, at_ms, id(&made[&1])),
+        delete(&carol, at_ms, [7; 16]),
+    ];
+    for note in &two {
+        device.note(note, &admin, History, NOW);
+    }
+    two.sort_by_key(|note| std::cmp::Reverse(note_id(note)));
+    let since = RoomKey { at_ms, id: [0; 16] };
+    let ask = asks(&[], Some((Some(since), ALL.1)), 0);
+    let given = device.room.answer(&ask, 0, NOW, WAIT);
+    assert_eq!(given.map(|answer| answer.notes), Some(two));
+}
+
+#[test]
+fn the_notes_above_are_asked_on_under_the_oldest_delete_note_given_while_an_answer_is_full() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    // Two devices hold 140 lines. WHILE ONE IS AWAY the other takes a pin of line 135 and then, a millisecond
+    // apart, deletes of the lines 1 to 130: more notes than two answers hold.
+    let made = chain(140, &[]);
+    let (i, k) = (|n: u16| id(&made[&n]), |n: u16| key(&made[&n]));
+    let all: Vec<u16> = (1..=140).collect();
+    let mut home = Device::holding(256, true, &made, &all);
+    let mut away = Device::holding(256, false, &made, &all);
+    let at = |n: u16| THEN + 200 * S + n as u64;
+    home.note(&pin(&carol, at(0), Some(i(135))), &admin, History, NOW);
+    for n in 1..=130 {
+        home.note(&delete(&carol, at(n), i(n)), &admin, History, NOW);
+    }
+    // IT COMES BACK, and asks while there is something to ask; each ask is answered by the other and taken.
+    away.room.peer_came(1);
+    let mut asked = vec![];
+    for _ in 0..12 {
+        let Some(ask) = away.ask(1) else { break };
+        let answer = home.room.answer(&ask, 1, NOW, WAIT).unwrap();
+        away.answer(&ask, &answer, 0);
+        asked.push((ask, answer.notes.len()));
+    }
+    // It reads what the other reads: the ten lines that were not taken back, and the pin.
+    assert_eq!(
+        (away.shown(NOW), away.pinned(NOW)),
+        ((131..=140).collect::<Vec<u16>>(), Some((i(135), Some(135))))
+    );
+    // THE NOTES' ASK was made three times. The answer to the first was full (the pin note and the 64 newest
+    // deletes, down to that of line 67), so it was made again up to that note's time; and so once more, from
+    // the delete of line 4. The third answer was not full: there it ended.
+    asked.retain(|(ask, _)| ask.most == 0);
+    assert_eq!(
+        asked,
+        [
+            (notes_ask(k(140), None), 65),
+            (notes_ask(k(140), Some(at(67))), 65),
+            (notes_ask(k(140), Some(at(4))), 5)
+        ]
+    );
+}
+
+#[test]
+fn only_a_full_answer_to_the_notes_ask_that_stands_moves_it_and_none_of_an_unknown_writer() {
+    let made = chain(1, &[]);
+    let newest = key(&made[&1]);
+    let (mut away, home) = deleted_while_away(&made);
+    let give = |ask: &RoomAsk| home.room.answer(ask, 1, NOW, WAIT).unwrap();
+    // It comes back and makes its two asks: the notes' ask stands.
+    away.room.peer_came(1);
+    let (lines, notes) = (away.ask(1).unwrap(), away.ask(1).unwrap());
+    // THE ANSWER TO ANOTHER ASK, full as it is (the lines above bring the 65 newest notes too), does not move
+    // it: what is asked next is what lies below the floor.
+    away.answer(&lines, &give(&lines), 0);
+    assert_eq!(away.ask(1), Some(asks(&[], Some((None, newest)), 10)));
+    // A FULL ANSWER TO IT, of a writer the caller knows nothing of: nothing is asked for it,
+    away.answer_read(&notes, &give(&notes), 0, |_, _, _| None);
+    assert_eq!(away.ask(1), None);
+    // until the caller knows the writer and hands the answer in again: then the notes are asked up to the
+    // oldest it gave, the delete of message 136.
+    away.answer(&notes, &give(&notes), 0);
+    assert_eq!(away.ask(1), Some(notes_ask(newest, Some(deleted_at(136)))));
+}
+
+#[test]
+fn the_notes_ask_goes_on_from_the_delete_notes_of_its_range_that_the_judge_accepted() {
+    let (alice, carol) = (who(1), who(3));
+    let made = chain(1, &[]);
+    let newest = key(&made[&1]);
+    let (mut away, home) = deleted_while_away(&made);
+    let give = |ask: &RoomAsk| home.room.answer(ask, 1, NOW, WAIT).unwrap();
+    away.room.peer_came(1);
+    let (_lines, notes) = (away.ask(1), away.ask(1).unwrap());
+    // A FULL ANSWER WHOSE OLDEST NOTE IS DATED BEFORE THE RANGE (it was not asked for, and is not taken): the
+    // ask goes on from the oldest of the others, the delete of message 137.
+    let mut answer = give(&notes);
+    answer.notes[64] = delete(&carol, newest.at_ms - 241 * S, [9; 16]);
+    away.answer(&notes, &answer, 0);
+    let next = away.ask(1).unwrap();
+    assert_eq!(next, notes_ask(newest, Some(deleted_at(137))));
+    // A FULL ANSWER WHOSE OLDEST NOTE THE JUDGE DROPS (its author has no right to take another's message
+    // back): the same, from the delete of message 74.
+    let mut answer = give(&next);
+    answer.notes[64] = delete(&alice, deleted_at(1), [9; 16]);
+    away.answer(&next, &answer, 0);
+    assert_eq!(away.ask(1), Some(notes_ask(newest, Some(deleted_at(74)))));
+}
+
+#[test]
+fn of_more_delete_notes_of_one_millisecond_than_an_answer_holds_the_rest_are_not_asked_for() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    let made = chain(1, &[]);
+    let newest = key(&made[&1]);
+    // While one device was away the other took seventy deletes of messages nobody holds, all of one time.
+    let mut away = Device::holding(128, false, &made, &[1]);
+    let mut home = Device::holding(128, true, &made, &[1]);
+    let at_ms = THEN + 200 * S;
+    for n in 1..=70u8 {
+        home.note(&delete(&carol, at_ms, [n; 16]), &admin, History, NOW);
+    }
+    away.room.peer_came(1);
+    let mut asked = vec![];
+    for _ in 0..8 {
+        let Some(ask) = away.ask(1) else { break };
+        let answer = home.room.answer(&ask, 1, NOW, WAIT).unwrap();
+        away.answer(&ask, &answer, 0);
+        asked.push(ask);
+    }
+    // THE NOTES' ASK is made again up to that time, once: its answer is full again and gives nothing older, so
+    // it ends there. THAT IS A LIMIT: the device holds 65 of the seventy.
+    asked.retain(|ask| ask.most == 0);
+    assert_eq!(
+        (asked, away.count("mark")),
+        (
+            vec![notes_ask(newest, None), notes_ask(newest, Some(at_ms))],
+            65
+        )
     );
 }
