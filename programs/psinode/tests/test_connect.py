@@ -7,7 +7,9 @@ from services import Transact
 import testutil
 import time
 import unittest
+import websockets
 from requests.exceptions import HTTPError
+from test_ui_events import open_socket, websocket_url
 
 class TestConnect(unittest.TestCase):
     @testutil.psinode_test
@@ -49,6 +51,51 @@ class TestConnect(unittest.TestCase):
             reply.raise_for_status()
 
         b.connect(a)
+
+    @testutil.psinode_test
+    async def test_cookie_from_another_hosts_page_is_no_peer(self, cluster):
+        # The peer socket is opened by nodes, and a node says who it is with
+        # a token in a header. A browser sends x-peers' own session cookie
+        # with a socket that a page of any host of the network opens, and
+        # that is not the account speaking (gofractally/psibase#3386): such
+        # a page opens no peer socket in the name of an account this node
+        # takes as a peer.
+        #
+        # Fails if the opening request's session is taken as it comes
+        # (`getUser(request)`, not passed through `sessionUser`): the last
+        # socket below then opens.
+        a = cluster.make_node('a', p2p=False)
+        a.boot(packages=['Minimal', 'Explorer'])
+        with a.post('/users', service='x-peers', json={"account":"a","accept":True}) as reply:
+            reply.raise_for_status()
+        token = Transact(a).login('a')
+        url = websocket_url(a, '/p2p', service='x-peers')
+        bearer = {'Authorization': 'Bearer ' + token}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        page = {'Origin': 'https://explorer.' + a.hostname}
+        async def opens(headers):
+            async with open_socket(a, url, headers):
+                return True
+        async def refused(headers):
+            '''The status an opening request is refused with'''
+            with self.assertRaises(websockets.exceptions.InvalidHandshake) as refusal:
+                async with open_socket(a, url, headers):
+                    pass
+            # (the exception's shape depends on the version of the module)
+            response = getattr(refusal.exception, 'response', None)
+            return response.status_code if response is not None else refusal.exception.status_code
+
+        # This node takes no peer it does not know
+        self.assertEqual(await refused({}), 401)
+        self.assertEqual(await refused(page), 401)
+        # The account by its token in a header, from wherever it is sent
+        self.assertTrue(await opens(bearer))
+        self.assertTrue(await opens({**bearer, **page}))
+        # The cookie on a request that names no other host is the account
+        # (`sessionUser`, services/system/HttpServerRequest.hpp:406-423)
+        self.assertTrue(await opens(cookie))
+        # The cookie with a socket that a page of another host opens: nobody
+        self.assertEqual(await refused({**cookie, **page}), 401)
 
 if __name__ == '__main__':
     testutil.main()
