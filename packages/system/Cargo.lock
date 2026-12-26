@@ -2300,6 +2300,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_checker_list",
  "psibase_code",
  "psibase_macros",
  "psibase_names",
@@ -2407,6 +2408,10 @@ dependencies = [
  "typenum",
  "zeroize",
 ]
+
+[[package]]
+name = "psibase_checker_list"
+version = "0.29.0"
 
 [[package]]
 name = "psibase_code"

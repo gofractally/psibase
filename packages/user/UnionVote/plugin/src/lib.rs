@@ -221,6 +221,8 @@ impl HookAuth for Plugin {
         let Some(said) = said else {
             return Ok(WrapAnswer::Ask(AskPage {
                 path: format!("/ask.html?account={account_name}"),
+                // (A union signs with no keys of its own: nothing was read that could have failed.)
+                reason: None,
             }));
         };
         let said: Said = psio::from_pssz(&said)

@@ -83,11 +83,20 @@ interface invitee {
     import-invite-token: func(token: string) -> result<u32, error>;
 
     /// Returns whether or not an invite is available for the active application
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
+    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
+    ///   failure: it has no `result` to say a failure with, and `false` would say that
+    ///   there is no invite when none was read.
     is-active-invite: func() -> bool;
 
     /// If there is an invite available for the active application, reject it.
     /// This will make it unavailable on this device unless and until it 
     ///   is re-imported.
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
+    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
+    ///   failure: it has no `result` to say a failure with, and nothing is rejected.
     reject-active-invite: func();
 }
 

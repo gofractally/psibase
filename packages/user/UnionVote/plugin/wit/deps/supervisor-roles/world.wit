@@ -27,8 +27,8 @@ interface types {
         raw-data: list<u8>,
     }
 
-    // A key, as host:types/types.claim: the verify service and the key as that service reads it
-    // (auth-sig: verify-sig, DER SubjectPublicKeyInfo).
+    // A key, as host:types/types.claim: the id of the code that checks it (`checker`, 8 bytes) and the key
+    // as that code reads it (auth-sig: DER SubjectPublicKeyInfo).
     use host:types/types.{claim};
 
     /// "Sign these actions as they are, with at least `needed` of `keys`." A passkey account: its one key, needed 1.
@@ -42,8 +42,14 @@ interface types {
     /// https://<auth-service>.<net><path> as the body of its one window and hands that page the same
     /// (account, parent, actions) that `wrap` was given. The page answers with `said` (bytes of the plugin's own,
     /// at most 64 KiB), and `wrap` is called AGAIN with them. See auth-plugin-contract-calling.md, "The ask page".
+    ///
+    /// `reason`: none, or WHY THE PLUGIN ASKS where it would have answered `keys` had it been able to look: what of
+    /// the account's own keys could not be read (its record, a member of it, the vault), in the words that read
+    /// failed with. A failed read still ends in a proposal, and is never passed off as "this device does not hold
+    /// enough of the account's keys": the words go with the ask, for the person. Plain text, the plugin's own.
     record ask-page {
         path: string,
+        reason: option<string>,
     }
 
     variant wrap-answer {

@@ -1,8 +1,15 @@
 //! What the plugin decides and packs, with no host in it: the tests ask
 //! these directly (`tests/logic.rs` includes this file).
 
-use psibase::{AccountNumber, Action, Claim, MethodNumber};
+use psibase::{AccountNumber, Action, Checkers, Claim, CodeId, MethodNumber};
 use serde_json::Value;
+
+/// A member's key as the record keeps it: a claim that names the key's checker BY ID. The 8 bytes go into
+/// the claim as they are (the place that held an account's number holds the id, least significant byte
+/// first: `psibase::claimed_code_id` reads them back). An id is no account's number, and none is made
+/// from a name anywhere in this plugin. THE LIBRARY'S DEFINITION, and no copy of it: this plugin links the
+/// library already.
+pub use psibase::key_claim;
 
 /// One action: who sends it, the service, the method, the packed arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,15 +29,62 @@ pub struct PackedMember {
     pub label: String,
 }
 
-/// A member as a page names one.
+/// A member as a page names one: an account, or a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMember {
     pub account: Option<String>,
-    /// The verify service and the key as that service reads it.
-    pub key: Option<(String, Vec<u8>)>,
+    /// A key's checker: the id of the code that checks its signatures.
+    ///
+    /// 8 BYTES: A KEY THAT STAYS. The page read the id with the key in the record and hands both back.
+    /// It is taken as it was read, exactly 8 bytes (`set_record_proposal`), and is never replaced: not
+    /// by the id of the code a checker account holds now.
+    ///
+    /// NONE, WITH A KEY: A NEW KEY. No page works out an id. The plugin gives the key the id of the code
+    /// that the checker account of the key's type holds now (`settle_new_keys`), before anything is
+    /// packed.
+    pub checker: Option<Vec<u8>>,
+    /// The key as that code reads it.
+    pub key: Option<Vec<u8>>,
     pub level: String,
     pub label: String,
 }
+
+/// Whether `member` is a NEW key: a key handed in with no checker.
+pub fn is_new_key(member: &NewMember) -> bool {
+    member.account.is_none()
+        && member.checker.is_none()
+        && member.key.as_ref().is_some_and(|key| !key.is_empty())
+}
+
+/// EVERY NEW KEY OF `members` IS GIVEN ITS CHECKER: the id of the code that the default checker account
+/// of the key's type holds now, by `checkers` (the node's list, `GET /common/checkers`, as the library
+/// read it). The rule is the library's one function for a key that no auth service has stored yet
+/// (`psibase::Checkers::for_key`: the `credentials` and `auth-recover` plugins form their claims by it);
+/// it is called here, and there is no copy of it.
+///
+/// A key that came with a checker is not touched, whatever the list says of its type. Where the list has
+/// no checker for a new key, nothing is settled: the words say why, and no id is made up.
+pub fn settle_new_keys(members: &mut [NewMember], checkers: &Checkers) -> Result<(), String> {
+    let mut settled = Vec::new();
+    for (at, member) in members.iter().enumerate() {
+        if !is_new_key(member) {
+            continue;
+        }
+        let key = member.key.as_deref().unwrap_or_default();
+        let checker = checkers
+            .for_key(key)
+            .map_err(|why| format!("A new key cannot be made a member: {why}."))?;
+        settled.push((at, checker));
+    }
+    for (at, checker) in settled {
+        members[at].checker = Some(checker.to_vec());
+    }
+    Ok(())
+}
+
+/// What is said of an id of 8 zero bytes: in a claim they mean "no code", so no key is checked by them.
+/// The node's list is refused for such an entry by its reader in the same words.
+pub const ZERO_ID: &str = "8 zero bytes, which name no code";
 
 pub const SERVICE_NAME: &str = "auth-multi";
 
@@ -256,8 +310,8 @@ pub fn set_record_proposal(
     for member in members {
         let level = level_number(&member.level)
             .ok_or_else(|| format!("{:?} is not a level", member.level))?;
-        packed.push(match (&member.account, &member.key) {
-            (Some(name), None) => PackedMember {
+        packed.push(match (&member.account, &member.checker, &member.key) {
+            (Some(name), None, None) => PackedMember {
                 account: Some(
                     account_number(name).ok_or_else(|| format!("{name:?} is not an account"))?,
                 ),
@@ -265,16 +319,32 @@ pub fn set_record_proposal(
                 level,
                 label: member.label.clone(),
             },
-            (None, Some((service, key))) => PackedMember {
-                account: None,
-                key: Some(Claim {
-                    service: account_number(service)
-                        .ok_or_else(|| format!("{service:?} is not an account"))?,
-                    rawData: key.clone().into(),
-                }),
-                level,
-                label: member.label.clone(),
-            },
+            // A KEY: with its checker, which is the 8 bytes of an id and nothing else.
+            (None, Some(checker), Some(key)) => {
+                let checker: CodeId = checker.as_slice().try_into().map_err(|_| {
+                    format!("A key's checker is 8 bytes; this one is {}.", checker.len())
+                })?;
+                if checker == [0; 8] {
+                    return Err(format!("A key's checker is {ZERO_ID}."));
+                }
+                if key.is_empty() {
+                    return Err("A member's key is empty.".to_string());
+                }
+                PackedMember {
+                    account: None,
+                    key: Some(key_claim(checker, key)),
+                    level,
+                    label: member.label.clone(),
+                }
+            }
+            // (A new key has its checker by now: `settle_new_keys`. One that reaches this has none.)
+            (None, None, Some(_)) => {
+                return Err(
+                    "A key needs its checker: the 8 bytes that name the code that checks it."
+                        .to_string(),
+                )
+            }
+            (None, Some(_), None) => return Err("A checker was given without a key.".to_string()),
             _ => return Err("A member is a key or an account, one of the two.".to_string()),
         });
     }
@@ -377,13 +447,23 @@ pub fn is_control(actions: &[Act]) -> bool {
 }
 
 /// How many approvals these actions need by the record as the query gave it.
-pub fn needed_for(record: &Value, actions: &[Act]) -> u8 {
+///
+/// A RECORD THAT GIVES NO NUMBER FOR IT, OR ONE THAT IS NONE, CANNOT BE READ: the words say which field.
+/// No record needs 0 approvals (0 keys would then be "enough" of them), and none needs more than it can
+/// have members; a missing number is not taken for either.
+pub fn needed_for(record: &Value, actions: &[Act]) -> Result<u8, String> {
     let field = if is_control(actions) {
         "controlNeeded"
     } else {
         "approvalsNeeded"
     };
-    record[field].as_u64().unwrap_or(0).min(255) as u8
+    let needed = record[field]
+        .as_u64()
+        .ok_or_else(|| format!("it gives no number for `{field}`"))?;
+    match u8::try_from(needed) {
+        Ok(needed) if needed > 0 => Ok(needed),
+        _ => Err(format!("`{field}` is {needed}")),
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -401,21 +481,279 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The members of a record that are keys: (verify service, key).
-pub fn key_members(record: &Value) -> Vec<(String, Vec<u8>)> {
-    record["members"]
+/// A key's checker as the query service answers it: the id of the code that checks the key, its 8 bytes
+/// (a list of 8 numbers in the answer's text, as every list of bytes is there). Anything else is refused,
+/// in words: nothing, text (text is never taken for an id), a list of another length, a number that is
+/// no byte; and 8 ZERO BYTES, which a record cannot hold for a key (they name no code).
+pub fn checker_of(value: &Value) -> Result<CodeId, String> {
+    let not_8 = || "its checker is not 8 bytes".to_string();
+    let bytes = value.as_array().ok_or_else(not_8)?;
+    let mut id = [0u8; 8];
+    if bytes.len() != id.len() {
+        return Err(not_8());
+    }
+    for (byte, said) in id.iter_mut().zip(bytes) {
+        *byte = said
+            .as_u64()
+            .and_then(|said| u8::try_from(said).ok())
+            .ok_or_else(not_8)?;
+    }
+    if id == [0; 8] {
+        return Err(format!("its checker is {ZERO_ID}"));
+    }
+    Ok(id)
+}
+
+/// A member's key as the query service answers it, if the member is a key: (its checker's id, its
+/// bytes). `Ok(None)`: an account (no checker and no key). Anything else is no member that can be read,
+/// and the words say what is wrong with it: half a key, a checker that is no id, a key that is no bytes.
+pub fn member_key(member: &Value) -> Result<Option<(CodeId, Vec<u8>)>, String> {
+    let key = match &member["key"] {
+        Value::Null => "",
+        Value::String(key) => key.as_str(),
+        _ => return Err("its key is not bytes".to_string()),
+    };
+    match (&member["checker"], key.is_empty()) {
+        (Value::Null, true) => Ok(None),
+        (Value::Null, false) => Err("it is a key without its checker".to_string()),
+        (_, true) => Err("it has a checker and no key".to_string()),
+        (checker, false) => Ok(Some((
+            checker_of(checker)?,
+            unhex(key).ok_or_else(|| "its key is not bytes".to_string())?,
+        ))),
+    }
+}
+
+/// The members of a record that are keys and may approve: (the checker's id, the key).
+///
+/// A MEMBER THAT CANNOT BE READ IS NOT SKIPPED. A key that is left out is a key this device is then
+/// thought not to hold, and the send goes by proposal as if that had been looked at. The record is
+/// refused whole instead, and the words say which member (counted from 1, in the record's order) and
+/// what is wrong with it.
+pub fn key_members(record: &Value) -> Result<Vec<(CodeId, Vec<u8>)>, String> {
+    let mut keys = Vec::new();
+    for (at, member) in record["members"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["level"] == "approve")
-        .filter_map(|m| {
-            Some((
-                m["keyService"].as_str()?.to_string(),
-                unhex(m["key"].as_str()?)?,
-            ))
-        })
-        .filter(|(service, key)| !service.is_empty() && !key.is_empty())
-        .collect()
+        .enumerate()
+    {
+        let said = |why: String| format!("member {}: {why}", at + 1);
+        match member["level"].as_str() {
+            Some("approve") => {}
+            // Whoever may not approve is no key to sign with, whatever it is.
+            Some(level) if level_number(level).is_some() => continue,
+            _ => return Err(said("its level cannot be read".to_string())),
+        }
+        if let Some(key) = member_key(member).map_err(said)? {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+/// HOW WHOEVER ASKS STANDS TO AN ACCOUNT, by the query service's own word for it (`standing(account)`):
+/// the five words of `auth_multi_core::Standing` (two workspaces, one set of words; a test holds this
+/// copy to that text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Nobody is signed in where the service was asked.
+    NoSession,
+    /// The service holds no record of the account.
+    NoRecord,
+    /// There is a record, it is not public, and whoever asks is not one of its people.
+    NotMember,
+    /// The record is public and whoever asks is not one of its people: it is shown without them.
+    Public,
+    /// Whoever asks is one of its people, or the account.
+    Member,
+}
+
+impl Standing {
+    pub const WORDS: [(&'static str, Standing); 5] = [
+        ("no-session", Standing::NoSession),
+        ("no-record", Standing::NoRecord),
+        ("not-member", Standing::NotMember),
+        ("public", Standing::Public),
+        ("member", Standing::Member),
+    ];
+
+    /// The standing the `data` of an answer to `standing(account)` says; none: it says none of the five.
+    pub fn of_answer(data: &Value) -> Option<Standing> {
+        let word = data["standing"].as_str()?;
+        Standing::WORDS
+            .iter()
+            .find(|(known, _)| *known == word)
+            .map(|(_, standing)| *standing)
+    }
+}
+
+/// What the query service is asked for an account's record: the fields `fields` of it.
+pub fn record_query(account: &str, fields: &str) -> String {
+    format!("query {{ record(account: \"{account}\") {{ {fields} }} }}")
+}
+
+/// What it is asked for how whoever asks stands to the account.
+pub fn standing_query(account: &str) -> String {
+    format!("query {{ standing(account: \"{account}\") }}")
+}
+
+/// WHAT A READ OF AN ACCOUNT'S RECORD CAME TO. One of these, and each is said as what it is: only
+/// `NotMember` and `Public` are "this is not shown to you", and only the service's own answer makes them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    /// The record, as the service answered it to somebody it shows it to.
+    Shown(Value),
+    /// The record of a public account, answered WITHOUT its people to somebody who is not one of them.
+    Public(Value),
+    /// The service does not show the record to whoever asks: they are not one of its people.
+    NotMember,
+    /// The service holds no record of the account.
+    NoRecord,
+    /// The service was asked with nobody signed in.
+    NoSession,
+    /// The read failed, or what came cannot be told for any of the above: the words of it.
+    Failed(String),
+}
+
+/// WHAT THE READ OF A RECORD CAME TO (`Asked`), from the one or two things asked.
+///
+/// `record`: the `record` of the answer to `record_query`, or the words that query failed with. (The
+/// host hands a query whose field was refused back as a failure, with the refusal inside its own
+/// sentence: a refusal and a failed run arrive the same way.)
+///
+/// `standing`: asks `standing_query` and gives the `data` of its answer. It is called only where the
+/// record did not come in full: where the query failed, and where the record came without its people.
+///
+/// NO WORDS ARE READ FOR WHAT THEY SAY. Whether the record is not shown to whoever asks, or there is none,
+/// or nobody is signed in, is the service's ANSWER to `standing`, a value. Words that a read failed with
+/// are only ever passed on as the words of a failed read, whatever they contain: a run that failed (a
+/// definer that aborts, a node that is not reached) answers no `standing`, so it is never taken for "this
+/// is not shown to you". And where the service says the record IS shown, and it did not come, the read
+/// failed.
+pub fn asked(
+    record: Result<Value, String>,
+    standing: impl FnOnce() -> Result<Value, String>,
+) -> Asked {
+    let record = match record {
+        Ok(record) if record["membersHidden"] != true => return Asked::Shown(record),
+        other => other,
+    };
+    let said = standing();
+    let standing = said.as_ref().ok().and_then(Standing::of_answer);
+    match (record, standing) {
+        // It came without its people.
+        (Ok(record), Some(Standing::Public)) => Asked::Public(record),
+        (Ok(_), Some(Standing::NoSession)) => Asked::NoSession,
+        (Ok(_), _) => Asked::Failed(match said {
+            Ok(data) => format!(
+                "it came without its people, and the service does not say why (standing: {})",
+                data["standing"]
+            ),
+            Err(why) => format!("it came without its people, and why could not be read ({why})"),
+        }),
+        // It did not come.
+        (Err(_), Some(Standing::NotMember)) => Asked::NotMember,
+        (Err(_), Some(Standing::NoRecord)) => Asked::NoRecord,
+        (Err(_), Some(Standing::NoSession)) => Asked::NoSession,
+        (Err(why), _) => Asked::Failed(why),
+    }
+}
+
+/// What is said of a record that was not read because nobody is signed in where the service was asked.
+pub const NOT_SIGNED_IN: &str = "you are not signed in to the shared-account service";
+
+/// What `wrap` refuses with where the send goes by proposal and no account is there to make it. Where
+/// something of the account's own keys could not be read (`unread`, of `own_keys`), that is said too: the
+/// person may be at the bottom with a device that holds the keys.
+pub fn nobody_proposes(account: &str, unread: Option<&str>) -> String {
+    let said = format!("{account} sends by proposal, and nobody is there to propose it.");
+    match unread {
+        Some(unread) => format!("{said} ({unread}.)"),
+        None => said,
+    }
+}
+
+/// The fields `own_keys` reads: what the plugin asks the query service for.
+pub const OWN_KEYS_FIELDS: &str =
+    "members { checker key level } approvalsNeeded controlNeeded membersHidden";
+
+/// What `wrap` does about the account's own keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnKeys {
+    /// This device holds enough of them: the send ends here, signed with at least `needed` of `keys`.
+    Sign {
+        keys: Vec<(CodeId, Vec<u8>)>,
+        needed: u8,
+    },
+    /// By proposal. `unread` is none where everything was read and the keys are not enough (the record
+    /// has too few, or this device holds too few). Otherwise it says WHAT WAS NOT READ, AND WHY: the
+    /// send still goes by proposal, and those words go with it. EACH STATE HAS A SENTENCE OF ITS OWN,
+    /// as in the caution of a description and in the rule: a read that failed ("could not be read") is
+    /// not a record that was answered and cannot be read ("was answered and cannot be read"), whatever
+    /// stands in the brackets.
+    Propose { unread: Option<String> },
+}
+
+/// Whether what `account` sends is signed with its own keys or goes by proposal.
+///
+/// `record`: what the read of the account's record came to (`asked`). `vault_holds`: how many of the
+/// keys it is handed this device holds, or the words that read failed with; it is asked only where the
+/// record has enough keys.
+///
+/// NOTHING THAT FAILED IS TAKEN FOR AN ANSWER. A record that was not read is not a record without keys,
+/// a member that cannot be read is not a member that is no key, a record without its number is not a
+/// record that needs none, and a vault that did not answer is not a vault that holds none. Each of them
+/// still ends in a proposal (the person can go on), and each is said. So is a record the service has
+/// none of, and one it was asked for with nobody signed in.
+/// AND NOTHING THAT WAS ANSWERED IS SAID AS A FAILURE: a record the service does not show to whoever
+/// asks, because they are not one of its people (`Asked::NotMember`, `Asked::Public`), is a proposal
+/// with nothing to say. Somebody who acts through a role is not one of the people of the account behind
+/// it.
+pub fn own_keys(
+    account: &str,
+    record: &Asked,
+    actions: &[Act],
+    vault_holds: impl FnOnce(&[(CodeId, Vec<u8>)]) -> Result<u8, String>,
+) -> OwnKeys {
+    let said = |what: String| OwnKeys::Propose {
+        unread: Some(format!("{account} sends by proposal here: {what}")),
+    };
+    let unread = |what: &str, why: &str| said(format!("{what} could not be read ({why})"));
+    // (Not a read that failed: the record came, and it is what cannot be read.)
+    let broken = |why: &str| {
+        said(format!(
+            "its record was answered and cannot be read ({why})"
+        ))
+    };
+    let record = match record {
+        Asked::Shown(record) => record,
+        // Not one of its people: no key of it is known here, and nothing failed.
+        Asked::NotMember | Asked::Public(_) => return OwnKeys::Propose { unread: None },
+        Asked::NoSession => {
+            return said(format!("its record was not shown, because {NOT_SIGNED_IN}"))
+        }
+        Asked::NoRecord => {
+            return said("the shared-account service has no record of it".to_string())
+        }
+        Asked::Failed(why) => return unread("its record", why),
+    };
+    let keys = match key_members(record) {
+        Ok(keys) => keys,
+        Err(why) => return broken(&why),
+    };
+    let needed = match needed_for(record, actions) {
+        Ok(needed) => needed,
+        Err(why) => return broken(&why),
+    };
+    if keys.len() < needed as usize {
+        return OwnKeys::Propose { unread: None };
+    }
+    match vault_holds(&keys) {
+        Ok(held) if held >= needed => OwnKeys::Sign { keys, needed },
+        Ok(_) => OwnKeys::Propose { unread: None },
+        Err(why) => unread("which of its keys this device holds", &why),
+    }
 }
 
 /// What `working(account, hash)` is asked with: 64 hex digits of
@@ -670,12 +1008,15 @@ pub fn duration_words(seconds: u32) -> String {
     }
 }
 
-/// Who a member is: an account, a key (its verify service and the key as that service reads it), or what the
-/// service would refuse (both, or neither).
+/// Who a member is: an account, a key (the id of its checker's code and the key as that code reads it), or
+/// what the service would refuse (both, or neither). A key is the same member only under the same id: the
+/// same bytes under another checker's id are another member to the service. To a person they are THE SAME
+/// KEY, checked by other code, and a description says that (`rechecked_line`); it never shows the two as
+/// two lines that read alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub account: Option<String>,
-    pub key: Option<(String, Vec<u8>)>,
+    pub key: Option<(CodeId, Vec<u8>)>,
 }
 
 impl Who {
@@ -693,6 +1034,14 @@ impl Who {
             (None, Some((_, bytes))) => key(bytes),
             (Some(account), Some((_, bytes))) => format!("{account} with {}", key(bytes)),
             (None, None) => "Neither an account nor a key".to_string(),
+        }
+    }
+
+    /// The member, where it is a key and nothing else: the id of its checker's code, and its bytes.
+    fn only_key(&self) -> Option<(&CodeId, &[u8])> {
+        match (&self.account, &self.key) {
+            (None, Some((id, bytes))) => Some((id, bytes)),
+            _ => None,
         }
     }
 }
@@ -722,50 +1071,128 @@ pub struct RecordNow {
 }
 
 /// The fields `record_now` reads: what the plugin asks the query service for.
-pub const RECORD_NOW_FIELDS: &str = "members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
+pub const RECORD_NOW_FIELDS: &str = "members { account checker key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
 
-/// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`). None where it is not whole: no
-/// answer, the people hidden from whoever asks, a member or a number that cannot be read. Nothing is compared
-/// with half a record.
-pub fn record_now(account: &str, record: &Value) -> Option<RecordNow> {
-    if record["membersHidden"].as_bool() != Some(false) {
-        return None;
+/// The record of `account` as the query service gave it IN FULL (`RECORD_NOW_FIELDS`; `Asked::Shown`).
+///
+/// `Err`: THE RECORD WAS ANSWERED AND CANNOT BE READ, and the words say what of it: nothing where a
+/// record should be; its people hidden, though it came as shown; a member (counted from 1, in the
+/// record's order) that is half a key, or both an account and a key, or neither, or whose level or
+/// checker cannot be read; a number that is not there. A BROKEN RECORD DOES NOT READ THE SAME AS ONE THAT
+/// IS NOT SHOWN: nothing is compared with half a record, and whoever approves is told why. (A record that
+/// is not shown never reaches this: `asked` tells it by the service's own word.)
+pub fn record_now(account: &str, record: &Value) -> Result<RecordNow, String> {
+    if record.is_null() {
+        return Err("no record was answered".to_string());
     }
-    let number = |field: &str| record[field].as_u64().and_then(|n| u32::try_from(n).ok());
+    match record["membersHidden"].as_bool() {
+        Some(true) => return Err("its people are hidden".to_string()),
+        Some(false) => {}
+        None => return Err("it does not say whether its people are hidden".to_string()),
+    }
+    let number = |field: &str| {
+        record[field]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("it gives no number for `{field}`"))
+    };
     let text = |value: &Value| value.as_str().filter(|t| !t.is_empty()).map(str::to_string);
-    let members = record["members"]
-        .as_array()?
+    let mut members = Vec::new();
+    for (at, member) in record["members"]
+        .as_array()
+        .ok_or_else(|| "it has no list of members".to_string())?
         .iter()
-        .map(|member| {
-            let key = match (text(&member["keyService"]), member["key"].as_str()) {
-                (Some(service), Some(key)) => Some((service, unhex(key)?)),
-                (None, None) | (None, Some("")) => None,
-                _ => return None,
-            };
-            let who = Who {
-                account: text(&member["account"]),
-                key,
-            };
-            if who.account.is_some() == who.key.is_some() {
-                return None;
-            }
-            Some(Person {
-                who,
-                level: level_number(member["level"].as_str()?)?,
-                label: member["label"].as_str()?.to_string(),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(RecordNow {
+        .enumerate()
+    {
+        let said = |why: &str| format!("member {}: {why}", at + 1);
+        // A key: its checker's 8 bytes and its bytes, both. An account: neither. Half a key, or a
+        // checker that is not the 8 bytes of an id, and the member cannot be read.
+        let who = Who {
+            account: text(&member["account"]),
+            key: member_key(member).map_err(|why| said(&why))?,
+        };
+        match (&who.account, &who.key) {
+            (Some(_), Some(_)) => return Err(said("it is both an account and a key")),
+            (None, None) => return Err(said("it is neither an account nor a key")),
+            _ => {}
+        }
+        members.push(Person {
+            who,
+            level: member["level"]
+                .as_str()
+                .and_then(level_number)
+                .ok_or_else(|| said("its level cannot be read"))?,
+            label: member["label"]
+                .as_str()
+                .ok_or_else(|| said("its label cannot be read"))?
+                .to_string(),
+        });
+    }
+    Ok(RecordNow {
         account: account.to_string(),
         members,
         needed: number("approvalsNeeded")?,
         approvers: number("approvers")?,
         control: number("controlNeeded")?,
-        public: record["public"].as_bool()?,
+        public: record["public"]
+            .as_bool()
+            .ok_or_else(|| "it does not say whether it is public".to_string())?,
         lifetime: number("lifetime")?,
         definer: text(&record["definedBy"]),
     })
+}
+
+/// The rule of an account as the ask page states it: how many of how many approvers, and how long a
+/// proposal stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleNow {
+    pub needed: u8,
+    pub approvers: u8,
+    pub lifetime: u32,
+}
+
+/// The fields `rule_of` reads: what the plugin asks the query service for.
+pub const RULE_FIELDS: &str = "approvalsNeeded approvers lifetime";
+
+/// THE RULE OF `account`, from what the read of its record came to (`asked`, with `RULE_FIELDS`).
+///
+/// `Ok(None)`: the account's rule is NOT SHOWN to whoever asks, by the service's own word: they are not
+/// one of its people (`Asked::NotMember`). The ask page then says that the account's approvers decide,
+/// which is true of every account here. (The rule of a public account is shown to anybody.)
+///
+/// `Err`: THE RULE WAS NOT READ, in words: the read failed (the words it failed with); the record was
+/// answered without one of its numbers; nobody is signed in where the service was asked; the service has
+/// no record of the account. NONE OF THESE IS "NOT SHOWN": the page is handed the failure, and does not
+/// state a rule, or the lack of one, that nobody read.
+pub fn rule_of(account: &str, asked: &Asked) -> Result<Option<RuleNow>, String> {
+    let record = match asked {
+        Asked::Shown(record) | Asked::Public(record) => record,
+        Asked::NotMember => return Ok(None),
+        Asked::NoSession => return Err(format!("{account}'s rule was not shown: {NOT_SIGNED_IN}")),
+        Asked::NoRecord => {
+            return Err(format!(
+                "{account} has no rule here: the shared-account service has no record of it"
+            ))
+        }
+        Asked::Failed(why) => return Err(format!("{account}'s rule could not be read: {why}")),
+    };
+    let broken = |what: String| format!("{account}'s rule was answered and cannot be read: {what}");
+    let number = |field: &str| {
+        record[field]
+            .as_u64()
+            .ok_or_else(|| broken(format!("it gives no number for `{field}`")))
+    };
+    let small = |field: &str| {
+        let n = number(field)?;
+        u8::try_from(n).map_err(|_| broken(format!("`{field}` is {n}")))
+    };
+    let lifetime = number("lifetime")?;
+    Ok(Some(RuleNow {
+        needed: small("approvalsNeeded")?,
+        approvers: small("approvers")?,
+        lifetime: u32::try_from(lifetime)
+            .map_err(|_| broken(format!("`lifetime` is {lifetime}")))?,
+    }))
 }
 
 /// How a line stands against the record as it is now.
@@ -825,8 +1252,10 @@ pub struct Described {
     pub cautions: Vec<String>,
     /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
     pub quoted: Option<String>,
-    /// False: the action changes a record, and that record as it is now could not be read, so no line says
-    /// what differs.
+    /// False: the action changes a record, and no line says what differs from that record as it is now,
+    /// because there was none to compare with. WHAT THE EXPORT ANSWERS THEN SAYS SO, AND WHY, in a caution
+    /// (`describe_asked`): in every case. True of every action that changes no record, and of one this
+    /// decoder cannot say anything about (nothing of it is described, so nothing is left uncompared).
     pub compared: bool,
 }
 
@@ -836,6 +1265,42 @@ pub const NOT_IN_IT: &str = "Not in it";
 pub const TAKEN_OUT: &str = "Taken out";
 /// Who names the members where no service does.
 pub const OWN_LIST: &str = "Its own list";
+
+/// THE RECORD AN ACTION IS COMPARED WITH, from what the read of it came to (`asked`, with
+/// `RECORD_NOW_FIELDS`): the record, where it was answered in full and can be read.
+///
+/// `Err`: THERE IS NONE TO COMPARE WITH, AND THE WORDS SAY WHY, for whoever approves. Every case has its
+/// sentence, and each says that nothing was compared: the read failed (the words it failed with); the
+/// record was answered but cannot be read (what of it); nobody is signed in where the service was asked;
+/// the service has no record of the account; AND the record is not shown to this person, whole
+/// (`Asked::NotMember`) or without its people (`Asked::Public`). That last is no failure, and it is said
+/// all the same: where it was passed over in silence, a change that takes a key out or brings one in was
+/// approved by somebody who was never told that they could not see what it changes.
+pub fn record_to_compare(account: &str, asked: &Asked) -> Result<RecordNow, String> {
+    let not_compared = "what this would change is not compared with it.";
+    let not_shown = |what: &str| {
+        format!("What this would change could not be compared with {account}'s record ({what}).")
+    };
+    Err(match asked {
+        Asked::Shown(record) => match record_now(account, record) {
+            Ok(now) => return Ok(now),
+            Err(what) => format!(
+                "{account}'s record as it is now was answered and cannot be read ({what}): {not_compared}"
+            ),
+        },
+        Asked::NotMember => not_shown("you are not shown it"),
+        Asked::Public(_) => not_shown("you are not shown who is in it"),
+        Asked::NoSession => format!(
+            "{account}'s record as it is now was not shown, because {NOT_SIGNED_IN}: {not_compared}"
+        ),
+        Asked::NoRecord => format!(
+            "The shared-account service has no record of {account}: there is nothing to compare what this would change with."
+        ),
+        Asked::Failed(why) => format!(
+            "{account}'s record as it is now could not be read ({why}): {not_compared}"
+        ),
+    })
+}
 
 /// The account whose record an action of this service changes, and so is compared with; none: no record is.
 pub fn compared_account(act: &Act) -> Option<String> {
@@ -868,7 +1333,7 @@ fn person_of(member: &PackedMember) -> Person {
             key: member
                 .key
                 .as_ref()
-                .map(|key| (key.service.to_string(), key.rawData.to_vec())),
+                .map(|key| (psibase::claimed_code_id(key), key.rawData.to_vec())),
         },
         level: member.level,
         label: member.label.clone(),
@@ -937,29 +1402,104 @@ fn of(needed: u32, approvers: u32) -> String {
     format!("{needed} of {approvers}")
 }
 
+/// THE SAME KEY, TO BE CHECKED BY OTHER CODE: the one line of a key the record holds now under one id of
+/// code (`old`) and would hold under another (`person`), in place of it.
+///
+/// To the service these are two members, one taken out and one brought in. Told so, they are two lines
+/// that name the same key, and whoever approves reads that nothing happens to it. What happens is that
+/// OTHER CODE WOULD DECIDE WHETHER A SIGNATURE OF THIS KEY HOLDS, and that is what the line says, with the
+/// id of the code it would be and of the code it is now.
+fn rechecked_line(person: &Person, old: &Person) -> Line {
+    let code = |who: &Who| who.only_key().map(|(id, _)| hex(id)).unwrap_or_default();
+    Line {
+        name: person.who.name(),
+        value: format!(
+            "{}. The same key, to be checked by other code than now: {}",
+            level_word(person.level),
+            code(&person.who)
+        ),
+        now: Some(format!(
+            "{}. Checked by code {}",
+            level_word(old.level),
+            code(&old.who)
+        )),
+        change: Change::Changed,
+        label: person.label.clone(),
+        label_now: (old.label != person.label).then(|| old.label.clone()),
+    }
+}
+
 /// A `setRecord` in full: the people as they would be (each one, changed or not), who would no longer be in
 /// it, how many are keys, the approvals a send and a change of control would need, whether anyone may look, and
 /// how long proposals stay open. Where the record as it is now is known, every line that differs from it says
 /// what it is now.
+///
+/// A KEY IS NEVER TWO LINES THAT READ ALIKE. A key the record would hold under another id of code than it
+/// holds it under now, in place of that one, is one line that says so (`rechecked_line`). And where the
+/// same key's bytes still stand on more than one line (kept under one id and brought in under another;
+/// listed twice), each of those lines names the id of its code.
 fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Section> {
     let (_, members, needed, control, public, lifetime) = record;
     let people: Vec<Person> = members.iter().map(person_of).collect();
     let before = now.map(|record| &record.members[..]);
-    let mut lines: Vec<Line> = people
-        .iter()
-        .map(|person| person_line(person, before))
-        .collect();
-    for gone in before
+    // Who the record would no longer hold.
+    let mut gone: Vec<&Person> = before
         .into_iter()
         .flatten()
         .filter(|old| !people.iter().any(|person| person.who == old.who))
-    {
+        .collect();
+    // For each of the people as they would be: the member this key is now, under another id, where the
+    // record would hold the one in place of the other. (A key the record keeps as it is has no such.)
+    let rechecked: Vec<Option<&Person>> = people
+        .iter()
+        .map(|person| {
+            let (_, bytes) = person.who.only_key()?;
+            if before?.iter().any(|old| old.who == person.who) {
+                return None;
+            }
+            let at = gone
+                .iter()
+                .position(|old| old.who.only_key().is_some_and(|(_, old)| old == bytes))?;
+            Some(gone.remove(at))
+        })
+        .collect();
+    // The name of a line about one member: a key whose bytes stand on another line too says its code.
+    let name = |who: &Who| match who.only_key() {
+        Some((id, bytes))
+            if people
+                .iter()
+                .chain(gone.iter().copied())
+                .filter(|other| {
+                    other
+                        .who
+                        .only_key()
+                        .is_some_and(|(_, other)| other == bytes)
+                })
+                .count()
+                > 1 =>
+        {
+            format!("{} (checked by code {})", who.name(), hex(id))
+        }
+        _ => who.name(),
+    };
+    let mut lines: Vec<Line> = people
+        .iter()
+        .zip(&rechecked)
+        .map(|(person, old)| Line {
+            name: name(&person.who),
+            ..match old {
+                Some(old) => rechecked_line(person, old),
+                None => person_line(person, before),
+            }
+        })
+        .collect();
+    for old in &gone {
         lines.push(Line {
-            name: gone.who.name(),
+            name: name(&old.who),
             value: TAKEN_OUT.to_string(),
-            now: Some(level_word(gone.level)),
+            now: Some(level_word(old.level)),
             change: Change::Removed,
-            label: gone.label.clone(),
+            label: old.label.clone(),
             label_now: None,
         });
     }
@@ -1000,12 +1540,37 @@ fn cannot_say(act: &Act) -> Described {
     Described {
         known: false,
         title: plain_title(&act.service, &act.method),
+        // (Nothing of it is described, so nothing is left uncompared: `Described::compared`.)
+        compared: true,
         ..Described::default()
     }
 }
 
-/// WHAT ONE ACTION WOULD DO. `now`: the record, as it is now, of the account whose record the action changes
-/// (`compared_account`); a record of another account is not compared with.
+/// WHAT THE EXPORT `describe` ANSWERS: what one action would do (`describe`), against the record as it is
+/// now of the account whose record it changes. `ask`: reads that record (the account is its argument) and
+/// says what the read came to; it is called only for an action that changes a record.
+///
+/// WHERE NOTHING WAS COMPARED, THE DESCRIPTION SAYS SO, AND WHY, IN EVERY CASE: `compared` is false only
+/// together with the caution of `record_to_compare`, which has a sentence for each reason, "you are not
+/// shown it" among them. No case is left in which a person approves a change of a record and is not told
+/// that what it changes was not set against what is there.
+pub fn describe_asked(act: &Act, ask: impl FnOnce(&str) -> Asked) -> Described {
+    let Some(account) = compared_account(act) else {
+        return describe(act, None);
+    };
+    match record_to_compare(&account, &ask(&account)) {
+        Ok(now) => describe(act, Some(&now)),
+        Err(why) => {
+            let mut said = describe(act, None);
+            said.cautions.push(why);
+            said
+        }
+    }
+}
+
+/// WHAT ONE ACTION WOULD DO: its lines. `now`: the record, as it is now, of the account whose record the
+/// action changes (`compared_account`); a record of another account is not compared with. None: there is
+/// none to compare with, and WHY is the caller's to say (`describe_asked`, which the export answers with).
 ///
 /// An action of this service is described from its own data: a `setRecord` and an `inviteMembers` in full, any
 /// other in its one line. An action of ANOTHER service, a method this decoder does not know and data it cannot

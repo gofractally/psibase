@@ -4254,7 +4254,7 @@ mod tests {
             vec![
                 account("ethbridge"),
                 account("verify-eth"),
-                account("verify-sig"),
+                account("verify-384"),
                 account("verify-k1"),
             ],
         );
@@ -4277,7 +4277,7 @@ mod tests {
         );
         // The chain's key verifiers: never, even where the host's list has them.
         for (local, verify) in [
-            (10u64, "verify-sig"),
+            (10u64, "verify-384"),
             (11, "verify-k1"),
             (12, "verify-r1"),
             (13, "verify-br1"),
@@ -4875,7 +4875,7 @@ mod tests {
             vec![
                 account("relay"),
                 account("verify-rly"),
-                account("verify-sig"),
+                account("verify-384"),
                 account("verify-k1"),
                 account("verify-r1"),
                 account("verify-br1"),

@@ -10,9 +10,9 @@
 //! in the browser's "Account & keys", where the passkey is; a recovery
 //! partner answers on the web page. The screen says so.
 //!
-//! WORDS: account, key, recovery partner. The plumbing's own (the service
-//! that checks a key's signatures, a key's sequence number) are behind
-//! `d`, Details, as on the page.
+//! WORDS: account, key, recovery partner. The plumbing's own (what a key
+//! is checked by, a key's sequence number) are behind `d`, Details, as on
+//! the page.
 
 use auth_sig_client_api::{self as api, Status};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
@@ -22,21 +22,37 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::RefCell;
 
+/// What was read, or the words of whoever failed to read it. A failed
+/// read is never shown as an empty answer.
+pub type Read<T> = std::result::Result<T, String>;
+
 /// Everything the screen shows.
-#[derive(Default)]
 pub struct Model {
     /// The signed-in account; empty: nobody.
     pub user: String,
     /// Its record; None: not read yet.
     pub status: Option<Status>,
     /// The accounts it is the recovery partner of; None: not read yet.
-    pub partner_of: Option<Vec<String>>,
-    /// Those that wait on it.
-    pub waiting: Vec<Status>,
+    pub partner_of: Option<Read<Vec<String>>>,
+    /// Those that wait on it. Not asked where it is nobody's partner.
+    pub waiting: Read<Vec<Status>>,
     /// Why the chain could not be read: the host's own sentence.
     pub failed: Option<String>,
     /// Whether Details are shown.
     pub details: bool,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Model {
+            user: String::new(),
+            status: None,
+            partner_of: None,
+            waiting: Ok(Vec::new()),
+            failed: None,
+            details: false,
+        }
+    }
 }
 
 pub const HINT: &str = "r: read again   d: details   Esc: leave";
@@ -77,6 +93,36 @@ pub fn pending_words(s: &Status) -> Option<String> {
     })
 }
 
+/// Said in place of an account's record where one of its keys came
+/// without the 8 bytes that name its checker ([`checked_by`]).
+pub const KEY_WITHOUT_CHECKER: &str = "a key came without the 8 bytes that name its checker";
+
+/// What a key is "Checked by", as Details says it under that label:
+///
+/// - the account that holds the code of the key's checker now, by the
+///   name the plugin gives for showing: the name alone (`verify-k1`);
+/// - where it gives none, `code that no checker account holds any more`,
+///   a middle dot, and the checker's 8 bytes as a person reads them: 16
+///   lower-case hex digits in four groups of four
+///   (`code that no checker account holds any more · 98a7 9e4e ef21 5b72`).
+///
+/// None: the key came without the 8 bytes of a checker. Such a key is not
+/// shown as a key at all ([`KEY_WITHOUT_CHECKER`]).
+pub fn checked_by(key: &api::KeyInfo) -> Option<String> {
+    let id: [u8; 8] = key.checker.as_slice().try_into().ok()?;
+    if !key.checker_account.is_empty() {
+        return Some(key.checker_account.clone());
+    }
+    let groups: Vec<String> = id
+        .chunks(2)
+        .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
+        .collect();
+    Some(format!(
+        "code that no checker account holds any more \u{b7} {}",
+        groups.join(" ")
+    ))
+}
+
 /// The account's own record, as lines.
 pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     if !s.found {
@@ -85,6 +131,13 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
             s.account
         )];
     }
+    // A key that came without the 8 bytes of its checker is not shown as
+    // a key at all: nothing of the record is, and the screen says so.
+    let (Some(sign_in_by), Some(owner_by)) = (checked_by(&s.sign_in), checked_by(&s.owner)) else {
+        return vec![format!(
+            "! Your account could not be read: {KEY_WITHOUT_CHECKER}"
+        )];
+    };
     let partner = match s.partner.is_empty() {
         true => None,
         false => Some(format!("@{}", s.partner)),
@@ -121,8 +174,8 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     ));
     if details {
         out.push(format!(
-            "                verifier {}   sequence {}",
-            s.sign_in.verifier, s.sign_in.sequence
+            "                Checked by {sign_in_by}   sequence {}",
+            s.sign_in.sequence
         ));
     }
     out.push(format!(
@@ -131,8 +184,8 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     ));
     if details {
         out.push(format!(
-            "                verifier {}   sequence {}",
-            s.owner.verifier, s.owner.sequence
+            "                Checked by {owner_by}   sequence {}",
+            s.owner.sequence
         ));
     }
     out.push(String::new());
@@ -204,24 +257,46 @@ pub fn lines(m: &Model) -> Vec<String> {
         return out;
     };
     out.extend(status_lines(status, m.details));
-    if let Some(accounts) = m
-        .partner_of
-        .as_ref()
-        .filter(|accounts| !accounts.is_empty())
+    if status.found
+        && (checked_by(&status.sign_in).is_none() || checked_by(&status.owner).is_none())
     {
-        out.push(String::new());
-        out.push("People you can help".to_string());
-        match m.waiting.is_empty() {
-            true => out.push(format!(
-                "  Nothing is waiting for you. You are the recovery partner of {}.",
+        // Not read: nothing else is said as if it were.
+        return out;
+    }
+    match &m.partner_of {
+        // Not "you are nobody's partner": it was not read.
+        Some(Err(why)) => {
+            out.push(String::new());
+            out.push("People you can help".to_string());
+            out.push(format!(
+                "! Whose recovery partner you are could not be read: {why}"
+            ));
+        }
+        Some(Ok(accounts)) if !accounts.is_empty() => {
+            out.push(String::new());
+            out.push("People you can help".to_string());
+            let partner_of = format!(
+                "You are the recovery partner of {}.",
                 accounts
                     .iter()
                     .map(|a| format!("@{a}"))
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
-            false => out.extend(m.waiting.iter().map(waiting_line)),
+            );
+            match &m.waiting {
+                // Not "nothing is waiting": it was not read.
+                Err(why) => {
+                    out.push(format!("! What waits for you could not be read: {why}"));
+                    out.push(format!("  {partner_of}"));
+                }
+                Ok(waiting) if waiting.is_empty() => {
+                    out.push(format!("  Nothing is waiting for you. {partner_of}"))
+                }
+                Ok(waiting) => out.extend(waiting.iter().map(waiting_line)),
+            }
         }
+        // Nobody's partner, or not read yet: no section.
+        Some(Ok(_)) | None => {}
     }
     out.push(String::new());
     out.push(
@@ -292,11 +367,18 @@ async fn load() {
         Ok(status) => status,
         Err(error) => return with(|s| s.model.failed = Some(error.text().to_string())),
     };
-    // Whose partner the account is: told to it alone. A terminal the chain does not answer it to shows the account without the section.
-    let partner_of = plugin().partner_of().await.unwrap_or_default();
-    let waiting = match partner_of.is_empty() {
-        true => Vec::new(),
-        false => plugin().waiting().await.unwrap_or_default(),
+    // Whose partner the account is: told to it alone. A terminal the chain does not answer it to says
+    // so, in the words it was refused with: a failed read is not "nobody's partner", and a failed
+    // read of what waits is not "nothing is waiting".
+    let partner_of = plugin()
+        .partner_of()
+        .await
+        .map_err(|e| e.text().to_string());
+    let waiting = match &partner_of {
+        Ok(accounts) if !accounts.is_empty() => {
+            plugin().waiting().await.map_err(|e| e.text().to_string())
+        }
+        _ => Ok(Vec::new()),
     };
     with(|s| {
         s.model.failed = None;

@@ -30,13 +30,44 @@ pub mod live;
 
 pub const SERVICE: &str = "auth-multi";
 
-/// One member: an account, or a key (`key_service` and `key` set).
+/// One member: an account, or a key (`key` set).
+///
+/// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME. `checker` is the id of the
+/// code that checks the key's signatures, as the record holds it: what a
+/// claim for the key names. A page that hands a record back
+/// (`propose_set_record`) hands back, for A KEY THAT STAYS, the 8 bytes it
+/// read here: they are taken as they were read and never replaced. A NEW
+/// KEY is handed in with `checker` EMPTY: no page works out an id. The
+/// plugin gives the key the id of the code that the checker account of the
+/// key's type holds now, from the node's list, and refuses in words where
+/// that list has no checker for the type. A checker of 8 zero bytes is
+/// refused both ways: they name no code.
+///
+/// WHICH OF THE TWO A KEY IS, THE CALLER SAYS, by handing the checker in or
+/// not. The plugin does not look at the record: a key the record holds,
+/// handed in with `checker` empty, is taken for a new key (the plugin is
+/// not always shown the record, so it could not check this for every
+/// caller).
+///
+/// ONE STRUCT, BOTH WAYS, AND ONE MEMBER THAT GOES ONE WAY ONLY.
+/// `checker_account` is a name TO SHOW. `record` answers it. A page does
+/// not hand it back: it may be left out of a member that is handed in
+/// (which is why it is optional: a host reads a member that is left out
+/// only where it is optional), and whatever is there is not read, not
+/// compared and never made into an id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Member {
     /// Empty for a key.
     pub account: String,
-    /// The service that verifies the key's signatures; empty for an account.
-    pub key_service: String,
+    /// The id of the code that checks the key's signatures: 8 bytes.
+    /// Empty for an account, and for a new key that is handed in.
+    pub checker: Vec<u8>,
+    /// FOR SHOWING ONLY. In what `record` answers it is always there: the
+    /// name of the checker account of this chain that holds the code of
+    /// `checker` now; empty where no checker account holds that code any
+    /// more, and for an account. In a member that is handed in it is left
+    /// out, and is ignored where it is not.
+    pub checker_account: Option<String>,
     pub key: Vec<u8>,
     /// `view`, `propose` or `approve`.
     pub level: String,
@@ -229,24 +260,20 @@ pub struct Outcome {
     pub can_approve: Vec<String>,
 }
 
-/// A key a transaction may be signed with: the verify service and the
-/// public key as the chain keeps it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct KeyClaim {
-    pub service: String,
-    pub data: Vec<u8>,
-}
-
-/// What `wrap` answers: exactly one of three (`kind`).
+/// What `wrap` answers: exactly one of two (`kind`). It names no key to
+/// sign with: this plugin's `wrap` answers what the parent sends instead,
+/// or why nothing is sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Wrapped {
     /// `parent-actions`: `actions` is what the parent sends instead.
-    /// `keys`: sign the actions as they are with `needed` of `keys`.
     /// `refused`: `reason` says why.
     pub kind: String,
     pub actions: Vec<Act>,
-    pub keys: Vec<KeyClaim>,
-    pub needed: u8,
+    /// `refused`: why nothing is sent. `parent-actions`: empty, or WHAT
+    /// COULD NOT BE READ while the send was wrapped (the account's record,
+    /// or a member of it), in the words that read failed with: the send
+    /// goes by proposal all the same, and a failed read is not passed over
+    /// in silence.
     pub reason: String,
 }
 
@@ -290,6 +317,14 @@ pub struct WrapAsk {
     pub level: String,
     /// The record's setting, seconds.
     pub lifetime: u32,
+    /// Empty: the three numbers above are the record's, or the record is
+    /// not shown to this person (then they are 0). Otherwise the record
+    /// WAS NOT READ, and this says why, each case in a sentence of its
+    /// own: the read failed (the words it failed with), the record was
+    /// answered and cannot be read (what of it), the service has no
+    /// record of the account. The numbers are then no rule and are not
+    /// shown as one.
+    pub unread: String,
 }
 
 /// A shared account of the signed-in person: the registry's row of an

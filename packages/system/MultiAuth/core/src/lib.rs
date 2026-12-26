@@ -12,6 +12,10 @@
 //! was proposed) and "members changed" (6: not the levels, nor the
 //! approvals needed). The two events here say those whole; the older two
 //! are still emitted beside them, for the readers that know only them.
+//!
+//! AND HOW WHOEVER ASKS STANDS TO AN ACCOUNT ([`Standing`]): the word the
+//! query service answers and the client plugin reads, and the sentences of
+//! the query service's refusals. One definition for both ends.
 
 /// The most members that are accounts one event names (`auth-multi`'s
 /// `MAX_DEFINED`: the most a definer's answer is read to; a stored record
@@ -112,6 +116,113 @@ pub fn named_but_no_member(
 /// What the caller is told then.
 pub fn not_a_member_text(name: psibase::AccountNumber) -> String {
     format!("{} is not a member: invite them", name)
+}
+
+/// What a read of an account is refused with where NOBODY IS SIGNED IN (the
+/// query came with no session, or was passed on from another app's page).
+pub const NO_SESSION: &str = "not authorized: sign in to be answered about an account";
+/// What it is refused with where the service holds NO RECORD of the account.
+pub const NO_RECORD: &str = "auth-multi has no record of the account";
+/// What it is refused with where whoever asks is NOT ONE OF THE ACCOUNT'S
+/// PEOPLE (and is not the account).
+pub const NOT_MEMBER: &str = "not authorized: only a member of the account";
+
+/// HOW WHOEVER ASKS STANDS TO AN ACCOUNT: the query service's answer to
+/// `standing(account)`, as one word ([`Standing::word`]).
+///
+/// THREE STATES ARE REFUSED A RECORD, AND THEY ARE THREE: nobody is signed
+/// in, there is no record, whoever asks is not one of its people. They were
+/// one sentence, and a reader that went by the sentence took a session that
+/// was not sent for "this is not shown to you". Each has its own sentence
+/// now ([`NO_SESSION`], [`NO_RECORD`], [`NOT_MEMBER`]), and A READER DOES
+/// NOT GO BY THE SENTENCES AT ALL: it asks `standing` and is answered a
+/// value. A run that failed gives no such answer, whatever its words say.
+///
+/// WHOEVER IS NOT SIGNED IN IS TOLD THAT AND NOTHING ELSE: [`Standing::of`]
+/// looks at the session first, so no standing and no refusal tells somebody
+/// without one which accounts have a record here. (A record that is public
+/// is answered to anybody, without its people: [`Standing::record`].)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Nobody is signed in.
+    NoSession,
+    /// The service holds no record of the account.
+    NoRecord,
+    /// There is a record, it is not public, and whoever asks is not one of
+    /// its people.
+    NotMember,
+    /// The record is public and whoever asks is not one of its people: it
+    /// is shown without them.
+    Public,
+    /// Whoever asks is one of its people (any level), or the account.
+    Member,
+}
+
+impl Standing {
+    pub const ALL: [Standing; 5] = [
+        Standing::NoSession,
+        Standing::NoRecord,
+        Standing::NotMember,
+        Standing::Public,
+        Standing::Member,
+    ];
+
+    /// `signed_in`: the query came with somebody's session. `record`: none
+    /// where the service holds no record of the account; else (whether the
+    /// record is public, whether whoever asks is one of its people or the
+    /// account itself).
+    pub fn of(signed_in: bool, record: Option<(bool, bool)>) -> Standing {
+        match (signed_in, record) {
+            (false, _) => Standing::NoSession,
+            (true, None) => Standing::NoRecord,
+            (true, Some((_, true))) => Standing::Member,
+            (true, Some((true, false))) => Standing::Public,
+            (true, Some((false, false))) => Standing::NotMember,
+        }
+    }
+
+    /// The word `standing(account)` answers.
+    pub fn word(self) -> &'static str {
+        match self {
+            Standing::NoSession => "no-session",
+            Standing::NoRecord => "no-record",
+            Standing::NotMember => "not-member",
+            Standing::Public => "public",
+            Standing::Member => "member",
+        }
+    }
+
+    /// The standing a word says; none: it is none of the five.
+    pub fn of_word(word: &str) -> Option<Standing> {
+        Standing::ALL
+            .into_iter()
+            .find(|standing| standing.word() == word)
+    }
+
+    /// WHAT IS FOR THE ACCOUNT'S PEOPLE ALONE (its proposals, its history,
+    /// its members): answered to whoever stands as [`Standing::Member`],
+    /// and refused everybody else in the sentence of their own state.
+    pub fn people_only(self) -> Result<(), &'static str> {
+        match self {
+            Standing::Member => Ok(()),
+            Standing::NoSession => Err(NO_SESSION),
+            Standing::NoRecord => Err(NO_RECORD),
+            Standing::NotMember | Standing::Public => Err(NOT_MEMBER),
+        }
+    }
+
+    /// WHAT `record(account)` DOES for whoever stands so, where the record
+    /// is `public` or not (no record is not public). `Ok(true)`: answered
+    /// in full. `Ok(false)`: answered WITHOUT its people, which a public
+    /// record is to anybody, signed in or not. `Err`: refused, in the
+    /// sentence of the state.
+    pub fn record(self, public: bool) -> Result<bool, &'static str> {
+        match (self.people_only(), public) {
+            (Ok(()), _) => Ok(true),
+            (Err(_), true) => Ok(false),
+            (Err(why), false) => Err(why),
+        }
+    }
 }
 
 /// WHO IS TOLD OF AN INVITE, and that it ended: the person it is to, the
@@ -574,5 +685,96 @@ mod tests {
             super::told_of_a_record_change(n("larimerllc"), &[n("alice"), n("bob")], &[]);
         assert_eq!(record, [n("larimerllc")]);
         assert_eq!(removed, [n("alice"), n("bob")]);
+    }
+
+    /// THE FAULT: two of the states in which a record is refused answered
+    /// as one (they were one sentence: nobody signed in, no record, and not
+    /// one of its people), or the session looked at after the record, so
+    /// that somebody who is not signed in is told which accounts have a
+    /// record or are public. Every combination of a session and a record
+    /// has one standing; each standing has its own word, which reads back.
+    #[test]
+    fn each_state_a_record_is_refused_in_is_a_standing_of_its_own() {
+        use super::Standing::{self, *};
+        // (public, one of its people)
+        let records = [
+            None,
+            Some((false, false)),
+            Some((true, false)),
+            Some((false, true)),
+            Some((true, true)),
+        ];
+        // Nobody signed in: that, whatever there is.
+        assert_eq!(
+            records.map(|record| Standing::of(false, record)),
+            [NoSession; 5]
+        );
+        // Somebody signed in.
+        assert_eq!(
+            records.map(|record| Standing::of(true, record)),
+            [NoRecord, NotMember, Public, Member, Member]
+        );
+
+        let words = Standing::ALL.map(Standing::word);
+        assert_eq!(
+            words,
+            ["no-session", "no-record", "not-member", "public", "member"]
+        );
+        for standing in Standing::ALL {
+            assert_eq!(Standing::of_word(standing.word()), Some(standing));
+        }
+        // A word that is none of the five is no standing: not by its case,
+        // not by a part of it, not the words of a refusal.
+        for word in [
+            "",
+            "Member",
+            "members",
+            "not shown",
+            "none",
+            "view",
+            super::NOT_MEMBER,
+        ] {
+            assert_eq!(Standing::of_word(word), None, "{word:?}");
+        }
+    }
+
+    /// THE FAULT: somebody who is not signed in, or an account that has no
+    /// record, refused in the sentence for "not one of its people"; or a
+    /// record answered to somebody it is not for. What is for the account's
+    /// people is answered to them alone; the three refusals are three
+    /// sentences, none of which holds another; and a public record is
+    /// answered without its people to everybody else, signed in or not.
+    #[test]
+    fn each_refusal_is_the_sentence_of_its_own_state() {
+        use super::Standing::*;
+        use super::{NOT_MEMBER, NO_RECORD, NO_SESSION};
+        assert_eq!(Member.people_only(), Ok(()));
+        assert_eq!(NoSession.people_only(), Err(NO_SESSION));
+        assert_eq!(NoRecord.people_only(), Err(NO_RECORD));
+        assert_eq!(NotMember.people_only(), Err(NOT_MEMBER));
+        // (Public is the record, not what is for its people.)
+        assert_eq!(Public.people_only(), Err(NOT_MEMBER));
+
+        let sentences = [NO_SESSION, NO_RECORD, NOT_MEMBER];
+        for (at, one) in sentences.iter().enumerate() {
+            for (other_at, other) in sentences.iter().enumerate() {
+                assert!(at == other_at || !one.contains(other), "{one:?} {other:?}");
+            }
+        }
+        // The sentence the service always had for "not one of its people".
+        assert_eq!(NOT_MEMBER, "not authorized: only a member of the account");
+
+        // `record`: in full to its people, public or not.
+        assert_eq!(
+            (Member.record(false), Member.record(true)),
+            (Ok(true), Ok(true))
+        );
+        // A public record: without its people, to everybody else.
+        assert_eq!(Public.record(true), Ok(false));
+        assert_eq!(NoSession.record(true), Ok(false));
+        // One that is not public: refused, each in its own sentence.
+        assert_eq!(NoSession.record(false), Err(NO_SESSION));
+        assert_eq!(NoRecord.record(false), Err(NO_RECORD));
+        assert_eq!(NotMember.record(false), Err(NOT_MEMBER));
     }
 }

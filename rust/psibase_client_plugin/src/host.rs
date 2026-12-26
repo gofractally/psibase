@@ -222,13 +222,16 @@ pub const MAX_CLAIM: usize = 64;
 
 /// The chain's key verifiers: what checks the signatures of accounts. No
 /// evidence names one, whatever a package lists.
-pub const KEY_VERIFIERS: &[&str] = &[
-    "verify-sig",
-    "verify-k1",
-    "verify-r1",
-    "verify-br1",
-    "verify-384",
-];
+///
+/// EXACTLY the accounts of the library's table of verifiers that take a
+/// key by its type (`psibase::verifier`: the allowed verifiers of every
+/// key type), and no other name. The four are written out here because
+/// this crate links no chain crate (a client plugin's module carries
+/// none); a test holds the list equal to the table
+/// (packages/system/MultiAuth/client-plugin/tests/key_verifiers.rs, in a
+/// crate that links both). `verify-bls` is not one of them: its keys are
+/// not account keys.
+pub const KEY_VERIFIERS: &[&str] = &["verify-k1", "verify-r1", "verify-br1", "verify-384"];
 
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.
@@ -447,6 +450,11 @@ crate::interface! {
         /// The number of the account registered under exactly `spelling`;
         /// none if there is none. Use [`account_of`].
         fn account_of(spelling: String) -> Option<u64>;
+        // ---- which code checks the chain's keys (see [`key_checkers`]);
+        // a host without it answers "no such method" ----
+        /// The body of the node's `GET /common/checkers`, as the node gave
+        /// it. Use [`key_checkers`].
+        fn key_checkers() -> Vec<u8>;
     }
 }
 
@@ -1187,6 +1195,51 @@ pub fn account_of(spelling: &str) -> Call<Option<AccountNumber>> {
 
 fn account_of_result(bytes: &[u8]) -> psio::pssz::PsszResult<Option<AccountNumber>> {
     psio::from_pssz::<Option<u64>>(bytes).map(|number| number.map(AccountNumber::new))
+}
+
+/// WHICH CODE CHECKS THE KEYS OF THIS CHAIN NOW: the body of the node's
+/// `GET /common/checkers`, exactly as the node gave it. A key is kept with
+/// the id of the code that checks it, 8 bytes, and never with an account;
+/// this is the one way from such an id to the checker account that holds
+/// the code now, for a name a person reads.
+///
+/// The answer is BYTES, packed as [`read_file`]'s are, and the host does
+/// not read them: 16 for each entry (the account's number, least
+/// significant byte first, then the id). The one reader of them is the
+/// crate `psibase_checker_list` (`of_bytes`), which the plugin links; it
+/// takes the answer whole or refuses it whole. This runtime does not link
+/// it: a plugin that asks nothing of the kind does not carry it.
+///
+/// The host makes one request to the node for each call, as nobody, and
+/// keeps nothing: asked again, it reads again. A 200 is the list when the
+/// MEDIA TYPE of its content type is `application/octet-stream`: the part
+/// before the first `;`, trimmed, letter case not counted (so
+/// `Application/Octet-Stream; charset=binary` is the list, and
+/// `application/octet-stream-like` is not). The call FAILS for every
+/// other answer. Every failure of this call is of the kind
+/// [`crate::kind::HOST`], in the host's words, which are the same in
+/// every host:
+///
+/// - `the node did not say which code checks a key (<status>): <the
+///   node's words>`;
+/// - `the node did not say which code checks a key: its answer is not
+///   bytes (<content type>)`, the content type quoted as it came, whole;
+/// - `the node did not say which code checks a key: it was not reached
+///   (<why>)`.
+///
+/// "Could not be read" is never answered as an empty list. No bytes with
+/// status 200 and that media type ARE an answer, the node's own: the
+/// empty list, which says the chain has no checker of keys. The reader
+/// takes it as that.
+///
+/// A host without the call answers "no such method"
+/// ([`crate::Error::is_unknown_method`]): then which account holds an id
+/// cannot be said, and whoever needs it fails in those words. NO HOST IN
+/// THIS TREE HAS THE CALL YET: this is the plugins' side of it, held by
+/// tests with a played host; the browser's host brings its side with the
+/// change that moves its pages.
+pub fn key_checkers() -> Call<Vec<u8>> {
+    proxy().key_checkers()
 }
 
 /// A GraphQL query of the plugin's own service: the answer's text (JSON).

@@ -119,17 +119,39 @@ fn levels(chain: &Chain) -> AccountNumber {
 // FAULT: a query answers somebody it is not for: an account's members
 // or proposals to a stranger or to nobody, what waits for a person to
 // another person, a member list of a public account to the public; or
-// a refusal tells whether there was anything to refuse.
+// two of the states a read of an account is refused in are said as one
+// (nobody signed in, no record, not one of its people: each has its own
+// sentence, and `standing` answers which it is as a word); or somebody
+// who is not signed in is told which accounts have a record; or anybody
+// is told whether a proposal they are not shown exists.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let open = levels(&chain);
     let id = propose(&chain, BOB, BOARD, vec![mint(BOARD, 901)]);
     let member_only = "only a member of the account";
     let self_only = "a person is answered about itself";
+    let no_session = "sign in to be answered about an account";
+    let no_record = "auth-multi has no record of the account";
+    // (The three sentences are the declared ones, and none holds another.)
+    assert!(auth_multi_core::NOT_MEMBER.ends_with(member_only));
+    assert!(auth_multi_core::NO_SESSION.ends_with(no_session));
+    assert_eq!(auth_multi_core::NO_RECORD, no_record);
+    let standing = |who: Option<AccountNumber>, account: &str| {
+        data(
+            &ask(&chain, who, &format!(r#"standing(account: "{account}")"#)),
+            "standing",
+        )
+    };
+    let proposal_standing = |who: Option<AccountNumber>, id: u64| {
+        data(
+            &ask(&chain, who, &format!("proposalStanding(id: {id})")),
+            "proposalStanding",
+        )
+    };
 
     // record, proposalsOf, proposal, history: every member, whatever its
-    // level, and the account; nobody else, and in the same words for an
-    // account that has no record.
+    // level, and the account; nobody else. A stranger is refused as no
+    // member, and whoever is not signed in as that.
     for field in [
         format!(
             r#"record(account: "{BOARD}") {{ account approvalsNeeded members {{ account level }} }}"#
@@ -145,16 +167,51 @@ fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), 
             assert!(reply["errors"].is_null(), "{who}: {reply}");
         }
         denied(&ask(&chain, Some(DAVE), &field), member_only);
-        denied(&ask(&chain, None, &field), member_only);
+        denied(&ask(&chain, None, &field), no_session);
     }
+    // An account that has no record is said to have none, to whoever is
+    // signed in; whoever is not is told that they are not, and nothing of
+    // the account.
     for field in [
-        r#"record(account: "dave") { account }"#.to_string(),
-        r#"proposalsOf(account: "dave") { id }"#.to_string(),
-        r#"proposal(id: 999) { id }"#.to_string(),
-        r#"history(account: "nobody") { id }"#.to_string(),
+        r#"record(account: "dave") { account }"#,
+        r#"proposalsOf(account: "dave") { id }"#,
+        r#"history(account: "nobody") { id }"#,
     ] {
-        denied(&ask(&chain, Some(ALICE), &field), member_only);
+        denied(&ask(&chain, Some(ALICE), field), no_record);
+        denied(&ask(&chain, None, field), no_session);
     }
+    // A proposal that is not open: in the words for one that is not the
+    // asker's to see, and to nobody signed in the same as an open one.
+    denied(
+        &ask(&chain, Some(ALICE), r#"proposal(id: 999) { id }"#),
+        member_only,
+    );
+    denied(
+        &ask(&chain, None, r#"proposal(id: 999) { id }"#),
+        no_session,
+    );
+
+    // `standing`: which of the states it is, as a word, and never a
+    // refusal. Nobody signed in: that, of every account.
+    for who in [ALICE, BOB, CAROL] {
+        assert_eq!(standing(Some(who), "board"), "member", "{who}");
+    }
+    assert_eq!(standing(Some(DAVE), "board"), "not-member");
+    assert_eq!(standing(Some(ALICE), "dave"), "no-record");
+    assert_eq!(standing(Some(ALICE), "nobody"), "no-record");
+    let open_name = open.to_string();
+    assert_eq!(standing(Some(ALICE), &open_name), "member");
+    assert_eq!(standing(Some(DAVE), &open_name), "public");
+    for account in ["board", "dave", "nobody", open_name.as_str()] {
+        assert_eq!(standing(None, account), "no-session", "{account}");
+    }
+    for who in [ALICE, BOB, CAROL] {
+        assert_eq!(proposal_standing(Some(who), id), "member", "{who}");
+    }
+    assert_eq!(proposal_standing(Some(DAVE), id), "not-member");
+    assert_eq!(proposal_standing(Some(ALICE), 999), "not-member");
+    assert_eq!(proposal_standing(None, id), "no-session");
+    assert_eq!(proposal_standing(None, 999), "no-session");
 
     // A public account: anybody reads that it is public and what it
     // takes, and nobody but a member reads who its members are.
@@ -260,6 +317,63 @@ fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), 
     Ok(())
 }
 
+// FAULT: the query service hands the checker of a member that is a KEY out
+// as anything but the 8 bytes stored with the key: as an account's name
+// (the text of those bytes), as hex text, or not at all. A key is made a
+// member through the service itself, and the record is read back through
+// the query service as it is built: `checker` is the 8 bytes of the id the
+// stored claim names, a list of 8 numbers; `key` is the key's own bytes;
+// the account beside it has neither.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_member_keys_checker_is_answered_as_the_8_bytes_stored_with_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    open_account(&chain, ALICE);
+    let safe = key(7);
+    // The id the service stores the key under: of the code its type's
+    // checker account holds on this chain now.
+    let id = psibase::claimed_code_id(&claim(&chain, &safe));
+    role_with(
+        &chain,
+        BOARD,
+        vec![member(ALICE, APPROVE), key_member(&chain, &safe, "safe")],
+        1,
+        1,
+        false,
+    );
+    let record = data(
+        &ask(
+            &chain,
+            Some(ALICE),
+            &format!(
+                r#"record(account: "{BOARD}") {{ members {{ account checker key level label }} }}"#
+            ),
+        ),
+        "record",
+    );
+    let key_hex: String = public(&safe).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        record["members"],
+        json!([
+            {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
+            {"account": null, "checker": id, "key": key_hex, "level": "approve", "label": "safe"},
+        ])
+    );
+    // 8 numbers that are bytes, and not the number of the checker's account:
+    // an id names code.
+    let checker = record["members"][1]["checker"]
+        .as_array()
+        .expect("a key's checker is a list of bytes");
+    assert_eq!(checker.len(), 8);
+    assert!(checker
+        .iter()
+        .all(|byte| byte.as_u64().is_some_and(|byte| byte < 256)));
+    let account = psibase::verifier_for(&public(&safe)).unwrap();
+    assert_ne!(id, account.value.to_le_bytes());
+    assert_ne!(id, [0; 8]);
+    Ok(())
+}
+
 // FAULT: the page is told something the tables do not say: a wrong
 // level, count, step, who can still approve; an expired proposal shown
 // as open, or missing from history; a send outcome that does not match
@@ -274,7 +388,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
             &format!(
                 r#"record(account: "{BOARD}") {{ account status definedBy approvalsNeeded approvers
                    public controlNeeded lifetime changes yourLevel membersHidden
-                   members {{ account keyService key level label }} }}"#
+                   members {{ account checker key level label }} }}"#
             ),
         ),
         "record",
@@ -287,10 +401,10 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
             // (set with its first key, four accepted, set as it is: `role_over`)
             "changes": 6, "yourLevel": "view", "membersHidden": false,
             "members": [
-                {"account": "alice", "keyService": null, "key": null, "level": "approve", "label": ""},
-                {"account": "erin", "keyService": null, "key": null, "level": "approve", "label": ""},
-                {"account": "bob", "keyService": null, "key": null, "level": "propose", "label": ""},
-                {"account": "carol", "keyService": null, "key": null, "level": "view", "label": ""},
+                {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
+                {"account": "erin", "checker": null, "key": null, "level": "approve", "label": ""},
+                {"account": "bob", "checker": null, "key": null, "level": "propose", "label": ""},
+                {"account": "carol", "checker": null, "key": null, "level": "view", "label": ""},
             ]
         })
     );
