@@ -121,9 +121,13 @@ namespace psibase
    ///
    /// `signedHash`: the 32 bytes that were signed. `key`: the key as a
    /// claim holds it. It is `verifySys` that is asked, as the service that
-   /// runs (`getReceiver`). An answer here is this run's: it does not say
-   /// what the node will answer for a transaction's claim of the same id
-   /// (the state, the stack and the count differ: 3.5).
+   /// runs (`getReceiver`). Only the generated entry sets that
+   /// (`PSIBASE_DISPATCH`, psibase/dispatch.hpp): a service with an entry
+   /// written by hand would ask as account 0, which the node refuses to
+   /// every service without the privilege to name another sender, ending
+   /// its run; so it fails closed. An answer here is this run's: it does
+   /// not say what the node will answer for a transaction's claim of the
+   /// same id (the state, the stack and the count differ: 3.5).
    ///
    /// This is the SDK's one way to ask in the run mode `verify`: `callInto`
    /// and every call above it abort where they are handed

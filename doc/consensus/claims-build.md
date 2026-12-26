@@ -2002,7 +2002,16 @@ same until the checker's account is given other code, and from then on the accou
 auth service refuses the node's claim until the key is set again there.
 
 Tests (C++; WRITTEN, NOT BUILT OR RUN, the first whole build runs them, on the Rust
-tester). `Transact-test.cpp`: "A sign-in's claims are the account's by its auth service,
+tester). `Transact-test.cpp`, two cases that a sign-in is had with the key and is not had
+without it, committed before the door's change (5b98150e97) so that the test program is
+run on the tree as it was: "A sign-in by key: the claim names the checker's code by its
+id, and the key's signature signs in" (on that tree, by reading: refused, since the door
+called the account of the id's number and no account has it); and "No sign-in without the
+key: an account whose number is the id of the checker's code answers for no claim" (the
+test puts an account of that number into the chain's state, holding code that answers
+`true`; then a sign-in as an account whose key is stored, under that account's own claim,
+with a proof that is no signature; on that tree, by reading: signed in). Then: "A
+sign-in's claims are the account's by its auth service,
 then accepted by the code each names by id" (a claim by id with the stored key's
 signature; the old form, the number of the checker's account; stored code that says yes
 to whoever asks, refused by the auth service whatever the code would answer; a changed

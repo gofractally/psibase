@@ -123,7 +123,20 @@ PASSKEY_VAULT = ("Rust only: the case enrols or signs in with a passkey, which m
                  "the node's vault; the C++ tester's test vault has no passkeys (TestVault.hpp)")
 FILES_REPLY = ("waits on the C++ files reply (paused): the C++ HttpSocket takes no reply that is "
                "a file of the store (\"Invalid flags for HttpSocket: 2\"), as psinode_test_file_store")
+CALL_VERIFY = ("waits on the node program written in C++ (gofractally/psibase#3275): it does not have the "
+               "run mode verify of `call` yet (\"Invalid call flags: 3\"), by which a C++ service has a "
+               "claim's code asked by its id (psibase::checkerAccepts; doc/consensus/claims-build.md, 3.5)")
 RUST_ONLY = {
+    ("psibase-tests.wasm", "checkerAccepts: the SDK asks the code of an id and takes only true"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: the claim the SDK forms names the code that is asked"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: a checker's code is asked by its id about a signature"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in by key: the claim names the checker's code by its id, and the key's signature signs in"): CALL_VERIFY,
+    ("Transact-test.wasm", "No sign-in without the key: an account whose number is the id of the checker's code answers for no claim"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in's claims are the account's by its auth service, then accepted by the code each names by id"): CALL_VERIFY,
+    ("Transact-test.wasm", "A guest sign-in is taken only where the code its key's checker holds accepts the signature"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a list is written only where the code the key's checker holds accepts the signature"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys asks the code the key's checker holds now, and goes on only where it answers true"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys asks only under a claim that names the code a checker of the key's type holds now"): CALL_VERIFY,
     ("XAdmin-test.wasm", "x-admin: where a request comes from makes it an admin's only on a test node's socket"): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one'): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: whether visitors must sign in is set by the admin page and nobody else'): PASSKEY_VAULT,
