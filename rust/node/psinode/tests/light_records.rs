@@ -2959,6 +2959,45 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
     }
 }
 
+/// A SNAPSHOT FILE IS HELD TO THE DEPLOYMENT ROOT, AND REFUSED IN THE
+/// PLAIN WORDS. A file whose head names a root that its state has no tree
+/// for, and a file one of whose headers has no root, are each refused, in
+/// the words of the check itself. They are not the words of the store's
+/// failure ("deployment tree: ..."), which a node has for a state of its
+/// own store: a file is somebody else's, and the program that loads one
+/// says what is wrong with it and ends.
+#[test]
+fn a_file_is_held_to_the_deployment_root_and_refused_in_the_plain_words() {
+    let refused = |source: &Script| {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut notes = Vec::new();
+        psinode::load_snapshot::load_snapshot(
+            &system_context,
+            &file_inside_a_change(source, &[]),
+            &mut notes,
+        )
+        .err()
+        .map(|refused| refused.0)
+    };
+    // The file as it is made is taken.
+    assert_eq!(refused(&bft_chain_with_a_change_pending()), None);
+    // The head (block 6) names a root; the state has no row of the tree.
+    let mut source = bft_chain_with_a_change_pending();
+    source.blocks[6 - 2].block.header.deploymentRoot = Some([8; 32]);
+    assert_eq!(
+        refused(&source).as_deref(),
+        Some("deployment directory disagrees with head commitment")
+    );
+    // A header of the block log (block 5) has no root.
+    let mut source = bft_chain_with_a_change_pending();
+    source.blocks[5 - 2].block.header.deploymentRoot = None;
+    assert_eq!(
+        refused(&source).as_deref(),
+        Some("the header has no deploymentRoot")
+    );
+}
+
 // ---- the consensus data stored under a block's id (gofractally/psibase#2503) ----
 
 /// Four BFT producers; block 3 is irreversible and block 4 is the head.
