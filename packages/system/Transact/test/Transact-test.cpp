@@ -66,33 +66,6 @@ namespace
    const char*         verifierWasm =
        verifysig == VerifyK1::service ? "VerifyK1.wasm" : "VerifyR1.wasm";
 
-   struct KeyWithAccount
-   {
-      AccountNumber service;
-      KeyPair       key;
-   };
-
-   // (each key signs what a key signs on the chain: TestChain::hashToSign)
-   SignedTransaction signTransaction(TestChain&                         t,
-                                     Transaction                        trx,
-                                     const std::vector<KeyWithAccount>& keys)
-   {
-      for (auto& [account, key] : keys)
-         trx.claims.push_back({
-             .service = account,
-             .rawData = {key.first.data.begin(), key.first.data.end()},
-         });
-      SignedTransaction signedTrx;
-      signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
-      auto hash             = t.hashToSign(signedTrx);
-      for (auto& [account, key] : keys)
-      {
-         auto proof = sign(key.second, hash);
-         signedTrx.proofs.push_back({proof.begin(), proof.end()});
-      }
-      return signedTrx;
-   }
-
 }  // namespace
 
 namespace
@@ -1053,6 +1026,46 @@ TEST_CASE("push_transaction: a sender whose authority is delegated to the produc
    CHECK(t.from("root"_a).to<Accounts>().getAuthOf("root"_a).returnVal() == AuthAny::service);
 }
 
+namespace
+{
+   // The node's words for a claim whose 8 bytes name no code the chain
+   // holds: an id that is bound to nothing, or code the chain has let go
+   // of (doc/consensus/claims-build.md, 3.2, V2 and V3)
+   constexpr std::string_view codeNotHeld = "the claim names code this chain does not hold";
+
+   // A key, and the code its claim names
+   struct KeyWithCode
+   {
+      CodeId  code;
+      KeyPair key;
+   };
+
+   // `trx` with one claim for each key that names the code given with it,
+   // by its id; the budget for its proofs as the tester states it; and
+   // each key's signature (a key signs what a key signs on the chain:
+   // TestChain::hashToSign)
+   SignedTransaction signNaming(TestChain& t, Transaction trx, const std::vector<KeyWithCode>& keys)
+   {
+      for (auto& [code, key] : keys)
+         trx.claims.push_back(
+             claimBy(code, std::vector<char>(key.first.data.begin(), key.first.data.end())));
+      // (handed no key, the tester adds no claim: it states the budget for
+      // the claims that are there)
+      auto signedTrx = t.signTransaction(std::move(trx));
+      auto hash      = t.hashToSign(signedTrx);
+      for (auto& [code, key] : keys)
+      {
+         auto proof = sign(key.second, hash);
+         signedTrx.proofs.push_back({proof.begin(), proof.end()});
+      }
+      return signedTrx;
+   }
+}  // namespace
+
+// WHAT A NODE DOES WITH A PUSHED TRANSACTION'S CLAIMS. A claim names CODE,
+// by its id (doc/consensus/claims-build.md, 3.2): every claim below is
+// formed from the id the chain holds, by the tester (`signTransaction`
+// with keys) or by `claimBy`. None names an account.
 TEST_CASE("Test push_transaction")
 {
    DefaultTestChain t;
@@ -1194,23 +1207,80 @@ TEST_CASE("Test push_transaction")
       }
    }
 
-   SECTION("Not verify service")
+   // A CLAIM NAMES STORED CODE, AND THE NODE ASKS NOTHING ELSE OF IT. The
+   // rule this replaced: a claim named an ACCOUNT, and an account without
+   // the flag `isVerify` was refused (`service account ... cannot be used
+   // in verify mode`). No claim is refused so now: no flag of whoever
+   // holds the code is read, the code is run, and its answer is the
+   // claim's. What is refused is an id that names no code the chain holds.
+   SECTION("A claim names stored code by its id, whoever holds it")
    {
-      auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
-      auto act      = accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew);
-      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
-                                      {{AccountNumber{"nop"}, aliceKeys}});
+      // Stored under an account that is no verifier of the chain (no flag,
+      // no place in the table of verifiers): code anybody could have
+      // uploaded. It answers what a proof of one byte asks for.
+      t.addService(CheckerStub::service, "CheckerStub.wasm");
+      {
+         auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(CheckerStub::service));
+         REQUIRE(row.has_value());
+         REQUIRE((row->flags & CodeRow::isVerify) == 0);
+      }
+      const CodeId            stub = idOfCode(t, CheckerStub::service);
+      const std::vector<char> key(aliceKeys.first.data.begin(), aliceKeys.first.data.end());
+      // A transaction that makes alice, with one claim nobody needs: every
+      // proof is checked whether or not it is needed.
+      auto pushed = [&](Claim claim, std::vector<char> proof)
+      {
+         auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+         auto trx      = t.makeTransaction(
+             {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 5);
+         trx.claims.push_back(std::move(claim));
+         auto strx = t.signTransaction(std::move(trx));
+         strx.proofs.push_back(std::move(proof));
+         return httpPush(strx);
+      };
+      auto made = [&]
+      { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
 
-      CHECK(httpPush(trx).failed("cannot be used in verify"));
-      CHECK(t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal() == false);
+      SECTION("it answers true: the claim is taken")
+      {
+         CHECK(pushed(claimBy(stub, key), asking(CheckerStub::answersTrue)).succeeded());
+         CHECK(made() == true);
+      }
+      SECTION("it answers false: refused, in the node's words")
+      {
+         CHECK(pushed(claimBy(stub, key), asking(CheckerStub::answersFalse)).failed(notAccepted));
+         CHECK(made() == false);
+      }
+      SECTION("it aborts: refused, in its own words")
+      {
+         CHECK(pushed(claimBy(stub, key), asking(CheckerStub::abortsWithText))
+                   .failed(CheckerStub::refusal));
+         CHECK(made() == false);
+      }
+      SECTION("an id that names no code of the chain: refused")
+      {
+         CHECK(pushed(claimBy(CodeId{7, 7, 7, 7, 7, 7, 7, 7}, key),
+                      asking(CheckerStub::answersTrue))
+                   .failed(codeNotHeld));
+         CHECK(made() == false);
+      }
    }
 
-   SECTION("Change verify service")
+   // THE CODE A CLAIM NAMES MUST BE HELD WHERE THE CLAIM IS CHECKED. A
+   // node's pre-check of a pushed transaction stands for nothing once the
+   // chain has let go of the code: whether an id names code the chain
+   // holds is asked in every check, whatever a node kept of an earlier one
+   // (3.2, V1 to V3). The words are the node's, and the same whichever
+   // way the code went. While a claim named an account they were `service
+   // account has no code` (the account's code removed) and `service code
+   // record is missing` (the stored code removed under it).
+   SECTION("The code a claim names is let go of after the pre-check")
    {
-      auto           alice    = t.addAccount("alice", aliceKeys.first);
-      auto           accounts = transactor<Accounts>{alice, Accounts::service};
-      auto           act      = accounts.setAuthServ(AuthAny::service);
-      auto           trx = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
+      auto         alice    = t.addAccount("alice", aliceKeys.first);
+      auto         accounts = transactor<Accounts>{alice, Accounts::service};
+      auto         act      = accounts.setAuthServ(AuthAny::service);
+      auto         trx   = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
+      const CodeId named = idOfCode(t, verifysig);
 
       t.setAutoRun(false);
       auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
@@ -1220,17 +1290,28 @@ TEST_CASE("Test push_transaction")
       {
       }
 
-      const char* expectMsg = "";
-      SECTION("Remove service")
+      SECTION("its account's code is removed")
       {
          REQUIRE(t.from(verifysig)
                      .to<SetCode>()
                      .setCode(verifysig, 0, 0, 0, std::vector<char>())
                      .succeeded());
          t.startBlock();
-         expectMsg = "service account has no code";
       }
-      SECTION("Remove code")
+      // REPLACED CODE IS OTHER CODE: the account has another id, and the
+      // one the claim names is no longer held. (The file is another build
+      // of the same checker than the one the chain's package carries.)
+      SECTION("its account's code is replaced: the account has another id")
+      {
+         const auto other = notCompressed(readWholeFile(verifierWasm));
+         REQUIRE(t.from(verifysig)
+                     .to<SetCode>()
+                     .setCode(verifysig, 0, 0, other.inflatedSize, other.code)
+                     .succeeded());
+         REQUIRE(idOfCode(t, verifysig) != named);
+         t.startBlock();
+      }
+      SECTION("the stored code is removed under its account")
       {
          auto row        = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
          auto removeCode = t.addService("rm-code", "RemoveCode.wasm");
@@ -1243,29 +1324,35 @@ TEST_CASE("Test push_transaction")
                      .removeCode(row.codeHash, row.vmType, row.vmVersion)
                      .succeeded());
          t.startBlock();
-         expectMsg = "service code record is missing";
       }
 
       // Now push the transaction
       t.runAll();
 
       auto trace = awaitTrace(t, reply);
-      CHECK(Result<void>(std::move(trace)).failed(expectMsg));
+      CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
    }
-   SECTION("Change verify service 2 keys")
+   // TWO CLAIMS THAT NAME TWO CODES. bob's key is checked by a second code
+   // that takes the same signatures: another build of the checker (the
+   // chain's own is the build its package carries, the file is the build
+   // from the C++ source), stored under an account that is no verifier.
+   // Either code let go of, at any point of the node's pre-check, refuses
+   // the transaction. (While a claim named an account this was two verify
+   // services, and `service account has no code`.)
+   SECTION("Two claims that name two codes: either code is let go of")
    {
-      // make a second verify service
-      auto verify2 = t.addService("verify2", verifierWasm);
-      REQUIRE(t.from(SetCode::service)
-                  .to<SetCode>()
-                  .setFlags(verify2, CodeRow::isVerify)
-                  .succeeded());
+      auto         verify2 = t.addService("verify2", verifierWasm);
+      const CodeId first   = idOfCode(t, verifysig);
+      const CodeId second  = idOfCode(t, verify2);
+      // One code under two accounts would be one id (the section after
+      // the next): this section needs two.
+      REQUIRE(first != second);
 
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
-                                      {{verifysig, aliceKeys}, {verify2, bobKeys}});
+      auto trx      = signNaming(t, t.makeTransaction({std::move(act)}, 5),
+                                 {{first, aliceKeys}, {second, bobKeys}});
 
       t.startBlock();
 
@@ -1299,7 +1386,7 @@ TEST_CASE("Test push_transaction")
 
       auto removedService = GENERATE_COPY(verifysig, verify2);
       INFO("removed: " << removedService.str());
-      // Remove the verify service
+      // Its account lets go of one of the two codes
       REQUIRE(t.from(removedService)
                   .to<SetCode>()
                   .setCode(removedService, 0, 0, 0, std::vector<char>())
@@ -1310,15 +1397,19 @@ TEST_CASE("Test push_transaction")
       t.runAll();
 
       auto trace = awaitTrace(t, reply);
-      CHECK(Result<void>(std::move(trace)).failed("service account has no code"));
+      CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
    }
+   // TWO KEYS, ONE CODE: both claims name the checker's code by its id, as
+   // both named its account before. The same transaction pushed again and
+   // again while its proofs are being checked: each push is told that it
+   // failed.
    SECTION("Duplicate push 2 keys error")
    {
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
-                                      {{verifysig, aliceKeys}, {verifysig, bobKeys}});
+      auto trx = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys, bobKeys});
+      REQUIRE(trx.transaction->claims().size() == 2);
 
       // make the signatures invalid
       for (auto& proof : trx.proofs)
@@ -1344,46 +1435,113 @@ TEST_CASE("Test push_transaction")
          CHECK(answer->error.has_value());
       }
    }
-   SECTION("verify flags")
+   // ONE CODE UNDER TWO ACCOUNTS IS ONE ID. A second account that holds a
+   // checker's code is no second checker: a claim cannot tell the two
+   // apart, and it names code the chain holds for as long as either
+   // account holds it. (While a claim named an account, each account was a
+   // verify service of its own, and removing one refused the claims that
+   // named it.)
+   SECTION("One code under two accounts is one id: held until the last lets go of it")
    {
-      // TODO: Should we allow any flags in verify mode? A few
-      // would make sense, but we would need to add a flags
-      // field to BlockHeaderAuthAccount.
-      //
-      // - allowSudo
-      // - canSetTimeLimit
-      auto alice = t.addAccount("alice");
-      auto flags = GENERATE(values({CodeRow::isPrivileged}));
-      INFO("flags: " << std::hex << flags);
-      t.startBlock();
-      auto verifyFlags = t.addService(AccountNumber{"verify-flg"}, "VerifyFlagsService.wasm",
-                                      flags | CodeRow::isVerify);
-      t.startBlock();
-      static_assert(std::same_as<decltype(flags), std::uint64_t>);
+      auto         one  = t.addService("stub-one", "CheckerStub.wasm");
+      auto         two  = t.addService("stub-two", "CheckerStub.wasm");
+      const CodeId stub = idOfCode(t, one);
+      REQUIRE(idOfCode(t, two) == stub);
 
+      auto   alice = t.addAccount("alice");
       Action nop{.sender = alice, .service = AccountNumber{"nop"}};
       auto   trx = t.makeTransaction({nop}, 5);
-      trx.claims.push_back({.service = verifyFlags});
-      auto strx =
-          SignedTransaction{psio::shared_pssz<Transaction>{trx}, {psio::to_pssz(flags)}};
+      trx.claims.push_back(claimBy(
+          stub, std::vector<char>(aliceKeys.first.data.begin(), aliceKeys.first.data.end())));
+      auto strx = t.signTransaction(std::move(trx));
+      strx.proofs.push_back(asking(CheckerStub::answersTrue));
 
-      SECTION("run in transact mode")
+      t.setAutoRun(false);
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                               PsszBody{std::move(strx)});
+      // The node's pre-check
+      while (t.runQueueItem())
       {
-         // Sanity check to ensure that the action fails because
-         // it's forbidden in verify, not because of other errors.
-         auto act = makeVerify(strx, t.hashToSign(strx), 0);
-         // We need a valid sender when running in a transaction.
-         // The sender is irrelevant for this particular test, so
-         // just pick alice.
-         act.sender = alice;
+      }
+      auto letsGo = [&](AccountNumber account)
+      {
+         REQUIRE(t.from(account)
+                     .to<SetCode>()
+                     .setCode(account, 0, 0, 0, std::vector<char>())
+                     .succeeded());
+      };
+
+      SECTION("one account lets go of it: the claim is taken")
+      {
+         letsGo(one);
+         t.startBlock();
+         t.runAll();
+         CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
+      }
+      SECTION("both let go of it: refused")
+      {
+         letsGo(one);
+         letsGo(two);
+         t.startBlock();
+         t.runAll();
+         CHECK(Result<void>(awaitTrace(t, reply)).failed(codeNotHeld));
+      }
+   }
+   // THE CODE A CLAIM NAMES RUNS WITH NO FLAG OF WHOEVER HOLDS IT (3.2,
+   // "No account"): it is never privileged, and the flag `isVerify` is not
+   // asked. The rule this replaced: a claim named a verify service's
+   // account, whose other flags were masked for the run, and a change of
+   // its flags after the pre-check was looked for. There is no flag to
+   // keep or to cancel now.
+   SECTION("The code a claim names runs with no flag of its account")
+   {
+      auto alice = t.addAccount("alice");
+      t.startBlock();
+      // Privileged as a service, and no verify service
+      const std::uint64_t flags = CodeRow::isPrivileged;
+      auto verifyFlags =
+          t.addService(AccountNumber{"verify-flg"}, "VerifyFlagsService.wasm", flags);
+      t.startBlock();
+      const CodeId code = idOfCode(t, verifyFlags);
+
+      Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+      // A transaction with one claim that names the service's code. The
+      // proof says what the code is to try: with `isPrivileged` in it, a
+      // write that only a privileged service may make.
+      auto claimed = [&](std::uint64_t asked)
+      {
+         auto trx = t.makeTransaction({nop}, 5);
+         trx.claims.push_back(claimBy(code, {}));
+         auto strx = t.signTransaction(std::move(trx));
+         strx.proofs.push_back(psio::to_pssz(asked));
+         return strx;
+      };
+
+      SECTION("the account itself, in a transaction, may make the write")
+      {
+         // Sanity check to ensure that the claim below fails because
+         // the write is forbidden to a claim's code, not because of
+         // other errors.
+         auto strx = claimed(flags);
+         auto act  = makeVerify(strx, t.hashToSign(strx), 0);
+         // An action names the ACCOUNT, where the claim names the code,
+         // and needs a valid sender. The sender is irrelevant for this
+         // particular test, so just pick alice.
+         act.service = verifyFlags;
+         act.sender  = alice;
          CHECK(Result<void>{t.pushTransaction(t.makeTransaction({act}))}.succeeded());
       }
-      SECTION("keep flags")
+      SECTION("as a claim's code it has no privilege: the node's words")
       {
-         CHECK(httpPush(strx).failed(""));
+         CHECK(httpPush(claimed(flags)).failed("service may not open databases"));
       }
-      SECTION("cancel flags")
+      SECTION("asked for nothing privileged, it is run and its answer taken: no verify flag")
       {
+         CHECK(httpPush(claimed(0)).succeeded());
+      }
+      SECTION("its account's flags taken away after the pre-check change nothing")
+      {
+         auto strx = claimed(0);
          t.setAutoRun(false);
          auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                   PsszBody{strx});
@@ -1391,16 +1549,12 @@ TEST_CASE("Test push_transaction")
          {
          }
 
-         REQUIRE(t.from(SetCode::service)
-                     .to<SetCode>()
-                     .setFlags(verifyFlags, CodeRow::isVerify)
-                     .succeeded());
+         REQUIRE(t.from(SetCode::service).to<SetCode>().setFlags(verifyFlags, 0).succeeded());
          t.startBlock();
 
          t.runAll();
 
-         auto trace = awaitTrace(t, reply);
-         CHECK(trace.error.value_or("") != "");
+         CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
       }
    }
 }
