@@ -152,8 +152,10 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
 
 /**
  * This page GOES ON BY ITSELF into `app` as `account`, and ITS OWN RECORD
- * has the app entered as that account (quiet-entry.ts `tellsVault`). Never
- * called for a press: that is `tellVaultChosen`. The vault's own page gives
+ * has the app entered as that account (quiet-entry.ts `leavesNote`: a round
+ * nobody pressed for, or the dock's own round that came with the vault's
+ * request). Never called for a choice made on this page: that is
+ * `tellVaultChosen`. The vault's own page gives
  * the app's pages again what they were given before, where its own records
  * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
  * vault could not be told, its page asks as ever. Answers the mark of the
@@ -378,7 +380,11 @@ const HOP_KEY = "psibase.sign-in.passkey-hop.v1";
 
 /** What the page was doing when it sent the visitor to the vault's page. */
 export type Resume =
-    | { kind: "signin"; name: string }
+    /**
+     * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
+     * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     */
+    | { kind: "signin"; name: string; renewed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }

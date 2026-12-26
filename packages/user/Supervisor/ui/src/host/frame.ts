@@ -65,6 +65,7 @@ import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
 import { hostSet, onePageEach } from "./host-set";
+import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
@@ -381,7 +382,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const outside: OutsideDoor = (request, who) => (door ??= outsideDoor())(request, who);
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
-    /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
+    /** A host in this frame: a GUEST's where there is no SharedWorker, or anybody's when asked for (`?host=frame` in tests). The same messages, with both ends here. */
     const local = async (user: string, origin: string, told?: string): Promise<HostLike> => {
         // The host itself (the broker's driver, the socket's codec) is
         // loaded only here: a frame that relays to the worker does not need it.
@@ -423,7 +424,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const chain = await chainIdPromise;
         // The worker's script, built as a chunk of its own; its name is
         // what makes it one per user and chain.
-        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${hostKey(user, told)}` });
+        // (A browser that has the worker and will not make one throws HERE: told apart from every other failure, `madeHere`.)
+        const worker = madeHere(() => new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${hostKey(user, told)}` }));
         // Held for as long as this frame lives: the host learns that it is gone.
         // It is HELD before the host is told its name: a host that asked for
         // it first would be granted it at once and take this frame for gone
@@ -461,23 +463,37 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
     };
 
-    const useWorker =
-        typeof SharedWorker !== "undefined" &&
-        !!navigator.locks?.request &&
-        new URLSearchParams(window.location.search).get("host") !== "frame";
+    /** Whether this browser gives a person's tabs one host (./one-host.ts `sharesHost`: the sign-in page asks the same function). */
+    const shares = sharesHost();
+    /** `?host=frame`: a host in this frame for anybody, the suites' way. */
+    const askedInFrame = new URLSearchParams(window.location.search).get("host") === "frame";
 
-    /** A host for (user, told), made: kept by `hosts` for as long as a page of this frame is on it. */
+    /**
+     * A host for (user, told), made: kept by `hosts` for as long as a page of this frame is on it.
+     *
+     * THE ONE PLACE WHERE A HOST COMES TO ACT FOR ANYBODY: nothing else calls `local` or `shared`, and both roads of
+     * a page (its `open`, and a change of who its app is entered as) come here by `enter`. So it is here that AN
+     * ACCOUNT IS REFUSED A HOST OF THE TAB'S OWN (./one-host.ts; gofractally/psibase#3352): where this browser has
+     * no shared worker, and where it has one and would not make it. What is thrown reaches the page as "the host
+     * could not start" with the reason (`couldNotStart`); no host is kept (./host-set.ts), so no plugin is started
+     * for the account and none is asked anything. A GUEST's host (`user` "") runs in this frame in both cases, as
+     * before: visitors keep reading. `?host=frame` is as it was.
+     */
     const makeHost = async (user: string, origin: string, told?: string): Promise<HostLike> => {
-        let host: HostLike;
-        if (useWorker) {
-            try {
-                host = await shared(user, origin, told);
-            } catch (e) {
-                console.warn("client host: no shared worker here, the host runs in this frame:", e);
-                host = await local(user, origin, told);
+        const way = hostWay(user, shares, askedInFrame);
+        if (way === "refused") throw new Error(NOT_SHARED);
+        if (way === "frame") return local(user, origin, told);
+        try {
+            return await shared(user, origin, told);
+        } catch (e) {
+            const refused = afterFailure(user, e);
+            if (refused) {
+                console.error("client host: the shared host could not start, and an account gets none of the tab's own:", e);
+                throw refused;
             }
-        } else host = await local(user, origin, told);
-        return host;
+            console.warn("client host: no shared worker here, the host runs in this frame:", e);
+            return local(user, origin, told);
+        }
     };
 
     /**
