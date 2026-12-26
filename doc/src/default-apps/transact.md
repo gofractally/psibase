@@ -284,14 +284,15 @@ other account's:
   token has ended (https://github.com/gofractally/psibase/issues/3381). The socket is closed
   where it next asks a subscription or a query WITHOUT a token of its own, as said above. The
   earlier subscriptions stay, with no look, where the socket afterwards only listens; brings
-  its tokens only WITH a query or a subscription (each then reads as its own token's account,
-  and what the socket had stays the old account's); sends each query with a token of its own
-  that has ended (answered `401`, the socket stays open); or only unsubscribes from other
-  services. None of these makes anything new in the old account's name. They END where the
-  socket is sent a token ALONE, with no query and no subscription in the same message, that
-  makes it somebody else: the empty token (signed out) or another account's. That message
-  drops everything the socket was subscribed to. A token that comes alone and is of the same
-  account drops nothing.
+  its tokens only WITH a query, a subscription or an unsubscribe (a query or a subscription
+  then reads as its own token's account, and what the socket had stays the old account's);
+  sends each query with a token of its own that has ended (answered `401`, the socket stays
+  open); or only unsubscribes from other services. None of these makes anything new in the old
+  account's name. They END where the socket is sent a token ALONE, a message with nothing else
+  in it (no query, no subscription and no unsubscribe), that makes it somebody else: the empty
+  token (signed out) or another account's. That message drops everything the socket was
+  subscribed to. A token that comes with an unsubscribe removes what the message names and
+  nothing more, and a token that comes alone and is of the same account drops nothing.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 

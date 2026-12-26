@@ -108,18 +108,22 @@ namespace LocalService
    ///    neither of those is applied, with no look at the kept token.
    /// 7. WHAT THE SOCKET HAD, WHERE A TOKEN CHANGES WHO IT IS. A filter
    ///    reads as the account the socket was when the filter was made.
-   ///    - A message that brings a `token` (2 or 3) and carries NEITHER a
-   ///      `subscribe` NOR a `query`, and after which the socket is
-   ///      somebody else than before (another account, a guest in place
-   ///      of an account or of nobody, or nobody), DROPS EVERY FILTER
-   ///      THE SOCKET HAS. Nothing is said on the socket for it. This is
-   ///      the client whose user changed: what it was sent as the last
-   ///      user ends there, whatever it asks next.
+   ///    - A message that brings a `token` (2 or 3) and NOTHING ELSE (no
+   ///      `unsubscribe`, no `subscribe` and no `query`), and after which
+   ///      the socket is somebody else than before (another account, a
+   ///      guest in place of an account or of nobody, or nobody), DROPS
+   ///      EVERY FILTER THE SOCKET HAS. Nothing is said on the socket for
+   ///      it. This is the client whose user changed: what it was sent as
+   ///      the last user ends there, whatever it asks next.
    ///    - A token that comes WITH a `subscribe` or a `query` drops
    ///      nothing. It says whom that message's own filters read as, and
    ///      what the earlier messages asked for goes on, each filter as
    ///      the account it was made under. This is the socket that serves
-   ///      every app of a page, each app's token with that app's query.
+   ///      every app of a page, each app's messages with that app's own
+   ///      token.
+   ///    - A token that comes WITH an `unsubscribe` and neither of those
+   ///      removes what the message names and drops nothing more: that
+   ///      socket's other apps keep what they asked for.
    ///    - A token that comes alone and leaves the socket who it was (the
    ///      token it has, or another of the same account) drops nothing.
    ///
@@ -140,9 +144,9 @@ namespace LocalService
    /// has ended, for as long as no message drops it (7). It stays where
    /// the socket afterwards:
    /// - sends nothing that asks a subscribe or a query;
-   /// - brings its tokens only WITH a query or a subscribe (7): what such
-   ///   a message asks is read as its token's account, and the filters
-   ///   the socket had stay the old account's;
+   /// - brings its tokens only WITH a query, a subscribe or an
+   ///   unsubscribe (7): what such a message asks is read as its token's
+   ///   account, and the filters the socket had stay the old account's;
    /// - sends each query with a token of its own that has ended (4: the
    ///   query is answered `tokenNotTakenStatus` and the socket stays
    ///   open);
@@ -168,13 +172,15 @@ namespace LocalService
       /// subscribed to as it is, each filter as the account it was made
       /// under: being signed in is per app, and one socket serves every
       /// app, so the token is sent with the next app's query whenever
-      /// that app's user is a different one. Sent ALONE, where it makes
-      /// the socket somebody else, it drops what the socket had
-      /// subscribed to: the client's user changed. An empty token: nobody
-      /// (signed out). A token that does not check out refuses the whole
-      /// message: its query is answered `tokenNotTakenStatus`, and a
-      /// message without a query closes the socket (`tokenNotTakenCode`).
-      /// The whole rule is above (`tokenNotTakenCode`).
+      /// that app's user is a different one. Sent WITH an unsubscribe,
+      /// the message removes what it names and nothing more. Sent ALONE,
+      /// with no other member, where it makes the socket somebody else,
+      /// it drops what the socket had subscribed to: the client's user
+      /// changed. An empty token: nobody (signed out). A token that does
+      /// not check out refuses the whole message: its query is answered
+      /// `tokenNotTakenStatus`, and a message without a query closes the
+      /// socket (`tokenNotTakenCode`). The whole rule is above
+      /// (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;

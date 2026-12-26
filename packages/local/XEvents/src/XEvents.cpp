@@ -221,12 +221,14 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // it was made under. A client that says a new token, or an empty one,
    // and nothing else is one whose user changed: what it was sent as the
    // last user ends here, whatever it asks next. A token that comes with
-   // a query or a subscribe is the other road (one socket for every app
-   // of a page, each app's token with that app's query): it says whom
-   // this message's own filters read as, and what the earlier messages
-   // asked for goes on. The node is told of the empty set below, as of
-   // every change.
-   if (request.token && !request.subscribe && !request.query &&
+   // anything else is the other road (one socket for every app of a
+   // page, each app's messages with that app's own token): with a query
+   // or a subscribe it says whom this message's own filters read as, with
+   // an unsubscribe the message removes what it names, and what the
+   // earlier messages asked for goes on. So ALONE is a message with a
+   // token and no other member, not an unsubscribe either. The node is
+   // told of the empty set below, as of every change.
+   if (request.token && !request.unsubscribe && !request.subscribe && !request.query &&
        (row->user != wasUser || row->guest != wasGuest))
       row->filters.clear();
    // On a node that answers only whom it can bill (the identity gate,

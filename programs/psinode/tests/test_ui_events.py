@@ -1657,12 +1657,14 @@ class TestUiEvents(unittest.TestCase):
     # - the feed of a page of many apps sends each app's query WITH that
     #   app's own token, in one message. Who the socket is changes from
     #   query to query, and what the earlier messages asked for is to go on.
-    # So a message that brings a `token` and asks neither a `query` nor a
-    # `subscribe`, and that makes the socket somebody else (another
-    # account, or nobody), DROPS EVERY FILTER THE SOCKET HAS. A token that
-    # comes with a query or a subscribe says whom that message's own
-    # filters read as, and drops nothing; neither does a token that comes
-    # alone and leaves the socket who it was. Two cases share what follows.
+    # So a message that brings a `token` and NOTHING ELSE (no `query`, no
+    # `subscribe`, no `unsubscribe`), and that makes the socket somebody
+    # else (another account, or nobody), DROPS EVERY FILTER THE SOCKET
+    # HAS. A token that comes with a query or a subscribe says whom that
+    # message's own filters read as, and drops nothing. One that comes
+    # with an unsubscribe removes what the message names and nothing
+    # more. And a token that comes alone and leaves the socket who it was
+    # drops nothing. Two cases share what follows.
     def feed_readers(self, t):
         '''What the two cases ask and read with, on the node of `socket_owners`. Every
         socket they look at is also sent the node's own event of every block, in
@@ -1775,6 +1777,12 @@ class TestUiEvents(unittest.TestCase):
         # one more service with alice's token: both go on, and what was
         # asked as bob stays bob's.
         #
+        # A token that comes with an UNSUBSCRIBE, of another account than
+        # the socket's: the feed sends each app's messages with that app's
+        # token, this one among them. The message removes the service it
+        # names. The socket's other filter, and the event of every block,
+        # go on.
+        #
         # And a token that comes ALONE and leaves the socket who it was: the
         # token the socket has, said again, and another token of the same
         # account (a second sign-in of alice's). What the socket was sent
@@ -1784,9 +1792,11 @@ class TestUiEvents(unittest.TestCase):
         # the socket somebody else (the first socket is sent no more block
         # events: the read of them runs out of time), if they are dropped
         # where a token comes with a subscribe and no query (the same, at
-        # the second step), and if they are dropped at every token that
-        # comes alone, or at every token that is not the very one the
-        # socket has (nothing more comes under 17).
+        # the second step), if they are dropped where a token comes with
+        # an unsubscribe and nothing else (the socket is not told
+        # `subscribed` again: that read runs out of time), and if they are
+        # dropped at every token that comes alone, or at every token that
+        # is not the very one the socket has (nothing more comes under 17).
         t = self.socket_owners(cluster)
         f = self.feed_readers(t)
         async with open_socket(t.a, t.url, {}) as ws_witness:
@@ -1802,6 +1812,16 @@ class TestUiEvents(unittest.TestCase):
 
                 # (answered `subscribed`: the message has been applied)
                 await ws.send(request(token=t.alice, subscribe=filters([{'service': SERVICE}])))
+                while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
+                    pass
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+
+                # The socket is alice's and has two filters beside the
+                # block's: the emitter's under 18 and the one just made.
+                # bob's token WITH an unsubscribe of the second (answered
+                # `subscribed`, as every change of what is under 0 is)
+                await ws.send(request(token=t.bob, unsubscribe=[account_to_number(SERVICE)]))
                 while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
                     pass
                 last = await f.emitted(witness)
