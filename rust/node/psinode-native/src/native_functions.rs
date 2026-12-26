@@ -1394,6 +1394,15 @@ fn call_impl(
                 Cause::Refused,
                 "Can only change run mode in a transaction",
             )?;
+        } else if flags_raw == call_flags::RUN_MODE_VERIFY {
+            // A service has a claim checked (claims-build.md, 3.5): from a
+            // transaction's run and from a node's own runs. Verify code of
+            // either kind calls verify code with no flag.
+            check_as(
+                !db_mode_of(tc).verify_only,
+                Cause::Refused,
+                "Can only change run mode in a transaction",
+            )?;
         } else if flags_raw != call_flags::NONE {
             return Err(Error::caused(
                 Cause::Argument,

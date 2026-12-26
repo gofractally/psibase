@@ -728,6 +728,11 @@ impl TransactionContext {
         if flags == call_flags::NONE {
             return self.exec_called_action(caller_flags, action);
         }
+        if flags == call_flags::RUN_MODE_VERIFY {
+            // (the caller's flags do not reach the callee: no account
+            // calls it)
+            return self.exec_verify_call(action);
+        }
         // Only a service whose code row allows the mode is called in it,
         // whoever the caller is (gofractally/psibase#2416). This call, which
         // changes the run mode, is the only one checked: a plain call made
@@ -825,6 +830,126 @@ impl TransactionContext {
         }
         self.imported_handles.borrow_mut().clear();
         (atrace, Ok(()))
+    }
+
+    /// A SERVICE HAS A CLAIM CHECKED (doc/consensus/claims-build.md, 3.5):
+    /// `call` with the flag value 3. `action.service` is the id of stored
+    /// code, as a number, and the node runs that code as it runs the code a
+    /// transaction's claim names (3.2): found by V1 to V3 on the state as
+    /// it is at the call, loaded under the limits for proofs as that state
+    /// has them (V4), entered with no sender, in verify mode by id, with
+    /// instances of its own that are let go when the call ends.
+    ///
+    /// What the code returned is the caller's to read: the node decides
+    /// nothing (there is no V5 here) and records nothing, so a node that
+    /// applies a block makes the call as the producer did.
+    fn exec_verify_call(&self, mut action: Action) -> (ActionTrace, Result<()>) {
+        let db = &self.block_context.db;
+        // Entered as a claim's code is: by nobody
+        action.sender = AccountNumber::default();
+        let service = action.service;
+        let ac = ActionContext::new(db, action, self.tracing);
+        // V1 to V3, with 3.2's texts; then the limits for proofs, read
+        // from the state at this call
+        let limits = crate::execution_context::check_claimed_code(db, service).and_then(|()| {
+            Ok(db.kv_get_or_default::<WasmConfigRow, _>(
+                WasmConfigRow::DB,
+                &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
+            )?)
+        });
+        let (ac, result) = match limits {
+            Err(e) => (ac, Err(e)),
+            Ok(limits) => {
+                let saved = self.enter_verify_call(limits);
+                // The count, then V4 (the code is admitted and compiled
+                // under the limits for proofs where it is first loaded)
+                let outcome = match self
+                    .count_call(service)
+                    .and_then(|()| self.get_execution_context(service))
+                {
+                    Ok(ec) => ec.exec_called(self, 0, ac),
+                    Err(e) => (ac, Err(e)),
+                };
+                self.leave_verify_call(saved);
+                outcome
+            }
+        };
+        let mut atrace = ac.finish(db);
+        if let Err(e) = &result {
+            atrace.error = Some(e.what().into());
+        }
+        (atrace, result)
+    }
+
+    /// The context becomes what the check of a transaction's claim has
+    /// (`exec_verify_proof`) for as long as a service's call in the run
+    /// mode `verify` is open: verify mode by id, the limits for proofs, a
+    /// count that starts at nothing, and no instance. What the caller had
+    /// is returned, for [`Self::leave_verify_call`]. Such a call is never
+    /// open inside another: verify code may not ask for one.
+    fn enter_verify_call(&self, limits: WasmConfigRow) -> VerifyCallSaved {
+        let imp = &self.imp;
+        // The stack: what the caller has left after this call's charge,
+        // and no more than the limits for proofs give a claim's code
+        let stack = self.remaining_stack.get();
+        self.remaining_stack
+            .set(stack.min(limits.vmOptions.max_stack_bytes));
+        let count = limits
+            .numExecutionMemories
+            .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
+        let interrupters = imp
+            .timeout
+            .interrupters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        // What the caller exported for its next call is not for this one:
+        // the callee imports no handle.
+        self.exported_handles.borrow_mut().clear();
+        VerifyCallSaved {
+            db_mode: self.db_mode.replace(DbMode::verify()),
+            verify_made_call: self.verify_made_call.get(),
+            remaining_stack: stack,
+            wasm_config: imp.wasm_config.replace(limits),
+            // (the instances of both of the caller's groups are kept
+            // aside: nothing in this call reaches them or lets them go)
+            alt_mode: imp.alt_mode.replace(false),
+            execution_contexts: imp.execution_contexts.take(),
+            alt_exec_contexts: imp.alt_exec_contexts.take(),
+            called_services: imp.called_services.take(),
+            service_limit: imp.service_limit.replace(count),
+            service_limit_is_chains: imp.service_limit_is_chains.replace(false),
+            interrupters,
+        }
+    }
+
+    /// The end of a service's call in the run mode `verify`, however it
+    /// ended: the instances the call made are let go, and the context is
+    /// the caller's again.
+    fn leave_verify_call(&self, saved: VerifyCallSaved) {
+        let imp = &self.imp;
+        // New instances for each such call: these go.
+        drop(imp.execution_contexts.replace(saved.execution_contexts));
+        drop(imp.alt_exec_contexts.replace(saved.alt_exec_contexts));
+        // (and the watchdog forgets them: every instance made since the
+        // call began was the call's)
+        imp.timeout
+            .interrupters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .truncate(saved.interrupters);
+        imp.alt_mode.set(saved.alt_mode);
+        *imp.called_services.borrow_mut() = saved.called_services;
+        imp.service_limit.set(saved.service_limit);
+        imp.service_limit_is_chains
+            .set(saved.service_limit_is_chains);
+        *imp.wasm_config.borrow_mut() = saved.wasm_config;
+        self.db_mode.set(saved.db_mode);
+        self.verify_made_call.set(saved.verify_made_call);
+        self.remaining_stack.set(saved.remaining_stack);
+        // No handle comes back from verify code.
+        self.imported_handles.borrow_mut().clear();
+        self.exported_handles.borrow_mut().clear();
     }
 
     // TODO (C++): different wasmConfig, controlled by config file
@@ -1166,6 +1291,24 @@ impl Drop for TransactionContext {
             self.owned_sockets.sockets.borrow_mut().clear();
         }
     }
+}
+
+/// What a context keeps aside while a service's call in the run mode
+/// `verify` is open (`TransactionContext::enter_verify_call`): everything
+/// that is the caller's and not the callee's.
+struct VerifyCallSaved {
+    db_mode: DbMode,
+    verify_made_call: bool,
+    remaining_stack: u32,
+    wasm_config: WasmConfigRow,
+    alt_mode: bool,
+    execution_contexts: BTreeMap<AccountNumber, Rc<ExecutionContext>>,
+    alt_exec_contexts: BTreeMap<AccountNumber, Rc<ExecutionContext>>,
+    called_services: std::collections::BTreeSet<AccountNumber>,
+    service_limit: u32,
+    service_limit_is_chains: bool,
+    /// How many instances the watchdog knew when the call began
+    interrupters: usize,
 }
 
 /// An open call (`TransactionContext::enter_call`): closed when dropped.

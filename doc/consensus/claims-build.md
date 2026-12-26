@@ -1018,11 +1018,199 @@ code is refused, for today's code and for code a key was once stored with; evide
 an account with no flag is taken; no interface of rows 1 and 2 carries a checker as text;
 the three readers of an id give the vector's bytes.
 
+### 3.5 A service has a claim checked: `call` in the run mode `verify`
+
+BUILT IN RUST: in the Rust node, the flag value, the rules below and the tests at the end
+(the seven of this text and one with a real checker). NOT built: the node program written
+in C++, whose half follows this text; the libraries' one function that reads the answer;
+the move of the services named under "Who moves to it". A hard-fork addition: one more
+value of `call`'s `flags`. No new call of the node and no new byte of a transaction or a
+row.
+
+**Why it is needed.** A key is stored with the id of its checker's code (3.3), and that code
+need not be what any account holds now. A service that has a signature to check for itself
+(a sign-in, a sign-up, a node's own question to a key, a producer's proof that it holds its
+key) cannot find an account to call, and where it found one, the account's code could be
+other code than the node would run for a transaction's claim of the same id. So the service
+asks the node to run the code the id names, by the rules of 3.2.
+
+```
+call(sender, service, method, args, argsLen, flags = 3, dest, destSize) -> i64
+
+flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
+```
+
+- `service` is a code id as a number (3.2). `sender` is the caller's own account, as for
+  any call (another sender: the rule of any call). `method` and `args` are the caller's to
+  choose: `verifySys` with a packed `VerifyArgs` for a claim; another action of a checker
+  where the caller knows it (`verifyPop` of `verify-bls`).
+- **What runs.** The code is found by V1 to V3 on the state the caller runs on, as it is at
+  the call (a transaction's own writes so far included); loaded by V4 under the limits for
+  proofs of that state and the strict profile; entered as in 3.2 with `sender` 0, whoever
+  asked. It runs by every rule of 3.2: no account, no flag, no database, the same table of
+  what it may ask of the node, calls to verify code by id as itself, the count of codes.
+  It cannot tell a service's question from a node's check of a transaction's claim: one
+  id, one behaviour.
+- **New instances for each such call.** Every code it runs is instantiated for this call
+  and let go at its end, so nothing a checker keeps in its memory reaches the next
+  question. (The node's check of a transaction's claim does the same for each claim.)
+- **What comes back.** As for any call: the size of the value the callee returned, or the
+  abort (`-size - 1`), after which the caller may only abort in its turn. The node decides
+  nothing: `01` is the checker's yes, and the caller reads it. The libraries give one
+  function that aborts with `the claim's code did not accept the proof` unless the value
+  is exactly `01`. A refusal by V1 to V4, by the count or by a limit is the node's and ends
+  the caller's run, as a call to an account with no code does.
+- **Where it may be made.** From a transaction's run and from a node's own runs (a query, a
+  callback, a node-local service). Refused from verify code of either kind (`Can only
+  change run mode in a transaction`, the text of the other two values there: verify code
+  calls verify code with no flag) and on an index thread (`an index service cannot call
+  another service`).
+- **What it costs.** The time is the caller's, as for any call: a transaction is billed for
+  it, a node's own run is held to its own limit. The instances are counted apart from the
+  caller's own services, against the limits for proofs, for each such call. The call depth
+  goes on from the caller's.
+- **Nothing is recorded.** Unlike the two other values, the answer is the same on every
+  node, so a block carries nothing for it.
+
+**Settled in the building.** The text above left these open. Each is decided by what 3.2
+and a call of any kind already do.
+
+1. **The checks of the call, in their order.** On an index thread nothing else is looked
+   at: the refusal above. Everywhere else: a caller that was told of an abort makes no
+   call, as always; room on the stack and the chain's call depth, as for any call; the
+   flag (from verify code of either kind: the refusal above); the sender (the rule of any
+   call, `service is not authorized to call as another sender` without the privilege: it
+   is held to it although the callee is not told who asked); V1, V2, V3; the limits for
+   proofs are read; the count; V4; the entry.
+2. **The texts of V1 to V3 are 3.2's, word for word**, though no transaction's claim is
+   there: `a transaction's claim names no code`, `the claim names code this chain does not
+   hold`. Code the callee calls and the chain does not hold: `verify code calls code this
+   chain does not hold`. The count: `exceeded maximum number of running services`. V4: the
+   engine's words.
+3. **The flag is the value 3, not a bit.** 4 and above stay `Invalid call flags: N`.
+4. **The limits for proofs are read at each such call**, from the state as it is then: all
+   of the row (what a module is admitted and compiled under, the stack, the count). An
+   execution's own limits are read once, at its start (`service-count.md`); "of that
+   state" above is taken to mean the state at the call, so a transaction that wrote the
+   row is held to what it wrote in its later calls of this kind.
+5. **The stack.** The callee has the stack the caller has left after the call's own charge,
+   or the `max_stack_bytes` of the limits for proofs where that is less. The call depth
+   goes on from the caller's, as said. So the callee may be stopped here where a claim's
+   check would let it go on (`stack overflow`, `call depth exceeded: at most N nested
+   calls`): that is the node's refusal and ends the caller's run. It cannot ask how much
+   it has of either, so the one behaviour holds for every run that ends.
+6. **Handles.** What the caller had exported for its next call is dropped when this call is
+   made and reaches no one, as with the two other values. The callee has no handle to
+   export, so the caller imports an empty list after it.
+7. **The value that comes back** is the callee's by "The entry" of 3.2: the last
+   `setRetval` of its own action, one made in its start function or in `start` included.
+   Nothing returned: `call` answers 0.
+8. **Inside a call of the two other values** (a service that a transaction called in
+   another run mode asks): allowed, as in a node's own run. Nothing more is recorded: its
+   answer is part of what the outer call returns, which a block carries already.
+9. **No token.** A service's question is run every time. The node's shortcut of 3.2 is
+   for a transaction's claim alone.
+10. **The trace** (where a node keeps one) has the callee's action in the caller's, as any
+    called action is: `sender` 0, `service` the id as a number, the method and the
+    arguments as the caller gave them.
+11. **The mode after the call** is the caller's again, with everything it had: its own
+    instances (those of calls in the two other run modes included), its count, its limits.
+
+**Open: found in the building, not settled by it.**
+
+- **Compiling is outside the caller's time.** A code the node does not hold compiled for
+  the limits for proofs is compiled when a call needs it, and that is unbilled and outside
+  any time limit, as the loading of any service is and as 3.2 says of a claim ("What
+  bounds a claim's run"). So "within the time the service's own run is allowed and pays
+  for", below, holds for the RUN of the code and not for making it ready: one transaction
+  can ask about each code the chain holds, and a node compiles each of them once for the
+  limits for proofs (again after a restart without a store on disk, after its map has
+  started over, after a change of those limits). Each such call runs at most
+  `numExecutionMemories` codes, and nothing caps the calls of a transaction but its time,
+  which the compile is not part of. Step 4's `setup` is written for a claim; it has to
+  cover this way in too. Until then this is one more reason the branch does not go on a
+  chain that takes strangers' transactions.
+- **Room for the instances.** One thread of a node can now have three groups of instances
+  at once where `service-count.md` ("The ceilings") counts two: the execution's own (at
+  most 64), those of calls in the two other run modes (at most 64), and those of the one
+  call of this kind that is open (at most 64: such a call is never open inside another).
+  That is 192 where the text and both nodes' constant say 128
+  (`WasmConfigRow::executionMemorySlots`). The Rust node holds each group to its own
+  count and its engine has the room: 192 x 4.0625 GiB x 64 threads is 48.75 TiB where the
+  table there has 32.5 TiB, 84.8 TiB in all of the 128 TiB. For the psizam engines the
+  same table gives 192 x 8 GiB x 64 = 96 TiB, 128 TiB with the store: no room. The
+  constant, that table and the other node's assertion are NOT changed by this part. The
+  half written in C++ has to settle it (fewer threads, a smaller group, or letting go of
+  the other run modes' instances first).
+- **The second half of test 6 passes without this part**: an index service was refused
+  every call but its one already. The test holds the text and the place of the check.
+
+**What a hostile service can do with it.** Run stored code that can read nothing, write
+nothing, call nothing but other such code, and learn nothing about who asked; within the
+time the service's own run is allowed and pays for (but see "Compiling", above). It can
+already do that much by bringing the same code as its own. What it gets is the answer the
+node would give.
+
+**Who moves to it:** the node-local services that call a checker's account today
+(`XKeys::askAs`, `XSignup`'s list write, `RTransact`'s sign-in and its check of a kept key),
+with the id they are given or have stored; `Producers` with step 5 (a candidate's proof of
+its key, and `verifyPop`). `XRun::verify` posts a run in the mode `verify` already: its
+action's `service` becomes the id, as the node's pre-check has it (3.2). None of them has
+moved yet.
+
+Tests (Rust node, `native_functions`; the caller is the conformance module under its
+account, or a small module written as text; the callees are small modules written as
+text, or the conformance module named by the id of its code). Each was written before the
+node change and seen to fail without it, at its first question, because the node refused
+the value (`Invalid call flags: 3`); in 6 that was verify code being told that text and
+not the one of a run mode:
+
+1. `a_service_has_a_claim_checked_by_the_code_an_id_names`: a checker that reads its
+   proof answers `01` for a good one, `00` for a bad one, two bytes, or nothing, and the
+   caller is given each as it is; the checker's abort reaches the caller as `-size - 1`
+   with its bytes, the caller's own abort after it ends the run, and a caller that goes
+   on is stopped by the node.
+2. `the_code_a_service_asks_sees_no_sender_and_its_own_id`: the conformance module, asked
+   by its id, returns the words it was entered with (op 8): `sender` 0, its id, the
+   caller's method and the size of the arguments; the same for a caller with the
+   privilege that names another sender, and in a node's own run; a caller without the
+   privilege that names another sender is refused. The trace has the same action.
+3. `the_checks_of_a_claims_code_end_the_run_of_the_service_that_asks`: the zero id, an id
+   never bound, code that was removed, code of `vmType` 1; a module the limits for proofs
+   do not admit; a checker that calls another with room for one code, and with room for
+   two. Each ends the caller's run with the node's text and not as an abort. On the state
+   at the call: code stored, code removed, and limits written earlier in the same run.
+4. `the_code_a_service_asks_is_held_to_what_verify_code_may_ask`: a caller with the
+   privilege, in a transaction and in a node's own run: the callee is refused each call
+   of 3.2's table that the conformance module can make, is given no handle the caller
+   exported, and calls its own id with no flag. After the call the caller opens a
+   database and writes as before.
+5. `each_call_in_the_run_mode_verify_has_new_instances`: two calls in one run to code that
+   counts its entries in its memory and in a global: both see 1. Inside one call the same
+   code entered twice sees 2 (one instance for the whole call), and the call after sees 2
+   again, not 4.
+6. `verify_code_and_an_index_service_cannot_ask`: from the code a claim names and from a
+   listed verify service, with the text of a run mode; on an index thread, with its text.
+7. `a_block_with_a_call_in_the_run_mode_verify_replays_the_same`: a `transact` written as
+   text asks in its `processTransaction` and stores what it was told. A node that applies
+   the blocks comes to the same block ids and the same row as the node that produced
+   them, and the blocks hold no subjective data for the transactions.
+8. (beside the seven, in `system_services`)
+   `a_service_has_a_signature_checked_by_the_code_of_verify_k1`: an account without the
+   privilege asks the stored code of `verify-k1`, by its id, about a real signature: `01`
+   for the signature of the hash by the key; for another hash and for a changed signature
+   the checker's abort (`signature invalid`).
+
+Not tested: the call depth and the stack going on from the caller's (the same counters as
+for any call); the time being the caller's; a call from inside a call of the two other
+values (8, above); 192 instances at once.
+
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 
 - **Step 3.** Native table 31, the node's alone: code id to full hash (3.1 above, built in
   the Rust node). A claim names its checker by id: 3.2 above for the node, 3.3 and 3.4 for
-  the services and the signers. Code is one Brotli stream whose uploader states what it
+  the services and the signers, 3.5 for a service that has a claim checked for itself.
+  Code is one Brotli stream whose uploader states what it
   inflates to; the node
   holds the row to it when the row is written (in a transaction, in a state delta, in the
   first block), and counts it once, never at its removal (`claims.md`, section 5, which

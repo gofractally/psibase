@@ -67,7 +67,7 @@ the outcome:
 | 1 | the caller has stack left for a call | `stack overflow` |
 | 2 | the call is not deeper than `maxCallDepth` | `call depth exceeded: at most N nested calls` |
 | 3 | the action is well formed | `call: invalid data format` |
-| 4 | the flags: a run mode may only be asked for from the ordinary run mode of a transaction; any flag other than 0, 1, 2 is invalid | `Can only change run mode in a transaction`; `Invalid call flags: F` |
+| 4 | the flags: a run mode may only be asked for from the ordinary run mode of a transaction (the value 3, a claim's code run for a service, `claims-build.md` 3.5: from any run but that of verify code); any flag other than 0, 1, 2, 3 is invalid | `Can only change run mode in a transaction`; `Invalid call flags: F` |
 | 5 | a service that sends as another account is privileged | `service is not authorized to call as another sender` |
 | 6 | no service of this execution has aborted (only where aborts return to callers) | the first abort's message, or `the transaction was aborted` |
 | 6a | only for a call with a run-mode flag, which is the call that changes the run mode: the code row of the service that call names (the chain's row, `DbId::native`, as it is at that moment, with what the transaction has written so far) has the flag for the mode asked for, `allowSubjectiveMode` (bit 2) for RPC mode, `allowCallbackMode` (bit 3) for callback mode; an account with no code row has neither (gofractally/psibase#2416) | `service may not be called in subjective mode`; `service may not be called in callback mode` |
@@ -87,6 +87,16 @@ block makes check 6a like the producer (it reads chain state only) and
 does not make an RPC-mode call at all: no check from 7 on is made
 for it and the result recorded in the block is returned
 (`missing subjective data` if the block has none).
+
+A call with the flag value 3 (`claims-build.md`, 3.5; in the Rust node,
+the node program written in C++ follows) names code by its id and not a
+service. Checks 1 to 6 are made as for any call and 6a is not made.
+Then, in place of 7 to 9: V1 to V3 of the code the id names, with their
+texts; the limits for proofs are read; a count of its own for this one
+call, which starts at zero and is held to `numExecutionMemories` of the
+*proof* wasm configuration, as the verification of one proof is (below);
+the time; V4. The execution's own count is not touched by it, and every
+node makes the call: it is a consensus outcome wherever the caller's is.
 
 ## Every execution has its own count
 

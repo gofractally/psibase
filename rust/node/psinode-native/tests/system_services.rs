@@ -6253,3 +6253,64 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
     );
 }
 
+
+// ---------------------------------------------------------------------
+// A SERVICE HAS A SIGNATURE CHECKED BY THE CODE AN ID NAMES
+// (doc/consensus/claims-build.md, 3.5): `call` with the flag value 3,
+// where `service` is the id of stored code. Here the code is the stored
+// module of `verify-k1`, and who asks is an account without the
+// privilege. The node's own tests of the flag are in `native_functions`;
+// this one has a real checker answer a real signature.
+#[test]
+fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
+    let mut chain = Chain::with_transact(
+        "verify-call-k1",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
+    let curve = k1();
+    let named = checker(VERIFY_K1_WASM);
+    let key = spki(curve.algorithm, &curve.points[1]);
+    // What `call` answered the service: its result and the 8 bytes of its
+    // destination. (The script ends there: where the checker aborted, the
+    // service goes on, and the node stops it.)
+    let mut ask = |hash: &[u8; 32], proof: &[u8]| -> Result<Vec<u8>, String> {
+        let args = psio::to_pssz(&(
+            *hash,
+            Claim {
+                service: named,
+                rawData: key.clone().into(),
+            },
+            proof.to_vec(),
+        ));
+        chain.act(
+            DbMode::transaction(),
+            Action {
+                sender: account("conformcap"),
+                service: account("conformcap"),
+                method: MethodNumber::from("run"),
+                rawData: Script::new()
+                    .u32(9)
+                    .u64(account("conformcap").value)
+                    .u64(named.value)
+                    .u64(MethodNumber::from("verifySys").value)
+                    .bytes(&args)
+                    .u64(3)
+                    .u32(8)
+                    .0
+                    .into(),
+            },
+        )
+    };
+    // A signature of the hash by the key: the checker's `true`
+    let answer = ask(&HASH, &curve.signature).unwrap();
+    assert_eq!(answer[..8], 1u64.to_le_bytes());
+    assert_eq!(answer[8..], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    // Another hash, and a changed signature: the checker's abort
+    const WENT_ON: &str = "a service went on after it was told of an abort: signature invalid";
+    refused_by("verify-k1", ask(&[0x5b; 32], &curve.signature), WENT_ON);
+    let mut changed = curve.signature.clone();
+    changed[5] ^= 1;
+    refused_by("verify-k1", ask(&HASH, &changed), WENT_ON);
+}

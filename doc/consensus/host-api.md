@@ -136,8 +136,13 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 
 ### `call(sender, service, method, args, argsLen, flags, dest, destSize) -> i64`
 - No packed envelope. `sender` other than the calling service is refused unless the caller is
-  privileged (Transact runs a user's action as the user), as today. `flags` as today (run
-  modes).
+  privileged (Transact runs a user's action as the user), as today.
+- `flags` is one value, not bits: 0 none; 1 `runModeRpc` and 2 `runModeCallback`, as today;
+  3 `runModeVerify`, a hard-fork addition (`claims-build.md`, 3.5). With 3, `service` is the
+  id of stored code as a number and the node runs that code as it runs the code a
+  transaction's claim names: no account, no flag, no database, `sender` 0, new instances for
+  the call. Nothing is recorded for it. Refused from verify code (`Can only change run mode
+  in a transaction`) and on an index thread. Any other value: `Invalid call flags: N`.
 - Returns the size of the callee's return value, or `-size(error) - 1` if the callee aborted
   (section 4).
 
@@ -304,7 +309,7 @@ that imports anything outside this definition is refused when its code is set (w
 `writeConsole` by section 6). One rule, the same on both nodes.
 
 ## 10. Named, shape unchanged
-The subjective set (`call`'s run-mode flags, checkout / commit / abort of subjective state),
+The subjective set (`call`'s flag values 1 and 2, checkout / commit / abort of subjective state),
 sockets, files, `emitEvent` and the index calls, `clockTimeGet` / `getRandom` (with their run
 modes), `setMaxCpuTime`. Where one of them answers with bytes it follows section 1.
 

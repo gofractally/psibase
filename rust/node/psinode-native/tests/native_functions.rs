@@ -2790,3 +2790,1256 @@ fn a_blocks_time_is_later_than_its_parents_and_within_range() {
     );
     assert_eq!(start_at(psibase::BlockTime::from_ticks(u32::MAX - 1)), None);
 }
+
+// ---------------------------------------------------------------------
+// A SERVICE HAS A CLAIM CHECKED: `call` IN THE RUN MODE `verify`
+// (doc/consensus/claims-build.md, 3.5). The value 3 of `call`'s `flags`:
+// `service` is then the id of stored code, and the node runs that code as
+// it runs the code a transaction's claim names (3.2), for whoever asks.
+
+/// `call`'s flag value for the run mode `verify`. The number is the rule:
+/// these tests do not read it from the node.
+const RUN_MODE_VERIFY: u64 = 3;
+
+/// A script of the conformance service (`rust/node/conformance`), op by
+/// op.
+struct Ops(Vec<u8>);
+
+impl Ops {
+    fn new() -> Ops {
+        Ops(MAGIC.to_vec())
+    }
+    fn word(mut self, value: u32) -> Ops {
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+    /// The number of an operation: what follows are its arguments
+    fn op(self, number: u32) -> Ops {
+        self.word(number)
+    }
+    fn wide(self, value: u64) -> Ops {
+        self.word(value as u32).word((value >> 32) as u32)
+    }
+    fn bytes(self, bytes: &[u8]) -> Ops {
+        let mut ops = self.word(bytes.len() as u32);
+        ops.0.extend_from_slice(bytes);
+        ops
+    }
+    /// Op 9, `call`: what it appends to the output is the call's result
+    /// (8 bytes) and the `dest` bytes of its destination, which hold EE
+    /// where nothing was written.
+    fn call(
+        self,
+        sender: u64,
+        service: u64,
+        method: u64,
+        args: &[u8],
+        flags: u64,
+        dest: u32,
+    ) -> Ops {
+        self.op(9)
+            .wide(sender)
+            .wide(service)
+            .wide(method)
+            .bytes(args)
+            .wide(flags)
+            .word(dest)
+    }
+    /// Op 10, `setRetval`: the script's output is then not what the
+    /// service returns.
+    fn returns(self, value: &[u8]) -> Ops {
+        self.op(10).bytes(value)
+    }
+    fn done(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// What one `call` of a script appended to its output at `at`: the call's
+/// result and the `dest` bytes of its destination.
+fn call_answer(output: &[u8], at: usize, dest: usize) -> (i64, Vec<u8>) {
+    (
+        i64::from_le_bytes(output[at..at + 8].try_into().unwrap()),
+        output[at + 8..at + 8 + dest].to_vec(),
+    )
+}
+
+/// One action in this mode, in a block that is not kept: what the action
+/// returned, or the text it failed with.
+fn act_in(chain: &Chain, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
+    let bc = chain.block();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let result = tc.exec_non_trx_action(0, action);
+    let trace = tc.take_trace();
+    match result {
+        Ok(()) => Ok(trace.action_traces[0].raw_retval.clone()),
+        Err(e) => {
+            tc.set_failed();
+            Err(e.what())
+        }
+    }
+}
+
+/// A script run by the conformance service under its account, in this
+/// mode: [`act_in`].
+fn script_in(chain: &Chain, mode: DbMode, script: Vec<u8>) -> Result<Vec<u8>, String> {
+    act_in(
+        chain,
+        mode,
+        Action {
+            sender: conf(),
+            service: conf(),
+            method: MethodNumber::from("run"),
+            rawData: script,
+        },
+    )
+}
+
+/// Stores a module as code the chain runs, under a version: its row. (The
+/// conformance service writes the row, so it has the privilege here.)
+fn store_code(chain: &mut Chain, module: &[u8], vm_version: u8) -> psibase::CodeByHashRow {
+    let row = psibase::CodeByHashRow::of_module(module, 0, vm_version);
+    let put = native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row));
+    assert_eq!(chain.run(put).error_text(), None);
+    row
+}
+
+/// The id of a row's code, as the number its 8 bytes are
+fn id_number(row: &psibase::CodeByHashRow) -> u64 {
+    u64::from_le_bytes(psibase::code_id(&row.codeHash))
+}
+
+/// A checker that reads its proof: the last byte of its arguments, which
+/// is the last byte of the proof of a packed `VerifyArgs`. `y`: it returns
+/// 01. `n`: 00. `2`: the two bytes 01 00. `a`: it aborts with "no".
+/// Anything else, and no arguments: it returns nothing.
+fn reads_proof() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param $len i32)
+    (local $last i32)
+    (if (i32.eqz (local.get $len)) (then (return)))
+    (local.set $last
+      (i32.load8_u (i32.sub (i32.add (local.get $args) (local.get $len)) (i32.const 1))))
+    (if (i32.eq (local.get $last) (i32.const 121))
+      (then (call $setRetval (i32.const 0) (i32.const 1))))
+    (if (i32.eq (local.get $last) (i32.const 110))
+      (then (call $setRetval (i32.const 1) (i32.const 1))))
+    (if (i32.eq (local.get $last) (i32.const 50))
+      (then (call $setRetval (i32.const 0) (i32.const 2))))
+    (if (i32.eq (local.get $last) (i32.const 97))
+      (then (call $abort (i32.const 2) (i32.const 2))))))"#,
+    )
+    .unwrap()
+}
+
+/// The arguments of a claim's check for the code `id`, with this proof
+fn verify_args(id: u64, proof: &[u8]) -> Vec<u8> {
+    let args = psio::to_pssz(&psibase::VerifyArgs {
+        transactionHash: [0x5a; 32],
+        claim: Claim {
+            service: AccountNumber::new(id),
+            rawData: b"a key".to_vec(),
+        },
+        proof: proof.to_vec(),
+    });
+    // (what `reads_proof` reads)
+    assert_eq!(args.last(), proof.last());
+    args
+}
+
+/// A service that asks: the first 8 bytes of its arguments are the id of
+/// the code it has asked, the rest are the arguments for that code, and
+/// the method is passed on. It returns exactly what it was answered. Told
+/// of an abort it aborts in its turn with "told " and the bytes it was
+/// given, unless its method is 1: then it goes on and returns.
+fn asker() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "told ")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param $args i32) (param $len i32)
+    (local $answer i64)
+    (local.set $answer
+      (call $call (local.get $service) (i64.load align=1 (local.get $args)) (local.get $method)
+        (i32.add (local.get $args) (i32.const 8)) (i32.sub (local.get $len) (i32.const 8))
+        (i64.const 3) (i32.const 5) (i32.const 64)))
+    (if (i64.ge_s (local.get $answer) (i64.const 0))
+      (then
+        (call $setRetval (i32.const 5) (i32.wrap_i64 (local.get $answer)))
+        (return)))
+    (if (i64.eq (local.get $method) (i64.const 1)) (then (return)))
+    ;; -size - 1: the abort's bytes are at the destination, after "told "
+    (call $abort (i32.const 0)
+      (i32.add (i32.const 5) (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $answer)))))))"#,
+    )
+    .unwrap()
+}
+
+/// Test 1 of 3.5. A SERVICE ASKS, AND IS GIVEN WHAT THE CHECKER RETURNED:
+/// `call` with the flag value 3 answers as any call does. The node decides
+/// nothing: 01 is the checker's yes and the caller reads it. A checker's
+/// abort reaches the caller, which may only abort in its turn.
+#[test]
+fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
+    let mut chain = Chain::new("verify-call");
+    chain.set_privileged(true);
+    let id = id_number(&store_code(&mut chain, &reads_proof(), 0));
+    let asking = store_code(&mut chain, &asker(), 0);
+    // (the service that asks needs no privilege)
+    chain.set_privileged(false);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    // What the conformance service, under its account, is answered: the
+    // result of `call` and the 8 bytes of its destination
+    let ask = |chain: &mut Chain, proof: &[u8]| -> Result<(i64, Vec<u8>), String> {
+        let script = Ops::new()
+            .call(
+                conf().value,
+                id,
+                verify_sys,
+                &verify_args(id, proof),
+                RUN_MODE_VERIFY,
+                8,
+            )
+            .done();
+        let trace = chain.run(script);
+        match trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(call_answer(&trace.action_traces[0].raw_retval, 0, 8)),
+        }
+    };
+    let untouched = 0xEE;
+    // A GOOD PROOF: the one byte 01, as the checker returned it
+    assert_eq!(
+        ask(&mut chain, b"a proof: y"),
+        Ok((1, [vec![1], vec![untouched; 7]].concat()))
+    );
+    // A BAD PROOF, by a checker that returns 00: the caller is given 00.
+    // The node does not refuse for it: the caller's run goes on.
+    assert_eq!(
+        ask(&mut chain, b"a proof: n"),
+        Ok((1, [vec![0], vec![untouched; 7]].concat()))
+    );
+    // Two bytes, and nothing: given as they are
+    assert_eq!(
+        ask(&mut chain, b"a proof: 2"),
+        Ok((2, [vec![1, 0], vec![untouched; 6]].concat()))
+    );
+    assert_eq!(ask(&mut chain, b"a proof: ?"), Ok((0, vec![untouched; 8])));
+
+    // THE CHECKER'S ABORT REACHES THE CALLER. On a node that shows where an
+    // abort began (these tests' nodes, until the last part below) a run
+    // ends with the first abort's text whatever its callers said after
+    // it; a caller that goes on is stopped by the node.
+    assert_eq!(
+        ask(&mut chain, b"a proof: a"),
+        Err("a service went on after it was told of an abort: no".to_string())
+    );
+
+    // The same through a service that says what it was told. Its account
+    // is given the code by the node's own hand, as `set_privileged` writes
+    // a code row.
+    let asker_account: AccountNumber = "asker".parse().unwrap();
+    {
+        let bc = chain.block();
+        let row = CodeRow {
+            codeNum: asker_account,
+            flags: 0,
+            codeHash: asking.codeHash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
+        chain.finish(bc);
+    }
+    let through = |chain: &Chain, method: u64, proof: &[u8]| -> Result<Vec<u8>, String> {
+        let mut data = id.to_le_bytes().to_vec();
+        data.extend_from_slice(&verify_args(id, proof));
+        act_in(
+            chain,
+            DbMode::transaction(),
+            Action {
+                sender: asker_account,
+                service: asker_account,
+                method: MethodNumber::new(method),
+                rawData: data,
+            },
+        )
+    };
+    assert_eq!(through(&chain, verify_sys, b"y"), Ok(vec![1]));
+    assert_eq!(through(&chain, verify_sys, b"n"), Ok(vec![0]));
+    assert_eq!(through(&chain, verify_sys, b"2"), Ok(vec![1, 0]));
+    assert_eq!(through(&chain, verify_sys, b"?"), Ok(vec![]));
+    assert_eq!(through(&chain, verify_sys, b"a"), Err("no".to_string()));
+    assert_eq!(
+        through(&chain, 1, b"a"),
+        Err("a service went on after it was told of an abort: no".to_string())
+    );
+    // A node that does not show where an abort began (a node as it runs
+    // for users) ends the run with the caller's own text. This caller's
+    // text is what `call` gave it: the size as `-size - 1`, and the
+    // checker's bytes at the destination.
+    let mut context = SystemContext::new(
+        chain.system_context.shared_database.clone(),
+        WasmCache::new(16, None).unwrap(),
+    );
+    context.trace = false;
+    chain.system_context = Rc::new(context);
+    assert_eq!(through(&chain, verify_sys, b"y"), Ok(vec![1]));
+    assert_eq!(
+        through(&chain, verify_sys, b"a"),
+        Err("told no".to_string())
+    );
+    assert_eq!(
+        through(&chain, 1, b"a"),
+        Err("a service went on after it was told of an abort".to_string())
+    );
+}
+
+/// Test 2 of 3.5. THE CALLEE IS ENTERED AS A CLAIM'S CODE IS: no sender,
+/// its own id as the service, whoever asked and as whomever. The method
+/// and the arguments are the caller's.
+#[test]
+fn the_code_a_service_asks_sees_no_sender_and_its_own_id() {
+    let mut chain = Chain::new("verify-call-entry");
+    // The conformance module asks its own code, by the id of that code:
+    // another instance, with no account.
+    let id = conf_id(&chain).value;
+    let method = MethodNumber::from("anything").value;
+    // (op 8: the callee returns the three words it was entered with and
+    // the size of its arguments)
+    let inner = Ops::new().op(8).done();
+    let asks = |sender: u64| {
+        Ops::new()
+            .call(sender, id, method, &inner, RUN_MODE_VERIFY, 28)
+            .done()
+    };
+    let entered = |output: &[u8]| -> (i64, u64, u64, u64, u32) {
+        let (result, words) = call_answer(output, 0, 28);
+        let word = |at: usize| u64::from_le_bytes(words[at..at + 8].try_into().unwrap());
+        (
+            result,
+            word(0),
+            word(8),
+            word(16),
+            u32::from_le_bytes(words[24..28].try_into().unwrap()),
+        )
+    };
+    let expected = (28, 0, id, method, inner.len() as u32);
+
+    // An account without the privilege, as itself
+    let trace = chain.run(asks(conf().value));
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(entered(&root.raw_retval), expected);
+    // The trace has the callee's action in the caller's, as it was entered
+    let called: Vec<&psibase::ActionTrace> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(called.len(), 1);
+    assert_eq!(
+        (
+            called[0].action.sender.value,
+            called[0].action.service.value,
+            called[0].action.method.value,
+            &called[0].action.rawData[..]
+        ),
+        (0, id, method, &inner[..])
+    );
+    // As another sender, without the privilege: the rule of any call
+    assert_eq!(
+        chain.run(asks(7)).error_text().as_deref(),
+        Some("service is not authorized to call as another sender")
+    );
+    // With the privilege, as another sender: the callee is told of none
+    chain.set_privileged(true);
+    assert_eq!(conf_id(&chain).value, id);
+    let trace = chain.run(asks(7));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(entered(&trace.action_traces[0].raw_retval), expected);
+    // In a node's own runs (a query, a callback) and a trial run
+    for mode in [DbMode::rpc(), DbMode::callback(), DbMode::speculative()] {
+        let output = script_in(&chain, mode, asks(conf().value));
+        assert_eq!(output.as_deref().map(entered), Ok(expected), "{mode:?}");
+    }
+}
+
+/// A checker that calls the code of another id, as itself, and returns
+/// what it got.
+fn calls_code(callee: u64) -> Vec<u8> {
+    checker(&format!(
+        "(call $setRetval (i32.const 512) (i32.wrap_i64 (call $call (local.get $service) \
+         (i64.const {}) (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+         (i32.const 512) (i32.const 16))))",
+        callee as i64
+    ))
+}
+
+/// Test 3 of 3.5. V1 TO V4 AND THE COUNT ARE THE NODE'S REFUSALS: each
+/// ends the run of the service that asked, with the text 3.2 has for it,
+/// and is no abort that the caller could answer. They are made on the
+/// state as it is at the call.
+#[test]
+fn the_checks_of_a_claims_code_end_the_run_of_the_service_that_asks() {
+    use psibase::{CodeByHashRow, WasmConfigRow};
+    const NO_CODE: &str = "a transaction's claim names no code";
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+    const COUNT: &str = "exceeded maximum number of running services";
+    const NOT_ADMITTED_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
+    let mut chain = Chain::new("verify-call-checks");
+    chain.set_privileged(true);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    // The service asks, and then returns `true` whatever it was told. Where
+    // the node refuses, the text is the node's and its cause is not a
+    // service's abort (0): the caller was not told and did not go on.
+    let ask = |chain: &mut Chain, id: u64| -> Option<String> {
+        let script = Ops::new()
+            .call(conf().value, id, verify_sys, &[], RUN_MODE_VERIFY, 8)
+            .returns(&[1])
+            .done();
+        let error = chain.run(script).error_text();
+        assert_eq!(
+            error.is_some(),
+            chain.last_cause.is_some_and(|cause| cause != 0),
+            "{error:?} with the cause {:?}",
+            chain.last_cause
+        );
+        error
+    };
+    let returns_true = "(call $setRetval (i32.const 0) (i32.const 1))";
+
+    // Taken: stored code that returns
+    let accepts = store_code(&mut chain, &checker(returns_true), 0);
+    assert_eq!(ask(&mut chain, id_number(&accepts)), None);
+    // V1: the zero id. V2: an id that was never bound. V3: no row of that
+    // hash that the chain runs (a row with `vmType` 1 only; a row that was
+    // removed, though this node holds its module compiled).
+    assert_eq!(ask(&mut chain, 0).as_deref(), Some(NO_CODE));
+    assert_eq!(
+        ask(&mut chain, u64::from_le_bytes([7; 8])).as_deref(),
+        Some(NOT_HELD)
+    );
+    let other_kind = CodeByHashRow::of_module(&checker("(nop)"), 1, 0);
+    let put = native_put(
+        &psio::to_key(&other_kind.key()),
+        &psio::to_pssz(&other_kind),
+    );
+    assert_eq!(chain.run(put).error_text(), None);
+    assert_eq!(
+        ask(&mut chain, id_number(&other_kind)).as_deref(),
+        Some(NOT_HELD)
+    );
+    let accepts_key = psio::to_key(&accepts.key());
+    assert_eq!(chain.run(native_remove(&accepts_key)).error_text(), None);
+    assert_eq!(
+        ask(&mut chain, id_number(&accepts)).as_deref(),
+        Some(NOT_HELD)
+    );
+    let again = store_code(&mut chain, &checker(returns_true), 1);
+    assert_eq!(again.codeHash, accepts.codeHash);
+    assert_eq!(ask(&mut chain, id_number(&accepts)), None);
+
+    // Code the callee calls and the chain does not hold
+    let through = store_code(&mut chain, &calls_code(id_number(&again)), 0);
+    assert_eq!(ask(&mut chain, id_number(&through)), None);
+    let to_nothing = store_code(&mut chain, &calls_code(u64::from_le_bytes([9; 8])), 0);
+    assert_eq!(
+        ask(&mut chain, id_number(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
+
+    // THE COUNT is of the limits for proofs, for this call, and the caller
+    // is not one of the codes counted: with room for one, the code that is
+    // asked runs, and a second code it calls does not (an id is counted
+    // before it is looked for).
+    let limits_key = psio::to_key(&WasmConfigRow::key(psibase::PROOF_WASM_CONFIG_TABLE));
+    let put_limits = |chain: &mut Chain, limits: &WasmConfigRow| {
+        let put = native_put(&limits_key, &psio::to_pssz(limits));
+        assert_eq!(chain.run(put).error_text(), None);
+    };
+    let mut limits = WasmConfigRow::default();
+    limits.numExecutionMemories = 1;
+    put_limits(&mut chain, &limits);
+    assert_eq!(ask(&mut chain, id_number(&again)), None);
+    assert_eq!(ask(&mut chain, id_number(&through)).as_deref(), Some(COUNT));
+    assert_eq!(
+        ask(&mut chain, id_number(&to_nothing)).as_deref(),
+        Some(COUNT)
+    );
+    limits.numExecutionMemories = 2;
+    put_limits(&mut chain, &limits);
+    assert_eq!(ask(&mut chain, id_number(&through)), None);
+    assert_eq!(
+        ask(&mut chain, id_number(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
+
+    // V4: a module the limits for proofs do not admit, though the chain
+    // holds it (it was stored under the limits for transactions)
+    let two_pages = wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap();
+    let large = store_code(&mut chain, &two_pages, 0);
+    assert_eq!(ask(&mut chain, id_number(&large)), None);
+    let mut one_page = limits.clone();
+    one_page.vmOptions.max_pages = 1;
+    put_limits(&mut chain, &one_page);
+    assert_eq!(
+        ask(&mut chain, id_number(&large)).as_deref(),
+        Some(NOT_ADMITTED_FOR_PROOFS)
+    );
+    assert_eq!(ask(&mut chain, id_number(&again)), None);
+    put_limits(&mut chain, &limits);
+    assert_eq!(ask(&mut chain, id_number(&large)), None);
+
+    // ON THE STATE AS IT IS AT THE CALL, the run's own writes included.
+    // Each of these is one run that writes and then asks; the run is not
+    // kept, so what it wrote is gone after it.
+    // Code stored in the run is found, bound and run.
+    let fresh = CodeByHashRow::of_module(&checker(&format!("{returns_true} (nop)")), 0, 0);
+    let stores_and_asks = Ops(native_put(
+        &psio::to_key(&fresh.key()),
+        &psio::to_pssz(&fresh),
+    ))
+    .call(
+        conf().value,
+        id_number(&fresh),
+        verify_sys,
+        &[],
+        RUN_MODE_VERIFY,
+        8,
+    )
+    .done();
+    let output = script_in(&chain, DbMode::transaction(), stores_and_asks).unwrap();
+    // (after what the open and the put appended: 4 and 8 bytes)
+    assert_eq!(
+        call_answer(&output, 12, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+    assert_eq!(
+        ask(&mut chain, id_number(&fresh)).as_deref(),
+        Some(NOT_HELD)
+    );
+    // Code removed in the run is not held.
+    let again_key = psio::to_key(&again.key());
+    let removes_and_asks = Ops(native_remove(&again_key))
+        .call(
+            conf().value,
+            id_number(&again),
+            verify_sys,
+            &[],
+            RUN_MODE_VERIFY,
+            8,
+        )
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), removes_and_asks),
+        Err(NOT_HELD.to_string())
+    );
+    assert_eq!(ask(&mut chain, id_number(&again)), None);
+    // Limits for proofs written in the run are the limits of its call.
+    let limits_and_asks = Ops(native_put(&limits_key, &psio::to_pssz(&one_page)))
+        .call(
+            conf().value,
+            id_number(&large),
+            verify_sys,
+            &[],
+            RUN_MODE_VERIFY,
+            8,
+        )
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), limits_and_asks),
+        Err(NOT_ADMITTED_FOR_PROOFS.to_string())
+    );
+    let mut one_code = limits.clone();
+    one_code.numExecutionMemories = 1;
+    let count_and_asks = Ops(native_put(&limits_key, &psio::to_pssz(&one_code)))
+        .call(
+            conf().value,
+            id_number(&through),
+            verify_sys,
+            &[],
+            RUN_MODE_VERIFY,
+            8,
+        )
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), count_and_asks),
+        Err(COUNT.to_string())
+    );
+    assert_eq!(ask(&mut chain, id_number(&large)), None);
+    assert_eq!(ask(&mut chain, id_number(&through)), None);
+}
+
+/// Test 4 of 3.5. THE CALLEE IS VERIFY CODE, WHOEVER ASKED: a caller with
+/// the privilege, in a transaction or in a node's own run, gives it
+/// nothing of its own. It opens no database, is refused each call of the
+/// table of 3.2, and is handed no handle. After the call the caller is
+/// what it was.
+#[test]
+fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
+    const NO_DATABASE: &str = "service may not open databases";
+    const NO_SECTIONS: &str = "subjective sections are disabled during proof verification";
+    const NOT_SUBJECTIVE: &str = "Sockets are only available during subjective execution";
+    const NO_HANDLE: &str = "Invalid bucket";
+    const RUN_MODE: &str = "Can only change run mode in a transaction";
+    let mut chain = Chain::new("verify-call-table");
+    chain.set_privileged(true);
+    // The callee is the conformance module, named by the id of its code
+    let id = conf_id(&chain).value;
+    let run = MethodNumber::from("run").value;
+    let o = Ops::new;
+    // The service asks the callee to run `inner`, and then returns `true`
+    let asks = |inner: &[u8]| {
+        o().call(conf().value, id, run, inner, RUN_MODE_VERIFY, 16)
+            .returns(&[1])
+            .done()
+    };
+    let returns_true = o().returns(&[1]).done();
+    let no_handles = psio::to_pssz(&Vec::<u32>::new());
+    let one_handle = psio::to_pssz(&vec![0u32]);
+    // (what the callee does, the error or None): the rows of 3.2's table
+    // that the conformance module can make, and what verify code may do
+    let table: Vec<(&str, Vec<u8>, Option<&str>)> = vec![
+        (
+            "kvOpen native",
+            o().op(11).word(2).bytes(&[]).word(1).done(),
+            Some(NO_DATABASE),
+        ),
+        (
+            "kvOpen service",
+            o().op(11).word(0).bytes(&[]).word(1).done(),
+            Some(NO_DATABASE),
+        ),
+        (
+            "kvOpen subjective",
+            o().op(11).word(64).bytes(&[]).word(1).done(),
+            Some(NO_DATABASE),
+        ),
+        (
+            "clockTimeGet",
+            o().op(5).word(0).done(),
+            Some("clockGetTime cannot be called in a deterministic context"),
+        ),
+        (
+            "getRandom",
+            o().op(6).word(8).done(),
+            Some("getRandom cannot be called in a deterministic context"),
+        ),
+        (
+            "setMaxCpuTime",
+            o().op(7).wide(1).done(),
+            Some("setMaxCpuTime requires privileges"),
+        ),
+        ("checkoutSubjective", o().op(22).done(), Some(NO_SECTIONS)),
+        ("commitSubjective", o().op(23).done(), Some(NO_SECTIONS)),
+        ("abortSubjective", o().op(24).done(), Some(NO_SECTIONS)),
+        (
+            "socketOpen",
+            o().op(25).bytes(&[]).done(),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "socketSend",
+            o().op(26).word(0).bytes(&[]).word(0).done(),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "socketSetFlags",
+            o().op(27).word(0).word(0).word(0).done(),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "readFile",
+            o().op(28).bytes(b"x").word(0).done(),
+            Some("Files are only available during subjective execution"),
+        ),
+        (
+            "emitEvent",
+            o().op(29).word(0).bytes(&[1]).done(),
+            Some("events can only be emitted by a transaction"),
+        ),
+        (
+            "kvOpenAt",
+            o().op(12).word(0).bytes(&[]).word(1).done(),
+            Some(NO_HANDLE),
+        ),
+        ("kvClose", o().op(13).word(0).done(), Some(NO_HANDLE)),
+        (
+            "kvPut",
+            o().op(16).word(0).bytes(b"k").bytes(b"v").word(0).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvRemove",
+            o().op(17).word(0).bytes(b"k").done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvGet",
+            o().op(18).word(0).bytes(b"k").word(8).word(0).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvRemoveRange",
+            o().op(19)
+                .word(0)
+                .bytes(&[])
+                .bytes(&[])
+                .word(0)
+                .word(1)
+                .done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvScan",
+            o().op(2)
+                .word(0)
+                .bytes(&[])
+                .bytes(&[])
+                .word(0)
+                .word(64)
+                .word(1)
+                .word(8)
+                .done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "exportHandles, a handle",
+            o().op(14).bytes(&one_handle).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "exportHandles, none",
+            o().op(14).bytes(&no_handles).done(),
+            None,
+        ),
+        ("importHandles", o().op(15).word(16).done(), None),
+        (
+            "importHandles gives no handle",
+            o().op(15).word(16).op(13).word(0).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvGetStorageUsage",
+            o().op(20).word(16).done(),
+            Some("kvGetStorageUsage requires privileges"),
+        ),
+        // What it may call: verify code by its id, as itself, with no flag
+        (
+            "calls its own id",
+            o().call(id, id, run, &returns_true, 0, 16).done(),
+            None,
+        ),
+        (
+            "calls as another sender",
+            o().call(7, id, run, &o().done(), 0, 16).done(),
+            Some("service is not authorized to call as another sender"),
+        ),
+        (
+            "calls as the account that asked",
+            o().call(conf().value, id, run, &o().done(), 0, 16).done(),
+            Some("service is not authorized to call as another sender"),
+        ),
+        (
+            "calls an account",
+            o().call(id, conf().value, run, &o().done(), 0, 16).done(),
+            Some("verify code calls code this chain does not hold"),
+        ),
+        (
+            "a call in another run mode",
+            o().call(id, id, run, &o().done(), 1, 16).done(),
+            Some(RUN_MODE),
+        ),
+        (
+            "a call with a flag that is none",
+            o().call(id, id, run, &o().done(), 99, 16).done(),
+            Some("Invalid call flags: 99"),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for mode in [DbMode::transaction(), DbMode::rpc(), DbMode::callback()] {
+        for (name, inner, expected) in &table {
+            let error = script_in(&chain, mode, asks(inner)).err();
+            if error.as_deref() != *expected {
+                failures.push(format!(
+                    "{name} ({mode:?}): expected {expected:?}, got {error:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // NO HANDLE OF THE CALLER'S. The caller opens a database and exports
+    // the handle for its next call. Called with no flag under its account,
+    // the callee imports one handle. Asked by its id it imports none, and
+    // a close of handle 0 finds no handle.
+    let imports = o().op(15).word(16).done();
+    let imports_and_closes = o().op(15).word(16).op(13).word(0).done();
+    let exports_and_calls = |service: u64, flags: u64, inner: &[u8]| {
+        o().op(11)
+            .word(2)
+            .bytes(&[])
+            .word(1)
+            .op(14)
+            .bytes(&one_handle)
+            .call(conf().value, service, run, inner, flags, 24)
+            .done()
+    };
+    // What the callee imported: after the caller's open (4 bytes), the
+    // call's result and the callee's output, which is the size of the
+    // list `importHandles` gave it and the list
+    let imported = |output: &[u8]| -> Vec<u32> {
+        let (result, callee) = call_answer(output, 4, 24);
+        assert_eq!(result, 24);
+        let size = u64::from_le_bytes(callee[..8].try_into().unwrap()) as usize;
+        psio::from_pssz(&callee[8..8 + size]).unwrap()
+    };
+    for mode in [DbMode::transaction(), DbMode::rpc()] {
+        let output = script_in(&chain, mode, exports_and_calls(conf().value, 0, &imports));
+        assert_eq!(imported(&output.unwrap()).len(), 1, "{mode:?}");
+        let output = script_in(
+            &chain,
+            mode,
+            exports_and_calls(id, RUN_MODE_VERIFY, &imports),
+        );
+        assert_eq!(imported(&output.unwrap()), Vec::<u32>::new(), "{mode:?}");
+        assert_eq!(
+            script_in(
+                &chain,
+                mode,
+                exports_and_calls(id, RUN_MODE_VERIFY, &imports_and_closes)
+            ),
+            Err(NO_HANDLE.to_string()),
+            "{mode:?}"
+        );
+    }
+
+    // AFTER THE CALL THE CALLER IS WHAT IT WAS. In a transaction it opens
+    // its database to write and puts a row (handle 0, no row was there);
+    // in a query it reads the clock.
+    let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
+    let output = script_in(
+        &chain,
+        DbMode::transaction(),
+        asked
+            .op(11)
+            .word(0)
+            .bytes(&[])
+            .word(3)
+            .op(16)
+            .word(0)
+            .bytes(b"k")
+            .bytes(b"v")
+            .word(0)
+            .done(),
+    )
+    .unwrap();
+    assert_eq!(call_answer(&output, 0, 16).0, 1);
+    assert_eq!(output[24..28], 0u32.to_le_bytes());
+    assert_eq!(output[28..36], (-1i64).to_le_bytes());
+    let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
+    let output = script_in(&chain, DbMode::rpc(), asked.op(5).word(0).done()).unwrap();
+    assert_eq!(output[24..28], 0u32.to_le_bytes());
+    // Its count of services is its own again: with room for one code in
+    // the limits for proofs, the caller asks and then calls an account it
+    // has not called before.
+    let mut limits = psibase::WasmConfigRow::default();
+    limits.numExecutionMemories = 1;
+    let limits_key = psio::to_key(&psibase::WasmConfigRow::key(
+        psibase::PROOF_WASM_CONFIG_TABLE,
+    ));
+    let put = native_put(&limits_key, &psio::to_pssz(&limits));
+    assert_eq!(chain.run(put).error_text(), None);
+    let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
+    let then_calls = asked
+        .call(
+            conf().value,
+            psibase::TRANSACTION_SERVICE.value,
+            0,
+            &[],
+            0,
+            16,
+        )
+        .done();
+    let output = script_in(&chain, DbMode::transaction(), then_calls).unwrap();
+    assert_eq!(call_answer(&output, 0, 16).0, 1);
+    assert_eq!(call_answer(&output, 24, 16).0, 0);
+}
+
+/// Test 5 of 3.5. NEW INSTANCES FOR EACH SUCH CALL: nothing a checker
+/// keeps in its memory or in a global reaches the next question, in the
+/// same run. Inside one call a code has one instance, as in the check of a
+/// claim.
+#[test]
+fn each_call_in_the_run_mode_verify_has_new_instances() {
+    let mut chain = Chain::new("verify-call-instances");
+    chain.set_privileged(true);
+    // Counts its entries, in its memory and in a global, and returns both
+    let counter = wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (global $entries (mut i32) (i32.const 0))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (global.set $entries (i32.add (global.get $entries) (i32.const 1)))
+    (i32.store8 (i32.const 0) (i32.add (i32.load8_u (i32.const 0)) (i32.const 1)))
+    (i32.store8 (i32.const 1) (global.get $entries))
+    (call $setRetval (i32.const 0) (i32.const 2))))"#,
+    )
+    .unwrap();
+    let counter = id_number(&store_code(&mut chain, &counter, 0));
+    // Calls the counter twice, as itself, and returns the second answer
+    let twice = checker(&format!(
+        "(drop (call $call (local.get $service) (i64.const {counter}) (i64.const 0) \
+         (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))) \
+         (call $setRetval (i32.const 512) (i32.wrap_i64 (call $call (local.get $service) \
+         (i64.const {counter}) (i64.const 0) (i32.const 0) (i32.const 0) (i64.const 0) \
+         (i32.const 512) (i32.const 16))))",
+        counter = counter as i64
+    ));
+    let twice = id_number(&store_code(&mut chain, &twice, 0));
+    chain.set_privileged(false);
+    let asks = |ops: Ops, id: u64| ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 2);
+    // One run: the counter, the counter, twice, twice, the counter
+    let mut script = Ops::new();
+    for id in [counter, counter, twice, twice, counter] {
+        script = asks(script, id);
+    }
+    let trace = chain.run(script.done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    let answers: Vec<(i64, Vec<u8>)> = (0..5).map(|i| call_answer(output, i * 10, 2)).collect();
+    let new = (2, vec![1, 1]);
+    let second_entry = (2, vec![2, 2]);
+    assert_eq!(
+        answers,
+        [
+            new.clone(),
+            new.clone(),
+            second_entry.clone(),
+            second_entry,
+            new
+        ]
+    );
+}
+
+/// Test 6 of 3.5. WHERE THE CALL MAY NOT BE MADE: from verify code of
+/// either kind, which calls verify code with no flag, and on an index
+/// thread, where a service calls no service. (The second was so before
+/// this flag value: an index service is refused every call but its one.)
+#[test]
+fn verify_code_and_an_index_service_cannot_ask() {
+    const RUN_MODE: &str = "Can only change run mode in a transaction";
+    let mut chain = Chain::new("verify-call-where");
+    // (with the flag of a verify service, for the listed mode)
+    chain.set_privileged(true);
+    let by_id = conf_id(&chain);
+    let run = MethodNumber::from("run");
+    let returns_true = Ops::new().returns(&[1]).done();
+    // The module asks its own code by id, as `sender`, and returns `true`
+    let asks = |sender: u64, flags: u64| {
+        Ops::new()
+            .call(sender, by_id.value, run.value, &returns_true, flags, 16)
+            .returns(&[1])
+            .done()
+    };
+    let as_claims_code = |script: Vec<u8>| {
+        act_in(
+            &chain,
+            DbMode::verify(),
+            Action {
+                sender: AccountNumber::default(),
+                service: by_id,
+                method: run,
+                rawData: script,
+            },
+        )
+    };
+    // The code a claim names: with no flag it calls verify code; with the
+    // flag it is refused
+    assert_eq!(as_claims_code(asks(by_id.value, 0)), Ok(vec![1]));
+    assert_eq!(
+        as_claims_code(asks(by_id.value, RUN_MODE_VERIFY)),
+        Err(RUN_MODE.to_string())
+    );
+    // A listed verify service, named by its account
+    assert_eq!(
+        script_in(
+            &chain,
+            DbMode::verify_listed(),
+            asks(conf().value, RUN_MODE_VERIFY)
+        ),
+        Err(RUN_MODE.to_string())
+    );
+    // The code a service asked, when it asks in its turn
+    let asks_through = Ops::new()
+        .call(
+            conf().value,
+            by_id.value,
+            run.value,
+            &asks(by_id.value, RUN_MODE_VERIFY),
+            RUN_MODE_VERIFY,
+            16,
+        )
+        .returns(&[1])
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), asks_through),
+        Err(RUN_MODE.to_string())
+    );
+    // On an index thread
+    assert_eq!(
+        script_in(
+            &chain,
+            DbMode::index(1),
+            asks(conf().value, RUN_MODE_VERIFY)
+        ),
+        Err("an index service cannot call another service".to_string())
+    );
+}
+
+/// Test 7 of 3.5. NOTHING IS RECORDED, AND EVERY NODE MAKES THE CALL: a
+/// block whose transactions ask is applied by a second node to the same
+/// block ids and the same state as the node that produced it, and holds no
+/// subjective data for them.
+#[test]
+fn a_block_with_a_call_in_the_run_mode_verify_replays_the_same() {
+    use psibase::{Block, Checksum256, DbId, Tapos, TimePointSec};
+    let checker_module = reads_proof();
+    let id = psibase::code_id(&psibase::CodeByHashRow::of_module(&checker_module, 0, 0).codeHash);
+    // A `transact` that asks. A transaction that holds the marker `ASK!`
+    // has after it the id of the code to ask (8 bytes), the size of the
+    // arguments (4 bytes) and the arguments. What `call` returned (8
+    // bytes) and the first 8 bytes of its destination are put under the
+    // key `answer` of the `service` database.
+    let transact = wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "answer")
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $p i32) (local $end i32)
+    (local.set $end (i32.add (local.get $at) (local.get $size)))
+    (local.set $p (local.get $at))
+    (block $found
+      (loop $scan
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 16)) (local.get $end))
+          (then (return)))
+        (br_if $found (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x214b5341)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $scan)))
+    (i64.store (i32.const 512)
+      (call $call (i64.const {transact})
+        (i64.load align=1 (i32.add (local.get $p) (i32.const 4)))
+        (i64.const 0)
+        (i32.add (local.get $p) (i32.const 16))
+        (i32.load align=1 (i32.add (local.get $p) (i32.const 12)))
+        (i64.const 3) (i32.const 520) (i32.const 8)))
+    (drop (call $kvPut
+      (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3))
+      (i32.const 16) (i32.const 6) (i32.const 512) (i32.const 16) (i32.const 0)))))"#,
+        transact = psibase::TRANSACTION_SERVICE.value as i64
+    ))
+    .unwrap();
+    let signed = |transaction: Transaction| SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    };
+    // The first block: the `transact` above, and the checker as the code
+    // of an account, which stores it and binds its id
+    let genesis = signed(Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            rawData: psio::to_pssz(&GenesisActionData {
+                debug: None,
+                memo: String::new(),
+                services: vec![
+                    GenesisService::of_module(
+                        psibase::TRANSACTION_SERVICE,
+                        CodeRow::IS_PRIVILEGED,
+                        1,
+                        &transact,
+                    ),
+                    GenesisService::of_module("checker".parse().unwrap(), 0, 1, &checker_module),
+                ],
+            }),
+            ..Default::default()
+        }],
+        claims: Vec::new(),
+    });
+    // A transaction that has the checker asked about this proof
+    let asking = |n: i64, proof: &[u8]| {
+        let args = verify_args(u64::from_le_bytes(id), proof);
+        let mut data = b"ASK!".to_vec();
+        data.extend_from_slice(&id);
+        data.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        data.extend_from_slice(&args);
+        signed(Transaction {
+            tapos: Tapos {
+                expiration: TimePointSec::from_ticks(n),
+                ..Default::default()
+            },
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                rawData: data,
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+    };
+
+    struct Node {
+        _scratch: Scratch,
+        system_context: Rc<SystemContext>,
+        writer: WriterPtr,
+        revision: ConstRevisionPtr,
+    }
+    impl Node {
+        fn new(name: &str) -> Node {
+            let scratch = Scratch::new(name);
+            let shared = SharedDatabase::open(
+                &scratch.join("node"),
+                &DatabaseConfig::with_sizes(1 << 27),
+                OpenMode::CreateNew,
+            )
+            .unwrap();
+            let system_context = Rc::new(SystemContext::new(
+                shared.clone(),
+                WasmCache::new(16, None).unwrap(),
+            ));
+            let writer = shared.create_writer();
+            let revision = shared.get_head();
+            Node {
+                _scratch: scratch,
+                system_context,
+                writer,
+                revision,
+            }
+        }
+        fn context(&self, producing: bool) -> Rc<BlockContext> {
+            BlockContext::new(
+                &self.system_context,
+                self.revision.clone(),
+                self.writer.clone(),
+                producing,
+            )
+            .unwrap()
+        }
+        /// Produces a block of these transactions: the block and its id.
+        fn produce(
+            &mut self,
+            transactions: Vec<SignedTransaction>,
+            undo: bool,
+        ) -> (Block, Checksum256) {
+            let bc = self.context(true);
+            bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+            for transaction in transactions {
+                let (trace, result) = bc.push_transaction(transaction, undo, true);
+                result.unwrap_or_else(|e| panic!("{}\n{trace}", e.what()));
+            }
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .unwrap();
+            self.revision = revision;
+            let block = bc.current.borrow().clone();
+            (block, id)
+        }
+        /// Applies a block another node produced: its id here.
+        fn apply(&mut self, block: &Block) -> Result<Checksum256, String> {
+            let bc = self.context(false);
+            bc.make_state_delta(block.header.previousDelta)
+                .map_err(|e| e.what())?;
+            bc.start_block(block.clone()).map_err(|e| e.what())?;
+            bc.exec_all_in_block().map_err(|e| e.what())?;
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .map_err(|e| e.what())?;
+            self.revision = revision;
+            Ok(id)
+        }
+        /// The row the `transact` above keeps, as this node's head has it
+        fn answer(&self) -> Option<Vec<u8>> {
+            let database = psinode_native::db::Database::new(
+                self.system_context.shared_database.clone(),
+                self.revision.clone(),
+            );
+            let _reading = database.start_read().unwrap();
+            database
+                .kv_get_raw(DbId::Service, b"answer")
+                .unwrap()
+                .map(|row| row.to_vec())
+        }
+    }
+    let told = |result: i64, first: u8| {
+        let mut row = result.to_le_bytes().to_vec();
+        row.extend_from_slice(&[first, 0, 0, 0, 0, 0, 0, 0]);
+        Some(row)
+    };
+
+    let mut producer = Node::new("verify-call-producer");
+    let mut follower = Node::new("verify-call-follower");
+    let (first, first_id) = producer.produce(vec![genesis], false);
+    assert_eq!(follower.apply(&first), Ok(first_id));
+    assert_eq!((producer.answer(), follower.answer()), (None, None));
+
+    // A block with one transaction that asks about a good proof
+    let (block, id_here) = producer.produce(vec![asking(1, b"a proof: y")], true);
+    assert_eq!(block.transactions.len(), 1);
+    // Nothing was recorded for the call
+    assert_eq!(block.subjectiveData, vec![Vec::<Vec<u8>>::new()]);
+    assert_eq!(producer.answer(), told(1, 1));
+    // The node that applies it makes the call itself, and agrees
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told(1, 1));
+
+    // A block with two: a bad proof (the checker's 00), then one for which
+    // the checker returns nothing. The row is the second's.
+    let (block, id_here) = producer.produce(
+        vec![asking(2, b"a proof: n"), asking(3, b"a proof: ?")],
+        true,
+    );
+    assert_eq!(block.subjectiveData, vec![Vec::<Vec<u8>>::new(); 2]);
+    assert_eq!(producer.answer(), told(0, 0));
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told(0, 0));
+    let (block, id_here) = producer.produce(vec![asking(4, b"a proof: n")], true);
+    assert_eq!(producer.answer(), told(1, 0));
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told(1, 0));
+}
