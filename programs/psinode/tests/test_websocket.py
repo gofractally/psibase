@@ -96,10 +96,19 @@ class TestWebSocket(unittest.TestCase):
 
         # What the node does not take. The socket is not closed by it and
         # nothing of it is kept: the payload that follows is what closes
-        # the socket, with its own code and reason.
+        # the socket, with its own code and reason. Each is refused in its
+        # own words, which the node's log has: the sentence of the first
+        # check the payload fails, in the order length, code, reason, and
+        # no other.
         no_code = "a close frame's payload starts with its 2-byte code"
         not_a_services = "a service's close code is 4000 to 4999"
         not_text = "a close frame's reason is at most 123 bytes of UTF-8"
+        sentences = (no_code, not_a_services, not_text)
+        def said():
+            # How often the node's log has each of the three sentences
+            with a.log() as f:
+                log = f.read()
+            return [log.count(words) for words in sentences]
         refused = [
             (b'', no_code),
             (b'\x11', no_code),
@@ -110,18 +119,24 @@ class TestWebSocket(unittest.TestCase):
             (payload(1008, b'too slow'), not_a_services),
             (payload(4401, b'x' * 124), not_text),
             (payload(4401, b'\xff\xfe'), not_text),
+            # Two rules broken at once: the earlier check is the one said.
+            # A code that is not a service's with a reason that is too long,
+            # and with one that is not UTF-8:
+            (payload(999, b'x' * 124), not_a_services),
+            (payload(999, b'\xff\xfe'), not_a_services),
+            # one byte is too short whatever code it would begin (0x03
+            # begins none of a service's; 0x11, above, begins 4401)
+            (b'\x03', no_code),
         ]
-        for bad, _ in refused:
+        for bad, words in refused:
+            before = said()
             async with connect() as websocket:
                 await websocket.send(bad)
                 await websocket.send(payload(4402, b'after'))
                 self.assertEqual(await ended(websocket),
                                  (['closing', 'closing'], (4402, 'after')), bad)
-        # Each was refused in its own words: the node's log has them
-        with a.log() as f:
-            log = f.read()
-        for words in (no_code, not_a_services, not_text):
-            self.assertIn(words, log)
+            newly = [now > was for was, now in zip(before, said())]
+            self.assertEqual(newly, [words == each for each in sentences], bad)
 
     @testutil.psinode_test
     async def test_fast_recv(self, cluster):
