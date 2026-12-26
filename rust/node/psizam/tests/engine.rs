@@ -1204,6 +1204,65 @@ fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
     assert_eq!(cache.stats().loaded, 0);
 }
 
+/// THE CODE A CLAIM NAMES IS HELD TO ITS RULE WHERE A CACHE OF THE CLAIM
+/// ENGINES ADMITS IT, BEFORE A COMPILER IS GIVEN IT
+/// (`doc/consensus/claims.md`, section 7; the cases of the rule are
+/// `tests/claim_code.rs`). A module with one operator of floats is refused
+/// there in the rule's words, and nothing is compiled; the same module
+/// with an operator of integers in its place is compiled there; and a
+/// cache of the engines that count nothing, and one of the index threads'
+/// engines, admit and compile the module with the float.
+#[test]
+fn a_cache_of_the_claim_engines_refuses_a_float_before_it_compiles() {
+    let imports = host_imports::<Double>().unwrap();
+    let options = VmOptions::default();
+    let module = |body: &str| {
+        wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1)
+                 (func (export "called") (param i64 i64 i64 i32 i32) {body}))"#
+        ))
+        .unwrap()
+    };
+    let float = module("(drop (f64.sqrt (f64.const 2)))");
+    let plain = module("(drop (i64.popcnt (i64.const 2)))");
+    let obtain = |cache: &ModuleCache<'_, Double>, wasm: &Vec<u8>| {
+        cache
+            .obtain(
+                &key_of(wasm, &options, 0),
+                &options,
+                Scope::Chain,
+                || Ok::<_, String>(wasm.clone()),
+                None,
+            )
+            .map(|_| ())
+    };
+
+    let claims = Runtimes::metered_every_operator(false, 4, &imports).unwrap();
+    let cache = ModuleCache::new(&claims, 8, None);
+    match obtain(&cache, &float) {
+        Err(ObtainError::Refused(refusal)) => assert_eq!(
+            (refusal.stage, &*refusal.reason),
+            (
+                psizam::admission::Stage::Claim,
+                "the float operator 0x44: a claim's code may hold none"
+            )
+        ),
+        other => panic!("{:?}", other.map_err(|e| e.to_string())),
+    }
+    assert_eq!(cache.stats().compiled, 0);
+    obtain(&cache, &plain).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(cache.stats().compiled, 1);
+
+    for others in [
+        Runtimes::new(false, 4, &imports).unwrap(),
+        Runtimes::metered(false, 4, &imports).unwrap(),
+    ] {
+        let cache = ModuleCache::new(&others, 8, None);
+        obtain(&cache, &float).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(cache.stats().compiled, 1);
+    }
+}
+
 /// WHAT THE LARGEST INSTANCE THE LIMITS FOR PROOFS ALLOW TAKES TO MAKE, TO
 /// DIRTY AND TO END (doc/consensus/claims-build.md, 4.1, "The numbers":
 /// what `setup` stands for). On an engine that counts a claim's gas, with

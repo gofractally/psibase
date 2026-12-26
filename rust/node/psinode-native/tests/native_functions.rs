@@ -8787,7 +8787,9 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// executed there, and refused by a node that checks. NOR WHAT LOADING A
 /// CODE SAYS, with nothing of the code run: a block whose claim names
 /// bytes with a tail call in them (stored under code version 2; code
-/// named by its id is judged by the rules of version 0), and one whose
+/// named by its id is judged by the rules of version 0), one whose
+/// claim names bytes with an operator of floats in them (the code a
+/// claim names holds none: `claims.md`, section 7), and one whose
 /// claim's code is made with more pages than its budget leaves, are
 /// executed there and refused by a node that checks. So is a block with
 /// a claim on a chain whose limits for proofs give a run the stack its
@@ -8831,6 +8833,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     const UNBOUND: u64 = u64::from_le_bytes([7; 8]);
     const TAIL_CALL: &str = "code named by its id has a tail call: \
         it is run by the rules of code version 0, which have none";
+    const FLOAT: &str = "the float operator 0x44: a claim's code may hold none";
     const STACK: &str = "max_stack_bytes is larger than the wasmtime engine's native stack allows";
     const NO_ROOM: &str = "exceeded maximum number of running services";
     const PAGES: &str = "native WASM policy exceeds memory32 page limit";
@@ -8840,7 +8843,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // The chains, alike: each holds the burner, a code that never ends, one
     // that does not accept, the id of a code it held and holds no more
     // (its row removed: the id is bound still), bytes with a tail call in
-    // them (stored under code version 2, which admits them), a code
+    // them (stored under code version 2, which admits them), bytes that
+    // accept, were they run, after an operator of floats, a code
     // made with three pages whose start section's function aborts with
     // "no": run at all, it says so; and a code that costs the least stack
     // an accepted code can: it accepts in the function its start section
@@ -8852,6 +8856,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         refusing: u64,
         gone: u64,
         tail: u64,
+        float: u64,
         wide: u64,
         least: u64,
         flat: u64,
@@ -8889,6 +8894,13 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         )
         .unwrap();
         let tail = id_number(&store_code(&mut on.chain, &tail, 2));
+        let float = stored(
+            &mut on.chain,
+            &checker(
+                "(drop (f64.sqrt (f64.const 4))) \
+                 (call $setRetval (i32.const 0) (i32.const 1))",
+            ),
+        );
         let wide = stored(
             &mut on.chain,
             &with_memory(
@@ -8926,6 +8938,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             refusing,
             gone: id_number(&row),
             tail,
+            float,
             wide,
             least,
             flat,
@@ -9026,7 +9039,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             answer("checks", &block, false),
         ]
     };
-    let cases: [(&str, Made, [Option<&str>; 3]); 32] = [
+    let cases: [(&str, Made, [Option<&str>; 3]); 33] = [
         // B1
         (
             "a budget and no claim",
@@ -9207,8 +9220,9 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             [None, None, Some(NOT_ACCEPTED)],
         ),
         // NOR WHAT LOADING A CODE SAYS, which a node that checks finds
-        // with nothing of the code run: bytes with a tail call in them
-        // are refused where they are admitted for a claim; and the pages
+        // with nothing of the code run: bytes with a tail call in them,
+        // and bytes with an operator of floats in them, are refused
+        // where they are admitted for a claim; and the pages
         // a code is made with are drawn before its instance is made (this
         // one's three cost more than the budget leaves; had its start
         // section's function run, the refusal would be its "no")
@@ -9223,6 +9237,18 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 )]
             },
             [None, None, Some(TAIL_CALL)],
+        ),
+        (
+            "a claim whose code has an operator of floats in it",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(at.float, proof())],
+                    None,
+                )]
+            },
+            [None, None, Some(FLOAT)],
         ),
         (
             "a claim whose code is made with more pages than its budget leaves",

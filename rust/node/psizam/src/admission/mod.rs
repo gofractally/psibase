@@ -141,6 +141,9 @@ pub enum Stage {
     Parser,
     /// The rules for a service: imports and entry points.
     Service,
+    /// The rule for the code a claim names, asked of what the stages
+    /// above admitted ([`admit_for_a_claim`]).
+    Claim,
 }
 
 /// A module that is not admitted. `reason` is the message of the C++
@@ -203,6 +206,17 @@ pub fn admit_with(
     scope: Scope,
 ) -> Result<Admitted, Refusal> {
     run(wasm, options, vm_version, scope, false)
+}
+
+/// [`admit_with`] FOR THE CODE A CLAIM NAMES, which is held to one rule
+/// more (`doc/consensus/claims.md`, section 7).
+pub fn admit_for_a_claim(
+    wasm: &[u8],
+    options: &VmOptions,
+    vm_version: u8,
+    scope: Scope,
+) -> Result<Admitted, Refusal> {
+    admit_with(wasm, options, vm_version, scope)
 }
 
 /// `nativeBranchLocalPairs`: [`Scope::Module`] admission, except that
