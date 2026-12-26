@@ -654,9 +654,7 @@ fn a_new_shared_accounts_name_is_held_to_what_the_services_take() {
     for hashed in ["tkbznonku", "our-team-of-2026-treasur", "acme-treasury"] {
         assert_eq!(
             made(hashed).unwrap_err().text(),
-            format!(
-                "A shared account cannot be named {hashed} yet. Try a shorter or simpler name."
-            ),
+            format!("An account cannot be named {hashed} yet. Try a shorter or simpler name."),
         );
     }
     // What the services refuse of any name is refused as before: under 8 characters, x-, 25 characters.
@@ -664,6 +662,58 @@ fn a_new_shared_accounts_name_is_held_to_what_the_services_take() {
         assert_eq!(
             made(bad).unwrap_err().text(),
             format!("{bad:?} cannot be a new account's name"),
+        );
+    }
+}
+
+/// WHAT A PAGE IS TOLD OF A NAME AS IT IS TYPED (`name_refusal`): nothing
+/// for a name that can be made, and for one that cannot the sentence a
+/// person is shown. It is the very sentence `create` refuses the name with
+/// before anything is sent (`new_account_args`): the two are one.
+#[test]
+fn what_is_said_of_a_name_as_it_is_typed_is_what_its_making_would_be_refused_with() {
+    let good = [
+        "ourteam12",
+        "teamaccount",
+        "shared-team",
+        "ourteam2026",
+        "1ourteam",
+    ];
+    // (Of 9 characters, of 24, and one a person would choose: each a name its number does not give back.)
+    let hashed = ["tkbznonku", "our-team-of-2026-treasur", "acme-treasury"];
+    // (Under 8 characters, x-, 25 characters, a capital, nothing typed.)
+    let bad = [
+        "ourteam",
+        "x-ourteam1",
+        "a234567890123456789012345",
+        "OurTeam12",
+        "",
+    ];
+    for name in good {
+        assert_eq!(name_refusal(name), None, "{name}");
+    }
+    for name in hashed {
+        assert_eq!(
+            name_refusal(name),
+            Some(format!(
+                "An account cannot be named {name} yet. Try a shorter or simpler name."
+            )),
+        );
+    }
+    for name in bad {
+        assert_eq!(
+            name_refusal(name),
+            Some(format!("{name:?} cannot be a new account's name")),
+        );
+    }
+    // And of every one of them it is what the making says.
+    for name in good.iter().chain(&hashed).chain(&bad) {
+        assert_eq!(
+            name_refusal(name),
+            new_account_args("alice", name, 1, 1, &[])
+                .err()
+                .map(|refused| refused.text().to_string()),
+            "{name}"
         );
     }
 }

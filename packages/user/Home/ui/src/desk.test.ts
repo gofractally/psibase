@@ -462,23 +462,27 @@ describe("an app that leaves the account's list", () => {
     });
 });
 
-describe("the account panel's two ways to an account that is not listed", () => {
+describe("the account panel's ways to an account that is not listed", () => {
     // THE FAULTS: the old label back ("＋ Another account", which a person looking to MAKE an account pressed and
-    // was sent to the sign-in page's chooser); the two rows the other way round; the making not set apart by a rule;
-    // a "＋" on the row that makes nothing; a row to make an account on a network that has no Invite app.
-    it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
-        expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
+    // was sent to the sign-in page's chooser); a "＋" on the row that makes nothing; A SECOND ROW THAT MAKES AN
+    // ACCOUNT (the Invite app's "＋ Create a new account" stood here under a rule of its own, whatever was handed
+    // in: under "＋ New account" a person had two rows they could not tell apart).
+    it("logging in, in the sign-in page's own words and with no ＋: where nothing is handed in, that and nothing else", () => {
+        expect(accountWays()).toEqual([{ way: "log-in", label: "Log in to another account" }]);
     });
-    it("the rows that make an account under an auth service come before both, in the order handed in", () => {
+    it("what is handed in as the rows that make an account comes before it, in the order handed in", () => {
+        // (Two here, so that an order can be told. Home hands in one: roles-hooks.ts `makeAccountWays`.)
         const make = [
-            { way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html" },
-            { way: "make" as const, id: "b", label: "＋ New shared account", app: "two", path: "/new.html" },
+            { way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html#new" },
+            { way: "make" as const, id: "b", label: "＋ Another", app: "two", path: "/other.html" },
         ];
-        expect(accountWays(true, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
-        expect(accountWays(false, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
+        expect(accountWays(make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
     });
-    it("a network without the Invite app: logging in, and nothing else", () => {
-        expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
+    it("NO ROW OF THE PANEL'S OWN MAKES AN ACCOUNT: the rows with a ＋ are the ones handed in, and no rule sets another apart", () => {
+        const make = [{ way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html#new" }];
+        const ways = accountWays(make);
+        expect(ways.filter((row) => row.label.startsWith("＋"))).toEqual(make);
+        expect(ways.map((row) => row.way)).toEqual(["make", "log-in"]);
     });
 });
 

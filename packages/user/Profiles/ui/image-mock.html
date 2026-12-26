@@ -1,0 +1,162 @@
+<!doctype html>
+<!--
+    HOW A PERSON IS DRAWN, AND WHAT THEY MAY CHANGE ABOUT IT: A MOCK (gofractally/psibase#3075).
+    `yarn mock:image` writes mock-dist/image-mock.html, one file that opens from disk.
+
+    A person's image is a rim worked out from their account's name, and inside it the account's robot or their own
+    picture (common-lib `person-coin.ts`). Three views, chosen by the strip the mock puts above the page
+    (src/image-mock.ts says what each address shows): the people of a list, one's own profile with the three things
+    that are paid for, and the image of a name as it is typed. The page is src/image-page.ts; here it has the dummy
+    hooks, sample data and stand-in prices. Nothing live is wired: Profiles' own page (index.html) is as it was.
+
+    Sizes: every control is at least 44 px high. Dark, light or the device's: the mock follows the device's scheme
+    (the live page would have the person's setting, as index.html does).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Profile (mock)</title>
+        <style>
+            :root {
+                --bg: #f5f6f8;
+                --panel: #ffffff;
+                --ink: #151922;
+                --muted: #5b6474;
+                --line: #e2e5eb;
+                --track: #c3c9d4;
+                --accent: #3b5bdb;
+                --accent-ink: #ffffff;
+                --warn-bg: #fff4e5;
+                --warn-ink: #8a4b00;
+                --bad: #b42318;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #0f1115;
+                    --panel: #181b21;
+                    --ink: #eceef2;
+                    --muted: #9aa3b2;
+                    --line: #272b33;
+                    --track: #4b5262;
+                    --accent: #7c93ff;
+                    --accent-ink: #0f1115;
+                    --warn-bg: #3a2a10;
+                    --warn-ink: #ffcf8a;
+                    --bad: #ff8a7a;
+                }
+            }
+            * { box-sizing: border-box; }
+            body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+            main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+            h2 { font-size: 1.05rem; margin: 0; }
+            p { margin: 0; }
+            .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0.6rem 1.1rem 1.2rem; margin-bottom: 1rem; min-width: 0; }
+            .panel > header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 44px; margin-bottom: 0.25rem; }
+            button { min-height: 44px; min-width: 44px; font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 9px; padding: 0.45rem 0.9rem; cursor: pointer; }
+            button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
+            button:disabled { opacity: 0.55; cursor: default; }
+            input[type="text"] { width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0.55rem 0.7rem; }
+            input[type="text"]:disabled { opacity: 0.55; }
+            input[data-form-type="other"]::-webkit-credentials-auto-fill-button, input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
+            [hidden] { display: none !important; }
+
+            /* A person's image: its place has its size before anything is drawn in it. */
+            .image { display: block; flex: none; line-height: 0; }
+            .image svg { display: block; width: 100%; height: 100%; }
+            .shown { font-weight: 650; }
+            .handle { color: var(--muted); font-size: 0.9rem; }
+
+            /* The "i" that opens the examples: a small round mark in a place 44 px wide. */
+            .why { border: 0; background: none; padding: 0; display: grid; place-items: center; margin-right: -0.5rem; }
+            .why span { width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--muted); color: var(--muted); display: grid; place-items: center; font: italic 700 15px/1 Georgia, "Times New Roman", serif; }
+            .why:hover span { border-color: var(--accent); color: var(--accent); }
+            .why-dialog { width: min(32rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); padding: 0.6rem 1.1rem 1.1rem; }
+            .why-dialog::backdrop { background: rgba(10, 12, 16, 0.55); }
+            .why-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+            .why-dialog .close { border: 0; background: none; font-size: 1.6rem; line-height: 1; padding: 0; margin-right: -0.5rem; }
+            .cases { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+            .cases li { display: flex; align-items: center; gap: 1rem; padding: 0.75rem 0; border-top: 1px solid var(--line); }
+            .cases li:first-child { border-top: 0; }
+            .drawing { flex: none; width: 9.5rem; display: flex; align-items: flex-start; justify-content: center; gap: 0.6rem; }
+            .drawing .then { align-self: center; color: var(--muted); }
+            .called { display: flex; flex-direction: column; align-items: center; gap: 0.2rem; font-size: 0.8rem; font-weight: 650; }
+            .credit { color: var(--muted); font-size: 0.75rem; border-top: 1px solid var(--line); padding-top: 0.75rem; }
+            .credit a { color: inherit; }
+
+            /* The people of a list: rows, and large. */
+            #page[data-show="people"] { display: grid; grid-template-columns: minmax(0, 24rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+            main:has(#page[data-show="people"]) { max-width: 64rem; }
+            .rows, .cards { list-style: none; margin: 0; padding: 0; }
+            .person-row { display: flex; align-items: center; gap: 0.75rem; min-height: 60px; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+            .person-row:first-child { border-top: 0; }
+            .who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+            .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .says { color: var(--muted); font-size: 0.9rem; }
+            .at { flex: none; align-self: flex-start; color: var(--muted); font-size: 0.8rem; padding-top: 0.2rem; }
+            .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1.25rem 0.5rem; }
+            .person-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 0.1rem; min-width: 0; overflow-wrap: anywhere; }
+            .person-card .image { margin-bottom: 0.4rem; }
+            .unread { color: var(--warn-ink); background: var(--warn-bg); border-radius: 10px; padding: 0.4rem 0.4rem 0.4rem 0.9rem; }
+
+            /* One's own image, as others will see it; and under it what is paid for, on one grid: what, the control, the price. */
+            .card { display: flex; align-items: center; gap: 1rem; margin: 0.25rem 0 1rem; }
+            .card .names { min-width: 0; overflow-wrap: anywhere; }
+            .card .shown { font-size: 1.25rem; }
+            .chip { display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.5rem; border-radius: 999px; background: var(--warn-bg); color: var(--warn-ink); font-size: 0.8rem; font-weight: 500; vertical-align: middle; }
+            .paid { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; column-gap: 1rem; align-items: center; }
+            .paid .line { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; min-height: 60px; border-top: 1px solid var(--line); }
+            .has { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; gap: 0.35rem; color: var(--muted); font-size: 0.9rem; min-height: 2rem; }
+            .what { color: var(--muted); font-size: 0.9rem; }
+            .control { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
+            .price { display: flex; align-items: center; justify-content: flex-end; gap: 0.4rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .amount { display: inline-flex; align-items: center; gap: 0.3rem; }
+            .coin { display: block; width: 18px; height: 18px; }
+            .was { color: var(--muted); }
+            .owned { color: var(--muted); }
+            .short, .short .was { color: var(--bad); }
+            button.primary.short { color: var(--accent-ink); }
+            .switch { display: inline-flex; align-items: center; min-height: 44px; min-width: 46px; cursor: pointer; }
+            .switch input { appearance: none; -webkit-appearance: none; position: relative; width: 46px; height: 26px; margin: 0; border-radius: 999px; background: var(--track); cursor: pointer; transition: background 0.15s; }
+            .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); transition: transform 0.15s; }
+            .switch input:checked { background: var(--accent); }
+            .switch input:checked::after { transform: translateX(20px); }
+            .switch input:disabled { opacity: 0.55; cursor: default; }
+            .switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+            .paid .unread { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.5rem; }
+            .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; margin-top: 0.9rem; }
+            .status { flex: 1 1 10rem; }
+            .status:empty { display: none; }
+            .bad { color: var(--bad); }
+
+            /* A name being typed, and its image beside it. */
+            .pick-line { display: flex; align-items: center; gap: 1rem; }
+
+            @media (max-width: 800px) {
+                #page[data-show="people"] { grid-template-columns: minmax(0, 1fr); }
+            }
+            @media (max-width: 520px) {
+                main { padding: 1rem 0.75rem 2rem; }
+                .panel { padding: 0.4rem 0.9rem 1rem; }
+                .cards { grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); }
+                /* What and its price on one line, the control under them at the grid's whole width. */
+                .paid { grid-template-columns: minmax(0, 1fr) max-content; }
+                .paid .line { padding: 0.5rem 0 0.6rem; row-gap: 0.25rem; }
+                .paid .line .what { grid-column: 1; grid-row: 1; }
+                .paid .line .price { grid-column: 2; grid-row: 1; }
+                .paid .line .control { grid-column: 1 / -1; grid-row: 2; }
+                .cases li { align-items: flex-start; gap: 0.75rem; }
+                .drawing { width: 8.25rem; gap: 0.3rem; }
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <div id="page"></div>
+        </main>
+        <script type="module" src="/src/image-mock.ts"></script>
+    </body>
+</html>

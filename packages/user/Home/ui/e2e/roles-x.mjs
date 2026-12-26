@@ -225,9 +225,9 @@ const carries = (value, who) => {
 };
 const short = (r) => ("failed" in r ? `refused/failed: ${r.failed}` : `answered ${JSON.stringify(r.answer)}`).slice(0, 150);
 try {
-    // THE PERSON ACCEPTS THE TEAM'S INVITATION, as a person does: Home's account menu, "＋ New shared account", the
-    // invitation's "Accept" (the walks' own way of it, with what it holds: MultiAuth ui/e2e/accept-invite.mjs). The
-    // passkey's uses are the browser's own count, over all the device's passkeys.
+    // THE PERSON ACCEPTS THE TEAM'S INVITATION, as a person does: Home's account menu, "＋ New account", the form's
+    // "‹ Your accounts", the invitation's "Accept" (the walks' own way of it, with what it holds: MultiAuth
+    // ui/e2e/accept-invite.mjs). The passkey's uses are the browser's own count, over all the device's passkeys.
     const prompts = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
     const accepted = await acceptInvitation({ tag: "[roles-x]", presses: 0 }, page, team, { prompts });
     say(accepted.reds.length === 0, `THE PERSON ACCEPTS THE INVITATION TO ${team} ON THE PAGE THE ACCOUNT MENU OFFERS, each thing pressed in the window with nothing over it: ${accepted.said}${accepted.reds.length ? `; ${accepted.reds.join("; ")}` : ""}`);

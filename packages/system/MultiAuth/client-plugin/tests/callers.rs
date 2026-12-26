@@ -246,6 +246,37 @@ fn the_names_of_accounts_are_for_the_apps_own_view() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// FAULT: another app's plugin, another app's view or the host has this plugin
+// say what it would refuse of a name; or the answer is waited for from the node
+// while a person types.
+#[test]
+fn what_is_said_of_a_name_is_for_the_apps_own_view_and_nobody_is_asked_for_it() {
+    signed_in();
+    let long = "our-team-of-2026-treasur";
+    let wrong = held_to(
+        vec![("name_refusal", one(long))],
+        &NOT_THE_OWN_VIEW,
+        OWN_PAGE,
+        &[("auth-multi/view", APP)],
+        // (No query: it is a fact of the name's text and of this program.)
+        0,
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // What the own view is answered: the sentence, and nothing for a name that can be made.
+    let said = |request: u64, name: &str| {
+        let (answer, seen) = call("auth-multi/view", APP, request, "name_refusal", one(name));
+        assert_eq!((seen.queries, seen.presented), (0, 0), "{name}");
+        psio::from_pssz::<Option<String>>(&answer.unwrap()).unwrap()
+    };
+    assert_eq!(
+        said(90, long),
+        Some(format!(
+            "An account cannot be named {long} yet. Try a shorter or simpler name."
+        ))
+    );
+    assert_eq!(said(91, "ourteam12"), None);
+}
+
 #[test]
 fn the_contracts_reads_are_for_the_host() {
     signed_in();

@@ -17,6 +17,7 @@
 //! | `ready_of` `ready_count` `send_outcome` `names`          |                     |
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
 //! | `propose_invite_members`                                 | the app's own view  |
+//! | `name_rule` `name_refusal`                               | the app's own view  |
 //! | `create` `accept_invite` `decline_invite`                | the app's own view  |
 //! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
 //! | `wrap` `render` `working_on` `page` `level`              | the host            |
@@ -399,6 +400,25 @@ pub fn name_is_given_back(name: &str) -> bool {
     account(name).is_ok_and(|number| number.to_string() == name)
 }
 
+/// WHY `name` CANNOT BE A NEW ACCOUNT'S NAME, in a sentence a person is
+/// shown; none: nothing of the name itself is refused. THE ONE PLACE that
+/// says it: `new_account_args` refuses a name with this sentence before
+/// anything is sent, and a page that asks as a name is typed (`name_refusal`
+/// of the plugin) is answered the same. It is a fact of the name's text and
+/// of this program alone ([`name_rule`], [`name_is_given_back`]): nothing is
+/// read. Whether the name is taken is not known here.
+pub fn name_refusal(name: &str) -> Option<String> {
+    if !name_fits(&name_rule(), name) {
+        return Some(format!("{name:?} cannot be a new account's name"));
+    }
+    if !name_is_given_back(name) {
+        return Some(format!(
+            "An account cannot be named {name} yet. Try a shorter or simpler name."
+        ));
+    }
+    None
+}
+
 /// One person a new account invites, as `newAccount` takes it.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct PackedInvited {
@@ -417,15 +437,8 @@ pub fn new_account_args(
     control: u8,
     invited: &[Invite],
 ) -> Result<Vec<u8>> {
-    if !name_fits(&name_rule(), name) {
-        return Err(Error::new(format!(
-            "{name:?} cannot be a new account's name"
-        )));
-    }
-    if !name_is_given_back(name) {
-        return Err(Error::new(format!(
-            "A shared account cannot be named {name} yet. Try a shorter or simpler name."
-        )));
+    if let Some(why) = name_refusal(name) {
+        return Err(Error::new(why));
     }
     // (By number: the maker is who is signed in, said by name; somebody invited may be said as the text of a number.)
     let (maker, made) = (account(maker)?, account(name)?);
@@ -1195,6 +1208,11 @@ impl ApiHandler for AuthMulti {
     async fn name_rule(&self) -> Result<NameRule> {
         own_view_only()?;
         Ok(name_rule())
+    }
+
+    async fn name_refusal(&self, name: String) -> Result<Option<String>> {
+        own_view_only()?;
+        Ok(name_refusal(&name))
     }
 
     async fn create(

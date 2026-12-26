@@ -1171,7 +1171,7 @@ leaves(A2);
 /** The rows of the account's menu that are ways to an account, as the open menu reads. */
 const waysOf = (page) =>
     page.evaluate(() =>
-        [...document.querySelectorAll('#panel-me.open .head, #panel-me.open [data-switch], #panel-me.open [data-do="switch"], #panel-me.open [data-do="make-account"], #panel-me.open #me-new-account, #panel-me.open [data-do="sign-out"]')].map((el) => `${el.matches("[data-switch]") ? "(an account) " : ""}${(el.textContent ?? "").replace(/\s+/g, " ").trim()}`),
+        [...document.querySelectorAll('#panel-me.open .head, #panel-me.open [data-switch], #panel-me.open [data-do="switch"], #panel-me.open [data-do="make-account"], #panel-me.open [data-do="sign-out"]')].map((el) => `${el.matches("[data-switch]") ? "(an account) " : ""}${(el.textContent ?? "").replace(/\s+/g, " ").trim()}`),
     );
 /** Home's own page said that it is the new account's: the turn's border. */
 const homeSays = async (turn) => {

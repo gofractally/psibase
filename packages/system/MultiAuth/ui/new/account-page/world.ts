@@ -11,10 +11,16 @@ export const world: {
     preLoadPlugins: (plugins: { service: string; plugin: string }[]) => Promise<void>;
     /** What the service's client plugin answers a read (`clientPlugin().call`), as that plugin gives it. */
     read: (method: string, args: Record<string, unknown>) => Promise<any>;
+    /** Whether the page is the top of its tab (the shared library's `ownsTab`); false: it is in Home's frame. */
+    ownsTab: boolean;
+    /** What the dock answers when the page asks to go on to another page of its app (the shared library's `dock.go`). */
+    go: (href: string) => Promise<void>;
 } = {
     hooks: {},
     change: () => {},
     functionCall: async () => undefined,
     preLoadPlugins: async () => {},
     read: async () => undefined,
+    ownsTab: true,
+    go: async () => {},
 };

@@ -3,8 +3,9 @@
 // description THE LINK'S OWN PAGE serves to whoever previews it (its `og:` words; Invite query-service page.rs).
 //
 //   1. the person signs up by the host's invitation and is in Home;
-//   2. "＋ Create a new account" in the account's menu opens the Invite app; "Create invite" (the wallet asks; they
-//      approve) ends on "Invite ready";
+//   2. the way a person has to the Invite app: "＋ New account" in the account's menu (the page where an account
+//      is made), the link under its form to "A separate account", and that view's "Continue". There "Create
+//      invite" (the wallet asks; they approve) ends on "Invite ready";
 //   3. what is pressed on that screen is ALL IN THE WINDOW WITHOUT SCROLLING: Copy, Cancel invite, Share…, Use it on
 //      this device, ‹ All invites;
 //   4. the card is under them, reached by scrolling: its caption, its picture LOADED and of the shape it is served in,
@@ -223,6 +224,12 @@ await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async 
 const INVITE = `https://invite.${root}`;
 /** The Invite app's frame in Home's dock. */
 const inviteFrame = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(INVITE));
+/** The page where a person makes an account (the menu's "＋ New account"), in Home's dock, once `mark` is drawn in it. */
+const MAKING = `https://auth-multi.${root}`;
+const makingFrame = async (mark) => {
+    const shown = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(MAKING));
+    return shown && (await shown.locator(mark).isVisible()) ? shown : undefined;
+};
 /** Every address the browser asked that is not of the network's own hosts. */
 const outside = [];
 context.on("request", (r) => {
@@ -234,16 +241,22 @@ context.on("request", (r) => {
     }
 });
 let frame, link;
-await step('2. "Create a new account" in the account\'s menu, "Create invite", the wallet\'s question: "Invite ready"', async () => {
+await step('2. "＋ New account" in the account\'s menu, "A separate account" under its form, "Continue": the Invite app; "Create invite", the wallet\'s question: "Invite ready"', async () => {
     if (!(await page.locator("#panel-me.open").isVisible().catch(() => false))) await press(page, "#me", "the bar's account button", "end");
     await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
-    const row = await press(page, "#panel-me #me-new-account", "the account's menu");
+    // (The menu has ONE row that makes an account. The way to the Invite app is that page's own: the link under its
+    // making form, and the one action of the view it leads to.)
+    const row = await press(page, "#panel-me #me-make", "the account's menu");
+    const making = await until("the page where an account is made, in Home", () => makingFrame("#separate-link"));
+    const other = await press(page, making.locator("#separate-link"), "New account, under the form");
+    const separate = await until('"A separate account"', () => makingFrame("#separate #continue"));
+    const go = await press(page, separate.locator("#continue"), '"A separate account"');
     frame = await until("the Invite app in Home", async () => inviteFrame());
     link = await makeInvite();
     const title = words(await frame.locator("#ready h1").innerText());
     check(title === "Invite ready", `the screen is titled "${title}"`);
     await shot("ready");
-    return `"${row}" → "${title}", ${link.replace(/#.*/, "#…")}`;
+    return `"${row}" → "${other}" → "${go}" → "${title}", ${link.replace(/#.*/, "#…")}`;
 });
 /** On the Invite app's first page: the sums typed, "Create invite", the wallet's question answered. The new invite's link, from "Invite ready". */
 async function makeInvite() {

@@ -238,17 +238,17 @@ export type CoinOptions = {
 /** A token's coin: which it is, and its drawing. */
 export type Coin = { recipe: CoinRecipe; svg: string };
 
-const sha256 = (bytes: number[]): number[] => hashJs.sha256().update(bytes).digest() as number[];
+export const sha256 = (bytes: number[]): number[] => hashJs.sha256().update(bytes).digest() as number[];
 
 /** The choice that reads the digest's bytes `4 * place` to `4 * place + 3`, among `values`. */
-const choice = (digest: number[], place: number, values: number): number => {
+export const choice = (digest: number[], place: number, values: number): number => {
     const at = 4 * place;
     return (digest[at] * 16777216 + digest[at + 1] * 65536 + digest[at + 2] * 256 + digest[at + 3]) % values;
 };
 
-const SEPARATOR = 0xff;
+export const SEPARATOR = 0xff;
 
-const ringOf = (issuer: string) => {
+export const ringOf = (issuer: string) => {
     const digest = sha256(Array.from(new TextEncoder().encode(issuer)));
     return {
         metal: choice(digest, 0, COIN_METALS.length),
@@ -274,21 +274,21 @@ const faceOf = (issuer: string, name: string) => {
 
 // THE DRAWING: a square of 100 by 100, the coin's centre at 50, 50; angles in degrees, clockwise from the top.
 
-const num = (value: number): string => String(Math.round(value * 100) / 100);
+export const num = (value: number): string => String(Math.round(value * 100) / 100);
 const point = (radius: number, degrees: number): [number, number] => {
     const turn = ((degrees - 90) * Math.PI) / 180;
     return [50 + radius * Math.cos(turn), 50 + radius * Math.sin(turn)];
 };
-const pt = (radius: number, degrees: number): string => point(radius, degrees).map(num).join(" ");
+export const pt = (radius: number, degrees: number): string => point(radius, degrees).map(num).join(" ");
 /** A colour as CSS; a metal's lighter or darker tone is kept off white and off black. */
-const hsl = (colour: CoinColour, lighter = 0): string => `hsl(${colour[0]},${colour[1]}%,${lighter ? Math.max(8, Math.min(94, colour[2] + lighter)) : colour[2]}%)`;
-const escaped = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-const disc = (radius: number, paint: string, at: [number, number] = [50, 50]): string => `<circle cx="${num(at[0])}" cy="${num(at[1])}" r="${num(radius)}" ${paint}/>`;
+export const hsl = (colour: CoinColour, lighter = 0): string => `hsl(${colour[0]},${colour[1]}%,${lighter ? Math.max(8, Math.min(94, colour[2] + lighter)) : colour[2]}%)`;
+export const escaped = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+export const disc = (radius: number, paint: string, at: [number, number] = [50, 50]): string => `<circle cx="${num(at[0])}" cy="${num(at[1])}" r="${num(radius)}" ${paint}/>`;
 
 /** The lightness the metal's parts are drawn at, against the metal's own. */
-const TONE = { light: 22, field: 12, shade: -12, mark: -26, line: -30, struck: -40 };
+export const TONE = { light: 22, field: 12, shade: -12, mark: -26, line: -30, struck: -40 };
 
-const blankOf = (blank: string, line: number, paint: string): string => {
+export const blankOf = (blank: string, line: number, paint: string): string => {
     if (blank === "round") return disc(49.75 - line / 2, paint);
     if (blank === "square") return `<rect x="${num(0.25 + line / 2)}" y="${num(0.25 + line / 2)}" width="${num(99.5 - line)}" height="${num(99.5 - line)}" rx="30" ${paint}/>`;
     let path = "";
@@ -297,7 +297,7 @@ const blankOf = (blank: string, line: number, paint: string): string => {
     return `<path d="${path}Z" ${paint}/>`;
 };
 
-const edgeOf = (edge: string, inner: number, rim: number, light: string, dark: string): string => {
+export const edgeOf = (edge: string, inner: number, rim: number, light: string, dark: string): string => {
     const mid = (rim + inner) / 2;
     const band = rim - inner;
     const ring = (radius: number, paint: string) => disc(radius, `fill="none" ${paint}`);
@@ -454,7 +454,7 @@ export const tokenCoin = (issuer: string, name: string, options: CoinOptions = {
 /** How many looks a part has, the same in bits, and among how many two alike are as likely as not. */
 export type CoinCount = { looks: number; bits: number; half: number };
 
-const counted = (looks: number): CoinCount => {
+export const counted = (looks: number): CoinCount => {
     // The smallest number among which two alike are at least as likely as not.
     let half = 1;
     for (let apart = 1; apart > 0.5; half++) apart *= 1 - half / looks;
@@ -465,7 +465,7 @@ const counted = (looks: number): CoinCount => {
  * As how many equally likely looks a list counts in a row: one over the chance that two of its values, each taken
  * at random, have the same row drawing (four values of four drawings: 4; six of which two share one: 4.5).
  */
-const rows = (list: readonly { row: string }[]): number => {
+export const rows = (list: readonly { row: string }[]): number => {
     const share = new Map<string, number>();
     for (const value of list) share.set(value.row, (share.get(value.row) ?? 0) + 1);
     let alike = 0;

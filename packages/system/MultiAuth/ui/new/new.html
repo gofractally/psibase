@@ -1,20 +1,18 @@
 <!doctype html>
 <!--
-    "New shared account": a page of auth-multi, served at
-    auth-multi.<root>/new.html (the page of ONE shared account, People and
-    Waiting, is the site's index: ../site). A name, the people, how many
-    of them must approve, one press; and under it the shared accounts the
-    person is in, with what waits for their approval.
+    "Shared accounts", THE APP'S FIRST PAGE where no account is named in the address: served at
+    auth-multi.<root>/new.html (the page of ONE account, People and Waiting, is the site's index: ../site).
 
-    It is a VIEW of the service's client plugin (/client/client-plugin.wasm,
-    under the supervisor) through ONE contract, src/hooks.ts. It makes no
-    request of its own. The mock (vite.mock.config.mts) is this same file
-    with the dummy hooks; the lines marked data-live are what only a node
-    can answer, and the mock leaves them out.
+    The one place where a person makes an account and sees the accounts they control, one that only they run
+    included: a welcome, one action ("New account", which leads to the making form), and the person's accounts with
+    what waits in each for them. Which view is drawn is the address's to say (its fragment: src/app.ts).
 
-    Sizes: every control is at least 44 px high; one column at any width.
-    Dark, light or the device's: the person's setting
-    (/common/preferences.js answers the media rules).
+    It is a VIEW of the service's client plugin (/client/client-plugin.wasm, under the supervisor) through ONE
+    contract, src/hooks.ts. It makes no request of its own. The mock (welcome-mock.html, vite.mock.config.mts) is
+    the same page with the dummy hooks and sample data.
+
+    Sizes: every control is at least 44 px high; one column, 44rem at the most. Dark, light or the device's: the
+    person's setting (/common/preferences.js answers the media rules).
 -->
 <html lang="en">
     <head>
@@ -23,10 +21,10 @@
         <meta name="referrer" content="no-referrer" />
         <meta name="color-scheme" content="light dark" />
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
-        <title>New shared account</title>
+        <title>Shared accounts</title>
         <script src="/common/preferences.js" data-live></script>
         <link rel="modulepreload" href="/common/common-lib.js" data-live />
-        <link rel="stylesheet" href="/src/page.css" />
+        <link rel="stylesheet" href="/src/welcome.css" />
     </head>
     <body>
         <main id="page"></main>

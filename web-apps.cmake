@@ -97,6 +97,7 @@ set(COMMON_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/pa
 add_page_build(CommonApiCommonLib_js ${COMMON_LIB_DIR}
     BYPRODUCTS
         ${COMMON_LIB_DIR}/dist/common-lib.js
+        ${COMMON_LIB_DIR}/dist/robot-parts.js
         ${COMMON_LIB_DIR}/dist/account.js
         ${COMMON_LIB_DIR}/dist/preferences.js
         ${COMMON_LIB_DIR}/dist/common-lib.umd.cjs

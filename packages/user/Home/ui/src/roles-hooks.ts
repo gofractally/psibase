@@ -182,19 +182,21 @@ export const PRODUCERS_AUTH = "producers";
 export const OWNED_AUTH = "auth-delg";
 /** The auth service of an account that several people approve for: a shared account. */
 export const SHARED_AUTH = "auth-multi";
-/** The page of an auth service where an account under it is made. */
-export const NEW_ACCOUNT_PATH = "/new.html";
 /**
- * THE ACCOUNT'S PANEL, ITS ROWS THAT MAKE AN ACCOUNT under an auth service: which service, and the page of it that
- * makes one. THE ONE PLACE where these services are named for it (`OWNED_AUTH`, `SHARED_AUTH`): a registry of the
- * auth services that can make an account, when the network has one, replaces both names and this list is read from
- * it. Whether a row's page is framed is the dock's rule as for any page (arrive.ts `mayFrame`): nothing here says so.
+ * Where an account is made: the first page of the service of shared accounts, at its making form. (That page is
+ * the one place where a person makes an account, one that only they run included, and sees the accounts they
+ * control: packages/system/MultiAuth/ui/new.)
+ */
+export const NEW_ACCOUNT_PATH = "/new.html#new";
+/**
+ * THE ACCOUNT'S PANEL, ITS ROW THAT MAKES AN ACCOUNT: ONE, "＋ New account". Which service's page it opens, and
+ * where in it. THE ONE PLACE where that service is named for it (`SHARED_AUTH`): a registry of the auth services
+ * that can make an account, when the network has one, replaces the name and this list is read from it. (A list,
+ * because the panel draws what it is handed, in order: desk.ts `accountWays`.) Whether the row's page is framed is
+ * the dock's rule as for any page (arrive.ts `mayFrame`): nothing here says so.
  */
 export type MakeWay = { way: "make"; id: string; label: string; app: string; path: string };
-export const makeAccountWays = (): MakeWay[] => [
-    { way: "make", id: "me-make-owned", label: "＋ New account", app: OWNED_AUTH, path: NEW_ACCOUNT_PATH },
-    { way: "make", id: "me-make-shared", label: "＋ New shared account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH },
-];
+export const makeAccountWays = (): MakeWay[] => [{ way: "make", id: "me-make", label: "＋ New account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH }];
 /**
  * WHETHER A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF `app`: read from the one list (`makeAccountWays`), and no
  * name is written a second time. It frames nothing by itself. What it changes is in the dock's rule: for such an app

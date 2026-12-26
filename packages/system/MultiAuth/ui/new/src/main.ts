@@ -1,6 +1,5 @@
-// The "New shared account" page: see page.ts. Which hooks it has is the build's choice.
-import { hooks } from "#hooks";
+// THE REAL PAGE, on the live hooks: see live.ts (and app.ts, which the mock has too).
+import { hooks } from "./hooks-live";
+import { mountLive } from "./live";
 
-import { mount } from "./page";
-
-mount(document.getElementById("page")!, hooks);
+mountLive(document.getElementById("page")!, hooks);

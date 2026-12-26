@@ -1,19 +1,23 @@
 // THE DUMMY HOOKS: the contract of hooks.ts answered from memory. The mock
-// (hooks-mock.ts) and the unit tests have these; no node, no plugin.
+// (welcome-mock.ts) and the unit tests have these; no node, no plugin.
 //
 // It behaves as a plugin's live queries do: every open watch is handed an
 // answer now and at each change; what the person does shows first as
 // `pending` and then, when the network has it (`confirm`), as not; a
 // refusal (`refuse`) takes it away again. Nothing here waits on a clock.
 //
-// NO APPROVAL IS TAKEN HERE: what waits is a notice, `review` is noted as
-// asked, and an approval arrives as any change made elsewhere (`approves`).
+// NO APPROVAL IS TAKEN HERE: what waits is a notice, and an approval
+// arrives as any change made elsewhere (`approves`).
 //
 // AS THE SERVICE DOES IT: whoever makes a shared account is in it at once and
 // alone; the others are invited and are in it once they accept (`accepts`,
 // or the person's own `invites.accept`). It needs what was asked only as far
 // as those who are in it allow.
-import type { Draft, Group, Live, NameRule, Invite, Session, SharedHooks, Waiting } from "./hooks";
+//
+// A NAME'S PRICE AND WHAT THE PERSON HAS are whatever whoever makes the dummy
+// gives it (`quote`, `funds`): it holds no rule of prices of its own. Nothing
+// is taken from what the person has when an account is made.
+import type { Amount, Draft, Group, Live, NameQuote, NameRule, Invite, Session, SharedHooks, Waiting } from "./hooks";
 
 // (As the plugin's `name_rule()` says it, client-plugin/src/lib.rs: a name has 24 characters at the most.)
 export const SAMPLE_RULE: NameRule = {
@@ -49,16 +53,24 @@ export type DummyOptions = {
     canMake?: boolean;
     /** False: the hooks have no `watchShared` (as a plugin with no such live query). */
     listsShared?: boolean;
-    /** False: the hooks have no `switchTo`. */
-    canSwitch?: boolean;
     /** True: what is sent stays pending until `confirm` or `refuse`. */
     hold?: boolean;
     /** False: the hooks have no `invites`. */
     listsInvites?: boolean;
-    /** False: the hooks have no `review` (no page of the account's to open). */
-    canReview?: boolean;
-    /** The account's page is not opened: why, as the dock would say it. */
-    reviewFails?: string;
+    /** What a name costs. None: the hooks have no `making.watchQuote` (names have no price). */
+    quote?: (name: string) => NameQuote;
+    /** What the person has to pay for a name with. None: the hooks have no `making.watchFunds`. */
+    funds?: Amount;
+    /**
+     * Why a name would be refused before anything is asked of the network (null: it would not). None: the hooks
+     * have no `making.refusal`.
+     */
+    refusal?: (name: string) => string | null;
+    /**
+     * The way to a separate account with its own passkey: the other page's address, and what the network takes
+     * there (none: the hooks have no `watchFee`). None: the hooks have no `making.separate`.
+     */
+    separate?: { href: string; fee?: Amount };
 };
 
 export type Dummy = SharedHooks & {
@@ -77,6 +89,8 @@ export type Dummy = SharedHooks & {
     accepts(account: string, person: string): void;
     /** `person` approves what waits as `id`, on the account's own page: every watcher is answered again. */
     approves(id: number, person: string): void;
+    /** The person comes to have `amount`: every watcher of what they have is answered again. */
+    has(amount: Amount): void;
     /** How many watches are open. */
     watching(): number;
 };
@@ -102,6 +116,10 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const heard = new Set<(session: Session) => void>();
     const ruleWatchers = new Set<(item: Live<NameRule>) => void>();
     const sharedWatchers = new Set<(item: Live<Group[]>) => void>();
+    const quoteWatchers = new Set<(item: Live<NameQuote>) => void>();
+    const fundsWatchers = new Set<(item: Live<Amount>) => void>();
+    const feeWatchers = new Set<(item: Live<Amount>) => void>();
+    let funds = options.funds;
     const calls: string[] = [];
     let followed = true;
 
@@ -224,7 +242,11 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             one.approvals += 1;
             tell();
         },
-        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size,
+        has: (amount) => {
+            funds = amount;
+            for (const watcher of [...fundsWatchers]) watcher({ pending: false, followed: true, data: funds });
+        },
+        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size + quoteWatchers.size + fundsWatchers.size + feeWatchers.size,
         session: () => session,
         onSession: (handler) => {
             heard.add(handler);
@@ -240,18 +262,47 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                           if (session.user) onItem({ pending: false, followed: true, data: rule });
                           return () => void ruleWatchers.delete(onItem);
                       },
+                      // (Answered at once, as a plugin that holds the rule answers it: the figure is there at each key.)
+                      ...(options.quote
+                          ? {
+                                watchQuote: (name: string, onItem: (item: Live<NameQuote>) => void) => {
+                                    quoteWatchers.add(onItem);
+                                    onItem({ pending: false, followed: true, data: options.quote!(name) });
+                                    return () => void quoteWatchers.delete(onItem);
+                                },
+                            }
+                          : {}),
+                      ...(options.funds
+                          ? {
+                                watchFunds: (onItem: (item: Live<Amount>) => void) => {
+                                    fundsWatchers.add(onItem);
+                                    onItem({ pending: false, followed: true, data: funds });
+                                    return () => void fundsWatchers.delete(onItem);
+                                },
+                            }
+                          : {}),
+                      // (Answered a moment later, as a plugin answers a call.)
+                      ...(options.refusal ? { refusal: async (name: string) => options.refusal!(name) } : {}),
                       create: (draft: Draft) => {
                           calls.push(`create ${draft.name} [${draft.people.join(" ")}] ${draft.needed}`);
                           return send({ kind: "create", draft: { ...draft, people: [...draft.people] } });
                       },
-                  },
-              }),
-        ...(options.canSwitch === false
-            ? {}
-            : {
-                  switchTo: async (account: string) => {
-                      calls.push(`switch ${account}`);
-                      become(account);
+                      ...(options.separate
+                          ? {
+                                separate: {
+                                    href: options.separate.href,
+                                    ...(options.separate.fee
+                                        ? {
+                                              watchFee: (onItem: (item: Live<Amount>) => void) => {
+                                                  feeWatchers.add(onItem);
+                                                  onItem({ pending: false, followed: true, data: options.separate!.fee! });
+                                                  return () => void feeWatchers.delete(onItem);
+                                              },
+                                          }
+                                        : {}),
+                                },
+                            }
+                          : {}),
                   },
               }),
         ...(options.listsShared === false
@@ -280,14 +331,6 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                           calls.push(`decline ${account}`);
                           return send({ kind: "decline", account });
                       },
-                  },
-              }),
-        ...(options.canReview === false
-            ? {}
-            : {
-                  review: async (account: string, id: number) => {
-                      calls.push(`review ${account} ${id}`);
-                      if (options.reviewFails) throw new Error(options.reviewFails);
                   },
               }),
     };

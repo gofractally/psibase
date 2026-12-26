@@ -1,7 +1,7 @@
 /*
-    The "New shared account" page's styles: one file of the page's own address, so
+    The styles the first page's views share: one file of the page's own address, so
     the page's policy (site-settings/_csp) names styles of `'self'` only.
-    Sizes and schemes are stated in index.html.
+    Sizes and schemes are stated in new.html.
 */
 :root {
     --bg: #f5f6f8;

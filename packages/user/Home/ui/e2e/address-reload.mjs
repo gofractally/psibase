@@ -8,11 +8,12 @@
 //
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"):
 //   1  ONE signs up by passkey from the front page and is in Home
-//   2  ONE opens "New shared account" from Home's account menu, by ONE press of its row (the row is Home's own: the
+//   2  ONE opens "New account" from Home's account menu, by ONE press of its row (the row is Home's own: the
 //      app is not added, and no page of the App Store comes up; Home's README, decision 46): a page of an app whose
-//      place ENDS LIKE A FILE. THE DOCK'S ADDRESS IS READ: the app, then its place as the app has it
-//      (/@auth-multi/new.html). FROM HERE ON THE PAGE IS ONE OF AN APP THAT IS NOT IN THE PERSON'S LIST: at each load
-//      of the address (steps 3 to 5) Home asks the chain where the app's account stands before it frames the page
+//      place ENDS LIKE A FILE, with a fragment after it. THE DOCK'S ADDRESS IS READ: the app, then its place as
+//      the app has it (/@auth-multi/new.html#new). FROM HERE ON THE PAGE IS ONE OF AN APP THAT IS NOT IN THE
+//      PERSON'S LIST: at each load of the address (steps 3 to 5) Home asks the chain where the app's account
+//      stands before it frames the page
 //   3  (i) RELOAD: the same page under Home's bar, at the same address, and not the node's "Not found". THE NODE
 //      ITSELF is asked for the address as this person, by a fetch of the dock's own page (which the dock's worker
 //      leaves to the network): 200, the dock's page, byte for byte its index. Who answered the reload (the node or
@@ -42,10 +43,10 @@ import {
     words,
 } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 
-/** A page whose place ends like a file: "New shared account" (/new.html), its app, the account menu's row for it, and the page's own mark. */
+/** A page whose place ends like a file: "New account" (/new.html#new: the making form of the app's first page), its app, the account menu's row for it, and the page's own mark. */
 const APP = "auth-multi";
-const ROW = "#me-make-shared";
-const FORM = "#new-shared #handle";
+const ROW = "#me-make";
+const FORM = "#new-account #handle";
 /** Another single-page site of the chain (its package carries `_spa` and no `_routes`), with no server of its own. */
 const OTHER = "config";
 const from = Date.now();
@@ -96,16 +97,16 @@ try {
     await step(one, `1. ${ONE} signs up by passkey from the front page and is in Home`, () => signUp(one, ONE));
 
     if (runs(2))
-        await step(one, `2. ONE press of the account menu's "＋ New shared account": the page is under the dock, nothing added, and THE ADDRESS IS READ`, async () => {
+        await step(one, `2. ONE press of the account menu's "＋ New account": the page is under the dock, nothing added, and THE ADDRESS IS READ`, async () => {
             // (The library's account menu is open AND DRAWN FOR GOOD: Home draws its rows again when what they say
             // changes, as a new person's fuel and roles do just after sign-up. gofractally/psibase#2758.)
             const menu = await accountMenu(one);
-            await inView(one.page, menu.locator(ROW), 'the menu\'s row "New shared account"');
+            await inView(one.page, menu.locator(ROW), 'the menu\'s row "New account"');
             const before = counted(one);
-            await press(one, one.page, one.page, `#panel-me.open ${ROW}:visible`, 'the account menu: "＋ New shared account"');
+            await press(one, one.page, one.page, `#panel-me.open ${ROW}:visible`, 'the account menu: "＋ New account"');
             // (A new person has not added the app, and is not asked to: the row is Home's own, and its page comes up
             // at the press. The App Store's page of the app in front instead is the fault of gofractally/psibase#2765.)
-            const front = await until(`"New shared account" in front, or the App Store's page of ${APP}`, async () => {
+            const front = await until(`"New account" in front, or the App Store's page of ${APP}`, async () => {
                 const active = (await homeState(one.page)).active;
                 return active === APP || active === "appstore" ? active : undefined;
             });
@@ -117,7 +118,7 @@ try {
             at = addressOf(one.page);
             const last = new URL(frame.url()).pathname.split("/").filter(Boolean).pop() ?? "";
             check(last.includes("."), `the page's place is ${place}: its last name has no ending, so this walk shows nothing with it`);
-            const cost = await costs(one, before, { pushes: 0 }, 'the row "＋ New shared account"');
+            const cost = await costs(one, before, { pushes: 0 }, 'the row "＋ New account"');
             await shot(one, one.page, "2-the-page");
             return `the row, one press: ${cost}; the app's page is ${new URL(frame.url()).host}${place}; THE DOCK'S ADDRESS: ${HOME}${at}`;
         });
