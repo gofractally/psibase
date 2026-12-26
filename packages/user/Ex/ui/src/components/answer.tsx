@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import type { Quote } from "../hooks";
 import { type Said, unreadSaid } from "../lib/failure";
 import { useKept } from "../lib/use";
+import { CHANGE_IN_SETTINGS, SEND_WITHOUT_ASKING, usePage } from "../view";
 
 /** A line's answer: the page's words for a failure, or words the form or the sheet found itself. */
 export type Answered = Said | string;
@@ -36,6 +37,29 @@ export function Answer({ answer }: { answer: Answered }) {
             {answer.raw !== null && <button type="button" className="mini det" aria-expanded={open} onClick={() => setShown(open ? null : answer)}>Details</button>}
             {answer.raw !== null && open && <span className="raw">{answer.raw}</span>}
         </>
+    ); // prettier-ignore
+}
+
+/**
+ * THE ONE QUESTION'S BUTTON ("Send without asking"), the same wherever it stands: in the stop form, and over the open
+ * orders where a row asks. Whoever draws it draws it ONLY WHILE THE PERSON'S SWITCH IS OFF (`Page.sends` false).
+ * Pressed, the host puts its own question, and that press is the only thing that does (`Page.allow`). Allowed: the
+ * plugin says the switch is on, and the caller draws this no more. Not allowed: the button stays, and from then on
+ * the line under it says where the switch is changed (plain words: the page has no address of the host's to open).
+ */
+export function Allow() {
+    const page = usePage();
+    const [asking, setAsking] = useState(false);
+    const ask = async () => {
+        setAsking(true);
+        await page.allow();
+        setAsking(false);
+    };
+    return (
+        <span className="allow">
+            <button type="button" className="mini" data-allow disabled={asking} onClick={() => void ask()}>{SEND_WITHOUT_ASKING}</button>
+            {page.askedNo && <span className="l2" data-allow-where>{CHANGE_IN_SETTINGS}</span>}
+        </span>
     ); // prettier-ignore
 }
 

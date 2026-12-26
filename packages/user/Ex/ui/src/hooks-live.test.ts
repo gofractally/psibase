@@ -645,6 +645,20 @@ describe("an intent", () => {
         expect(await hooks.withdraw(1, 5n)).toEqual({ state: "REFUSED", id: null, refused: "the plugin did not answer in time" });
     });
 
+    // THE ONE QUESTION (`allow_auto`): the plugin has the host ask the person whether this app may send without asking.
+    // Nothing is handed over with it, and it is a yes only where the plugin says yes: a no, and a call no answer could
+    // be had of, are both "not allowed" (the page then keeps its button and says where the switch is changed).
+    it("the one question is one call of the plugin with nothing handed over, and a yes only where the plugin says yes: a no and a call that failed are both a no", async () => {
+        const host = play();
+        const said: boolean[] = [];
+        for (const next of [true, false, new Error("the plugin did not answer in time")]) {
+            host.answers.next = next;
+            said.push(await hooks.allow_auto());
+        }
+        expect(host.calls).toEqual([["allow_auto", {}], ["allow_auto", {}], ["allow_auto", {}]]);
+        expect(said).toEqual([true, false, false]);
+    });
+
     it("of stage 2 is refused in the service's words and asks the plugin nothing", async () => {
         const host = play();
         expect((await hooks.cancel_exit(1)).refused).toBe("margin not open");

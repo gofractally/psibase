@@ -2423,8 +2423,11 @@ pub fn lines(model: &Model) -> Vec<String> {
                     "FAILED" => "Failed",
                     "SENT" => "Sent",
                     _ if !s.here => ON_ANOTHER_DEVICE,
-                    _ if s.watching => "Armed",
-                    _ => "Not watching",
+                    _ if !s.watching => "Not watching",
+                    // ("Armed" only where its order goes by itself; one that will ask waits, and the line
+                    // under it says "asks when the price reaches ...".)
+                    "ASK" => "Waiting",
+                    _ => "Armed",
                 };
                 let cells = vec![
                     model.pair(m),

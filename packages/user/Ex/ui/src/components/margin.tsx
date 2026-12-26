@@ -46,7 +46,7 @@ import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, sho
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive, useNarrow, useShort } from "../lib/use";
-import { type Asked, CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
+import { type Asked, CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, outsideSays, useFoldInRow, useGridPrice, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
@@ -552,6 +552,8 @@ export function MarginForm(props: {
 
     const limitAsked: Ratio | null = type === "limit" ? (parsedAsked?.limit ?? null) : (worstParsedAsked?.limit ?? null);
     const expiry = () => expiryTime(expires, expAt, hooks.now());
+    // (what a limit order's time does, said before the press BY THE PERSON'S SWITCH, as the Spot form says it: components/form.tsx)
+    const timeSays = type === "limit" && expires !== "none" && expiry() !== null ? expiryWords(page.sends === true ? "ARMED" : "ASK", stamp(expiry() ?? 0)) : null;
     const orderAsked: OrderInput | null = limitAsked && type !== "stop" ? { market: market.id, mode: "MARGIN", side, amount, limit: limitAsked, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
     const atLeast = type === "market" ? (whole ? amount : 0n) : null;
     const quoteAsked = useLive(`mg-q:${key(orderAsked)}:${atLeast}`, orderAsked ? () => hooks.quote(orderAsked, atLeast) : null);
@@ -1030,7 +1032,7 @@ export function MarginForm(props: {
                 </>
             )}
             <div className="sum" id="mlines" ref={lines}>
-                {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
+                {timeSays && <div className="note" id="exp-does">{timeSays.says}{timeSays.whileOpen && <> {timeSays.whileOpen}</>}</div>}
                 {type === "stop" && parsed && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(parsed.limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 {type !== "stop" && (
                     <>

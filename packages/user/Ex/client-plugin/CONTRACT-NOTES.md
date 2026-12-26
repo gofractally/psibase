@@ -340,6 +340,94 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   TESTS (`cli-view/tests/screen.rs`, the section "the person's switch, and
   stops"; on a chain, `tests/src/join/walk.rs`: an order's time with the
   switch on, and turned off in the host's settings).
+- THE PAGE'S STOPS AND THE SWITCH (`ui`, 2026-12-26; the same words, by the
+  same rules):
+  - ITS OWN FLAG. The Stop order type of the Spot form, and the person's
+    stops among the open orders, are behind `Features.stops` and no longer
+    behind `stage2` (the mock-up's `stage2` turns it on with the rest).
+    The margin form's stop loss and take profit stay behind `margin_stops`;
+    only the words of their limit changed.
+  - THE SWITCH ON THE PAGE is the live answer `autoPermission`
+    (`Page.sends`; not said yet, or nobody signed in: taken as off, and no
+    question is offered). By it the page says, before a press:
+    - the Spot form's stop: "sells|buys when the price reaches <trigger>
+      while Exchange is open on this device", or "asks when the price
+      reaches <trigger>";
+    - an order's time, in the Spot form, in the Margin form and in the
+      sheet of an open order's time: "cancels at <time> while Exchange is
+      open on this device", or "asks at <time>".
+    The rows say what the plugin says (`Order.auto`, `Stop.state`), which
+    goes by the same switch.
+  - THE SHEET OF AN ORDER'S TIME has the time and nothing else to choose:
+    "At that time: Cancel the order / Ask me" is gone. Every `set_expiry`
+    of the page, and every placing, carries `auto: true`.
+  - THE ONE QUESTION: the button "Send without asking" (`allow_auto`, at
+    its press and nowhere else: not as the page is drawn, not by an
+    effect). It stands only while the switch is off: in the stop form,
+    beside what the stop will do; and over the open orders where a row
+    asks BECAUSE of the switch (an order with a time, a waiting stop of
+    this device). Not with the switch on, where an order of an older
+    record without permission asks: the question would change nothing for
+    it. Allowed: the plugin says the switch on and the button is drawn no
+    more (what was due went in that call, by the plugin; the page sends
+    nothing of it). Not allowed (a no, a question closed, a call that
+    failed: one answer): the button stays, and from then on "Change in
+    Settings › Apps" stands under it wherever it is drawn, as plain words
+    (the page has no address of the host's to open). That is remembered
+    while the page stands and for that person only: a page opened anew
+    shows the button alone until it is pressed again.
+  - A STOP'S WORST PRICE ON THE PAGE is its trigger moved by the person's
+    tolerance to the side its order trades on. Nothing of it is typed, so
+    a worst price on the wrong side of the trigger cannot arise here, and
+    the page has nothing to refuse (the terminal, where it is typed, does).
+  - ALREADY PAST ITS PRICE AS IT IS TYPED, where the page's picture is live
+    (`Stamp.live`): switch on, "Already reached: sells at once, at <worst
+    price> or better" (a buy: "buys at once"); switch off, "Already
+    reached: sells when you press "Stop reached: sell?"", the words of the
+    row's own button. Not live: the plain line, as on the terminal.
+  - THE STATE IN ONE WORD, on the page and the terminal alike
+    (`ui/src/view.ts::stopStateWord`, the same arm in
+    `cli-view/src/model.rs`): "Armed" ONLY where the stop's order goes by
+    itself (this device, watched, the switch on); "Waiting" where it will
+    ask (the plugin says `ASK`: the switch is off, or the record carries no
+    permission), and the line beside it says "asks when the price reaches
+    ..."; "Not watching" where this device does not watch it now; "On
+    another device"; "Sent", "Done" and "Failed" as before.
+  - BEHIND DETAILS the page says of an order's time, and of a stop where
+    stops are on, that the app does it "while Exchange is open on this
+    device and "Background transactions" is on for it in Home".
+  - THE MOCK (`ui/src/hooks-dummy.ts`, `hooks-mock.ts`): `?stops=on` (the
+    flag alone; with `?flags=network`, a network's flags and this one);
+    `?background=off` (the switch is off as the page is drawn, and at the
+    one question the played person allows) or `=no` (they say no, every
+    time); `Dummy.switched(on)` plays a change made in the host's settings.
+  TESTS (`ui/src/app.test.tsx`: the describe "the Spot stop by its own
+  flag, and the person's switch for what is sent without asking", and the
+  three tests of an order's time and its sheet; `ui/src/hooks-dummy.test.ts`;
+  `ui/src/hooks-live.test.ts`, "the one question ..."; the terminal's
+  `a_stop_that_will_ask_says_waiting_and_not_armed`). Each assertion was
+  shown red at its own line by a planted fault, and the fault put back.
+  WHAT IS NOT BUILT:
+  - THE LIVE HOOKS DO NOT SAY `stops` YET (`ui/src/hooks-live.ts`): on a
+    network the page has no Stop type until they do.
+  - A STOP'S ROW, AND WHETHER IT IS REACHED, ARE READ FROM THE LIST OF
+    MARKETS (`markets`, the first hundred), in both views. A stop in a
+    market past the first hundred is not listed, and nothing draws it as
+    reached: with the switch off no row asks for it. The cure is the
+    plugin's: each stop of this device says `reached` itself (the plugin
+    watches that market and holds the rule), both views read it, and a
+    view's own rule stays only for the form's "already reached as typed".
+    Not started.
+  - THE WORDS BOTH VIEWS SAY ARE WRITTEN TWICE, once in each view, and are
+    held together by a test that reads the page's source text
+    (`cli-view/tests/screen.rs::the_words_are_the_pages`). One file both
+    views build from, and that test deleted with it: not started.
+  - THE WALK ON A NETWORK (`ui/e2e/ex-walk.mjs`, its step of an order's
+    time) still expects the cancel to go by itself. With the host's switch
+    off, as a new person has it, the row asks: the walk has to press "Send
+    without asking" and answer the host's question first. Not changed and
+    not run. The mock's walk (`ui/e2e/ex-mock.mjs`) reads the new words
+    behind Details and was not run either: no browser was started for this.
 - The test-only door (`auto::grant_for_tests`, the `permission` argument of
   the pure rules) is gone.
 - THE PERMISSION IS PER RECORD and the person's own: the `auto` of the

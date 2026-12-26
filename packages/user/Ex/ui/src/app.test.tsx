@@ -10,7 +10,7 @@ import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { readRows } from "./lib/rows";
 import { fieldText, gridNumber, amount as written } from "./lib/num";
-import { notDoneSaid, stopSentWords } from "./view";
+import { notDoneSaid, stopSentWords, stopStateWord } from "./view";
 
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
 vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
@@ -199,30 +199,39 @@ describe("the page", () => {
         await until(() => /\d/.test(said("#est")) && !go.disabled);
         expect([said("#go"), said("#msg"), go.disabled, /^≈ 1\.\d+ USD$/.test(said("#est"))]).toEqual(["Buy BTC", "", false, true]);
     });
-    it("an order with a time says the app cancels it then, in the contract's words; the person withdraws that on the open order and the row asks", async () => {
+    it("an order with a time says the app cancels it then, while Exchange is open on this device; the row says the device's time", async () => {
         const doc = await page("");
         const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`) as HTMLButtonElement;
-        // (the dummy's order 9102 has a time and the person's permission; 9101 has no time)
+        // (the dummy's order 9102 has a time; 9101 has none)
         // Its time is 21 Dec 2026 15:30 UTC: on this device, the 22nd at 5:30. The row says the device's.
-        expect(when("9102").textContent).toMatch(/^cancels at \D*\d.*while this app is open on one of your devices$/);
+        expect(when("9102").textContent).toMatch(/^cancels at \D*\d.*while Exchange is open on this device$/);
         expect(numbers(when("9102").textContent)).toEqual([5, 22, 30]);
         expect(numbers(when("9102").getAttribute("title"))).toEqual([5, 22, 30, 2026]);
         expect(when("9101").textContent).toBe("Until cancelled");
-        await act(async () => when("9102").click());
-        const then = doc.querySelector("#e-then") as HTMLSelectElement;
-        expect([then.value, doc.querySelector("#e-while")?.textContent]).toEqual(["cancel", "while this app is open on one of your devices"]);
-        await act(async () => {
-            then.value = "ask";
-            then.dispatchEvent(new Event("change", { bubbles: true }));
-        });
-        expect(doc.querySelector("#e-while")).toBeNull();
+    });
+    // NO ORDER HAS A CHOICE OF ITS OWN. The sheet of an order's time has the time and nothing to choose beside it
+    // ("At that time: Cancel the order / Ask me" left): it says what the order does then, by the person's switch, in
+    // the row's words, and every time it sets carries the order's permission.
+    it("the sheet of an order's time has no choice of its own: it says what the order does then, and sets the time with the order's permission", async () => {
+        const doc = await page(""), set = vi.spyOn(mockOf(), "set_expiry"); // prettier-ignore
+        await act(async () => (doc.querySelector('#acct [data-expires="9102"]') as HTMLButtonElement).click());
+        expect([doc.querySelector("#e-then"), doc.querySelectorAll("#dlg select").length, doc.querySelector("#dlg")?.textContent?.includes("At that time")]).toEqual([null, 1, false]);
+        expect(doc.querySelector("#e-does")?.textContent).toMatch(/^cancels at \D*\d.* while Exchange is open on this device$/);
         await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
-        expect(when("9102").textContent).toMatch(/^asks at \D*\d/);
-        expect(numbers(when("9102").textContent)).toEqual([5, 22, 30]);
-        // and given again, by the same sheet
-        await act(async () => when("9102").click());
-        expect((doc.querySelector("#e-then") as HTMLSelectElement).value).toBe("ask");
+        expect([set.mock.calls.map((call) => [call[0], call[2]]), doc.querySelector("#toast")?.textContent]).toEqual([[[9102n, true]], "Time set"]);
+    });
+    it("with the person's switch off the same sheet says the order asks at its time, and still sets the time with the order's permission: the switch decides, not the order", async () => {
+        const doc = await page("background=off"), set = vi.spyOn(mockOf(), "set_expiry"); // prettier-ignore
+        const when = () => doc.querySelector('#acct [data-expires="9102"]') as HTMLButtonElement;
+        /** It asks at a time, and says nothing of going by itself. */
+        const asks = (text: string | null | undefined) => [/^asks at \D*\d/.test(text ?? ""), (text ?? "").includes("while")];
+        expect(asks(when().textContent)).toEqual([true, false]);
+        await act(async () => when().click());
+        expect(asks(doc.querySelector("#e-does")?.textContent)).toEqual([true, false]);
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect(set.mock.calls.map((call) => call[2])).toEqual([true]);
     });
     it("an order seen past its time is handed to the plugin in the page's own call, once, and on no timer", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -489,14 +498,14 @@ describe("the page", () => {
             expires.dispatchEvent(new Event("change", { bubbles: true }));
         });
         // (an hour from the dummy's start, 17 Dec 2026 14:30 UTC: on this device the 18th, 5:30)
-        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \D*\d.* while this app is open on one of your devices$/);
+        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \D*\d.* while Exchange is open on this device$/);
         expect(numbers(doc.querySelector("#exp-does")?.textContent)).toEqual([5, 18, 30, 2026]);
         // (the dummy's stop s311: a sell stop of this device, armed)
-        expect(doc.querySelector('#acct [data-does="s311"]')?.textContent).toBe("sells when the price reaches 61,000.00while this app is open on this device");
+        expect(doc.querySelector('#acct [data-does="s311"]')?.textContent).toBe("sells when the price reaches 61,000.00while Exchange is open on this device");
         await act(async () => (doc.querySelectorAll(".types button")[2] as HTMLButtonElement).click());
-        await type(doc.querySelector("#price") as HTMLInputElement, "61000");
-        // (the form opens on Buy)
-        expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
+        // (the form opens on Buy; the pool stands at 64,000, so a buy stop at 66,000 is not reached yet)
+        await type(doc.querySelector("#price") as HTMLInputElement, "66000");
+        expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 66,000.00 while Exchange is open on this device");
     });
     it("a time is typed as the device has it and the order carries that time; no zone is named anywhere on the page but behind Details", async () => {
         const doc = await page("");
@@ -1013,9 +1022,10 @@ describe("the page", () => {
         const doc = await page("stage2=on");
         const { field, press } = orderForm(doc);
         await press(".types button:nth-child(3)");
-        await type(field("price"), "64000");
+        // (a buy stop over the pool's price, 64,000: not reached yet)
+        await type(field("price"), "65000");
         await leave(field("price"));
-        expect([field("price").value, saidAt(doc, "#stop-does")]).toEqual(["64,000", "buys when the price reaches 64,000.00 while this app is open on this device"]);
+        expect([field("price").value, saidAt(doc, "#stop-does")]).toEqual(["65,000", "buys when the price reaches 65,000.00 while Exchange is open on this device"]);
     });
     it("a limit order is at ONE price, the grid price not past the figure typed, and takes nothing beyond it: with the pool at 64,000 a purchase typed at 64,010 takes nothing and waits whole at 63,984.375, and a sale typed at 63,990 waits whole at 64,062.50; the lines say so before the press, and the limit sent is that grid price", async () => {
         const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
@@ -2961,5 +2971,201 @@ describe("a press that did not do its work is said in the page's own words, by w
             await until(() => doc.querySelector("#go")?.textContent === says);
             expect([doc.querySelector("#go")?.textContent, !!doc.querySelector("#msg .det")]).toEqual([says, true]);
         }
+    });
+});
+
+// THE SPOT STOP BY ITS OWN FLAG (`Features.stops`), AND THE PERSON'S SWITCH (the host's "Background transactions" for
+// this app on this device: `auto_permission`). The pages below have a network's flags and that one more
+// (`flags=network&stops=on`): nothing else of stage 2 is on them.
+//   THE SWITCH DECIDES for every order with a time and every waiting stop of this device, at the moment each is
+//   reached. On: it goes by itself, while Exchange is open on this device. Off: its row asks then.
+//   THE ONE QUESTION ("Send without asking") is put at the press of its button and nowhere else: in the stop form, and
+//   over the open orders where a row asks because of the switch.
+describe("the Spot stop by its own flag, and the person's switch for what is sent without asking", () => {
+    const LIVE = "flags=network&stops=on";
+    const said = (doc: Document, selector: string) => doc.querySelector(selector)?.textContent ?? null;
+    /** A stop of that side (`b` buys, `s` sells) is typed into the form with that trigger: what the form says it will do. */
+    const stopForm = async (doc: Document, side: "b" | "s", trigger: string) => {
+        await press(doc, ".types button:nth-child(3)");
+        await press(doc, `.sides .${side}`);
+        await type(field(doc, "#price"), trigger);
+        await until(() => !!doc.querySelector("#stop-does"));
+        return said(doc, "#stop-does");
+    };
+    /** The one question's button where it stands in the stop form, and the line under it where there is one. */
+    const inForm = (doc: Document) => [...doc.querySelectorAll("#stop-allow .allow > *")].map((e) => e.textContent);
+    /** The same over the open orders. */
+    const overOrders = (doc: Document) => [...doc.querySelectorAll("#acct .toolbar .allow > *")].map((e) => e.textContent);
+    /** A stop's state in the one word of its row. */
+    const stateOf = (doc: Document, id: string) => said(doc, `#acct [data-stop="${id}"] > :nth-child(5)`);
+    /** A sell stop of this device at a price the pool is already under, placed with the permission, as the page places every stop. */
+    const REACHED = { market: 1, side: "SELL" as const, trigger: { quote: 10n ** 12n, base: 1n }, amount: 1_000_000n, worst_price: { quote: 1n, base: 10n ** 12n }, at_least: 0n, auto: true };
+    /** The stop of the list that the dummy did not start with: its id (null: none). */
+    const placed = (doc: Document) => doc.querySelector('#acct tr[data-stop]:not([data-stop="s311"])')?.getAttribute("data-stop") ?? null;
+
+    it("with the flag the form offers Stop and the person's stops are listed, and nothing else of stage 2 is on the page; without it a network's page has neither, whatever stops the plugin holds", async () => {
+        let doc = await page(LIVE);
+        expect([texts(doc, ".types button"), said(doc, "#atabs")?.includes("Lending"), doc.querySelector("#app")?.getAttribute("data-stage2")]).toEqual([["Limit", "Market", "Stop"], false, "off"]);
+        expect(doc.querySelectorAll("#acct tr[data-stop]").length).toBe(1);
+        await act(async () => root?.unmount());
+        doc = await page("flags=network");
+        // (a stop the plugin holds all the same: placed by its own call, and the orders beside it are drawn)
+        await act(async () => void (await mockOf().place_stop(REACHED)));
+        expect([texts(doc, ".types button"), doc.querySelectorAll("#acct tr[data-stop]").length, doc.querySelectorAll("#acct [data-cancel]").length > 0]).toEqual([["Limit", "Market"], 0, true]);
+    });
+
+    it("behind Details the page says of an order's time, and of a stop where stops are on, that this app does it while Exchange is open on this device and the host's switch is on for it", async () => {
+        const LIMIT = 'while Exchange is open on this device and "Background transactions" is on for it in Home';
+        /** Of the Details' lines that begin so: whether each says that limit. */
+        const about = (doc: Document, start: string) => (said(doc, "#detailtext") ?? "").split("\n").filter((line) => line.startsWith(start)).map((line) => line.includes(LIMIT)); // prettier-ignore
+        let doc = await page(LIVE);
+        expect([about(doc, "an order with a time "), about(doc, "a stop ")]).toEqual([[true], [true]]);
+        await act(async () => root?.unmount());
+        doc = await page("flags=network");
+        expect([about(doc, "an order with a time "), about(doc, "a stop ")]).toEqual([[true], []]);
+    });
+
+    it("the stop form says what the stop will do by the person's switch: on, it sells at its price while Exchange is open on this device, and no question is offered anywhere; off, it asks at its price, and the one question's button stands beside that with nothing under it", async () => {
+        let doc = await page(LIVE);
+        expect([await stopForm(doc, "s", "61000"), doc.querySelector("[data-allow]")]).toEqual(["sells when the price reaches 61,000.00 while Exchange is open on this device", null]);
+        await act(async () => root?.unmount());
+        doc = await page(LIVE + "&background=off");
+        expect([await stopForm(doc, "s", "61000"), inForm(doc)]).toEqual(["asks when the price reaches 61,000.00", ["Send without asking"]]);
+    });
+
+    it("the one question is put at the press of its button and never as the page is drawn; allowed, the form says the stop goes by itself and the button leaves, in the form and over the orders", async () => {
+        // (counted from before anything is drawn: a question put as the page is drawn would be seen)
+        let asked = () => -1;
+        const doc = await page(LIVE + "&background=off", (mock) => {
+            const question = vi.spyOn(mock, "allow_auto");
+            asked = () => question.mock.calls.length;
+        });
+        await stopForm(doc, "s", "61000");
+        expect([asked(), inForm(doc).length, overOrders(doc).length]).toEqual([0, 1, 1]);
+        await press(doc, "#stop-allow [data-allow]");
+        await until(() => !doc.querySelector("[data-allow]"));
+        expect([asked(), said(doc, "#stop-does"), doc.querySelector("[data-allow]")]).toEqual([1, "sells when the price reaches 61,000.00 while Exchange is open on this device", null]);
+    });
+
+    it("answered no, the button stays and from then on the place where the switch is changed stands under it, in plain words and as no link, wherever the button stands; the form still says the stop asks", async () => {
+        const doc = await page(LIVE + "&background=no"), asked = vi.spyOn(mockOf(), "allow_auto"); // prettier-ignore
+        await stopForm(doc, "s", "61000");
+        expect([inForm(doc), overOrders(doc)]).toEqual([["Send without asking"], ["Send without asking"]]);
+        await press(doc, "#stop-allow [data-allow]");
+        await until(() => !!doc.querySelector("[data-allow-where]"));
+        expect([asked.mock.calls.length, inForm(doc), said(doc, "#stop-does"), doc.querySelector("#stop-allow a")]).toEqual([1, ["Send without asking", "Change in Settings › Apps"], "asks when the price reaches 61,000.00", null]);
+        expect(overOrders(doc)).toEqual(["Send without asking", "Change in Settings › Apps"]);
+    });
+
+    it("an order's time says the same in the form by the same switch, in the Spot form and in the Margin form: on, it is cancelled then while Exchange is open on this device; off, it asks then", async () => {
+        /** The form's line for an order with a time an hour on: that it cancels, that it asks, and whether it speaks of going by itself. */
+        const note = async (query: string) => {
+            const doc = await page(query);
+            await fold(doc);
+            const expires = doc.querySelector("#expires") as HTMLSelectElement;
+            await act(async () => {
+                expires.value = "3600";
+                expires.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            const text = said(doc, "#exp-does") ?? "";
+            await act(async () => root?.unmount());
+            return [/^cancels at \D*\d/.test(text), /^asks at \D*\d/.test(text), text.endsWith(" while Exchange is open on this device")];
+        };
+        expect(await note(LIVE)).toEqual([true, false, true]);
+        expect(await note(LIVE + "&background=off")).toEqual([false, true, false]);
+        const MARGIN = "margin=long&form=margin&type=limit&" + LIVE;
+        expect(await note(MARGIN)).toEqual([true, false, true]);
+        expect(await note(MARGIN + "&background=off")).toEqual([false, true, false]);
+    });
+
+    it('over the open orders "Send without asking" stands only where a row asks BECAUSE the switch is off: not with the switch on, though an order there asks by its own record; and with the switch off only while an order has a time or a stop waits', async () => {
+        let doc = await page(LIVE);
+        // (the dummy's orders 9102 and 9107 have a time and its stop s311 waits. The switch is on: each goes by itself.)
+        expect(overOrders(doc)).toEqual([]);
+        // An order whose own record has no permission asks at its time, switch or no switch: the question would change nothing for it.
+        await act(async () => void (await mockOf().set_expiry(9102n, mockOf().now() + 3600, false)));
+        expect([said(doc, '#acct [data-expires="9102"]')?.slice(0, 7), overOrders(doc)]).toEqual(["asks at", []]);
+        await act(async () => root?.unmount());
+        doc = await page(LIVE + "&background=off");
+        // The stop is cancelled: the orders with a time ask still, and the button stands for them.
+        await act(async () => void (await mockOf().cancel_stop("s311")));
+        await until(() => !doc.querySelector("#acct tr[data-stop]"));
+        expect([doc.querySelector("#acct tr[data-stop]"), overOrders(doc)]).toEqual([null, ["Send without asking"]]);
+        // Their times are taken off: no row asks, and the button is gone while the orders and their Cancel all stand.
+        for (const id of [9102n, 9107n]) await act(async () => void (await mockOf().set_expiry(id, null, true)));
+        await until(() => overOrders(doc).length === 0);
+        expect([overOrders(doc), !!doc.querySelector("#acct #cancelall")]).toEqual([[], true]);
+        // A stop is placed, far from its price: it waits and will ask, and the button stands for it alone.
+        await act(async () => void (await mockOf().place_stop({ ...REACHED, trigger: { quote: 1n, base: 10n ** 12n } })));
+        await until(() => placed(doc) !== null);
+        expect([stateOf(doc, placed(doc) ?? ""), doc.querySelector("#acct [data-fire]"), overOrders(doc)]).toEqual(["Waiting", null, ["Send without asking"]]);
+    });
+
+    it("pressed over the open orders and allowed, what is already due goes in that one press: the order past its time is cancelled and the stop past its price is sent; the page sends neither itself, and the button leaves", async () => {
+        const doc = await page(LIVE + "&background=off"), mock = mockOf(), sent = vi.spyOn(mock, "send_stop"), cancelled = vi.spyOn(mock, "cancel"), asked = vi.spyOn(mock, "allow_auto"); // prettier-ignore
+        await act(async () => void (await mock.place_stop(REACHED)));
+        await until(() => placed(doc) !== null);
+        const id = placed(doc)!;
+        // (ten days on: the order 9102 is past its time. The switch is off: its row asks, and so does the reached stop's.)
+        mock.advance(10 * 86400);
+        await act(async () => void (await mock.tick()));
+        expect([said(doc, '#acct [data-expires="9102"]'), said(doc, `#acct [data-fire="${id}"]`), stateOf(doc, id)]).toEqual(["Expired: cancel?", "Stop reached: sell?", "Waiting"]);
+        await press(doc, "#acct .toolbar [data-allow]");
+        await until(() => !doc.querySelector("[data-allow]"));
+        expect([asked.mock.calls.length, doc.querySelector('#acct [data-expires="9102"]'), stateOf(doc, id), doc.querySelector("[data-allow]")]).toEqual([1, null, "Done", null]);
+        expect([sent.mock.calls.length, cancelled.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("a waiting stop's row follows the switch: on, it is Armed and sells at its price while Exchange is open on this device; off, it is Waiting and asks at its price, and Armed again when the switch is on again", async () => {
+        const doc = await page(LIVE), mock = mockOf(); // prettier-ignore
+        const row = () => [stateOf(doc, "s311"), said(doc, '#acct [data-does="s311"]')];
+        expect(row()).toEqual(["Armed", "sells when the price reaches 61,000.00while Exchange is open on this device"]);
+        await act(async () => mock.switched(false));
+        expect(row()).toEqual(["Waiting", "asks when the price reaches 61,000.00"]);
+        await act(async () => mock.switched(true));
+        expect(row()[0]).toBe("Armed");
+    });
+
+    it("a stop's state in one word: Armed only where its order goes by itself; Waiting where it will ask; Not watching where this device does not watch it now, whichever of the two; On another device for one that waits there; and what became of one that was reached", () => {
+        const s = { state: "ARMED", here: true, watching: true } as const;
+        expect([stopStateWord(s), stopStateWord({ ...s, state: "ASK" }), stopStateWord({ ...s, watching: false }), stopStateWord({ ...s, state: "ASK", watching: false }), stopStateWord({ ...s, here: false, watching: false }), stopStateWord({ ...s, state: "ASK", here: false })]).toEqual(["Armed", "Waiting", "Not watching", "Not watching", "On another device", "On another device"]);
+        expect([stopStateWord({ ...s, state: "DONE" }), stopStateWord({ ...s, state: "FAILED" }), stopStateWord({ ...s, state: "SENT", here: false })]).toEqual(["Done", "Failed", "Sent"]);
+    });
+
+    it("a stop typed past its price in a live market says what happens at once: with the switch on its order goes at once, at its worst price or better; off, it goes at the press of its row, which the form names; where the market's picture is not live the form says the plain line", async () => {
+        // (the pool stands at 64,000: a sell stop at 64,200 and a buy stop at 63,800 are past their price as typed. The
+        // worst price is the trigger moved by the person's tolerance, half a percent.)
+        let doc = await page(LIVE);
+        expect([await stopForm(doc, "s", "64200"), await stopForm(doc, "b", "63800")]).toEqual(["Already reached: sells at once, at 63,879.00 or better", "Already reached: buys at once, at 64,119.00 or better"]);
+        await act(async () => root?.unmount());
+        doc = await page(LIVE + "&background=off");
+        expect([await stopForm(doc, "s", "64200"), await stopForm(doc, "b", "63800")]).toEqual(['Already reached: sells when you press "Stop reached: sell?"', 'Already reached: buys when you press "Stop reached: buy?"']);
+        // NOT LIVE (the node sends this page no events): where the price stands now is not known, and nothing is said of "already".
+        await act(async () => root?.unmount());
+        doc = await page(LIVE + "&show=busy");
+        expect(await stopForm(doc, "s", "64200")).toBe("sells when the price reaches 64,200.00 while Exchange is open on this device");
+    });
+
+    it("placed past its price, the stop does what the form said: with the switch on its order goes with the placing and its row says Done; with the switch off its row asks at once, by the very press the form named, and that press sends it", async () => {
+        /** The stop is placed from the form, as typed: its id once its row is drawn. */
+        const place = async (doc: Document) => {
+            await type(field(doc, "#amount"), "0.01");
+            await until(() => !(doc.querySelector("#go") as HTMLButtonElement).disabled);
+            await press(doc, "#go");
+            await until(() => placed(doc) !== null && !!doc.querySelector("#toast"));
+            return placed(doc)!;
+        };
+        let doc = await page(LIVE);
+        await stopForm(doc, "s", "64200");
+        let id = await place(doc);
+        expect([stateOf(doc, id), doc.querySelector(`#acct [data-fire="${id}"]`)]).toEqual(["Done", null]);
+        await act(async () => root?.unmount());
+        doc = await page(LIVE + "&background=off");
+        const named = /"(.*)"$/.exec((await stopForm(doc, "s", "64200")) ?? "")?.[1];
+        id = await place(doc);
+        expect([stateOf(doc, id), said(doc, `#acct [data-fire="${id}"]`)]).toEqual(["Waiting", named]);
+        await press(doc, `#acct [data-fire="${id}"]`);
+        await until(() => stateOf(doc, id) === "Done");
+        expect(stateOf(doc, id)).toBe("Done");
     });
 });

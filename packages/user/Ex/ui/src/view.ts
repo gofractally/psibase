@@ -21,6 +21,16 @@ export type Page = {
      * empty list then means none. What a view does with it: `NO_BALANCES`.
      */
     unread: { balances: string | null; positions: string | null };
+    /**
+     * THE PERSON'S SWITCH for what the exchange sends by itself on this device (an order's cancel at its time, a
+     * stop's order), as the plugin says it (`auto_permission`): on, off; undefined: not said yet (nobody is signed
+     * in, or no answer has come), and then nothing is said to go by itself and the one question is not offered.
+     */
+    sends: boolean | undefined;
+    /** The one question was put at the person's press and the answer was not a yes: from then on `CHANGE_IN_SETTINGS` stands under its button. */
+    askedNo: boolean;
+    /** THE PRESS ON "Send without asking": the one question (`allow_auto`). Called by that button alone. */
+    allow(): Promise<void>;
     /** A word at the foot of the page. */
     toast(text: string): void;
     /**
@@ -219,21 +229,55 @@ const WORDS: Record<string, string> = {
     // (the page's own: what an order would do could not be read, where no more is known of it than that; `lib/failure.ts`)
     [NOT_READ]: unreadSaid("").text,
 };
-// What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
-export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";
-export const WHILE_THIS_DEVICE = "while this app is open on this device";
+/**
+ * WHAT THE EXCHANGE DOES LATER WITH NO PRESS (an order cancelled at its time, a stop's order sent when its price is
+ * reached), AND ITS LIMIT, which stands wherever one of the two is said: a stop on a familiar exchange fires with the
+ * app closed, and this one does not. It is the device's: the record is kept on it, and only it acts.
+ */
+export const WHILE_THIS_DEVICE = "while Exchange is open on this device";
 /** A stop of another device of the person's: the state of one that waits there, and all that is said of one sent from there. */
 export const ON_ANOTHER_DEVICE = "On another device";
-/** An order's time on its row: the app cancels it then (the person's permission, given with the time), or asks then. */
+/**
+ * THE ONE QUESTION'S BUTTON, which stands only while the person's switch is off (`Page.sends` false), where a form or
+ * a row says that something asks because of it. Pressed, the host puts its own question (`Page.allow`). After a
+ * question answered no the button stays, and under it stands where the switch is changed, in the host's own name for
+ * the place: plain words, for this page has no address of the host's to open.
+ */
+export const SEND_WITHOUT_ASKING = "Send without asking";
+export const CHANGE_IN_SETTINGS = "Change in Settings › Apps";
+/** An order's time, on its row and in the form before it is placed: the app cancels it then, or asks then. Which, is the person's switch's to say. */
 export function expiryWords(auto: AutoState, at: string): { says: string; whileOpen: string | null } {
     if (auto === "NONE") return { says: "Until cancelled", whileOpen: null };
     if (auto === "DUE") return { says: "Expired: cancel?", whileOpen: null };
-    return auto === "ARMED" ? { says: "cancels at " + at, whileOpen: WHILE_ANY_DEVICE } : { says: "asks at " + at, whileOpen: null };
+    return auto === "ARMED" ? { says: "cancels at " + at, whileOpen: WHILE_THIS_DEVICE } : { says: "asks at " + at, whileOpen: null };
 }
-/** A waiting stop on its row: the app sends it when its price is reached (the person's permission, given when it was placed), or asks then. */
+/** A waiting stop on its row: the app sends it when its price is reached, or asks then. Which, is the person's switch's to say (the plugin says the state by it). */
 export function stopWords(sell: boolean, state: StopState, here: boolean, price: string): { says: string; whileOpen: string | null } | null {
     if (state === "ARMED") return { says: `${sell ? "sells" : "buys"} when the price reaches ${price}`, whileOpen: here ? WHILE_THIS_DEVICE : null };
     return state === "ASK" ? { says: `asks when the price reaches ${price}`, whileOpen: null } : null;
+}
+/** The press on a stop's row that asks and whose price is reached: its own words. */
+export const stopReachedWords = (sell: boolean): string => `Stop reached: ${sell ? "sell" : "buy"}?`;
+/**
+ * A STOP'S STATE IN ONE WORD, on its row. "Armed" ONLY WHERE ITS ORDER GOES BY ITSELF: this device watches it and the
+ * person's switch is on. Where it will ask (the switch is off, or its record carries no permission): "Waiting"; the
+ * line beside it says "asks when the price reaches ...". A waiting stop this device does not watch now (its market's
+ * picture is not live): "Not watching". One of another device: that, whatever its record says of waiting.
+ */
+export const stopStateWord = (s: Pick<Stop, "state" | "here" | "watching">): string =>
+    s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? ON_ANOTHER_DEVICE : !s.watching ? "Not watching" : s.state === "ASK" ? "Waiting" : "Armed";
+/**
+ * WHAT THE STOP IN THE FORM WILL DO, before the press: the line its row will say (`stopWords`), by the person's switch
+ * (`on`).
+ * THE PRICE IS ALREADY PAST THE TRIGGER (`reached`: by the pool as the page holds it, in a market whose picture is
+ * live): the stop is looked at as soon as it is placed, so the form says what happens AT ONCE. Switch on: its order
+ * goes at once, never worse than its worst price (`worst`, for reading). Switch off: its row asks at once, and the
+ * form names that row's own press.
+ */
+export function stopFormWords(sell: boolean, on: boolean, reached: boolean, price: string, worst: string): { says: string; whileOpen: string | null } {
+    const does = sell ? "sells" : "buys";
+    if (reached) return { says: on ? `Already reached: ${does} at once, at ${worst} or better` : `Already reached: ${does} when you press "${stopReachedWords(sell)}"`, whileOpen: null };
+    return stopWords(sell, on ? "ARMED" : "ASK", true, price) ?? { says: "", whileOpen: null };
 }
 
 /**

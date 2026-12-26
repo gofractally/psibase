@@ -103,6 +103,12 @@ export function App() {
     const book = useLive(`book:${id}`, id !== null ? () => hooks.book(id) : null) ?? [];
     const orders = useLive(`orders:${who}`, user ? () => hooks.orders(null) : null) ?? [];
     const stops = useLive(`stops:${who}`, user ? () => hooks.stops(null) : null) ?? [];
+    // THE PERSON'S SWITCH for what the exchange sends by itself (`Page.sends`), as the plugin says it: a live answer,
+    // never asked of the host from here. THE ONE QUESTION (`Page.allow`) is put by the press on "Send without asking"
+    // and by nothing else: not as the page is drawn, not by an effect. A question not answered yes is remembered while
+    // the page stands, for the line under that button (`Page.askedNo`); another person: nothing is remembered of it.
+    const sends = useLive(`auto:${who}`, user ? () => hooks.auto_permission : null);
+    const [askedNo, setAskedNo] = useState<string | null>(null);
     // THE PERSON'S ROWS: a list that could not be read is not an empty one (`page.unread`, lib/rows.ts).
     const balancesAnswer = useLive(`balances:${who}:${id}`, user ? () => hooks.balances(null) : null);
     const balances = useMemo(() => readRows(balancesAnswer), [balancesAnswer]);
@@ -246,6 +252,13 @@ export function App() {
             user,
             markets: markets ?? [],
             unread: unreadRows,
+            sends,
+            askedNo: askedNo !== null && askedNo === who,
+            // (Not a yes: the person said no, now or earlier, or closed the question, or no answer could be had. The
+            // plugin cannot tell these apart; the button stays, with where the switch is changed under it.)
+            async allow() {
+                if (!(await hooks.allow_auto())) setAskedNo(who);
+            },
             toast: say,
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             // A FAILURE IS SAID BY ITS KIND, in the page's own words, here and wherever the caller writes what this resolves
@@ -282,7 +295,7 @@ export function App() {
             goWhenListed: (base, quote, fee) => setWanted({ base, quote, fee }),
             open: setSheet,
         }),
-        [features, settings, user, markets, say, unreadRows, go],
+        [features, settings, user, markets, say, unreadRows, go, sends, askedNo, who],
     );
 
     const toasted = toast && <Notice key={toast.n} text={toast.text} />;
@@ -344,7 +357,7 @@ export function App() {
                     />
                 ) : (
                     <OrderForm
-                        market={market} book={book} balances={balances} orderCount={orders.length} setMode={setMode}
+                        market={market} book={book} balances={balances} orderCount={orders.length} setMode={setMode} live={stamp?.live === true}
                         marginOpen={marginOpen} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
                         onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                     />

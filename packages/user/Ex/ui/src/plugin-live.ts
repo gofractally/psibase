@@ -42,6 +42,7 @@ export type Methods = {
     send_stop: { args: { id: string }; result: Receipt };
     dismiss_stop: { args: { id: string }; result: Receipt };
     tick: { args: Record<string, never>; result: boolean };
+    allow_auto: { args: Record<string, never>; result: boolean };
     enter_pool: { args: { market: number; base: U64; quote: U64; at_least: U64 }; result: Receipt };
     exit_pool: { args: { market: number; shares: U64; at_least_base: U64; at_least_quote: U64 }; result: Receipt };
     forget_history: { args: Record<string, never>; result: boolean };
@@ -155,7 +156,7 @@ export const intent = <K extends keyof Methods & string>(method: K, args: Method
     );
 
 /** A call that answers yes or no; false where no answer could be had. */
-export const flag = (method: "tick" | "forget_history" | "refresh"): Promise<boolean> =>
+export const flag = (method: "tick" | "forget_history" | "refresh" | "allow_auto"): Promise<boolean> =>
     (plugin().call as (method: string, args: Record<string, never>) => Promise<boolean>)(method, {}).then(
         (r) => r === true,
         () => false,

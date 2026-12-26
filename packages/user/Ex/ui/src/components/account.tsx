@@ -8,8 +8,8 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, NOT_AVAILABLE, ON_ANOTHER_DEVICE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopSentWords, stopWords, tokensAlike, usePage } from "../view";
-import { Mark } from "./answer";
+import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopReachedWords, stopSentWords, stopStateWord, stopWords, tokensAlike, usePage } from "../view";
+import { Allow, Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, marginOf, openPositions } from "./margin";
@@ -116,9 +116,13 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
     const [more, setMore] = useState<{ market: number; upTo: OrderId } | null>(null);
     const M = (id: number) => page.markets.find((m) => m.id === id);
     // (a stop the person cancelled, and one they put away, are not listed)
-    const stops = features.stage2 ? props.stops.filter((s) => s.state !== "CANCELLED" && s.state !== "DISMISSED") : [];
+    const stops = features.stops ? props.stops.filter((s) => s.state !== "CANCELLED" && s.state !== "DISMISSED") : [];
     const mine = props.orders.filter((o) => o.market === props.market.id), here = mine.length; // prettier-ignore
     const again = more !== null && more.market === props.market.id && mine.some((o) => o.id <= more.upTo);
+    // A ROW ASKS BECAUSE THE PERSON'S SWITCH IS OFF (an order with a time; a waiting stop of this device): the one
+    // question's button stands over the list, and nowhere here otherwise: with no such row it would do nothing a
+    // person can see.
+    const asks = page.sends === false && (props.orders.some((o) => o.auto === "ASK" || o.auto === "DUE") || stops.some((s) => s.state === "ASK" && s.here));
     if (!props.orders.length && !stops.length && !props.pending.length) return <Empty icon={<BoxIcon />}>No open orders</Empty>;
     const cancelAll = async () => {
         const market = props.market.id, upTo = mine.reduce((newest, o) => (o.id > newest ? o.id : newest), 0n); // prettier-ignore
@@ -142,10 +146,11 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
     const sideTag = (sell: boolean, stop = false, named?: string) => <span className={"tag " + (sell ? "s" : "b")}>{named ?? (stop ? (sell ? "Stop sell" : "Stop buy") : sell ? "Sell" : "Buy")}</span>;
     return (
         <>
-            {(here > 1 || again) && (
+            {(here > 1 || again || asks) && (
                 <div className="toolbar">
+                    {asks && <Allow />}
                     {again && <span className="more" id="cancelmore" role="status">More orders are still open. Press Cancel all again.</span>}
-                    <button className="mini" id="cancelall" onClick={() => void cancelAll()}>Cancel all <Pair m={props.market} /></button>
+                    {(here > 1 || again) && <button className="mini" id="cancelall" onClick={() => void cancelAll()}>Cancel all <Pair m={props.market} /></button>}
                 </div>
             )}
             <table>
@@ -177,7 +182,7 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                         // ONLY THE STOP'S OWN DEVICE SENDS ITS ORDER AND SAYS WHAT BECAME OF IT (`Stop.here`): on another device the row has
                         // neither the press that sends it nor the one that puts it away, and a sent one says where it was sent from.
                         const reached = s.state === "ASK" && s.here && stopReached(m.pool, s.side, s.trigger);
-                        const state = s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? ON_ANOTHER_DEVICE : s.watching ? "Armed" : "Not watching";
+                        const state = stopStateWord(s);
                         // (an order that was sent for it and is not known to be done is said on the row, in a receipt's words)
                         const sent = stopSentWords(s, reached);
                         const does = sent !== null ? { says: sent, whileOpen: null } : stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
@@ -198,7 +203,7 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                                 <td className="hide-n"><span className={"tag" + (waits && !s.watching ? " wait" : "")}>{state}</span></td>
                                 <td className="hide-n wrap does" data-does={s.id}>{does ? <>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</> : <span className="dim">—</span>}</td>
                                 <td className="act">
-                                    {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>Stop reached: {sell ? "sell" : "buy"}?</button>}
+                                    {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>{stopReachedWords(sell)}</button>}
                                     {waits && <button className="mini" data-cstop={s.id} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
                                     {/* SENT, and what became of its order is not known (the plugin says so, and never while the order is out): nothing sends it again, and the person puts the row away. */}
                                     {s.unknown && s.here && <button className="mini" data-dstop={s.id} onClick={() => void page.act(hooks.dismiss_stop(s.id), "Dismissed")}>Dismiss</button>}

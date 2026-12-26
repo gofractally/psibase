@@ -9,12 +9,12 @@ import { type FocusEvent, Fragment, type KeyboardEvent, type ReactNode, useEffec
 import type { Balance, ExHooks, Level, Market, MarketId, Mode, OrderInput, OrderKind, ParsedPrice, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, typedTime } from "../lib/num";
 import { hold } from "../lib/held";
-import { gridRatio, onGrid, outsideGrid, quoteFloor, withinReach } from "../lib/price";
+import { gridRatio, onGrid, outsideGrid, quoteFloor, stopReached, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
 import { useKept, useLive, useNarrow } from "../lib/use";
-import { CHECKING, type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
-import { Answer, type Answered, calmly, useUnread } from "./answer";
+import { CHECKING, type Pending, expiryWords, noBalances, prices, stopFormWords, tokenLabel, usePage, words } from "../view";
+import { Allow, Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { Tok } from "./token";
 
@@ -466,6 +466,8 @@ export function OrderForm(props: {
     /** A lend order being typed: its price, for the depth chart. */
     onLendPreview: (price: number | null) => void;
     onPlaced: (rested: boolean) => void;
+    /** The page's picture is live (its stamp says so): only then is a stop said to be past its price already. Absent: not live. */
+    live?: boolean;
 }) {
     const { market, book } = props; // prettier-ignore
     const page = usePage(), { hooks, features, settings } = page, px = prices(market); // prettier-ignore
@@ -622,6 +624,19 @@ export function OrderForm(props: {
     // (the worst price shown is the one of the reading in hand: the one a press sends)
     const worstShown = worstTyped ? worst : (reading?.worst ?? autoWorst);
     const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
+    /**
+     * WHAT THE EXCHANGE WILL DO LATER WITH NO PRESS, said in the form before the press, BY THE PERSON'S SWITCH
+     * (`page.sends`; not said yet: as off, and no question is offered): on, a limit order's time cancels it and a
+     * stop's order goes when its price is reached, while Exchange is open on this device; off, each asks then.
+     * A STOP'S WORST PRICE is its trigger moved by the person's tolerance, to the side its order trades on (a sale
+     * under it, a purchase over it): it is never on the wrong side of the trigger, and nothing of it is typed.
+     * A STOP WHOSE PRICE IS ALREADY PAST ITS TRIGGER, by the pool as the page holds it and only while the page's
+     * picture is live: said so, with what happens at once (`stopFormWords`).
+     */
+    const sendsItself = page.sends === true;
+    const stopWorst = (trigger: Ratio): Ratio => ({ quote: trigger.quote * BigInt(buy ? 1_000_000 + settings.tolerance : 1_000_000 - settings.tolerance), base: trigger.base * 1_000_000n });
+    const stopSays = type === "stop" && limit ? stopFormWords(!buy, sendsItself, !!props.live && stopReached(market.pool, side, limit), px.text(px.ratio(limit)), px.text(px.ratio(stopWorst(limit)))) : null;
+    const timeSays = type === "limit" && expires !== "none" && expiry() !== null ? expiryWords(sendsItself ? "ARMED" : "ASK", stamp(expiry() ?? 0)) : null;
 
     // A worst price typed past what one order reaches is set back to it.
     // HOW FAR ONE ORDER REACHES is of the book, not of the order typed: what the plugin said of it last stands while no
@@ -868,9 +883,8 @@ export function OrderForm(props: {
         if (!priced) return noPrice;
         const limit = priced.limit;
         if (type === "stop") {
-            // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
-            const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
-            const refused = await page.act(hooks.place_stop({ market: market.id, side, trigger: limit, amount, worst_price: worstPrice, at_least: 0n, auto: true }), "Stop placed");
+            // a stop sells or buys once the price passes its trigger, never worse than its worst price (`stopWorst`)
+            const refused = await page.act(hooks.place_stop({ market: market.id, side, trigger: limit, amount, worst_price: stopWorst(limit), at_least: 0n, auto: true }), "Stop placed");
             if (refused) return refused;
             setAmount(""); setTotal(""); props.onPlaced(true); // prettier-ignore
             return null;
@@ -923,7 +937,7 @@ export function OrderForm(props: {
             <div className="types" ref={kinds}>
                 <button aria-pressed={type === "limit"} onClick={() => { setType("limit"); setMsg(""); }}>Limit</button>
                 <button aria-pressed={type === "market"} onClick={() => { setType("market"); setMsg(""); }}>Market</button>
-                {features.stage2 && <button aria-pressed={type === "stop"} onClick={() => { setType("stop"); setMsg(""); }}>Stop</button>}
+                {features.stops && <button aria-pressed={type === "stop"} onClick={() => { setType("stop"); setMsg(""); }}>Stop</button>}
                 {foldInRow && <FoldPress open={adv} says={["Advanced"]} set={setAdv} />}
             </div>
             {/* (ON A PHONE THE PRICE'S LABEL STANDS INSIDE ITS BOX, at the left: `PriceLabel`) */}
@@ -1016,9 +1030,11 @@ export function OrderForm(props: {
                 then scrolls (`useHeldLines`). Where the room of how far one order reaches is empty, the first such line
                 stands in it and is no line more (`spare`): nothing scrolls while every line has a room. */}
             <div className="sum" id="lines" ref={lines}>
-                {/* what the app does later with no press: the person's permission is this choice in this form */}
-                {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
-                {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
+                {/* what the app does later with no press, or that it asks then: by the person's switch (`timeSays`, `stopSays`) */}
+                {timeSays && <div className="note" id="exp-does">{timeSays.says}{timeSays.whileOpen && <> {timeSays.whileOpen}</>}</div>}
+                {stopSays && <div className="note" id="stop-does">{stopSays.says}{stopSays.whileOpen && <> {stopSays.whileOpen}</>}</div>}
+                {/* THE ONE QUESTION, beside what the stop will do, while the switch is off: put at this button's press alone */}
+                {type === "stop" && page.sends === false && <div className="note" id="stop-allow"><Allow /></div>}
                 <div id="r-avail"><span>Available</span><b id="avail">{page.user && !lost ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
                 {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{fillsSays}</b></div>}
                 {restsDrawn && <div id="r-rests" data-extra={fills ? "" : undefined}><span>Rests at</span><b id="rests" className={restsSays !== null ? "rest" : undefined}>{restsSays ?? "—"}</b></div>}

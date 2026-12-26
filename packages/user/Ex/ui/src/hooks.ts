@@ -182,7 +182,8 @@ export type Order = {
     cancel_repays: Quantity | null;
     claim_repays: Quantity | null;
     /**
-     * CLIENT state, not the service's: when the plugin cancels it (while the app is open on one of the person's devices).
+     * CLIENT state, not the service's: when the plugin cancels it (while Exchange is open on this device and the
+     * person's switch is on: `auto_permission`; off, the row asks then).
      * Null: until cancelled, or made on a device whose record this device has not received.
      */
     expires: Time | null;
@@ -461,7 +462,12 @@ export interface PluginQueries {
     orders(market: MarketId | null): Live<Order[]>;
     /** The person's stops, newest first, at most 100; DONE, FAILED and CANCELLED are kept 30 days. */
     stops(market: MarketId | null): Live<Stop[]>;
-    /** True: the permission-in-advance exists in this build. False: every expiration and stop is ASK. */
+    /**
+     * THE PERSON'S SWITCH, as the plugin was last told it by the host ("Background transactions" for Exchange, for who
+     * is signed in, on this device). True: an order's time and a stop of this device go by themselves. False: each
+     * asks, and the person's press sends (`Order.auto` and `Stop.state` say ASK). The plugin asks the host again at the
+     * moment each is reached, so this follows what the person changed in the host's settings from then on.
+     */
     auto_permission: Live<boolean>;
     /** Null: the tokens of the open market and any held. Nobody signed in: none. `Unread`: a signed-in person's balances could not be read. */
     balances(tokens: TokenId[] | null): Live<Balance[] | Unread>;
@@ -504,10 +510,22 @@ export interface PluginIntents {
     cancel(order: OrderId): Promise<Receipt>;
     cancel_all(market: MarketId): Promise<Receipt>;
     claim(order: OrderId): Promise<Receipt>;
-    /** Sets, changes or clears (null) the client-side expiration of a resting order. No transaction unless permission is asked. */
+    /**
+     * Sets, changes or clears (null) the client-side expiration of a resting order. No transaction. `auto`: the
+     * record's own permission for the one cancel at that time. THE PAGE ALWAYS WRITES IT TRUE (no order has a choice
+     * of its own): whether the cancel goes by itself is the person's switch's to say (`auto_permission`).
+     */
     set_expiry(order: OrderId, expires: Time | null, auto: boolean): Promise<Receipt>;
-    /** Arms a client-side stop. No transaction; with auto, the approval sheet for the one later take. */
+    /** Arms a client-side stop. No transaction. `auto`: as `set_expiry`'s, always written true by the page. */
     place_stop(stop: StopInput): Promise<Receipt>;
+    /**
+     * THE ONE QUESTION ("Send without asking"): the host asks the person, in its own sentences with the exchange's
+     * purposes set apart, whether the exchange may send by itself on this device. CALLED AT THE PERSON'S PRESS AND
+     * NOWHERE ELSE: never as the page is drawn, never by a row or a form by itself. True: the switch is on now (and
+     * what was already due went in this call). False: it is not (the person said no, now or earlier; the question
+     * was closed; no answer could be had): the plugin cannot tell these apart, and neither can the page.
+     */
+    allow_auto(): Promise<boolean>;
     cancel_stop(id: string): Promise<Receipt>;
     /**
      * THE PRESS ON A STOP THAT ASKS, ON ITS OWN DEVICE (`Stop.here`; another device's is refused, as one there is not):
@@ -555,7 +573,10 @@ export type Settings = {
  * hooks) and absent from the live page.
  * `margin`: the margin order form, the Positions tab and their sheets (components/margin.tsx), over the plugin's own
  * figures; offered in a market whose margin is open (`MarginMarket.open`).
- * `stage2`: over dummy data, the Stop order type in Spot and the pool's exit over 24 h; `lending` goes with it.
+ * `stage2`: over dummy data, the pool's exit over 24 h; `lending` and `stops` go with it.
+ * `stops`: the Stop order type of the Spot form and the person's stops among the open orders (the plugin's own:
+ * kept, watched and sent on the device). A flag of its own, so that it goes on on a network without the rest of
+ * `stage2`.
  * `lending`: the Lending tab, the Lend order kind and its tag, "Give notice".
  * `margin_stops`: the Stop tab of the margin form and "Stop / take profit" of a position.
  * `profit`: a position's profit or loss, a button that opens its guide (`Owes.profit`: the plugin's, on on a network).
@@ -565,7 +586,7 @@ export type Settings = {
  * `margin_first` (the sample page of a margin state alone): where the address names no form, the form opens on Margin.
  */
 export type Features = {
-    stage2: boolean; margin?: boolean; lending?: boolean; margin_stops?: boolean;
+    stage2: boolean; stops?: boolean; margin?: boolean; lending?: boolean; margin_stops?: boolean;
     profit?: boolean; order_most?: boolean; margin_level?: boolean; margin_first?: boolean;
 }; // prettier-ignore
 

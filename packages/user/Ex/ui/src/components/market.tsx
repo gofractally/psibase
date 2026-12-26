@@ -7,7 +7,7 @@ import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Qua
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow, useSize } from "../lib/use";
-import { FORCED_COVER, marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { FORCED_COVER, WHILE_THIS_DEVICE, marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
@@ -224,7 +224,7 @@ export function Details({ market, book, stamp, margin, orders, extras, unread, f
         `fee ${market.fee_ppm} ppm, set when the market was made, paid on top in the token paid`,
         `a price may be typed freely: an order rests at the grid price back from it (a buy below, a sell above); the smallest order is one grid position, ${fixed(100 / (a?.m ?? 1023), 4)}% of one ${tokenLabel(market.base, page.markets, market)} at the best ask`,
         `a market order fills what fits inside its worst price and one order's reach, and the rest is returned; ticked "All or nothing" it is refused unless it fills whole`,
-        `an order with a time is cancelled by this app at that time, while this app is open on one of your devices; the exchange itself keeps an order until it is cancelled${timed ? ` (${timed} of your orders have a time)` : ""}`,
+        `an order with a time is cancelled by this app at that time, ${WHILE_THIS_DEVICE} and "Background transactions" is on for it in Home (off, its row asks then); the exchange itself keeps an order until it is cancelled${timed ? ` (${timed} of your orders have a time)` : ""}`,
         `this page reads the client plugin: markets, book, trades, candles, pool_history, orders, stops, balances, history, quote, pool_entry, parse_price`,
         `every figure is kept current by the exchange's events (poolChanged, levelChanged, traded, orderChanged) and, for your balances, by the wallet's own live rows of what the exchange holds for you; nothing is asked for on a timer${stamp && !stamp.live ? "; this view is NOT live: it is read again when you act, change market or press Refresh" : ""}`,
         `change, high, low and volume are since 00:00 UTC`,
@@ -236,12 +236,9 @@ export function Details({ market, book, stamp, margin, orders, extras, unread, f
         ...(page.unread.positions !== null ? [`margin accounts could not be read: ${page.unread.positions || "no reason was given"}`] : []),
         // (What the last press that did not do its work was answered with, as it came. Nothing reads it.)
         ...(failed !== null ? [`the last press that failed was answered: ${failed}`] : []),
-        ...(margin
-            ? [
-                  `Lending (stage 2, sample data): borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,
-                  `a stop is watched by this app, as an order's time is: while this app is open on one of your devices${extras.length ? "" : ""}`,
-              ]
-            : []),
+        ...(margin ? [`Lending (stage 2, sample data): borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`] : []),
+        // (a stop is the app's own, as an order's time is: kept on this device, which alone watches it and sends its order)
+        ...(page.features.stops ? [`a stop is kept and watched by this app on this device, as an order's time is: its order is sent ${WHILE_THIS_DEVICE} and "Background transactions" is on for it in Home (off, its row asks)${extras.length ? "" : ""}`] : []),
     ];
     return (
         <details className="panel" id="details">

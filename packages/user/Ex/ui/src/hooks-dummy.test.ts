@@ -596,6 +596,52 @@ describe("expiration and stops are the client's", () => {
         expect((await now(d.stops(1)))[0].state).toBe("CANCELLED");
         expect(await d.cancel_stop(s.id)).toMatchObject({ state: "REFUSED" });
     });
+
+    // THE PERSON'S SWITCH DECIDES, NOT THE RECORD ("Background transactions" for this app on this device; `background`:
+    // off as the dummy is made). Off: an order's time and a waiting stop of this device are told as asking, whatever
+    // each record's own permission says, and nothing is sent. The records keep their permission: switched on, each is
+    // told as its record has it.
+    /** The person's switch, the state of the order `id`, and the newest stop's state with its transaction. */
+    const told = async (d: Dummy, id: bigint) => [await now(d.auto_permission), (await now(d.orders(1))).find((o) => o.id === id)?.auto, (await now(d.stops(1)))[0].state, (await now(d.stops(1)))[0].tx];
+    /** An order with a time a minute on and a stop, each placed with the permission: the order's id. */
+    const both = async (d: Dummy) => {
+        await d.place_limit(limit("BUY", "60000", 1_000_000n, { expires: d.now() + 60 }));
+        await d.place_stop(stop);
+        return ((await now(d.orders(1))).at(-1) as Order).id;
+    };
+    it("with the person's switch off an order's time and an armed stop are told as asking, and past the time and the price nothing is sent: each asks; switched on, each is told as its record has it", async () => {
+        const d = dummy({ background: "off" }), id = await both(d); // prettier-ignore
+        expect(await told(d, id)).toEqual([false, "ASK", "ASK", null]);
+        d.advance(61);
+        await d.tick();
+        await push(d);
+        expect(await told(d, id)).toEqual([false, "DUE", "ASK", null]);
+        d.switched(true);
+        expect((await told(d, id)).slice(0, 3)).toEqual([true, "DUE", "ARMED"]);
+    });
+    it("the one question, allowed, turns the switch on and what is already due goes in that call: the order past its time is cancelled and the stop past its price is sent; where the person says no nothing changes", async () => {
+        const d = dummy({ background: "off" }), id = await both(d); // prettier-ignore
+        d.advance(61);
+        await d.tick();
+        await push(d);
+        expect(await d.allow_auto()).toBe(true);
+        expect([await now(d.auto_permission), (await now(d.orders(1))).some((o) => o.id === id), (await now(d.stops(1)))[0].state]).toEqual([true, false, "DONE"]);
+        const no = dummy({ background: "no" }), kept = await both(no); // prettier-ignore
+        expect([await no.allow_auto(), ...(await told(no, kept))]).toEqual([false, false, "ASK", "ASK", null]);
+    });
+    it("with the switch off the press on a reached stop sends its order though its record is armed; a press taken as a collection only leaves it waiting as its record had it", async () => {
+        const d = dummy({ background: "off" });
+        await d.place_stop(stop);
+        await push(d);
+        const id = (await now(d.stops(1)))[0].id;
+        d.collects(1);
+        expect((await d.send_stop(id)).state).toBe("COLLECTED");
+        // (told as asking while the switch is off; its record is armed still, which shows once the switch is on)
+        d.switched(true);
+        expect((await now(d.stops(1)))[0]).toMatchObject({ state: "ARMED", collected: 1 });
+        d.switched(false);
+        expect([(await d.send_stop(id)).state, (await now(d.stops(1)))[0].state]).toEqual(["APPLIED", "DONE"]);
+    });
 });
 
 describe("the pool", () => {
@@ -902,9 +948,14 @@ describe("the contract's shape", () => {
         // (the sample page of a margin state opens its form on Margin; a page that shows none does not say so, and a network's flags never do)
         expect([(await now(dummy({ margin: "long" }).features)).margin_first, (await now(dummy({}).features)).margin_first]).toEqual([true, undefined]);
     });
+    it("`stops`: the Stop order type's own flag is on and nothing else of stage 2 is, and the sample stop is there with it and not without; with `network` it joins a network's flags", async () => {
+        expect(await now(dummy({ stops: true }).features)).toEqual({ stage2: false, lending: false, stops: true });
+        expect(await now(dummy({ network: true, stops: true }).features)).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true, profit: true, stops: true });
+        expect([(await now(dummy({ stops: true }).stops(null))).length, (await now(dummy({}).stops(null))).length]).toEqual([1, 0]);
+    });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
-        expect(await now(d.features)).toEqual({ stage2: false, lending: false });
+        expect(await now(d.features)).toEqual({ stage2: false, lending: false, stops: false });
         expect([await now(d.margin_market(1)), await now(d.lending_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "MARGIN", "SPOT"))]).toEqual([null, null, [], null]);
         expect(await now(d.order_extras)).toEqual([]);
         for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
@@ -914,7 +965,7 @@ describe("the contract's shape", () => {
     });
     it("with stage 2 on and no state of the margin account asked for, lending and stops are there and nothing of margin is: its queries are empty and every way into a margin account says margin not open", async () => {
         const d = dummy({ stage2: true });
-        expect(await now(d.features)).toEqual({ stage2: true, lending: true });
+        expect(await now(d.features)).toEqual({ stage2: true, lending: true, stops: true });
         expect([(await now(d.lending_market(1)))?.id, (await now(d.orders(null))).some((o) => o.kind === "LEND"), (await now(d.stops(null))).length]).toEqual([1, true, 1]);
         expect([await now(d.margin_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "MARGIN", "SPOT"))]).toEqual([null, [], null]);
         for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });

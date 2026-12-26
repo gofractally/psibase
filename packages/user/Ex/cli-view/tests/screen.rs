@@ -1222,6 +1222,19 @@ fn a_stops_row_says_its_market_side_price_amount_and_state_and_under_it_what_it_
     );
 }
 
+/// "ARMED" ONLY WHERE A STOP'S ORDER GOES BY ITSELF. With the person's switch off the same stop will ask: its
+/// state says that it waits, and the line under it says that it asks.
+#[test]
+fn a_stop_that_will_ask_says_waiting_and_not_armed() {
+    let mut open = switched(Some(false));
+    stop_placed(&mut open, "s", "0.1", "195", "120");
+    let stops = stops_shown(&open);
+    assert_eq!(
+        (columns(&stops[1])[4].as_str(), stops[2].trim()),
+        ("Waiting", "asks when the price reaches 195.00")
+    );
+}
+
 #[test]
 fn while_the_switch_is_off_a_stop_asks_when_its_price_is_reached_and_enter_on_its_row_sends_it() {
     let mut open = switched(Some(false));

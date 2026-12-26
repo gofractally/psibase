@@ -12,6 +12,9 @@
 // stage-2 intent answers `margin not open` and every stage-2 query answers
 // nothing. MARGIN is the sample data's only where a state of the margin
 // account is asked for (`margin`, which turns `stage2` on with it).
+// STOPS have a flag of their own as well (`stops`: the Stop order type and
+// the person's stops without the rest of `stage2`), and THE PERSON'S SWITCH
+// is played (`background`: off as the page is drawn; `Dummy.switched`).
 import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, LendQuote, LendingMarket, Level, Live, MarginMarket, Market, MarketId, Mode, MoveQuote, MoveTo, Order, OrderExtra,
     OrderInput, OrderMost, Owes, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, Ratio, Receipt, Refusal, Scheme,
@@ -77,6 +80,18 @@ export type DummyOptions = {
      */
     markets?: "none" | "alike" | "twin";
     stage2?: boolean;
+    /**
+     * THE STOP ORDER TYPE OF SPOT AND THE PERSON'S STOPS, by their own flag (`Features.stops`), without the rest of
+     * `stage2` (which turns it on with it). With `network`: a network's flags and this one, as a network has them
+     * once its stops are on.
+     */
+    stops?: boolean;
+    /**
+     * THE PERSON'S SWITCH IS OFF as the page is drawn ("Background transactions" for this app on this device; absent:
+     * on): an order's time and a stop ask, and nothing goes by itself. "off": at the one question (`allow_auto`) the
+     * played person allows. "no": they say no, every time.
+     */
+    background?: "off" | "no";
     /**
      * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin`, its level and
      * the most of an order at a press, nothing of stage 2), whatever else is asked for here. The page is then drawn as a network draws it, over the
@@ -167,10 +182,16 @@ export type Dummy = ExHooks & {
     tick_once(market?: MarketId, side?: Side): void;
     /** The clock is moved on by so many seconds (tests). */
     advance(seconds: number): void;
+    /**
+     * THE PERSON TURNS THEIR SWITCH in the host's settings (`auto_permission`): from now on it is on, or off. Nothing
+     * is sent by this: turned on, what is due goes at the next change of the pool or at the page's next wake-up, as
+     * the plugin learns of the switch only where it asks the host.
+     */
+    switched(on: boolean): void;
     stop(): void;
 };
 
-type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALANCES" | "ORDERS" | "POSITIONS" | "STOPS" | "EXITS" | "HISTORY" | "STAMP" | "SESSION";
+type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALANCES" | "ORDERS" | "POSITIONS" | "STOPS" | "EXITS" | "HISTORY" | "STAMP" | "SESSION" | "AUTO";
 
 export const NOW = 1_797_517_800; // a fixed start (seconds), so every run is the same
 export const INTERVALS = [60, 300, 900, 3600, 14400, 86400];
@@ -235,6 +256,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
     const marginShow = options.margin ?? null;
     const stage2 = !!options.stage2 || marginShow !== null;
+    // (the Stop order type and the stops, by their own flag: on with `stage2`, or asked for alone)
+    const stopsOn = stage2 || !!options.stops;
+    /**
+     * THE PERSON'S SWITCH (the host's "Background transactions" for this app): on, an order's time and a stop of this
+     * device go by themselves; off, each ASKS (whatever its record's own permission says) and nothing is sent.
+     */
+    let background = !options.background;
     /**
      * A FORCED COVER starts where collateral is worth 1.055 x the debt (5.5% over break-even: the tested design's
      * figure, the market's own parameter).
@@ -564,7 +592,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }
         if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
-        if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null, collected: null, unread: false, unknown: false }];
+        if (stopsOn) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null, collected: null, unread: false, unknown: false }];
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
     }
@@ -1166,14 +1194,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     }
     /**
      * EXPIRATION IS THE CLIENT'S (plugin.schema, change 3): at the time the person chose the plugin sends the cancel, if it
-     * holds the permission; without it the order is DUE and the view asks. (A lending order that earns gives notice instead.)
+     * holds the permission AND THE PERSON'S SWITCH IS ON; else the order is DUE and the view asks. (A lending order that
+     * earns gives notice instead.)
      * Called from `tick`, the page's one wake-up; nothing here runs on a timer of its own.
      */
     function expireDue(): boolean {
         let any = false, sent = false; // prettier-ignore
         for (const o of [...orders]) {
             if (o.expires === null || o.expires > now()) continue;
-            if (!o.autoOn) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
+            if (!o.autoOn || !background) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
             if (o.kind === "LEND" && o.earning) { if (!o.notice_ends) { o.notice_ends = now() + NOTICE; any = true; } continue; } // prettier-ignore
             paidOut([{ o, amount: removeOrder(o) }], o.id);
             any = sent = true;
@@ -1182,9 +1211,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (any) changed("BOOK", "BALANCES", "ORDERS", "HISTORY", "STAMP", "MARKETS");
         return any;
     }
-    /** A STOP IS THE CLIENT'S TOO: checked when the pool changes; with the permission the one take is sent, without it the view asks. */
+    /**
+     * A STOP IS THE CLIENT'S TOO: checked when the pool changes (and as it is placed, and when the person allows at the
+     * one question); with the permission, AND THE PERSON'S SWITCH ON, the one take is sent; else the view asks.
+     */
     function checkStops() {
         let any = false;
+        if (!background) return;
         for (const s of stops) {
             const m = markets.get(s.market);
             // (a take profit reads its trigger the other way about: a SELL at or over it, a BUY at or under)
@@ -1224,7 +1257,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || get(margin, id) > 0n || (get(wallet, id) > 0n && traded(id)) || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
         return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({ token: tok(id), wallet: reads ? get(wallet, id) : null, spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id) }));
     };
-    const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK", mode: o.mode, ...repaysOf(o) });
+    const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn && background ? "ARMED" : "ASK", mode: o.mode, ...repaysOf(o) });
+    /** What a view is told of a stop's state: its record's, but that an ARMED stop of this device ASKS while the person's switch is off (the plugin's `said_state`). */
+    const saidState = (s: Stop): Stop["state"] => (s.state === "ARMED" && s.here && !background ? "ASK" : s.state);
     /** A page of markets by id: at most 100, after the cursor (the id of the last of the page before). */
     const page = (all: M[], first: number, after: string | null): M[] => all.sort((a, b) => a.id - b.id).filter((m) => after === null || m.id > Number(after)).slice(0, Math.max(0, Math.min(first, 100)));
     const marginNotOpen = (): Promise<Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: "margin not open" });
@@ -1247,6 +1282,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         advance(seconds) {
             skew += seconds;
         },
+        switched(on) {
+            background = on;
+            changed("AUTO", "ORDERS", "STOPS");
+        },
         stop() {
             if (ticking) clearInterval(ticking);
             for (const t of timers) clearTimeout(t);
@@ -1267,8 +1306,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (a host that holds this app's updates says so, and the page is not live; else live where the source is, and the wallet could say the person's rows)
         stamp: open<Stamp>(["STAMP"], () => (onHold ? { block, live: false, reason: HELD_WORDS } : { block, live: live && lost() === null })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
-        stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
-        auto_permission: open<boolean>([], () => true),
+        stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, state: saidState(s), watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
+        auto_permission: open<boolean>(["AUTO"], () => background),
         balances: (asked) => open<Balance[] | Unread>(["BALANCES", "ORDERS", "SESSION"], () => { const why = lost(); return why !== null ? { unread: why } : balanceRows(asked); }), // prettier-ignore
         // (The wallet's own list: a line a token it has for the person, one that holds nothing included, by the token's number.)
         wallet_tokens: open<Balance[] | null>(["BALANCES", "ORDERS", "SESSION"], () => (user && reads && !(lost() !== null && noOwn) ? balanceRows([...wallet.keys()].sort((a, b) => a - b)) : null)),
@@ -1394,17 +1433,19 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // the stop holds; and the stop is kept by what its receipt says: done: DONE with the transaction; a collection
         // only: it asks again, with the count; in a block and no more known: SENT with the transaction, its result not
         // known; NO ANSWER CAME (the library's `timed out`): SENT, its result not known, never back to asking; refused:
-        // it asks again.
+        // it asks again. (A stop that asks: one the view is TOLD asks, so an armed one too while the person's switch is
+        // off; where it waits again it waits as its record was.)
         send_stop: async (id) => {
             const s = stops.find((s) => s.id === id);
-            if (!s || s.state !== "ASK") return { state: "REFUSED", id: null, refused: "no stop" };
+            if (!s || saidState(s) !== "ASK") return { state: "REFUSED", id: null, refused: "no stop" };
+            const was = s.state;
             s.state = "SENT";
             changed("STOPS");
             const receipt = await send(delay, () => place({ market: s.market, mode: s.mode ?? "SPOT", side: s.side, amount: s.amount, limit: s.worst_price, kind: "STANDARD", expires: null, auto: false }, s.at_least), ...ALL);
-            if (receipt.state === "COLLECTED") Object.assign(s, { state: "ASK", collected: receipt.collected ?? 0 });
+            if (receipt.state === "COLLECTED") Object.assign(s, { state: was, collected: receipt.collected ?? 0 });
             else if (receipt.state === "APPLIED") Object.assign(s, { state: receipt.outcome === "DONE" ? "DONE" : "SENT", tx: receipt.id, collected: null, unread: receipt.outcome === "UNREAD", unknown: receipt.outcome !== "DONE" });
             else if (kindOf(receipt.refused ?? "").kind === "unknown-outcome") Object.assign(s, { collected: null, unknown: true });
-            else s.state = "ASK";
+            else s.state = was;
             changed("STOPS");
             return receipt;
         },
@@ -1415,6 +1456,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(s, { state: "DISMISSED", unknown: false });
         }, "STOPS"), // prettier-ignore
         tick: () => Promise.resolve(expireDue()),
+        // THE ONE QUESTION, as the plugin has it: the host asks the person (the played person allows; with
+        // `background: "no"` they say no, every time). Allowed: the switch is on, and WHAT IS ALREADY DUE GOES IN THIS
+        // CALL: an order past its time is cancelled, a stop past its price is sent.
+        allow_auto: async () => {
+            if (!user || options.background === "no") return false;
+            background = true;
+            changed("AUTO", "ORDERS", "STOPS");
+            expireDue();
+            checkStops();
+            return true;
+        },
         enter_pool: (market, base, quote, atLeast) => send(delay, () => {
             const m = markets.get(market);
             if (!m) return "no market";
@@ -1490,8 +1542,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
         // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
-        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true, profit: true } : {
-            stage2, lending: stage2,
+        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true, profit: true, ...(options.stops ? { stops: true } : null) } : {
+            stage2, lending: stage2, stops: stopsOn,
             ...(marginShow ? { margin: true, margin_stops: true, profit: true, order_most: true, margin_level: true, margin_first: true } : null),
         })), // prettier-ignore
         now,

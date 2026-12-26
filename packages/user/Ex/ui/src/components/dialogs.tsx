@@ -7,11 +7,11 @@ import { type KeyboardEvent, type ReactNode, createContext, useContext, useEffec
 import type { Balance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
 import { isShortName, shortFromHandle, shortName } from "../lib/names";
-import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, trim, typedStamp } from "../lib/num";
+import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, stamp, trim, typedStamp } from "../lib/num";
 import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
-import { type Asked, type Sheet, WHILE_ANY_DEVICE, type Within, noBalances, prices, tokenLabel, tokenShown, usePage, words } from "../view";
+import { type Asked, type Sheet, type Within, expiryWords, noBalances, prices, tokenLabel, tokenShown, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
@@ -465,12 +465,15 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
     const page = usePage(), { hooks } = page, o = orders.find((x) => x.id === order); // prettier-ignore
     const [expires, setExpires] = useState(o?.expires == null ? "none" : "custom");
     const [at, setAt] = useState(o?.expires == null ? "" : typedStamp(o.expires));
-    // The person's permission for the one cancel at that time: theirs to give with the time, and to withdraw here.
-    const [then, setThen] = useState(o?.auto === "ASK" ? "ask" : "cancel");
     if (!o) return null;
     const m = page.markets.find((x) => x.id === o.market);
+    // NO ORDER HAS A CHOICE OF ITS OWN: a time is set, and every time carries the record's permission (`auto` true).
+    // Whether the order is cancelled then or the row asks is the person's switch's to say, and the sheet says which,
+    // in the words the row will have.
+    const time = expiryTime(expires, at, hooks.now());
+    const does = time === null ? null : expiryWords(page.sends === true ? "ARMED" : "ASK", stamp(time));
     return (
-        <Frame title={<>Expires{m && <> · <Pair m={m} /></>}</>} ok="Set" done={expires === "none" ? "Until cancelled" : then === "ask" ? "Asks at that time" : "Time set"} close={close} send={() => hooks.set_expiry(order, expiryTime(expires, at, hooks.now()), then === "cancel")}>
+        <Frame title={<>Expires{m && <> · <Pair m={m} /></>}</>} ok="Set" done={expires === "none" ? "Until cancelled" : "Time set"} close={close} send={() => hooks.set_expiry(order, expiryTime(expires, at, hooks.now()), true)}>
             <div className="fld">
                 <span>Expires</span>
                 <div className="kind">
@@ -483,19 +486,8 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
                         <input id="e-expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={at} onChange={(e) => setAt(dateTyped(e.target.value))} />
                     </div>
                 )}
+                {does && <div className="note" id="e-does">{does.says}{does.whileOpen && <> {does.whileOpen}</>}</div>}
             </div>
-            {expires !== "none" && (
-                <div className="fld">
-                    <span>At that time</span>
-                    <div className="kind">
-                        <select id="e-then" aria-label="At that time" value={then} onChange={(e) => setThen(e.target.value)}>
-                            <option value="cancel">Cancel the order</option>
-                            <option value="ask">Ask me</option>
-                        </select>
-                    </div>
-                    {then === "cancel" && <div className="note" id="e-while">{WHILE_ANY_DEVICE}</div>}
-                </div>
-            )}
             <div style={{ height: 4 }} />
         </Frame>
     ); // prettier-ignore

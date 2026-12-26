@@ -16,6 +16,11 @@
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee
 //   ?stage2=on                                    lending, stops and the pool's exit over 24 h (dummy data); no margin
+//   ?stops=on                                     the Stop order type of Spot and the person's stops, by their own flag
+//                                                 (with ?flags=network: a network's flags and this one)
+//   ?background=off | no                          the person's switch for what the exchange sends by itself is off as
+//                                                 the page is drawn: an order's time and a stop ask. off: at "Send
+//                                                 without asking" the played person allows; no: they say no
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered | both | wide
 //                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
 //                                                 the form opens on Margin), and the state of the person's margin
@@ -80,6 +85,8 @@ export const hooks = makeDummy({
     show,
     ...(query.get("wallet") === "unread" ? { wallet: "unread" as const } : {}),
     stage2: query.get("stage2") === "on",
+    stops: query.get("stops") === "on",
+    ...(query.get("background") === "off" ? { background: "off" as const } : query.get("background") === "no" ? { background: "no" as const } : {}),
     network: query.get("flags") === "network",
     margin,
     tokens: query.get("tokens") === "long" ? "long" : query.get("tokens") === "longest" ? "longest" : undefined,

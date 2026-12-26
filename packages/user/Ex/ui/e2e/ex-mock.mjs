@@ -949,7 +949,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.section("chart");
     await w.press("#details summary");
     const details = await w.text("#detailtext");
-    ok(details.includes("market 7") && details.includes("while this app is open on one of your devices"), "Details does not say the plumbing");
+    ok(details.includes("market 7") && details.includes("while Exchange is open on this device"), "Details does not say the plumbing");
     const body = await page.evaluate(() => [...document.querySelectorAll("#app > .panel:not(#details)")].map((e) => e.textContent).join(" "));
     for (const word of ["atoms", "ppm", "plugin", "(m, x)", "block "]) ok(!body.includes(word), `"${word}" is said outside Details`);
     await done(w, `${tag} stage1`);

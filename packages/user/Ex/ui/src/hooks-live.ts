@@ -224,6 +224,8 @@ export const hooks: H.ExHooks = {
     send_stop: (id) => intent("send_stop", { id }),
     dismiss_stop: (id) => intent("dismiss_stop", { id }),
     tick: () => flag("tick"),
+    // (the one question: the host puts it at this call, which the page makes at the person's press alone; no answer is not a yes)
+    allow_auto: () => flag("allow_auto"),
     enter_pool: (market, base, quote, at_least) => intent("enter_pool", { market, base: u64(base), quote: u64(quote), at_least: u64(at_least) }),
     exit_pool: (market, shares, at_least_base, at_least_quote) => intent("exit_pool", { market, shares: u64(shares), at_least_base: u64(at_least_base), at_least_quote: u64(at_least_quote) }),
     forget_history: () => flag("forget_history"),
