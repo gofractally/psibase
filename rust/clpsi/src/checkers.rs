@@ -66,7 +66,8 @@ pub enum NoList {
     /// ([`crate::node::query_refused_words`]); none where it gave none.
     Status(u16, String),
     /// Status 200 and a body that is not said to be bytes: the content
-    /// type as it came; none where the node named none.
+    /// type AS IT CAME, the empty text too; none where the node named
+    /// none.
     NotBytes(Option<String>),
     /// The node was not reached, and why.
     NotReached(String),
@@ -101,13 +102,26 @@ impl NoList {
     }
 }
 
+/// WHETHER A CONTENT TYPE, AS IT CAME, SAYS BYTES: its MEDIA TYPE is
+/// `application/octet-stream`. The media type is the part before the first
+/// `;`, the spaces around it trimmed, and ASCII case does not count: HTTP
+/// lets a content type carry parameters and write its letters in either
+/// case, and every host reads it so. Nothing else says bytes: not a longer
+/// name that begins with it, not a parameter that holds it, not the empty
+/// text.
+fn says_bytes(content_type: &str) -> bool {
+    let media_type = content_type.split_once(';').map_or(content_type, |(before, _)| before);
+    media_type.trim().eq_ignore_ascii_case("application/octet-stream")
+}
+
 /// THE ONE TEST OF A NODE'S REPLY to `GET /common/checkers`: its status,
 /// what it says its body is, and the body. ONLY THE LIST IS AN ANSWER:
-/// status 200 with the content type `application/octet-stream`. The body is
-/// then handed on AS IT CAME, unread: whether it is a list is its reader's
-/// to say ([`Checkers::of_packed`]; a client plugin reads it itself), and no
-/// bytes are an answer, the empty list. Anything else is which way there is
-/// none.
+/// status 200 with a content type whose media type is
+/// `application/octet-stream` ([`says_bytes`]). The body is then handed on
+/// AS IT CAME, unread: whether it is a list is its reader's to say
+/// ([`Checkers::of_packed`]; a client plugin reads it itself), and no bytes
+/// are an answer, the empty list. Anything else is which way there is none;
+/// a content type that does not say bytes is kept as it came, to be quoted.
 pub fn list_of_reply<'a>(
     status: u16,
     content_type: Option<&str>,
@@ -119,7 +133,7 @@ pub fn list_of_reply<'a>(
             crate::node::query_refused_words(status, body),
         ));
     }
-    if content_type != Some("application/octet-stream") {
+    if !content_type.is_some_and(says_bytes) {
         return Err(NoList::NotBytes(content_type.map(str::to_owned)));
     }
     Ok(body)
@@ -669,14 +683,56 @@ pub(crate) mod tests {
             [
                 handed(200, Some("text/html"), b"<html>sign in</html>"),
                 handed(200, Some("application/json"), &list),
-                handed(200, Some("application/octet-stream; charset=binary"), &list),
                 handed(200, None, &list),
             ],
             [
                 not_said(": its answer is not bytes (text/html)"),
                 not_said(": its answer is not bytes (application/json)"),
-                not_said(": its answer is not bytes (application/octet-stream; charset=binary)"),
                 not_said(": its answer is not bytes (no content type)"),
+            ]
+        );
+    }
+
+    /// WHAT SAYS BYTES IS THE MEDIA TYPE of the content type: the part
+    /// before the first `;`, the spaces around it trimmed, ASCII case not
+    /// counted. A 200 that names a parameter, writes capitals or has spaces
+    /// around the name is the list all the same. THE FAULT: the content
+    /// type compared letter for letter as it came (a node that names a
+    /// charset "gave no list").
+    #[test]
+    fn a_200_whose_media_type_is_bytes_is_the_list_whatever_else_its_content_type_says() {
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        assert_eq!(
+            [
+                handed(200, Some("application/octet-stream; charset=binary"), &list),
+                handed(200, Some("Application/Octet-Stream"), &list),
+                handed(200, Some(" application/octet-stream "), &list),
+            ],
+            [Ok(list.clone()), Ok(list.clone()), Ok(list.clone())]
+        );
+    }
+
+    /// NOTHING ELSE SAYS BYTES, and the plugin is told the content type AS
+    /// IT CAME: a longer name that begins with the media type, with and
+    /// without a parameter; another type with a parameter that holds it;
+    /// the empty text. THE FAULT: the media type looked for in the content
+    /// type (`starts_with`, `contains`) in place of compared with its media
+    /// type; the empty text said as no content type.
+    #[test]
+    fn a_content_type_that_begins_with_or_holds_the_media_type_is_not_bytes_and_is_quoted_as_it_came() {
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        assert_eq!(
+            [
+                handed(200, Some("application/octet-streamx"), &list),
+                handed(200, Some("application/octet-stream-x; q=1"), &list),
+                handed(200, Some("text/plain; a=application/octet-stream"), &list),
+                handed(200, Some(""), &list),
+            ],
+            [
+                not_said(": its answer is not bytes (application/octet-streamx)"),
+                not_said(": its answer is not bytes (application/octet-stream-x; q=1)"),
+                not_said(": its answer is not bytes (text/plain; a=application/octet-stream)"),
+                not_said(": its answer is not bytes ()"),
             ]
         );
     }
