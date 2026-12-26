@@ -2367,12 +2367,11 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
         next.previousDelta = Some(state_delta::reference(&bytes));
         (bytes, next)
     };
-    for (root, row) in [
-        (Some([7; 32]), None),
-        (Some([7; 32]), Some([8; 32])),
-        (None, Some([9; 32])),
-    ] {
-        let (bytes, next) = make(root, row);
+    const NO_ROOT: &str = "the header has no deploymentRoot";
+    // A head whose header names a root the state's tree does not have: no
+    // root row, or another root.
+    for row in [None, Some([8; 32])] {
+        let (bytes, next) = make(Some([7; 32]), row);
         for err in [
             state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
             state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
@@ -2385,14 +2384,44 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
             assert!(state_of(&shared, &shared.get_head()).is_empty());
         }
     }
+    // A head whose header has no root, with a tree in the state or
+    // without: no state is taken under such a header, by a delta or a set.
+    for row in [None, Some([9; 32])] {
+        let (bytes, next) = make(None, row);
+        for err in [
+            state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
+            state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
+        ] {
+            let message = err
+                .expect("a state whose head has no root was taken")
+                .to_string();
+            assert!(message.contains(NO_ROOT), "{message}");
+            assert!(state_of(&shared, &shared.get_head()).is_empty());
+        }
+    }
+    // The header of the block after, which names the delta: the same
+    // rule, for one delta and for a set that comes with its last delta.
     let (bytes, mut next) = make(Some(deployments::empty()), None);
     next.deploymentRoot = None;
     let err = state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None)
         .err()
-        .unwrap();
-    assert!(err
-        .to_string()
-        .contains("deployment commitment mode changed"));
+        .expect("a delta named by a header without the root was taken");
+    assert!(err.to_string().contains(NO_ROOT), "{err}");
+    assert!(state_of(&shared, &shared.get_head()).is_empty());
+    let err = state_deltas::apply_set_with_head_delta(
+        &system,
+        &writer,
+        &[&bytes],
+        2,
+        &state_deltas::HeadDelta {
+            bytes: &bytes,
+            next_header: &next,
+            store: None,
+        },
+    )
+    .err()
+    .expect("a set named by a header without the root was taken");
+    assert!(err.to_string().contains(NO_ROOT), "{err}");
     assert!(state_of(&shared, &shared.get_head()).is_empty());
     next.deploymentRoot = Some([1; 32]);
     state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).unwrap();

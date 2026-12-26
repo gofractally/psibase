@@ -768,21 +768,32 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     owner.join().unwrap();
 }
 
+/// A HEADER WITHOUT THE ROOT OF THE DEPLOYMENT TREE IS REFUSED BEFORE ITS
+/// BLOCK IS HELD OR EXECUTED: a chain's first block and a later one alike.
+/// (This file's executor computes no root: which root a block must have is
+/// `tests/deployment_root.rs`.)
 #[test]
-fn deployment_mode_is_fixed_from_genesis_before_execution() {
-    for enabled in [false, true] {
-        let mut c = chain(if enabled { "committed" } else { "legacy" });
-        let mut genesis = block(&GENESIS, 2, 1, 0, 1);
-        genesis.block.header.deploymentRoot = enabled.then(psibase::deployments::empty);
-        let id = id_of(&genesis);
-        assert_eq!(c.insert(&genesis), (Some(id), true));
-        let mut next = block(&id, 3, 1, 0, 1);
-        next.block.header.deploymentRoot = (!enabled).then_some([3; 32]);
-        let err = c.db.insert_block(next.clone()).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("deployment commitment mode changed"));
-        next.block.header.deploymentRoot = enabled.then_some([4; 32]);
-        assert_eq!(c.insert(&next), (Some(id_of(&next)), true));
-    }
+fn a_header_without_the_deployment_root_is_refused_before_execution() {
+    const NO_ROOT: &str = "the header has no deploymentRoot";
+    let mut c = chain("no-root");
+    let mut first = block(&GENESIS, 2, 1, 0, 1);
+    first.block.header.deploymentRoot = None;
+    let error =
+        c.db.insert_block(first.clone())
+            .expect_err("a first block without the root was held");
+    assert!(error.to_string().contains(NO_ROOT), "{error}");
+    assert!(c.db.get_state(&id_of(&first)).is_none());
+    first.block.header.deploymentRoot = Some(psibase::deployments::empty());
+    let id = id_of(&first);
+    assert_eq!(c.insert(&first), (Some(id), true));
+
+    let mut next = block(&id, 3, 1, 0, 1);
+    next.block.header.deploymentRoot = None;
+    let error =
+        c.db.insert_block(next.clone())
+            .expect_err("a block without the root was held");
+    assert!(error.to_string().contains(NO_ROOT), "{error}");
+    assert!(c.db.get_state(&id_of(&next)).is_none());
+    next.block.header.deploymentRoot = Some([4; 32]);
+    assert_eq!(c.insert(&next), (Some(id_of(&next)), true));
 }

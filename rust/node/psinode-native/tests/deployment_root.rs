@@ -2,7 +2,8 @@
 //! doc/consensus/deployment-directory.md), on real block contexts and real
 //! fork databases: what the node makes of the code row and the row of
 //! code entries of each account a block wrote, what it does when a row of
-//! its own tree is damaged, and what the end of a block looks at and costs.
+//! its own tree is damaged, what the end of a block looks at and costs, and
+//! that a block whose header has no root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -31,6 +32,7 @@ use psibase::{
     sha256, AccountNumber, Action, BlockTime, Checksum256, CodeEntriesRow, CodeEntry, CodeRow,
     DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction, Tapos, Transaction,
 };
+use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::deployments::{work, Work};
 use psinode_native::fork_db::{ForkDb, ForkError};
@@ -50,14 +52,6 @@ type Table = BTreeMap<Vec<u8>, Vec<u8>>;
 const CODE: [u8; 2] = [0, 2];
 const TREE: [u8; 2] = [0, 33];
 const ENTRIES: [u8; 2] = [0, 34];
-
-/// Until the rule holds on every chain from its first block (the step
-/// after this one), a chain has it when its first block was made with this
-/// set.
-fn rule_on() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| std::env::set_var("PSIBASE_DEPLOYMENT_GENESIS", "1"));
-}
 
 // ── The rule, from the rows upward ──────────────────────────────────────────
 
@@ -727,7 +721,6 @@ fn open(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>
 
 impl Node {
     fn new(name: &str) -> Node {
-        rule_on();
         let scratch = Scratch::new(name);
         let (shared, system_context, db) = open(&scratch, OpenMode::CreateNew);
         Node {
@@ -1395,4 +1388,78 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
         "{did:?}"
     );
     check(&node, &eighth, "five accounts in one block");
+}
+
+// ── Every header has the root ───────────────────────────────────────────────
+
+/// What a node says of a header without the member.
+const NO_ROOT: &str = "the header has no deploymentRoot";
+
+/// EVERY CHAIN HAS THE RULE FROM ITS FIRST BLOCK, AND A BLOCK WHOSE HEADER
+/// HAS NO ROOT IS NOT TAKEN. Nothing is set for the node that makes the
+/// chain here: its first block has the root of the tree that block's own
+/// writes leave. A node that is sent a block with the member taken out of
+/// its header refuses it where the header is read, before the block is
+/// held: the first block of a chain and a later one alike. And the code
+/// that executes a block refuses such a block itself, whoever hands it
+/// one, before it applies anything of it.
+#[test]
+fn a_block_whose_header_has_no_root_is_not_taken() {
+    let mut a = Node::new("rule-producer");
+    let first = a.produce(Vec::new());
+    let root = check(&a, &first, "the first block");
+    let own = leaves(&a.native());
+    assert_eq!(own.len(), 1, "the first block's one service");
+    assert_eq!(
+        first.block.header.deploymentRoot,
+        Some(own.values().next().unwrap().0),
+        "the first block has the root of the tree its writes leave"
+    );
+    assert_eq!(hex(&root), hex(&own.values().next().unwrap().0));
+    let third = a.produce(vec![script(1, &[put_code(1, [0x11; 32], 0, 1)])]);
+    check(&a, &third, "a leaf more");
+
+    let without = |block: &SignedBlock| {
+        let mut block = block.clone();
+        block.block.header.deploymentRoot = None;
+        block
+    };
+    let refused = |node: &mut Node, block: &SignedBlock, what: &str| {
+        let head = node.head();
+        let result = node.receive(block);
+        let Err(ForkError::Other(error)) = &result else {
+            panic!("{what}: the block was taken: {result:?}");
+        };
+        assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
+        assert_eq!(node.head(), head, "{what}");
+        assert!(
+            node.db.get_state(&id_of(block)).is_none(),
+            "{what}: the block is not held"
+        );
+    };
+    // Where a block is executed: a block context given such a block.
+    let executes = |node: &Node, block: &SignedBlock, what: &str| {
+        let context = BlockContext::new(
+            &node.system_context,
+            node.db.get_head_revision(),
+            node.db.writer().clone(),
+            false,
+        )
+        .unwrap();
+        let error = context
+            .start_block(block.block.clone())
+            .expect_err("the block was started");
+        assert!(matches!(error, Error::Other(_)), "{what}: {error:?}");
+        assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
+    };
+
+    let mut b = Node::new("rule-follower");
+    executes(&b, &without(&first), "the first block, executed");
+    refused(&mut b, &without(&first), "the first block");
+    assert_eq!(b.receive(&first), Ok(Some(id_of(&first))));
+    check(&b, &first, "the first block, as it was made");
+    executes(&b, &without(&third), "a later block, executed");
+    refused(&mut b, &without(&third), "a later block");
+    assert_eq!(b.receive(&third), Ok(Some(id_of(&third))));
+    check(&b, &third, "the later block, as it was made");
 }
