@@ -511,6 +511,12 @@ impl CheckNeed {
     /// at the default price. So under the default pair the need is the
     /// rule's number to the unit, and all the rule's room is in the
     /// units.
+    ///
+    /// FOR A RUN THAT CALLED NO CODE, as each of the four is. A run that
+    /// called code was charged a `setup` for each, which is neither a
+    /// unit nor a page: there is no part for it here, and this stops on
+    /// such a run (it panics; where it makes a constant, the build
+    /// fails).
     pub const fn by_the_rule(measured: Run) -> CheckNeed {
         assert!(
             measured.called == 0,
