@@ -1539,7 +1539,11 @@ an index thread counts and where the call is refused; a producer that defers (po
 the pool's check of 128 by itself (no run reaches it while the count is in place: the
 table has it with the count taken out); that abort or value is not read off a size
 (point 15: only an answer of 2^31 bytes or more differs, which takes a module of 32,768
-pages and an answer of 2 GiB, and an abort can no longer be that long).
+pages and an answer of 2 GiB, and an abort can no longer be that long); a code UNDER the
+asked code that goes on after it was told (point 13, "at every depth": test 8 has the
+asked code itself go on. A code under it is stopped by the checks every service is held
+to, where its caller's `call` returns, at that caller's next call of the node and where
+the asked code returns, so no one fault lets it through and no test of it could fail).
 
 Held by no test, because no test could fail without it. That the caller has its figure
 of the stack back after the call: the host function `call` gives it back, as after any
