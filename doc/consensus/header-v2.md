@@ -1,6 +1,7 @@
 # The block header with `trxHash` and `previousDelta`
 
-The [deployment directory](deployment-directory.md) specifies the optional deployment commitment, activation and proof encoding.
+The [deployment directory](deployment-directory.md) specifies the deployment root that every
+block's header carries, the tree it is the root of, and the encoding of a proof.
 
 
 Two changes to a block's header were built apart and are one definition
@@ -70,7 +71,10 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
 4. The bytes are the PSSZ of the record, with the rule for trailing
    optionals: the optionals that are absent *at the end* are left out, and
    the four-byte fixed size that begins the record says how many places
-   are there. This table assumes `deltaSet` and `deploymentRoot` are absent.
+   are there. This table is of headers without `deltaSet` and without
+   `deploymentRoot`: the sizes of the codec. No block's header is
+   without `deploymentRoot` (rule 6), and with it the fixed part is
+   that of rule 5.
 
    | `newConsensus` | `authCode` | `previousDelta` | Fixed part |
    |---|---|---|---|
@@ -142,8 +146,9 @@ id     = SHA-256(hashed), then blockNum, most significant byte first,
          written over the first four bytes
 ```
 
-The hash includes `newConsensus`, `previousDelta`, `deltaSet` and
-`deploymentRoot` whenever present. Removing `authCode` preserves the ID. The
+The hash includes `newConsensus`, `previousDelta` and `deltaSet`
+whenever present, and `deploymentRoot`, which every block's header has
+(section 1, rule 6). Removing `authCode` preserves the ID. The
 body is in the id only through `trxHash`; the state before the block is in
 it through `previousDelta`.
 
@@ -192,9 +197,12 @@ the id is the hash of) and `id`:
 | `newConsensusAndPreviousDelta` | 7 | yes | | yes | |
 | `all` | 7 | yes | yes | yes | the id of `newConsensusAndPreviousDelta` |
 
-The additional `deploymentCases` in the same file cover a zero root, a
-root after `authCode`, a root after `previousDelta`, and all five places.
-The seven original `cases` retain their bytes and IDs.
+The seven cases above have no `deploymentRoot`. They are marked
+`"use": "codec"`: cases of the packing and of the id, which no block may
+carry (section 1, rule 6). The four `deploymentCases` of the same file
+are marked `"use": "rule"` and have the form a block's header has: a
+zero root, a root after `authCode`, a root after `previousDelta`, and
+all five places.
 
 The cases of block 7 above differ in nothing but the three members. The test
 holds every case to section 2 from the file's bytes alone, then requires
@@ -357,8 +365,9 @@ What L3 does not reach, and why that is sound:
 | How a part of a stored block is compressed | The row is not hashed. Two rows with the same parts inflated are the same block |
 | Rows of the node's own store read back | They were held to L3 when they came in, and are read through the same functions |
 
-The ten `refused` cases of `block-header-v2.json` include an unknown sixth
-place after an absent `deploymentRoot`, with and without `deltaSet`. They
+The 22 `refused` cases of `block-header-v2.json` include an unknown sixth
+place after an absent `deploymentRoot`, with and without `deltaSet`, and
+after a root. They
 also exercise a redundant empty fourth or first place. The `notExact`
 cases of `delta-attest.json` cover a commit with a
 second place, empty or populated, in message 48 and a stored block row.
@@ -1074,11 +1083,18 @@ takes the segment file's size (`sync_live.py`, `segment_bytes`).
 
 ## 12. The node program written in C++ at header-v2 and index requests
 
-The twin in the node program written in C++ has this header and everything in sections 1 to 9.
-It does not yet run index requests (section 10, `INDEX-THREADS.md`). On a
-chain where nothing asks for them the two kinds of node make and accept
-the same blocks. Where something does, the node program written in C++ refuses, at the first
-place the difference could reach its state:
+The twin in the node program written in C++ has this header and
+everything in sections 1 to 9, except the rule of the deployment root
+(section 1, rule 6). It does not yet run index requests (section 10,
+`INDEX-THREADS.md`). On a chain where nothing asks for them the two node
+programs make and accept the same blocks, except under the rule of the
+deployment root: the node program written in C++ makes no root
+(`libraries/psibase/common/include/psibase/block.hpp:543-546`;
+`libraries/psibase/native/src/BlockContext.cpp` sets no `deploymentRoot`
+in the header it makes), so it cannot make or follow a chain under that
+rule until its twin of the rule is written. Where something does ask
+for index requests, the node program written in C++ refuses, at the
+first place the difference could reach its state:
 
 | What a chain does | The node program written in C++ |
 |---|---|
