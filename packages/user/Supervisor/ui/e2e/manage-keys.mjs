@@ -130,13 +130,39 @@ const passkeyAsked = async (p) => {
     const one = held.find((c) => c.id === asked);
     return `the passkey asked for is ${asked.slice(0, 8)}…, ${one ? `${one.whose}'s on this window's device` : "which this window's device does NOT hold"} (it holds: ${held.map((c) => `${c.id.slice(0, 8)}… of ${c.whose}`).join(", ") || "none"})`;
 };
+/**
+ * A LOOK, NOT A CHECK: what the chain's own record says of `name` now (auth-sig, asked as `record` asks it): its
+ * state, its recovery partner, and the change that waits with it, if one does.
+ */
+const chainSays = async (p, name) => {
+    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `{ account(name: "${name}") { state partner pending { kind partner } } }`,
+    });
+    if (!r.ok()) return `its record could not be read (${r.status()})`;
+    const { data, errors } = await r.json();
+    const got = data?.account;
+    if (!got) return errors ? `its record could not be read (${JSON.stringify(errors).slice(0, 140)})` : "it has no record";
+    const waits = got.pending ? `a change waits (${String(got.pending.kind).toLowerCase()}) that names ${got.pending.partner ?? "NO partner"}` : "no change waits";
+    return `${String(got.state).toLowerCase()}, partner ${got.partner ?? "nobody"}, ${waits}`;
+};
+/** A LOOK, NOT A CHECK: what the page at hand says to the person: where it is, the headings it shows and its notices. */
+const pageSays = (page) =>
+    page
+        .evaluate(() => {
+            const shown = (el) => !el.hidden && el.getClientRects().length > 0 && (el.textContent ?? "").trim() !== "";
+            const words = (selector) => [...document.querySelectorAll(selector)].filter(shown).map((el) => `"${el.textContent.replace(/\s+/g, " ").trim().slice(0, 140)}"`);
+            return `${location.host.split(".")[0]}${location.pathname}: ${[...words("h1, h2"), ...words(".si-notice, #notice")].join(" | ") || "no heading and no notice"}`;
+        })
+        .catch(() => "a page on its way");
 const state = async (p, name) => String((await record(p, name))?.state ?? "").toLowerCase();
 /**
  * The sign-up service, as an account's recovery partner, is asked for
  * something: the visitor signs in with the provider as they did when they
  * made the account, and `settled` says when the chain shows the result.
+ * `pressed`: told what was pressed here, right after each press.
  */
-const throughProvider = async (p, name, settled) => {
+const throughProvider = async (p, name, settled, pressed = async () => {}) => {
     const { page } = p;
     const did = new Set();
     for (const end = Date.now() + 120000; ; ) {
@@ -145,10 +171,12 @@ const throughProvider = async (p, name, settled) => {
         if (!did.has("provider") && (await visible(page, "#acct-providers button"))) {
             did.add("provider");
             await page.click("#acct-providers button >> nth=0");
+            await pressed("the provider's button");
         } else if (!did.has("provider-page") && (await visible(page, "#login"))) {
             did.add("provider-page");
             await page.fill("#login", name);
             await page.click("#approve");
+            await pressed("the provider's own page");
         }
         await page.waitForTimeout(400);
     }
@@ -398,14 +426,60 @@ await step(a, `change recovery partner: the name typed is carried through the va
     const did = hopped(a);
     check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
     check((await state(a, A)) === "paused", `${A} is ${await state(a, A)}`);
-    return `"${said}"; ${await passkeyAsked(a)}`;
+    // (And a look at what the chain holds for it: the page's notice does not name the partner asked for.)
+    return `"${said}"; ${await passkeyAsked(a)}; the chain's record of ${A}: ${await chainSays(a, A)}`;
 });
 
 await step(a, `the sign-up service, still ${A}'s partner, approves the change after a provider sign-in: ${B} is ${A}'s recovery partner`, async (page) => {
     await manage(page, A);
-    await act(page, "Approve now");
-    const did = await throughProvider(a, A, async () => (await record(a, A))?.partner === B);
-    return `did: ${did.join(", ")}; partner ${(await record(a, A)).partner}`;
+    // LOOKS, NOT CHECKS, said in the step's line and in its failure. The step's end is the chain's, and a page that
+    // says it is done proves nothing of it; so, with the seconds since the first look: what the chain's record said
+    // of ${A} and what the page said to the person, at each press and each time either changed, and what the browser
+    // asked the sign-up service (its provider and partner paths) and the chain (a push) for, with each answer's
+    // status. A request's body is not looked at; of an answer only a refusal's words.
+    const began = Date.now();
+    const when = () => `${((Date.now() - began) / 1000).toFixed(1)} s`;
+    const seen = { chain: [], page: [], asked: [] };
+    const note = (list, what, at) => {
+        if (!at && list.at(-1)?.what === what) return;
+        list.push({ what, said: `${when()}${at ? ` (${at})` : ""}: ${what}` });
+    };
+    const look = async (at) => {
+        note(seen.chain, await chainSays(a, A).catch((e) => `its record could not be read (${e.message.split("\n")[0].slice(0, 100)})`), at);
+        note(seen.page, await pageSays(a.page), at);
+    };
+    const hear = async (answer) => {
+        const to = new URL(answer.url());
+        const service = to.host.split(".")[0];
+        if (!(service === "x-signup" && /^\/(oauth|partner)\//.test(to.pathname)) && !to.pathname.endsWith("/push_transaction")) return;
+        const line = `${when()}: ${answer.request().method()} ${service}${to.pathname} answered ${answer.status()}`;
+        const why = answer.status() < 400 ? "" : await answer.text().then((text) => `, "${text.replace(/\s+/g, " ").slice(0, 140)}"`, () => "");
+        seen.asked.push(line + why);
+    };
+    // (A long list is said by its first ten and its last six: the end is what the failure is about.)
+    const told = (list) => (list.length <= 16 ? list : [...list.slice(0, 10), { said: `(${list.length - 16} more left out here)` }, ...list.slice(-6)]).map((one) => one.said).join("; ");
+    const story = () => `THE CHAIN'S RECORD of ${A}: ${told(seen.chain)}. THE PAGE SAID: ${told(seen.page)}. ASKED FOR, as the browser's events showed it: ${seen.asked.join("; ") || "nothing on those paths"}`;
+    a.context.on("response", hear);
+    try {
+        await look("before the press");
+        await act(page, "Approve now");
+        await look('"Approve now" pressed');
+        const did = await throughProvider(
+            a,
+            A,
+            async () => {
+                await look();
+                return (await record(a, A))?.partner === B;
+            },
+            (what) => look(`${what} pressed`),
+        );
+        return `did: ${did.join(", ")}; partner ${(await record(a, A)).partner}. ${story()}`;
+    } catch (e) {
+        await look("at the failure").catch(() => {});
+        throw new Error(`${e.message.split("\n")[0]}. ${story()}`);
+    } finally {
+        a.context.off("response", hear);
+    }
 });
 
 await step(a, "a signature with a key the caller passes (sign-explicit) is made for it and is valid; nothing of the key is kept", async (page) => {
