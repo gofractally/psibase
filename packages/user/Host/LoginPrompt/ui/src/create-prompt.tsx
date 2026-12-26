@@ -2,8 +2,6 @@ import { useStore } from "@tanstack/react-form";
 import { useState } from "react";
 import { z } from "zod";
 
-import { prompt } from "@psibase/common-lib";
-
 import { ConfirmKeyStep } from "@shared/components/account-key/confirm-key-step";
 import { SaveKeyStep } from "@shared/components/account-key/save-key-step";
 import { BrandedGlowingCard } from "@shared/components/branded-glowing-card";
@@ -25,8 +23,10 @@ import {
 import { Progress } from "@shared/shadcn/ui/progress";
 import { Spinner } from "@shared/shadcn/ui/spinner";
 
-import { useConnectAccount } from "./hooks/use-connect-account";
+import { SignInNote } from "./components/sign-in-note";
 import { useCreateAccount } from "./hooks/use-create-account";
+import { useSignIn } from "./hooks/use-sign-in";
+import { NOT_CREATED, linesOf } from "./lib/failure";
 import { CALLED_WORDS, leaveField, quietProps } from "./lib/quiet";
 
 export const CreatePrompt = () => {
@@ -38,7 +38,7 @@ export const CreatePrompt = () => {
     const { data: networkName } = useBranding();
 
     const createAccountMutation = useCreateAccount();
-    const connectAccountMutation = useConnectAccount();
+    const signIn = useSignIn();
 
     const createForm = useAppForm({
         defaultValues: {
@@ -80,18 +80,18 @@ export const CreatePrompt = () => {
             console.error(
                 error instanceof Error ? error.message : "Unknown error",
             );
-            let message = "An unknown error occurred";
-            if (
+            // (The page's sentence, and the reason under it as it came: lib/failure.ts. A name that is refused
+            // has the page's own words, as before.)
+            const lines =
                 error instanceof Error &&
                 error.message.includes("Invalid account name")
-            ) {
-                message = "This account name is not available";
-            }
+                    ? ["This account name is not available"]
+                    : linesOf(NOT_CREATED, error);
             createForm.setFieldMeta("account", (prev) => ({
                 ...prev,
                 isTouched: true,
-                errors: [message],
-                errorMap: { onSubmit: message },
+                errors: lines,
+                errorMap: { onSubmit: lines },
             }));
         }
     };
@@ -198,14 +198,20 @@ export const CreatePrompt = () => {
                 />
             )}
 
+            {step === "3_CONFIRM" &&
+                (signIn.notSignedIn || signIn.notAccepted) && (
+                    <div className="px-6">
+                        <SignInNote signIn={signIn} />
+                    </div>
+                )}
+
             {step === "3_CONFIRM" && (
                 <ConfirmKeyStep
                     expectedAccount={createdAccount}
                     onBack={() => setStep("2_SAVE")}
-                    onImported={async (account) => {
-                        await connectAccountMutation.mutateAsync(account);
-                        prompt.finished();
-                    }}
+                    // (The key was taken: the step does not blame it for what follows. That is said
+                    // over the step: hooks/use-sign-in.ts.)
+                    onImported={(account) => signIn.signIn(account)}
                 />
             )}
         </BrandedGlowingCard>

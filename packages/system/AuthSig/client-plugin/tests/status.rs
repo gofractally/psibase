@@ -4,9 +4,9 @@
 //! account holds which code now) to `Status`.
 //!
 //! Nothing here asks anything. The read of the record and the read of the
-//! list are each one function of the plugin (`src/lib.rs`): the first is
-//! not built yet (`read_records`); the second (`current_checkers`) is
-//! played against a host in `tests/checkers.rs`.
+//! list are each one function of the plugin (`src/lib.rs`), and each is
+//! played against a host: the first (`read_records`) in `tests/record.rs`,
+//! the second (`current_checkers`) in `tests/checkers.rs`.
 
 use auth_sig_client_plugin::{
     checker_account, ending, is_account, key_info, status_about, status_of, Checker, PendingChange,
@@ -66,7 +66,7 @@ fn alice() -> Record {
         pause_seconds: 86400,
         freeze_seconds: 604800,
         pending: None,
-        recovery_requests: 0,
+        recovery_requests: None,
     }
 }
 
@@ -101,7 +101,8 @@ fn an_account_is_told_as_its_record_has_it() {
         (&K1_NOW[..], 3, "X0Ii0D2g")
     );
     assert_eq!(s.pending, None);
-    assert_eq!(s.recovery_requests, 0);
+    // What the record does not say (the requests were not read) is not told as 0.
+    assert_eq!(s.recovery_requests, None);
 }
 
 /// THE FAULT THIS CATCHES: a key's checker shown under a name that the node's list does not give for
@@ -194,7 +195,7 @@ fn carol() -> Record {
             freeze_seconds: None,
             requested: "2026-12-14T01:03:00Z".into(),
         }),
-        recovery_requests: 0,
+        recovery_requests: None,
     }
 }
 

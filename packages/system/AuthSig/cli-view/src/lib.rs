@@ -224,11 +224,16 @@ pub fn waiting_line(s: &Status) -> String {
             s.account,
             when(&s.until)
         ),
-        ("frozen", _) if s.recovery_requests > 0 => format!(
-            "  @{} is frozen and asks to be let back in with new keys.",
-            s.account
-        ),
-        ("frozen", _) => format!("  @{} froze their account.", s.account),
+        // How many sets of new keys wait was read, or it was not: what was
+        // not read is claimed neither way.
+        ("frozen", _) => match s.recovery_requests {
+            Some(0) => format!("  @{} froze their account.", s.account),
+            Some(_) => format!(
+                "  @{} is frozen and asks to be let back in with new keys.",
+                s.account
+            ),
+            None => format!("  @{} is frozen.", s.account),
+        },
         _ => format!("  @{}: nothing waits any more.", s.account),
     }
 }

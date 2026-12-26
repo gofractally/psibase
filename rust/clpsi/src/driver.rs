@@ -1067,8 +1067,9 @@ where
 /// makes the query as a request to the service's host and sends its
 /// answer, then the service's events. GraphQL text goes to `/graphql` (the
 /// node's default content type); a pql request to `/pql` as the bytes it
-/// is (`host::door`), and comes back as the pql answer's bytes. A query
-/// that is fetched and not posted (the pql schema) is not a subscription.
+/// is (`host::door`), said to be what they are (`application/x-pql`:
+/// [`crate::pql::posted_as`]), and comes back as the pql answer's bytes. A
+/// query that is fetched and not posted (the pql schema) is not a subscription.
 /// `to_break`: the development switch that sends a query the service
 /// refuses in place of the next ones.
 fn subscription(
@@ -1080,7 +1081,7 @@ fn subscription(
     let (mut target, mut content_type, mut query) = match host::door(&request.content_type) {
         Some(door) if door.method == "POST" => (
             door.path,
-            door.content_type.map(str::to_string),
+            crate::pql::posted_as(&door).map(str::to_string),
             request.body,
         ),
         Some(_) => {
@@ -6902,7 +6903,7 @@ pub(crate) mod tests {
                 crate::checker::tests::record_holding(&key, "verify-br1"),
                 crate::checker::tests::record_holding(&key, "verify-r1"),
                 crate::checker::tests::record(
-                    serde_json::json!({ "key": key }),
+                    crate::checker::tests::pair_id(&key, [0; 8]),
                     crate::checker::tests::pair(&another, "verify-r1"),
                     Vec::new(),
                 ),
@@ -9626,7 +9627,11 @@ pub(crate) mod tests {
                 None
             ))
         );
-        // A pql request: its bytes, which are no text, to `/pql`.
+        // A pql request: its bytes, which are no text, to `/pql`, and the
+        // node is to say of them what they are, `application/x-pql`, byte
+        // for byte: a door that takes pql requests may refuse a body that
+        // says it is plain bytes. THE FAULT: the type the plugin library's
+        // door names for `/pql` handed on as it is.
         let body = vec![0xff, 0, 0xc3, 0x28];
         assert_eq!(
             sent(host::Query::pql(body.clone()), None),
@@ -9635,7 +9640,7 @@ pub(crate) mod tests {
                 "forum".to_string(),
                 "/pql".to_string(),
                 body.clone(),
-                Some("application/octet-stream".to_string())
+                Some("application/x-pql".to_string())
             ))
         );
         // The schema is fetched (`query`), never subscribed to; and what

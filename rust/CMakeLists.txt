@@ -594,7 +594,9 @@ endfunction()
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
-add_client_plugin_tests(AuthSig auth-sig-client-plugin)
+# (auth-sig-record: the one maker of the request for an account's record and the one reader of its answer, which
+# both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
+add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
 # ex's (packages/user/Ex): the plugin's state kept from the service's events, its live queries, a person's
@@ -745,6 +747,19 @@ add_test(
         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
         -p invite --test read
+)
+
+# The login prompt plugin's own test (packages/user/Host/LoginPrompt/plugin/tests/invited.rs):
+# what `can-create-account`, `create-account` and `connect-account` answer where the read of the
+# invite or the log-in fails, and the order `connect-account` acts in. It includes
+# `src/invited.rs` and links nothing of the component's bindings, so the one test target is named
+# (`--test invited`), as for the invite plugin above. No entry ran it before.
+add_test(
+    NAME plugin-login-prompt-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p login-prompt --test invited
 )
 
 # ---------------------------------------------------------------------------

@@ -70,8 +70,10 @@ pub struct Status {
     pub pause_seconds: u32,
     pub freeze_seconds: u32,
     pub pending: Option<Pending>,
-    /// How many sets of new keys wait for the partner while the account is frozen.
-    pub recovery_requests: u32,
+    /// How many sets of new keys wait for the partner while the account is frozen. None: NOT READ.
+    /// `status` does not ask for it; what was not read is not 0, and a screen claims nothing of
+    /// it. An entry of `waiting` always has it: the sets are read with the entry.
+    pub recovery_requests: Option<u32>,
 }
 
 interface! {
@@ -82,7 +84,8 @@ interface! {
         /// The accounts the signed-in account is the recovery partner of.
         /// The chain answers it to that account alone.
         fn partner_of() -> Vec<String>;
-        /// Those of them that wait on it: paused (with what is pending) or frozen.
+        /// Those of them that wait on it: paused (with what is pending) or frozen (with how
+        /// many sets of new keys wait). Answered to that account alone, as `partner_of`.
         fn waiting() -> Vec<Status>;
     }
 }

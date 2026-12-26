@@ -709,17 +709,24 @@ owner key as it is stored (checked by the code that is held for it). `getRecord`
 the id. The service's queries are C++ (`RAuthSig`): as written, they answer every key
 with `checker`, the 8 bytes of the id stored with it, to a compiled query (`POST /pql`,
 in bytes) and to GraphQL text, and the member `verifier` is gone from them (a reader
-that asks it is refused). Written and NOT built or run yet. The `auth-sig` plugin and
-client plugin take a key's checker as those 8 bytes and nothing else; their one read of a
-record is NOT built: it waits for the schema file and the request and answer bytes the
-compiled query is held to (`packages/system/AuthSig/schema.bin`, and
-`test/vectors/record-pql.json` beside it). Until then THAT READ asks nothing and fails in
-words, in both, and with it everything that needs a key's checker from the record (the
-claim of an account's own key, what a screen says of an account). What is still asked of
-the service asks nothing of a checker, and only the plugin built as a component asks it,
-in GraphQL text (`packages/system/AuthSig/plugin/src/helpers.rs`): an account's sign-in
-key ALONE (`account(name) { active { key } }`, `find_pubkey`) and the accounts that have a
-key (`accWithKey`, `get_accounts_with_key`). The client plugin asks the service nothing.
+that asks it is refused). Built and run: the service's own test
+(`packages/system/AuthSig/test/src/AuthSig-pql-test.cpp`) holds it to the schema file
+(`packages/system/AuthSig/schema.bin`) and to the request and answer bytes of
+`test/vectors/record-pql.json` beside it, and writes both from the running service. The
+`auth-sig` plugin and client plugin take a key's checker as those 8 bytes and nothing
+else. Their one read of ONE ACCOUNT'S RECORD is built: both ask the compiled query at
+`POST /pql` and read the answer through one crate (`packages/system/AuthSig/record`: the
+one maker of the request and the one reader of the answer, held to that file byte for
+byte), and from it comes everything that needs a key's checker from the record (the claim
+of an account's own key, what a screen says of an account). A RECOVERY PARTNER'S TWO LISTS
+are NOT read yet: their cases are in the file (`recovery`), their bytes are not, and until
+the service's test has written them both plugins refuse the two lists in words. How many
+sets of new keys wait for a frozen account is not read with one account's record, and
+neither plugin states it as a number until it is (it is handed on as not read). What is
+still asked of the service in GraphQL text asks nothing of a checker, and only the plugin
+built as a component asks it (`packages/system/AuthSig/plugin/src/helpers.rs`): an
+account's sign-in key ALONE (`account(name) { active { key } }`, `find_pubkey`) and the
+accounts that have a key (`accWithKey`, `get_accounts_with_key`).
 
 **A claim holds every role stored for it** (the Rust service; gofractally/psibase#3322).
 One pair (id, key) can be in a record more than once: as the active key and as a replaced
