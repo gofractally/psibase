@@ -783,13 +783,18 @@ TEST_CASE("A sign-in's claims are the account's by its auth service, then accept
    // (iii) STORED CODE THAT SAYS YES TO WHOEVER ASKS, named by its id for
    // alice's key. The auth service refuses the claim, and the code is not
    // asked: the refusal is the auth service's also where the proof is one
-   // the code would answer `false` or abort for. (The faults: a door that
-   // goes by the word of whatever code a claim names, which signs in for
-   // the first proof; a door that has the code run before the auth service
-   // has said the claim is the account's, which answers the last two with
-   // the code's refusal instead. The first proof shows the first fault
-   // only: asked before or after the auth service, code that says yes
-   // leaves the same refusal, so it says nothing of the order.)
+   // the code would answer `false` or abort for. Two faults, and which
+   // proof shows which:
+   //
+   // - a door that goes by the word of whatever code a claim names signs
+   //   in for the FIRST proof (`true`). That proof says nothing of the
+   //   order: asked before or after the auth service, code that says yes
+   //   leaves the same refusal.
+   // - a door that has the code run BEFORE the auth service has said the
+   //   claim is the account's. The `false` proof and the abort proof BOTH
+   //   hold the order: either way the code's no is the door's refusal of
+   //   the proof (500, `the claim's code did not accept the proof`), and
+   //   not the auth service's (400, `Login failed`).
    for (auto answer : {CheckerStub::answersTrue, CheckerStub::answersFalse,
                        CheckerStub::abortsWithText})
    {
@@ -1404,26 +1409,112 @@ TEST_CASE("Test push_transaction")
       }
    }
 
-   // THE CODE A CLAIM NAMES MUST BE HELD WHERE THE CLAIM IS CHECKED. A
-   // node's pre-check of a pushed transaction stands for nothing once the
-   // chain has let go of the code: whether an id names code the chain
-   // holds is asked in every check, whatever a node kept of an earlier one
-   // (3.2, V1 to V3). The words are the node's, and the same whichever
-   // way the code went. While a claim named an account they were `service
-   // account has no code` (the account's code removed) and `service code
-   // record is missing` (the stored code removed under it).
-   SECTION("The code a claim names is let go of after the pre-check")
+   // WHO HOLDS THE CODE A CLAIM NAMES. Stored code is the chain's while
+   // anybody holds it: an account that runs it, or a service that holds it
+   // without running it (`setcode.holdCode`). Whether an id names code the
+   // chain holds is asked in every check, whatever a node kept of an
+   // earlier one (3.2, V1 to V3). Two rules follow, and each section below
+   // says which of the two it holds:
+   //
+   // (a) 3.3: a key service holds the code of the checker it stored a key
+   //     with, and never lets go. So a STORED key goes on signing after
+   //     the checker's account has removed that code or been given other
+   //     code: the transaction SUCCEEDS.
+   // (b) Once the LAST holder has let go, the chain has the code no more,
+   //     and a claim that names it is REFUSED in the node's words, also
+   //     where the node's pre-check of the pushed transaction took it
+   //     before. While a claim named an account the words were `service
+   //     account has no code` (the account's code removed) and `service
+   //     code record is missing` (the stored code removed under it).
+   //
+   // Whether the chain still has the stored code that a code row names
+   auto storedStill = [&](const CodeRow& row)
    {
-      auto         alice    = t.addAccount("alice", aliceKeys.first);
-      auto         accounts = transactor<Accounts>{alice, Accounts::service};
-      auto         act      = accounts.setAuthServ(AuthAny::service);
-      auto         trx   = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
-      const CodeId named = idOfCode(t, verifysig);
+      return t
+          .kvGet<CodeByHashRow>(CodeByHashRow::db,
+                                codeByHashKey(row.codeHash, row.vmType, row.vmVersion))
+          .has_value();
+   };
+
+   // RULE (a). alice's key is stored with auth-sig, which holds the code
+   // its record names. After the node's pre-check the checker's account
+   // removes its code, or is given other code: the account has let go,
+   // the code is stored still, auth-sig takes the claim as before (the id
+   // and the key of its record), and the transaction SUCCEEDS. (The
+   // fault: a key service that holds nothing. An install of a checker's
+   // package then leaves every stored key unable to sign, also to replace
+   // itself; here the transaction would be refused with the node's words
+   // for code the chain does not hold.)
+   SECTION("A stored key goes on signing after its checker's account lets go of the code (3.3)")
+   {
+      auto       alice    = t.addAccount("alice", aliceKeys.first);
+      auto       accounts = transactor<Accounts>{alice, Accounts::service};
+      auto       act      = accounts.setAuthServ(AuthAny::service);
+      auto       trx  = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
+      const auto held = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
 
       t.setAutoRun(false);
       auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                PsszBody{std::move(trx)});
-      // Verify signatures
+      // The node's pre-check
+      while (t.runQueueItem())
+      {
+      }
+
+      SECTION("the account's code is removed")
+      {
+         REQUIRE(t.from(verifysig)
+                     .to<SetCode>()
+                     .setCode(verifysig, 0, 0, 0, std::vector<char>())
+                     .succeeded());
+      }
+      // (The file is another build of the same checker than the one the
+      // chain's package carries: other bytes, and so another id.)
+      SECTION("the account is given other code")
+      {
+         const auto other = notCompressed(readWholeFile(verifierWasm));
+         REQUIRE(t.from(verifysig)
+                     .to<SetCode>()
+                     .setCode(verifysig, 0, 0, other.inflatedSize, other.code)
+                     .succeeded());
+      }
+      t.startBlock();
+      // The account holds that code no more, and the chain has it still
+      {
+         const auto now = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig));
+         REQUIRE((!now || now->codeHash != held.codeHash));
+      }
+      REQUIRE(storedStill(held));
+
+      // Now push the transaction
+      t.runAll();
+
+      CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
+   }
+   // RULE (b). The sender's key is stored by no service (her auth service
+   // asks for none), so nothing holds the code her claim names but the
+   // checker's account; the claim is one nobody needs, and every proof is
+   // checked all the same. After the node's pre-check that account
+   // removes its code, or is given other code, or the stored code is
+   // removed under it: the chain has the code no more, and the
+   // transaction is REFUSED, in the same words whichever way the code
+   // went. (The fault: a node that goes by what its pre-check found, and
+   // takes the transaction.)
+   SECTION("The code a claim names is let go of by its last holder after the pre-check: refused")
+   {
+      auto   alice = t.addAccount("alice");
+      Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+      auto   trx = t.signTransaction(t.makeTransaction({nop}, 5), {aliceKeys});
+      const auto   held  = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
+      const CodeId named = idOfCode(t, verifysig);
+      // (the one claim is the tester's for the key: it names that code)
+      REQUIRE(trx.transaction->claims().size() == 1);
+      REQUIRE(trx.transaction->claims()[0].unpack().service == claimBy(named, {}).service);
+
+      t.setAutoRun(false);
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                               PsszBody{std::move(trx)});
+      // The node's pre-check
       while (t.runQueueItem())
       {
       }
@@ -1446,12 +1537,13 @@ TEST_CASE("Test push_transaction")
                      .to<SetCode>()
                      .setCode(verifysig, 0, 0, other.inflatedSize, other.code)
                      .succeeded());
-         REQUIRE(idOfCode(t, verifysig) != named);
          t.startBlock();
+         REQUIRE(idOfCode(t, verifysig) != named);
       }
+      // (This one whoever holds the code: the row is taken from the chain
+      // and no holder is asked.)
       SECTION("the stored code is removed under its account")
       {
-         auto row        = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
          auto removeCode = t.addService("rm-code", "RemoveCode.wasm");
          REQUIRE(t.from(SetCode::service)
                      .to<SetCode>()
@@ -1459,29 +1551,43 @@ TEST_CASE("Test push_transaction")
                      .succeeded());
          REQUIRE(t.from(removeCode)
                      .to<RemoveCode>()
-                     .removeCode(row.codeHash, row.vmType, row.vmVersion)
+                     .removeCode(held.codeHash, held.vmType, held.vmVersion)
                      .succeeded());
          t.startBlock();
       }
+      // Nothing holds it: the chain has the code no more
+      REQUIRE(!storedStill(held));
 
       // Now push the transaction
       t.runAll();
 
-      auto trace = awaitTrace(t, reply);
-      CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
+      CHECK(Result<void>(awaitTrace(t, reply)).failed(codeNotHeld));
    }
-   // TWO CLAIMS THAT NAME TWO CODES. bob's key is checked by a second code
-   // that takes the same signatures: another build of the checker (the
-   // chain's own is the build its package carries, the file is the build
-   // from the C++ source), stored under an account that is no verifier.
-   // Either code let go of, at any point of the node's pre-check, refuses
-   // the transaction. (While a claim named an account this was two verify
-   // services, and `service account has no code`.)
-   SECTION("Two claims that name two codes: either code is let go of")
+   // TWO CLAIMS THAT NAME TWO CODES, AND BOTH RULES IN ONE TRANSACTION.
+   // alice's key is stored with auth-sig and names the chain's checker
+   // code, which auth-sig therefore holds. bob's key is stored by no
+   // service; it is checked by a second code that takes the same
+   // signatures: another build of the checker (the chain's own is the
+   // build its package carries, the file is the build from the C++
+   // source), stored under an account that is no verifier and held by
+   // that account alone. One of the two accounts lets go of its code, at
+   // any point of the node's pre-check:
+   //
+   // - the checker's account, RULE (a): the code stays stored for alice's
+   //   key, and the transaction SUCCEEDS;
+   // - the second account, RULE (b): it was the last holder, and the
+   //   transaction is REFUSED in the node's words.
+   //
+   // (While a claim named an account this was two verify services, and
+   // either one removed refused the transaction: `service account has no
+   // code`.)
+   SECTION("Two claims that name two codes: the code a key service holds stays, the other goes")
    {
-      auto         verify2 = t.addService("verify2", verifierWasm);
-      const CodeId first   = idOfCode(t, verifysig);
-      const CodeId second  = idOfCode(t, verify2);
+      auto         verify2   = t.addService("verify2", verifierWasm);
+      const auto   firstRow  = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
+      const auto   secondRow = t.kvGet<CodeRow>(CodeRow::db, codeKey(verify2)).value();
+      const CodeId first     = idOfCode(t, verifysig);
+      const CodeId second    = idOfCode(t, verify2);
       // One code under two accounts would be one id (the section after
       // the next): this section needs two.
       REQUIRE(first != second);
@@ -1531,11 +1637,31 @@ TEST_CASE("Test push_transaction")
                   .succeeded());
       t.startBlock();
 
+      // Which rule this pass holds: (a) where the account that let go is
+      // the checker's, whose code auth-sig holds for alice's stored key;
+      // (b) where it is the second account, the only holder of its code.
+      const bool ruleA = removedService == verifysig;
+      if (ruleA)
+      {
+         REQUIRE(storedStill(firstRow));
+      }
+      else
+      {
+         REQUIRE(!storedStill(secondRow));
+      }
+
       // Now push the transaction
       t.runAll();
 
       auto trace = awaitTrace(t, reply);
-      CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
+      if (ruleA)
+      {
+         CHECK(Result<void>(std::move(trace)).succeeded());
+      }
+      else
+      {
+         CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
+      }
    }
    // TWO KEYS, ONE CODE: both claims name the checker's code by its id, as
    // both named its account before. The same transaction pushed again and
@@ -1669,6 +1795,10 @@ TEST_CASE("Test push_transaction")
          act.sender  = alice;
          CHECK(Result<void>{t.pushTransaction(t.makeTransaction({act}))}.succeeded());
       }
+      // The code opens the database ITSELF (the node's `kvOpen`,
+      // VerifyFlagsService.cpp), which the node allows privileged code
+      // alone. Opened through the `db` service it would be refused for
+      // the CALL, in other words, and show nothing of the privilege.
       SECTION("as a claim's code it has no privilege: the node's words")
       {
          CHECK(httpPush(claimed(flags)).failed("service may not open databases"));
