@@ -10332,3 +10332,58 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
         Err("the budget is under the setup of its claims".to_string())
     );
 }
+
+/// A CODE IS ENTERED BY AN ENTRY POINT OF THE ENGINE AND BY NOTHING ELSE.
+/// The floor of the stack a chain's limits are held to is the least cost
+/// of an entry, taken over the entries of every run
+/// (doc/consensus/claims-build.md, 4.3, B2d;
+/// `transaction_context::stack_floor`): that holds only if no run is
+/// entered by anything else. `TransactionContext::exec_export` is the
+/// function a socket's message and its end are run by (`recv`, `close`).
+///
+/// THE RED FORM (reading-3 T1): today it takes the NAME of an export as
+/// text, and a name that is no entry point is entered as a function that
+/// takes nothing, under the limits for services: an entry the floor was
+/// not taken over. Every export of this module traps where it is entered,
+/// so "entered" is seen.
+#[test]
+fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
+    const ENTERED: &str = "wasm trap: wasm `unreachable` instruction executed";
+    let module = wat::parse_str(
+        r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "recv") (param i32 i32) (unreachable))
+  (func (export "close") (param i32 i32) (unreachable))
+  (func (export "other") (unreachable)))"#,
+    )
+    .unwrap();
+    let chain =
+        Chain::with("entered-by-name", None, &module).unwrap_or_else(|e| panic!("genesis: {e}"));
+    let enter = |name: &str| -> Option<String> {
+        let bc = chain.block();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_export(
+            name,
+            Action {
+                sender: AccountNumber::default(),
+                service: conf(),
+                method: MethodNumber::from(name),
+                rawData: Vec::new(),
+            },
+        )
+        .err()
+        .map(|e| e.what())
+    };
+    // The two entries of a run that a socket causes are entered
+    assert_eq!(enter("recv").as_deref(), Some(ENTERED));
+    assert_eq!(enter("close").as_deref(), Some(ENTERED));
+    // A NAME THAT IS NO ENTRY POINT is not
+    assert_ne!(
+        enter("other").as_deref(),
+        Some(ENTERED),
+        "the code was entered by `other`, which is no entry point of the engine"
+    );
+}
