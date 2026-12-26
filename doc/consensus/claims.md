@@ -480,7 +480,8 @@ counted.
 
 **Who compresses.** Whoever forms the upload. A package holds each service's module as it
 was built, not compressed: the tool that installs a package compresses each module (the
-encoder's highest quality) and states its length; whoever boots a chain from packages
+encoder's highest quality, in the smallest window that holds the module: the encoder asks
+for its memory by the window) and states its length; whoever boots a chain from packages
 does the same for the first block, with the same setting, so that the same module booted
 and installed later with the same tools is one code with one id. (Another encoder, or
 another version of it, may give other bytes for the same module: two codes with two
