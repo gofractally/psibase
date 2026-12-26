@@ -1791,7 +1791,10 @@ fn the_worked_examples_of_the_write_up() {
         )
     );
 
-    // The header of a first block and its record.
+    // The header of a first block and its record. (A first block has no
+    // `previousDelta`; like every block it has the root of the deployment
+    // tree, which is the header's last member, so the fixed part has the
+    // places of all five optional members.)
     let header = BlockHeader {
         previous: Checksum256::default(),
         blockNum: 2,
@@ -1806,32 +1809,38 @@ fn the_worked_examples_of_the_write_up() {
         authCode: None,
         previousDelta: None,
         deltaSet: None,
-        deploymentRoot: None,
+        deploymentRoot: Some([0x44; 32]),
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(
         hex(&header_bytes),
         format!(
-            "98000000{}020000000100000000000000000000030000000002000000{}{}{}",
+            "ac000000{}020000000100000000000000000000030000000002000000{}{}{}{}{}{}",
             "00".repeat(32),
             "11".repeat(32),
             "22".repeat(32),
-            "33".repeat(32)
+            "33".repeat(32),
+            // the places: newConsensus, authCode, previousDelta, deltaSet,
+            // deploymentRoot
+            "ac000000ac000000ad000000ad000000ad000000",
+            // the one byte of an absent authCode that is not at the end
+            "00",
+            "44".repeat(32)
         )
     );
     assert_eq!(
         hex(&psibase::sha256(&header_bytes)),
-        "d9d03db85005ee3926efd476698308763bdbc0cf424b5913f72af27398e150c1"
+        "d2fd9259951cb87d6ea6487b345c829fd82abc1a0782655b0458a17c47ae5e98"
     );
     assert_eq!(
         hex(&psibase::block_id(&header)),
-        "000000025005ee3926efd476698308763bdbc0cf424b5913f72af27398e150c1"
+        "00000002951cb87d6ea6487b345c829fd82abc1a0782655b0458a17c47ae5e98"
     );
-    // A header that announces a consensus has one more place in its fixed
-    // part.
+    // A header that announces a consensus has the same fixed part: the
+    // place of `newConsensus` is there in every header.
     let mut announcing = header.clone();
     announcing.newConsensus = Some(consensus(true, &["a"]));
-    assert_eq!(&light_header_bytes(&announcing)[..4], [0x9c, 0, 0, 0]);
+    assert_eq!(&light_header_bytes(&announcing)[..4], [0xac, 0, 0, 0]);
     let mut with_code = header.clone();
     with_code.authCode = Some(vec![psibase::BlockHeaderCode {
         vmType: 0,
@@ -1840,7 +1849,7 @@ fn the_worked_examples_of_the_write_up() {
     }]);
     assert_eq!(light_header_bytes(&with_code), header_bytes);
     // (the sizes the write-up gives)
-    assert_eq!(header_bytes.len(), 156);
+    assert_eq!(header_bytes.len(), 209);
     assert_eq!(psibase::block_id(&with_code), psibase::block_id(&header));
     let mut id = psibase::sha256(&header_bytes);
     id[..4].copy_from_slice(&2u32.to_be_bytes());

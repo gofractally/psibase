@@ -47,6 +47,29 @@ both passing. A change to a message format, to what is signed, or to an id
 therefore shows up as a diff of this directory, next to the change of both
 implementations.
 
+## Headers here and the rule of the deployment root
+
+Every block's header has `deploymentRoot`, and a node refuses a header
+without it wherever it takes one (`../deployment-directory.md`;
+`../header-v2.md`). Some files hold headers without it all the same. They
+are examples of a packing. Their readers are tests of the packing, and
+none gives such a header to a node as the header of a block:
+
+| File | Its headers |
+|---|---|
+| `block-header-v2.json` | `cases`: without the root, marked `"use": "codec"`. `deploymentCases`: with it, the form a block's header has |
+| `block-sections.json`, `consensus-finality.json`, `delta-attest.json` | made by hand from fixed values, without the root |
+| `peer-messages.json` | the block of the captured `BlockMessage` frame is of a chain that ran before the rule: without the root |
+
+The same holds of the captures of a running node that are kept beside
+the node's tests (`rust/node/psinode-difftest/fixtures`,
+`rust/node/psinode-prover/fixtures`): taken before the rule, read by
+decoders only.
+
+Files that a node makes by running blocks have the root in every header:
+`state-delta-reference.json`, and
+`rust/node/psinode-native/tests/data/index-block-vectors.txt`.
+
 ## `peer-messages.json`
 
 One JSON array of objects. Every object has a `name` (its own), a `kind` and
