@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "Tally",
+    "Tally/service",
+    "Tally/query-service",
+    "Tally/plugin",
     "Favor",
     "Favor/core",
     "Favor/service",

@@ -1748,6 +1748,19 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@number-flow/react@npm:^0.5.10":
+  version: 0.5.14
+  resolution: "@number-flow/react@npm:0.5.14"
+  dependencies:
+    esm-env: "npm:^1.1.4"
+    number-flow: "npm:0.5.12"
+  peerDependencies:
+    react: ^18 || ^19
+    react-dom: ^18 || ^19
+  checksum: 10c0/5109d7c97f1b6ecade62318fd7078fe584a36725f8729b66d43c00d049e341923d3068981a12f760080a0c5c88602eb5b862ee42376cdb516e75abb2a556bf1f
+  languageName: node
+  linkType: hard
+
 "@oxc-minify/binding-android-arm-eabi@npm:0.136.0":
   version: 0.136.0
   resolution: "@oxc-minify/binding-android-arm-eabi@npm:0.136.0"
@@ -2623,6 +2636,30 @@ __metadata:
     vite: "npm:^5.4.1"
     vite-tsconfig-paths: "npm:^6.1.1"
     vitest: "npm:2.1.9"
+    zod: "npm:^3.24.2"
+  languageName: unknown
+  linkType: soft
+
+"@psibase/tally-ui@workspace:packages/user/Tally/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/tally-ui@workspace:packages/user/Tally/ui"
+  dependencies:
+    "@number-flow/react": "npm:^0.5.10"
+    "@psibase/common-lib": "workspace:*"
+    "@tanstack/react-form": "npm:^1.19.3"
+    "@tanstack/react-query": "npm:^5.90.6"
+    "@types/node": "npm:^22.15.0"
+    "@types/react": "npm:^19.1.0"
+    "@types/react-dom": "npm:^19.1.0"
+    eslint: "npm:^9.15.0"
+    lucide-react: "npm:^0.475.0"
+    qrcode.react: "npm:^4.2.0"
+    react: "npm:^19.1.0"
+    react-dom: "npm:^19.1.0"
+    react-router-dom: "npm:^6.26.1"
+    typescript: "npm:^5.7.3"
+    usehooks-ts: "npm:^3.1.1"
+    vite: "npm:^5.4.1"
     zod: "npm:^3.24.2"
   languageName: unknown
   linkType: soft
@@ -8914,6 +8951,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"esm-env@npm:^1.1.4":
+  version: 1.2.2
+  resolution: "esm-env@npm:1.2.2"
+  checksum: 10c0/3d25c973f2fd69c25ffff29c964399cea573fe10795ecc1d26f6f957ce0483d3254e1cceddb34bf3296a0d7b0f1d53a28992f064ba509dfe6366751e752c4166
+  languageName: node
+  linkType: hard
+
 "espree@npm:^10.0.1, espree@npm:^10.4.0":
   version: 10.4.0
   resolution: "espree@npm:10.4.0"
@@ -11027,6 +11071,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"number-flow@npm:0.5.12":
+  version: 0.5.12
+  resolution: "number-flow@npm:0.5.12"
+  dependencies:
+    esm-env: "npm:^1.1.4"
+  checksum: 10c0/da38cc35791f04acb03439314f1b80266e5e53f908c9afeb483a37e40f332fe20c1fd836d97e71148e72664abca26b6b7a06a53831076508e67b56e33db28b28
+  languageName: node
+  linkType: hard
+
 "object-assign@npm:^4.0.1, object-assign@npm:^4.1.1":
   version: 4.1.1
   resolution: "object-assign@npm:4.1.1"
@@ -11664,6 +11717,15 @@ __metadata:
   version: 1.5.2
   resolution: "qrcode-generator@npm:1.5.2"
   checksum: 10c0/4e0a43ba1c0212cf8ec39654cc7a5bebda96ee00453dc5732e98af4cf681c6786d2c189d4657d8d4fa6486f07573c1edb85fbb7af5e78972f843b7db8457a9b7
+  languageName: node
+  linkType: hard
+
+"qrcode.react@npm:^4.2.0":
+  version: 4.2.0
+  resolution: "qrcode.react@npm:4.2.0"
+  peerDependencies:
+    react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+  checksum: 10c0/68c691d130e5fda2f57cee505ed7aea840e7d02033100687b764601f9595e1116e34c13876628a93e1a5c2b85e4efc27d30b2fda72e2050c02f3e1c4e998d248
   languageName: node
   linkType: hard
 

@@ -22,6 +22,7 @@
             "packages/user/Config/ui",
             "packages/user/Explorer/ui",
             "packages/user/Tokens/ui",
+            "packages/user/Tally/ui",
             "packages/user/Escrow/ui",
             "packages/local/XFiles/stores",
             "packages/user/Ipfs/ui",
