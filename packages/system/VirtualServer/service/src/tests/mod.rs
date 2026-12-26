@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 
+mod adjuster_inside;
 mod billed_balance;
 mod call_limits;
 mod chain;
