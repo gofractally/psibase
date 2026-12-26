@@ -428,8 +428,9 @@ fn what_is_no_record_fails_the_read_in_words() {
 }
 
 /// THE FAULT THIS CATCHES: a partner's lists answered from bytes nobody
-/// holds a reader to. The vector has no case of them yet, so the two reads
-/// are refused in words and the service is asked nothing.
+/// holds a reader to. The vector has their cases and not yet the bytes of
+/// them (the service's own test writes those), so the two reads are
+/// refused in words and the service is asked nothing.
 #[test]
 fn a_partners_lists_are_refused_in_words_until_the_vector_has_them() {
     for (method, body) in [

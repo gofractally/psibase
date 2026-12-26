@@ -106,11 +106,14 @@ pub enum Asked<'a> {
 /// says so.
 ///
 /// A PARTNER'S TWO LISTS (`Asked::PartnerOf`, `Asked::WaitingOn`) ARE NOT
-/// READ YET, and are refused in words: the vector has no case of them, so
-/// there are no bytes of the service to hold a reader to, and none is
-/// written against bytes of its own making. (When they are read: the
-/// service answers them to the partner's own session alone, and they are
-/// read whole.)
+/// READ YET, and are refused in words. Their cases are in the vector (its
+/// part `recovery`: the queries, the records they answer, each read page
+/// after page), but the bytes of those cases are written by the service's
+/// own test and are not in the file yet: until they are there are no bytes
+/// of the service to hold a reader to, and nothing is read here against
+/// bytes of a reader's own making. (When they are read: the service
+/// answers them to the partner's own session alone, and they are read
+/// whole.)
 pub fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
     records_through(asked, post_pql)
 }
@@ -470,9 +473,9 @@ mod tests {
     }
 
     /// THE FAULTS THIS CATCHES: a partner's lists answered from bytes
-    /// nobody holds a reader to (the vector has no case of them yet), and
-    /// text that is no account's name asked about. Each is refused in
-    /// words and the service is asked nothing.
+    /// nobody holds a reader to (the vector has their cases and not yet
+    /// the bytes of them), and text that is no account's name asked about.
+    /// Each is refused in words and the service is asked nothing.
     #[test]
     fn what_is_not_read_yet_and_what_is_no_account_ask_the_service_nothing() {
         for asked in [Asked::PartnerOf("bob"), Asked::WaitingOn("bob")] {

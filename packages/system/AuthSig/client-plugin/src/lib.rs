@@ -127,9 +127,12 @@ pub enum Asked<'a> {
 /// record" is said only where the service says so.
 ///
 /// A PARTNER'S TWO LISTS ([`Asked::PartnerOf`], [`Asked::WaitingOn`]) ARE
-/// NOT READ YET, and are refused in words: the vector has no case of them,
-/// so there are no bytes of the service to hold a reader to, and none is
-/// written against bytes of its own making. (When they are read: the
+/// NOT READ YET, and are refused in words. Their cases are in the vector
+/// (its part `recovery`: the queries, the records they answer, each read
+/// page after page), but the bytes of those cases are written by the
+/// service's own test and are not in the file yet: until they are there
+/// are no bytes of the service to hold a reader to, and nothing is read
+/// here against bytes of a reader's own making. (When they are read: the
 /// service answers them to the partner's own session alone, and they are
 /// read whole.)
 async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
