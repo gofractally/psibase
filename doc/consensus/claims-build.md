@@ -3599,14 +3599,19 @@ before: 4.9). Each can change as is said with it.
    has written a larger `setup` a page costs more, and a check by `verify-384`, which
    holds 17, draws more than was measured: at a `setup` of 8,000,000 its pages alone are
    34,000,000 and its check 130,333,284, which 131,000,000 just covers, and beyond that it
-   does not. The library's table has one number for a verifier, not one for each pair; a
-   signer on such a chain states its needs itself (`sign_transaction_stating`). OPEN with
-   the point "how a wallet learns what a proof needs", below.
+   does not. SO THE LIBRARY'S TABLE HOLDS A NEED IN TWO PARTS (`CheckNeed`): the units,
+   which hang on no pair, and the pages, as a count. Under a pair the need is the units
+   and each page at that pair's price, and the functions that take a pair, a head's among
+   them, state that (3.4, "What holds under a head's pair", with the numbers). The
+   functions that take no pair state the need under the default pair, and the library's
+   own signer still asks one of them: OPEN, there. A signer can state its needs itself
+   (`sign_transaction_stating`).
 
-   `check_need(verifier)` is the number; `key_check_need(key)`, the number of the default
-   verifier of a key's type, which is what the library's signer states for each key it
-   signs with; `check_needs`, those of several verifiers in their order;
-   `signature_budget(pair, verifiers)`, the budget that covers them. One
+   `check_need(verifier)` is the number under the default pair, and
+   `check_need_parts(verifier)` its two parts; `key_check_need(key)`, the number of the
+   default verifier of a key's type, which is what the library's signer states for each
+   key it signs with; `check_needs`, those of several verifiers in their order;
+   `signature_budget(pair, verifiers)`, the budget that covers them under that pair. One
    figure for every check (50,000,000, as it was) covers K1 nine times over and R1 five
    times AND DOES NOT COVER BLS, which draws six times it, nor P-384, which draws twice
    it; one figure that covered BLS would have every K1 signer state, and be billed for,
@@ -3667,9 +3672,10 @@ before: 4.9). Each can change as is said with it.
      build.
    - **Who asks the table** (BUILT): the library's signer (`sign_transaction`,
      `sign_login`, by the type of each key, and with them the `psibase` command line and
-     the load tools), the library's tester (`Chain::signature_budget(verifiers)`) and the
-     six package tests that state a budget for the keys they sign with (five by the
-     account their claims still name; `auth-multi`'s, whose claims name ids, by the
+     the load tools), the mining proxy (by the type of its key, through the head it read:
+     `hash_tapos_for_keys`), the library's tester (`Chain::signature_budget(verifiers)`)
+     and the six package tests that state a budget for the keys they sign with (five by
+     the account their claims still name; `auth-multi`'s, whose claims name ids, by the
      verifier of each key's type).
    - **Who does not yet.** Some signers still state one figure for every claim
      (`claim_gas::SIGNATURE_CHECK`, 50,000,000, by `SigningHead::signature_budget(count)`
