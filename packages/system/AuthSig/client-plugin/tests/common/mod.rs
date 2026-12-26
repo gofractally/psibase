@@ -214,9 +214,11 @@ pub fn body(service: &str, r#type: u64, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The data of `Changed { account }`: the record of one member.
+/// The data of `Changed { account }`: the record of one member, its size
+/// (8, in ONE byte: a record that is never longer than 255 bytes has its
+/// size in one) and the account's number.
 pub fn named(account: &str) -> Vec<u8> {
-    let mut out = vec![8, 0];
+    let mut out = vec![8];
     out.extend(number(account).to_le_bytes());
     out
 }

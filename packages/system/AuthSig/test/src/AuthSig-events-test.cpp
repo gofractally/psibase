@@ -266,8 +266,8 @@ namespace
       // What auth-sig emitted since this was last called. Every one of
       // them is the service's one UI event: bit 0 as the node holds a UI
       // event's type, readers that are named, and as its data the record
-      // of one account (the record's size, then the account) and nothing
-      // else.
+      // of one account (the record's size in one byte, then the account)
+      // and nothing else.
       std::vector<Told> told()
       {
          // (an event is reported when its block is finished)
@@ -286,11 +286,10 @@ namespace
             // Not public: its readers are named
             auto readers = std::get_if<EventReaders>(&event.audience);
             REQUIRE(readers != nullptr);
-            REQUIRE(body.data.size() == 10);
+            REQUIRE(body.data.size() == 9);
             CHECK(body.data[0] == 8);
-            CHECK(body.data[1] == 0);
             std::uint64_t number = 0;
-            std::memcpy(&number, body.data.data() + 2, sizeof(number));
+            std::memcpy(&number, body.data.data() + 1, sizeof(number));
             const AccountNumber named{number};
             auto                sent = event.body.bytes();
             bodies.emplace_back(named, std::vector<char>(sent.begin(), sent.end()));

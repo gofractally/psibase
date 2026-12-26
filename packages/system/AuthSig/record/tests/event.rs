@@ -53,9 +53,11 @@ fn body(service: u64, r#type: u64, data: &[u8]) -> Vec<u8> {
 }
 
 /// The data of `Changed { account }`, written by its layout: the record of
-/// one member, its size (8) and the account's number.
+/// one member, its size (8) and the account's number. The size is ONE
+/// byte: a record that is never longer than 255 bytes has its size in one,
+/// and only a longer one (the body, with up to 2048 bytes of data) in two.
 fn data(account: u64) -> Vec<u8> {
-    let mut out = vec![8, 0];
+    let mut out = vec![8];
     out.extend(account.to_le_bytes());
     out
 }
@@ -151,7 +153,7 @@ fn what_is_not_the_services_event_names_no_account() {
 fn a_body_that_was_cut_short_names_no_account() {
     let service = number(SERVICE);
     let whole = body(service, UI | CHANGED, &data(number(USER)));
-    assert_eq!(whole.len(), 30);
+    assert_eq!(whole.len(), 29);
     assert_eq!(changed_account(&whole, service), Some(number(USER)));
     for cut in 0..whole.len() {
         assert_eq!(changed_account(&whole[..cut], service), None, "{cut}");

@@ -82,22 +82,23 @@ fn asked(call: &str, account: &str, set: u32) -> Vec<u8> {
 /// What an action is: its name, the number of the account it is about, and
 /// the id of the set of new keys where it names one. READ BY THE LAYOUT OF
 /// ITS PACKED ARGUMENTS, written out here and taken from nothing of the
-/// plugin: the size of the fixed part (8; 12 with an id), the account's
-/// number, the id, each least significant byte first, and nothing else.
+/// plugin: the size of the fixed part (8; 12 with an id) in ONE byte, as
+/// of every record that is never longer than 255 bytes; the account's
+/// number; the id; each least significant byte first, and nothing else.
 fn about(action: &Action) -> (String, u64, Option<u32>) {
     let data = &action.data;
     let set = match data.len() {
-        10 => {
-            assert_eq!(&data[..2], &[8u8, 0][..], "{data:02x?}");
+        9 => {
+            assert_eq!(data[0], 8, "{data:02x?}");
             None
         }
-        14 => {
-            assert_eq!(&data[..2], &[12u8, 0][..], "{data:02x?}");
-            Some(u32::from_le_bytes(data[10..].try_into().unwrap()))
+        13 => {
+            assert_eq!(data[0], 12, "{data:02x?}");
+            Some(u32::from_le_bytes(data[9..].try_into().unwrap()))
         }
         _ => panic!("no arguments of a partner's action: {data:02x?}"),
     };
-    let account = u64::from_le_bytes(data[2..10].try_into().unwrap());
+    let account = u64::from_le_bytes(data[1..9].try_into().unwrap());
     (action.method.clone(), account, set)
 }
 

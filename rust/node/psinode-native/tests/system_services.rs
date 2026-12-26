@@ -5934,7 +5934,8 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
     // names and who is sent it, in the order they are named. Every one of
     // them is the service's one UI event: bit 0 as the node holds a UI
     // event's type, readers that are named, and as its data the record of
-    // one account (the record's size, then the account) and nothing else.
+    // one account (the record's size in one byte, then the account) and
+    // nothing else.
     let told = |events: &[EmittedEvent]| -> Vec<(AccountNumber, Vec<AccountNumber>)> {
         events
             .iter()
@@ -5944,10 +5945,10 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
                 let event = psibase::unpack_event(&e.event).expect("an event the node takes");
                 assert_eq!(event.service, account("auth-sig"));
                 assert_eq!(event.r#type, psibase::UI_EVENT_KIND_BIT | 1);
-                assert_eq!(event.data.len(), 10, "{:?}", event.data);
-                assert_eq!(&event.data[..2], &[8u8, 0][..]);
+                assert_eq!(event.data.len(), 9, "{:?}", event.data);
+                assert_eq!(event.data[0], 8);
                 let named =
-                    AccountNumber::new(u64::from_le_bytes(event.data[2..].try_into().unwrap()));
+                    AccountNumber::new(u64::from_le_bytes(event.data[1..].try_into().unwrap()));
                 seen.borrow_mut().push((named, e.event.clone()));
                 (
                     named,
