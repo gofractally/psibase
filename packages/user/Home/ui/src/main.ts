@@ -77,10 +77,10 @@ import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
-import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysNotHere, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -365,6 +365,8 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
         silentOwn.delete(app);
         return;
     }
+    // ("Account & keys": the dock's own line over its place goes when it is shown, and says so when it did not come up.)
+    if (app === KEYS_APP) drawKeysLine();
     if (app === active && was !== `${silent.has(app)}${left.has(app)}`) draw();
 };
 /**
@@ -736,6 +738,50 @@ window.addEventListener("pageshow", (event) => {
 });
 
 /**
+ * "ACCOUNT & KEYS" WHOSE KEYS ARE NOT IN THE DOCK'S FRAME (gofractally/psibase#3338; desk.ts `keysElsewhere`): a
+ * browser that keeps a framed origin's storage apart shows the sign-in page, framed here, no session of its own, and
+ * that page then says so (`keys-not-here`) and draws nothing. THE TAB GOES TO THAT PAGE'S OWN KEYS, by the dock's own
+ * round (`account.manage`, as "Account & keys" starts it where this device's supervisor is not the dock's account).
+ *
+ * `keysFrom`: the dock's address from which the view was last opened by a press (the place before it); none where
+ * the address itself named the view. `keysGoing`: the tab is on its way; the dock's line says so (`drawKeysLine`).
+ *
+ * BEFORE THE TAB LEAVES, NOTHING OF THE VIEW IS LEFT IN THIS PAGE: its frame is taken away, the tab's entry for it
+ * becomes the place before (`back`), and the stage is what that address says. So the way back the sign-in page is
+ * given is that place, Back from the sign-in page is that place, and a browser that kept this page and shows it again
+ * shows that place: never the view, whose frame would say the same and send the tab away again.
+ */
+let keysFrom: string | undefined;
+let keysGoing = false;
+const dropKeys = () => {
+    // (As a close does, open-apps.ts: what is on top of the stage for it goes first, and the desk keeps no place of it.)
+    dropOnTop((app) => app === KEYS_APP);
+    opens.drop(KEYS_APP);
+    closed(desk, KEYS_APP);
+    save();
+};
+const keysToTab = (back: string): void => {
+    if (keysGoing) return;
+    dropKeys();
+    keysFrom = undefined;
+    keysGoing = true;
+    history.replaceState(null, "", back);
+    byAddress();
+    // (The round did not leave: the line goes, and the person is where they were.)
+    void account.manage({ path: placeForRound() }).catch(() => {
+        keysGoing = false;
+        draw();
+    });
+};
+// (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING: Back from the sign-in page, in a browser that kept this
+// page. It is at the place before already; the line goes.)
+window.addEventListener("pageshow", (event) => {
+    if (!event.persisted || !keysGoing) return;
+    keysGoing = false;
+    draw();
+});
+
+/**
  * NOBODY IS SIGNED IN, and an address (or the welcome's own press, or the page in front) names an app: ITS PAGE IS
  * FRAMED IN A SLOT AS ANY APP'S IS, under the same rule (slot.ts: not drawn, and told nothing, until it says hello
  * with the word of its load), AND IT IS TOLD THAT NOBODY IS SIGNED IN. Which apps a visitor sees is not the dock's
@@ -933,7 +979,12 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     openedBy = openedAfter(openedBy, active, app, asker ? { app: asker, at: desk.routes[asker] ?? "/" } : undefined);
     active = app;
     const url = placeOf(app, route);
-    if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
+    const before = `${location.pathname}${location.search}${location.hash}`;
+    if (push && url !== before) {
+        history.pushState(null, "", url);
+        // ("Account & keys": the place the person was at, for the way back if its keys are not in the frame. `keysToTab`.)
+        if (keys) keysFrom = before;
+    }
     opened(desk, app, route);
     // (While this device's supervisor is not entered as the dock's account: the app keeps its place and its address,
     // the dock's note is over it, and no page is loaded.)
@@ -1150,6 +1201,28 @@ const openSettingsPage = () => {
     $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
 };
 
+/**
+ * THE DOCK'S LINE WHILE "ACCOUNT & KEYS" IS NOT YET SHOWN (desk.ts `keysLine`): "Opening Account & keys" with the
+ * browser's own bar that moves, from the making of its frame until the page has answered, and while the tab is on its
+ * way to that page's own keys; or, where the frame's page never answered, that it could not be opened here, with the
+ * press that takes the tab to the same keys and the one that makes the frame anew. Every other app's place is as it
+ * was: the stage's own ground while it loads. (Not drawn anew while it says the same: the bar goes on moving.)
+ */
+const drawKeysLine = () => {
+    const line = $("opening");
+    const words = who && apart === undefined ? keysLine({ inFront: active === KEYS_APP, going: keysGoing, cover: slots.get(KEYS_APP)?.cover, framed: frames.has(KEYS_APP) }) : undefined;
+    line.hidden = !words;
+    const is = words?.is ?? "";
+    if (line.dataset.is === is) return;
+    line.dataset.is = is;
+    if (!words) return void line.replaceChildren();
+    if (words.is === "opening") return void line.replaceChildren(el("p", {}, words.said), el("progress", { "aria-label": words.said }));
+    line.replaceChildren(
+        el("p", {}, words.said),
+        el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "keys-tab" }, words.press), el("button", { class: "press quiet", type: "button", "data-do": "slot-again" }, words.again)),
+    );
+};
+
 const draw = () => {
     const width = widthClass(window.innerWidth);
     document.body.dataset.width = width;
@@ -1200,10 +1273,12 @@ const draw = () => {
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : offer ? offer.askerApp !== active : !refused || refused.askerApp !== active;
     drawBackground();
+    drawKeysLine();
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
+    // (Not "Account & keys": the dock's own line says that of it, with the way to the same keys. `drawKeysLine`.)
     const note = $("note");
-    const mute = active !== undefined && silent.has(active);
+    const mute = active !== undefined && active !== KEYS_APP && silent.has(active);
     const gone = active !== undefined && left.has(active);
     // (A VISITOR'S APP WHOSE FRAME HOLDS THE SIGN-IN PAGE, `signInAsked`: the dock speaks over its place at once.
     // `going`: the dock is taking them there. `told`: it is not, and says its line without waiting to hear nothing.)
@@ -1214,6 +1289,8 @@ const draw = () => {
     // (THE COVER: the dock's own ground over the whole place of an app nothing of whose frame may be shown; the
     // note is on it. The frame under it is not drawn and takes no press, and this is what a press there meets.)
     $("cover").hidden = !mute && !gone && !going && !told;
+    // (And while the tab is on its way to the keys' own page, `keysToTab`: nothing under the dock's line takes a press.)
+    if (keysGoing) $("cover").hidden = false;
     // THIS DEVICE'S SUPERVISOR IS NOT ENTERED AS THE DOCK'S ACCOUNT: said over the whole stage, whichever app or
     // none is in front, with the press that makes it so. Nothing else is offered there meanwhile.
     if (who && apart !== undefined) {
@@ -3704,6 +3781,11 @@ document.addEventListener("click", (event) => {
             drawDesktop();
             return show(app, path, false);
         }
+        case "keys-tab":
+            // (The person's own press on the dock's line where "Account & keys" did not come up in its frame: the
+            // same keys on the sign-in page, and back to where they were. `keysToTab`.)
+            if (active !== KEYS_APP || !silent.has(KEYS_APP)) return;
+            return keysToTab(keysBack(keysFrom));
         case "slot-again": {
             // (The person's own press on the dock's note: the frame of the app that did not come up is made anew.)
             if (!active || !silent.has(active)) return;
@@ -3799,6 +3881,22 @@ window.addEventListener("message", (event: MessageEvent) => {
                 if (slot) slotIs(app, page.frame, slotKeysReady(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word));
             }
             return void keyboardTo(app);
+        case "keys-not-here": {
+            // ("Account & keys" answers the dock's `keys-open`, or says later, that ITS KEYS ARE NOT IN THIS FRAME, and
+            // drew nothing. Taken only from the slot the dock opened as its keys view, at that page's origin, with the
+            // word of that `keys-open` (slot.ts `slotKeysNotHere`): from any other slot or origin it is nothing. Then
+            // the tab goes to that page's own keys, with the place the person was at as the way back; or, if they
+            // have gone elsewhere meanwhile, only the frame is taken away. desk.ts `keysElsewhere`.)
+            const slot = slots.get(app);
+            const taken = app === KEYS_APP && !!slot && slotKeysNotHere(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word);
+            const ruling = keysElsewhere({ taken, inFront: app === active, from: keysFrom });
+            if (ruling.does === "round") return keysToTab(ruling.back);
+            if (ruling.does === "drop") {
+                dropKeys();
+                draw();
+            }
+            return;
+        }
         case "ask-word": {
             // THE PAGE ASKS FOR THE WORD OF ITS LOAD (its library, as it starts; or one that started after the load
             // and never heard the post). Answered to this slot's own frame window, for the app's origin, only while
@@ -3992,7 +4090,8 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
 });
 
-window.addEventListener("popstate", () => {
+/** THE ADDRESS DECIDES WHAT IS IN FRONT: Back and Forward, and the dock's own return from a view it could not show (`keysToTab`). */
+const byAddress = () => {
     const at = parse(location.pathname, location.search, location.hash);
     // (Back or Forward during a welcome, to anywhere but the step it stands at: the person left it.)
     if (desk.welcome && welcomeStep()?.app !== at?.app) endWelcome();
@@ -4012,7 +4111,8 @@ window.addEventListener("popstate", () => {
         drawDesktop();
         showDesktop(false);
     }
-});
+};
+window.addEventListener("popstate", () => byAddress());
 
 let resizing = 0;
 window.addEventListener("resize", () => {

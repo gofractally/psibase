@@ -56,7 +56,8 @@ import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { nobodyInFront } from "./front";
-import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
+import { DOCK_ORIGIN, fromDock, inDock, keysNotHere, keysOpened, leave, showView } from "./in-dock";
+import { keysFacts } from "./keys-here";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
@@ -196,9 +197,9 @@ const views: View[] = [
     "handover",
 ];
 
-const show = (view: View) => {
-    for (const v of views) $(`view-${v}`).hidden = v !== view;
-};
+// (IN THE DOCK'S FRAME only the manage step's own views are ever drawn; for any other, the first form among them,
+// nothing is drawn and the dock is told, which takes the tab to this page's own keys: in-dock.ts `showView`.)
+const show = (view: View) => showView(view, views, (v, hidden) => void ($(`view-${v}`).hidden = hidden), inDock, keysNotHere);
 
 const working = (title: string, detail = "") => {
     $("working-title").textContent = title;
@@ -1889,7 +1890,10 @@ const start = async () => {
     if (inDock) {
         // NOTHING OF THE MANAGE STEP IS DRAWN OR READ UNTIL THE DOCK SAYS IT OPENED THIS FRAME AS ITS KEYS VIEW. In
         // an app's slot that loaded this address by itself that is never said, and this page stays blank for good.
-        await keysOpened;
+        // AND ONLY WHERE THE KEYS ARE IN THIS FRAME (keys-here.ts: the sign-in pages' own storage, with a session
+        // and the list of accounts). Where they are not (a browser that keeps a frame's storage apart; a session
+        // that ran out) this page stays blank too, the dock is told, and nothing below runs: gofractally/psibase#3338.
+        await keysOpened(keysFacts);
         document.body.dataset.layout = "dock";
     }
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
