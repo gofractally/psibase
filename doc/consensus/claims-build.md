@@ -4383,8 +4383,13 @@ node asks them is below ("What a check costs a node").
        - a chain starts with the all-zero limits, under which no code runs (so a chain
          does not go back to them: that is a change, and it is refused).
 
-       The limits are asked before any code of the header is read, and a header that
-       fails on both is refused in the words of its limits. The refusal is the
+       The limits are asked before any code of the header is read, and before the
+       header is asked whether it carries code at all (`BlockAuthState::next`): a
+       header that fails on both is refused in the words of its limits, whether it
+       carries too little code or has no `authCode`. (One with no `authCode` was
+       asked for its code first when this was first written, and refused as `code
+       must be provided when changing auth services`: the same kind of refusal, in
+       other words. Found by a reader.) The refusal is the
        header's own: the block is refused as it arrives, and no state is made of the
        header. Two tests in tests/replaced_change.rs hold it:
        `a_header_is_held_to_the_limits_for_proofs_a_block_could_have_written` and
