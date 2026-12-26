@@ -2905,6 +2905,19 @@ fn call_answer(output: &[u8], at: usize, dest: usize) -> (i64, Vec<u8>) {
     )
 }
 
+/// The errors of the calls an action made, in their order, as its trace
+/// has them: `None` for a call that did not fail.
+fn errors_of_calls(action: &psibase::ActionTrace) -> Vec<Option<String>> {
+    action
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// One action in this mode, in a block that is not kept: what the action
 /// returned, or the text it failed with.
 fn act_in(chain: &Chain, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
@@ -4386,6 +4399,28 @@ fn an_abort_by_the_code_a_service_asks_is_an_answer() {
         assert!(chain.last_cause.is_some_and(|cause| cause != 0));
     }
     assert_eq!(row(&mut chain, b"never").0, -1);
+    // THE SAME ONE CALL DOWN. A code UNDER the asked code is told and
+    // returns (`returns`, above), and the asked code, which was handed
+    // nothing that tells it of an abort, then aborts for itself with "o".
+    // The node ends the code that went on where its caller's `call`
+    // returns, and with it the run of the service that asked. (Let
+    // through, the asked code's abort would be an answer, "o", and the
+    // service would go on.)
+    let over_one_that_returns = store_code(
+        &mut chain,
+        &checker(&format!(
+            "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
+             (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))) \
+             (call $abort (i32.const 3) (i32.const 1))",
+            id_number(&returns) as i64
+        )),
+        0,
+    );
+    let asked = ask(o(), id_number(&over_one_that_returns), b"-");
+    let trace = chain.run(puts(asked, b"never").done());
+    assert_eq!(trace.error_text(), Some(format!("{WENT_ON}: no")));
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    assert_eq!(row(&mut chain, b"never").0, -1);
     // The third way of going on is an event for the user interface, the
     // one thing beside an abort that a service which was told may ask of
     // the node. Verify code may send no event: the asked code is refused
@@ -4945,6 +4980,12 @@ fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
 /// Code that says as many bytes as the number of its method: with `aborts`
 /// it aborts with them, without it returns them. The bytes are [`said`].
 fn says_as_many(aborts: bool) -> Vec<u8> {
+    says_as_many_after(aborts, "")
+}
+
+/// [`says_as_many`], after `first`: instructions that write over some of
+/// the bytes. They are in the code's memory from address 1024 on.
+fn says_as_many_after(aborts: bool, first: &str) -> Vec<u8> {
     let say = if aborts { "abortMessage" } else { "setRetval" };
     wat::parse_str(format!(
         r#"(module
@@ -4958,6 +4999,7 @@ fn says_as_many(aborts: bool) -> Vec<u8> {
         (i32.add (i32.const 97) (i32.rem_u (local.get $i) (i32.const 23))))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $fill (i32.lt_u (local.get $i) (i32.const 40000))))
+    {first}
     (call $say (i32.const 1024) (i32.wrap_i64 (local.get $method)))))"#
     ))
     .unwrap()
@@ -4976,7 +5018,8 @@ fn said(count: usize) -> Vec<u8> {
 /// many there can be is a number every node has to have. The node keeps
 /// the first 4,096 of whatever a service aborts with: the service that
 /// asked is told of 4,096 and given those, `getResult` holds those, and
-/// the trace shows those. An abort is not refused for its length.
+/// the trace shows their words. An abort is not refused for its length.
+/// The cut is by bytes, and the range a code states is read before it.
 #[test]
 fn an_abort_is_its_first_4096_bytes_and_no_more() {
     let mut chain = Chain::new("verify-call-long-abort");
@@ -4997,6 +5040,48 @@ fn an_abort_is_its_first_4096_bytes_and_no_more() {
                  (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))))",
             aborts as i64
         )),
+        0,
+    ));
+    // Code that calls the first code in the same way and, told of the
+    // abort, aborts with a report of 24 bytes: what `call` returned to it,
+    // the last 8 of the 4,096 bytes it must have been given, and the 8
+    // bytes after them in its destination, which nothing may have written
+    let reports = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(i64.store (i32.const 1000) (call $call (local.get $service) (i64.const {}) \
+               (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+               (i32.const 2048) (i32.const 8192))) \
+             (i64.store (i32.const 1008) (i64.load (i32.const 6136))) \
+             (i64.store (i32.const 1016) (i64.load (i32.const 6144))) \
+             (call $abort (i32.const 1000) (i32.const 24))",
+            aborts as i64
+        )),
+        0,
+    ));
+    // Code that aborts with the same bytes but for two: its bytes 4,096
+    // and 4,097 are the two bytes of one character (C3 A9, an e with an
+    // acute accent), so the cut falls inside the character
+    let across = id_number(&store_code(
+        &mut chain,
+        &says_as_many_after(
+            true,
+            "(i32.store8 (i32.const 5119) (i32.const 0xC3)) \
+             (i32.store8 (i32.const 5120) (i32.const 0xA9))",
+        ),
+        0,
+    ));
+    // Codes of one page of memory (65,536 bytes) whose abort states the
+    // 4,096 bytes that end where the memory ends, and 4,097 from the same
+    // place: one byte past it
+    let to_the_end = id_number(&store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 61440) (i32.const 4096))"),
+        0,
+    ));
+    let past_the_end = id_number(&store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 61440) (i32.const 4097))"),
         0,
     ));
     chain.set_privileged(false);
@@ -5036,6 +5121,53 @@ fn an_abort_is_its_first_4096_bytes_and_no_more() {
     // INSIDE THE CALL the code that called is told the same, and passes on
     // what it was given
     assert_eq!(answered(&mut chain, passes_on, 4097), first_4096);
+    // (it was TOLD of 4,096 and given no byte more: its report. What it
+    // passes on would be cut to the same bytes whatever it had been told.)
+    let report = [
+        (-4097i64).to_le_bytes().to_vec(),
+        said(4096)[4088..].to_vec(),
+        vec![0; 8],
+    ]
+    .concat();
+    assert_eq!(
+        answered(&mut chain, reports, 4097),
+        (-25, given(&report, 5000))
+    );
+
+    // THE CUT IS BY BYTES: the node does not look at what they are. Of the
+    // character that lies across byte 4,096 the service has the first
+    // byte, and is told of 4,096 bytes, not of the 4,095 that end with a
+    // whole character.
+    let cut = [said(4095), vec![0xC3]].concat();
+    let trace = chain.run(asks(o(), across, 4097, 5000).done());
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(
+        call_answer(&root.raw_retval, 0, 5000),
+        (-4097, given(&cut, 5000))
+    );
+    // The trace has the WORDS of those bytes, not the bytes: the half of
+    // a character is a replacement character there, three bytes for one
+    let words = format!("{}\u{fffd}", String::from_utf8(said(4095)).unwrap());
+    assert_eq!(words.len(), 4098);
+    assert_eq!(errors_of_calls(root), [Some(words)]);
+
+    // THE RANGE IS READ BEFORE THE CUT. An abort whose range ends where
+    // the memory ends is an abort, of its first 4,096 bytes (nothing was
+    // written there: zeros). One byte longer, the range is not all memory:
+    // that is the node's refusal, not an abort of the code's, although the
+    // 4,096 bytes the node would keep are the same. It ends the run of
+    // the service that asked.
+    assert_eq!(
+        answered(&mut chain, to_the_end, 0),
+        (-4097, given(&[0; 4096], 5000))
+    );
+    let trace = chain.run(asks(o(), past_the_end, 0, 5000).done());
+    assert_eq!(
+        trace.error_text().as_deref(),
+        Some("host span is outside linear memory")
+    );
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
 
     // `getResult` HOLDS THE SAME BYTES. The service asks with room for 8
     // and then reads its result, from the start and from near the end.
