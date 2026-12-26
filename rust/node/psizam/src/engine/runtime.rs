@@ -391,10 +391,14 @@ pub struct Grows {
 /// BOUND instead ([`GrowGate::left`]): what the run had left when the
 /// host last set or charged the instance's gas (`gas`), less the price of
 /// the pages granted that the host has not drawn yet (`unpaid`). While
-/// wasm runs the true remainder only falls, so the bound is never under
-/// it: A GROW THE BOUND DOES NOT COVER IS ONE THE RUN CANNOT PAY, and ends
-/// the run there. A grow the bound covers is granted and its price is
-/// unpaid; the host draws it from the real gas at its next chance
+/// wasm runs the gas only falls, so the bound is never under what the run
+/// has left ONCE THE PAGES GRANTED AND MAPPED ARE PAID. (The gas itself
+/// holds their price until the host draws it: set at 25, with two pages at
+/// 10 granted and mapped and one unit used since, the gas reads 24, 20 of
+/// it are owed, and the bound is 5 over the 4 the run has.) A GROW THE
+/// BOUND DOES NOT COVER IS ONE THE RUN CANNOT PAY, and ends the run there.
+/// A grow the bound covers is granted and its price is unpaid; the host
+/// draws it from the real gas at its next chance
 /// ([`Instance::grown_paid`]).
 ///
 /// THE PRICE OF A GRANT IS TAKEN BEFORE THE ENGINE MAPS ANYTHING, and the
@@ -1058,6 +1062,21 @@ impl<T: 'static> Instance<T> {
 
     /// The host has drawn, from the gas of the run, the price of every
     /// page the gate granted so far.
+    ///
+    /// THE GATE DEPENDS ON THE HOST SETTING THE INSTANCE'S GAS
+    /// ([`set_fuel`](Self::set_fuel)) AFTER A DRAW, BEFORE THE INSTANCE
+    /// RUNS ON. From this call the gate's bound is the whole gas of the
+    /// last set, which is over what the run has by what was just drawn,
+    /// until the gas is set again: a grow asked in between would be held
+    /// to a bound that is too high by that much. Every caller sets it
+    /// today (`psinode-native`, `execution_context.rs`: the draw at a call
+    /// to the node, `pay_grown_at_call`, charges the instance or leaves it
+    /// nothing, and both set its gas; the draws when an entry ends,
+    /// `pay_grown`, are from the transaction's count, and the instance is
+    /// given its gas when it is next entered or, where a call of its own
+    /// was waiting for that entry, when that call returns to it). A host
+    /// that draws and lets the instance run on without setting its gas
+    /// breaks the bound.
     pub fn grown_paid(&mut self) {
         if let Some(gate) = &mut self.store.data_mut().limits.gate {
             gate.paid();
@@ -1363,7 +1382,10 @@ impl<'a, T: 'static> HostContext<'a, T> {
             .unwrap_or_default()
     }
 
-    /// [`Instance::grown_paid`] of the instance that called.
+    /// [`Instance::grown_paid`] of the instance that called, with what it
+    /// depends on: the host sets the gas ([`set_fuel`](Self::set_fuel) or
+    /// [`charge_gas`](Self::charge_gas)) after the draw, before the
+    /// instance runs on.
     pub fn grown_paid(&mut self) {
         if let Some(gate) = &mut self.caller.data_mut().limits.gate {
             gate.paid();
@@ -1643,13 +1665,22 @@ mod tests {
         );
     }
 
-    /// A PRICE IS GIVEN BACK ONCE. The host draws between a grant it did
-    /// not map and the next grow: it drew for the pages the memory has,
-    /// which are no more than before, and the run has its 25. The same
-    /// grow is granted and leaves 5. (`granted` counts the two pages that
-    /// were not mapped, for good: the draw forgot the grant.)
+    /// AFTER THE HOST'S DRAW, A PRICE THAT WAS NOT MAPPED IS NOT HELD
+    /// AGAINST THE RUN. The host draws between a grant it did not map and
+    /// the next grow: it drew for the pages the memory has, which are no
+    /// more than before, and sets the gas to the 25 the run has. The same
+    /// grow is granted and leaves 5: this is what the bound pins, and a
+    /// draw that left the price counted as unpaid would end the run here.
+    ///
+    /// That nothing goes back TWICE is not this test's: after a draw
+    /// nothing is unpaid, and what goes back is taken from what is unpaid
+    /// and no further (`GrowGate::paid` with the subtraction of
+    /// `GrowGate::not_mapped`), so the bound is the same whether or not the
+    /// draw forgets the grant. That it forgets it shows only in `granted`,
+    /// which this test also pins: 4, the two pages that were not mapped
+    /// stay counted for good (2 if the draw kept the grant).
     #[test]
-    fn a_price_is_not_given_back_again_after_the_hosts_draw() {
+    fn after_the_hosts_draw_a_price_not_mapped_is_not_held_against_the_run() {
         let mut limits = granted_and_not_mapped();
         limits.gate.as_mut().unwrap().paid();
         limits.gas_is(25);
@@ -1663,6 +1694,70 @@ mod tests {
                     asked: 2,
                     granted: 4,
                     refused: false
+                }
+            )
+        );
+    }
+
+    /// ONLY THE PRICE OF THE GRANT THAT WAS NOT MAPPED GOES BACK: what is
+    /// unpaid of the grants before it, which were mapped, stays owed. A
+    /// page costs 10 and the run has 35. A grow by one page is granted and
+    /// mapped; a grow by two more is granted, and the host does not map
+    /// it: the memory stays at two pages. Of the 30 that were taken, 20 go
+    /// back and 10 stay: a grow by one page is granted and leaves 15, and a
+    /// grow by three, which costs 30 of the 25, ends the run.
+    #[test]
+    fn only_the_price_of_the_grant_not_mapped_goes_back() {
+        let one_mapped_and_two_not = || {
+            let mut limits = Limits {
+                store: StoreLimitsBuilder::new().build(),
+                gate: Some(GrowGate {
+                    page_gas: 10,
+                    gas: 35,
+                    ..GrowGate::default()
+                }),
+            };
+            assert!(limits.memory_growing(PAGE, 2 * PAGE, None).unwrap());
+            assert!(limits.memory_growing(2 * PAGE, 4 * PAGE, None).unwrap());
+            assert_eq!(
+                state(&limits),
+                (
+                    5,
+                    30,
+                    Grows {
+                        asked: 2,
+                        granted: 3,
+                        refused: false
+                    }
+                )
+            );
+            limits
+        };
+        let mut limits = one_mapped_and_two_not();
+        assert!(limits.memory_growing(2 * PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(
+            state(&limits),
+            (
+                15,
+                20,
+                Grows {
+                    asked: 3,
+                    granted: 2,
+                    refused: false
+                }
+            )
+        );
+        let mut limits = one_mapped_and_two_not();
+        assert!(limits.memory_growing(2 * PAGE, 5 * PAGE, None).is_err());
+        assert_eq!(
+            state(&limits),
+            (
+                25,
+                10,
+                Grows {
+                    asked: 3,
+                    granted: 1,
+                    refused: true
                 }
             )
         );

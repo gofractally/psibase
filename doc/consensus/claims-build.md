@@ -3202,14 +3202,20 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   to ask with: what the run had left when the node last set or charged the instance's
   gas (each entry, each call to the node, each return of a code it called), less the
   price of the pages granted and not yet drawn. The gate keeps the two numbers apart
-  and works the bound out at each grow. While code runs what is truly left only falls,
-  and the price of a grant the engine then does not map is taken out of what is not
-  yet drawn before the next grow is priced (below), so where a grow is priced the
-  bound is never under what is truly left, and never over what the run had when the
-  node last set its gas. A GROW THE BOUND DOES NOT COVER IS ONE THE
+  and works the bound out at each grow. While code runs its gas only falls, and the
+  price of a grant the engine then does not map is taken out of what is not yet drawn
+  before the next grow is priced (below), so where a grow is priced the bound is never
+  under what the run has left ONCE THE PAGES GRANTED AND MAPPED ARE PAID, and never
+  over what the run had when the node last set its gas. (The gas itself holds the
+  price of those pages until the node draws it: set at 25, with two pages at 10
+  granted and mapped and one unit used since, the gas reads 24, 20 of it are owed, and
+  the bound is 5 over the 4 the run has.) A GROW THE BOUND DOES NOT COVER IS ONE THE
   RUN CANNOT PAY, AND THE RUN ENDS THERE: over its budget, with nothing mapped and
   nothing after the grow run. A grow the bound covers is granted, and its price is
-  not yet drawn until the node draws it.
+  not yet drawn until the node draws it. THE GATE DEPENDS ON THE NODE SETTING THE
+  INSTANCE'S GAS AFTER EACH DRAW, before the instance runs on: from a draw until the
+  gas is set the bound is the whole gas of the last set, which is over by what was
+  drawn. Every draw of this node is followed by one (`Instance::grown_paid` says where).
   - `memory.grow` NEVER ANSWERS -1 FOR GAS: code could see that and go another way,
     which would be a rule between nodes. It answers -1 as before for a grow the limits
     for proofs or the memory's own maximum refuse, which is asked no price.
@@ -3230,22 +3236,27 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     mapped, and it reports a failure also where it has not asked its limiter about the
     grow: in the pinned engine, `Memory::grow` of
     `crates/wasmtime/src/runtime/vm/memory.rs`, lines 587 to 593, before the limiter is
-    asked at 595 to 602, for a size the memory's type cannot hold, which
-    `crates/environ/src/types.rs`, lines 2534 to 2538, says only a memory of 1-byte
+    asked at 596 to 603, for a size the memory's type cannot hold, which
+    `crates/environ/src/types.rs`, lines 2536 to 2538, says only a memory of 1-byte
     pages has. This node's engine admits no such memory. On that path the last grant is
     one the report says nothing of, and may be one that was mapped. No test can make a
     host fail to map memory the limits allow, so this is held by tests of the gate
     itself, asked as the engine asks it.)
   - THE PRICE THAT GOES BACK NEVER LIFTS THE BOUND OVER THE GAS THE NODE LAST SET
     (BUILT: `a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set`,
-    `a_price_is_not_given_back_again_after_the_hosts_draw`). Between a grant the engine
+    `after_the_hosts_draw_a_price_not_mapped_is_not_held_against_the_run`,
+    `only_the_price_of_the_grant_not_mapped_goes_back`). Between a grant the engine
     did not map and the next grow the node may set the run's gas, at a call to the
     node, to less than that grant's price, which is still counted as not yet drawn
     then. A bound kept as one number would be 0 there and have lost by how much, and
     the price going back at the next grow would lift it over what the node set: a run
     left with 8 would be granted a page that costs 10. So the gate keeps the gas last
     set and what is not yet drawn apart: a price that goes back only lowers the second.
-    And it goes back once: a draw of the node in between forgets the grant.
+    ONLY THE PRICE OF THE GRANT THAT WAS NOT MAPPED GOES BACK: what is not yet drawn of
+    the grants before it, which were mapped, stays owed. And nothing can go back twice:
+    a draw of the node leaves nothing as not yet drawn, and what goes back is taken
+    from that and no further. (A draw also forgets the last grant; the bound is the
+    same either way, and it shows only in the count of pages granted that tests read.)
   - OPEN, NOT BUILT: A HOST THAT CANNOT MAP MEMORY THE LIMITS ALLOW answers -1 where
     another host grants, and code can go another way by that answer, so two nodes can
     differ on a verdict. Such a host should stop as a node at fault and give no
@@ -4455,15 +4466,23 @@ changes in both or the tests fail.
     memory is as it was; THE SAME GROW AGAIN IS GRANTED WITHIN THE SAME GAS. And a grant
     that was mapped stays owed whatever the engine reports afterwards: one page more is
     refused. (Seen failing before the gate took a grant back: the second grow refused.)
-3j. `a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set` and
-    `a_price_is_not_given_back_again_after_the_hosts_draw` (the gate itself: 4.1, "THE
+3j. `a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set`,
+    `after_the_hosts_draw_a_price_not_mapped_is_not_held_against_the_run` and
+    `only_the_price_of_the_grant_not_mapped_goes_back` (the gate itself: 4.1, "THE
     PRICE THAT GOES BACK NEVER LIFTS THE BOUND"). After the grant that was not mapped:
     the node sets the run's gas to 8, and one page, which costs 10, ends the run; set
     to 12, the page is granted and leaves 2. And where the node draws and sets the gas
-    to 25 again, the same grow is granted and leaves 5. (The first seen failing while
-    the gate kept its bound as one number: the page was granted to the run that had 8.
-    The second seen failing with a draw that kept the grant, which left 25, and with
-    one that did not clear what was not yet drawn.)
+    to 25 again, the same grow is granted and leaves 5. And with 35, one page granted
+    and mapped and two more granted and not mapped: one page more is granted and
+    leaves 15, and three more, which cost 30 of the 25, end the run. (The first seen
+    failing while the gate kept its bound as one number: the page was granted to the
+    run that had 8. The second seen failing three ways: on that one-number gate with a
+    draw that kept the grant, which left 25; on the gate as built with a draw that
+    did not clear what was not yet drawn, which ends the run; and on the gate as built
+    with a draw that kept the grant, which leaves the same 5 and shows only in the
+    pages granted, 2 for 4. The third seen failing on the gate as built with every
+    price not yet drawn going back when the last grant was not mapped: 25 left for 15,
+    and the grow by three granted.)
 
 BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
 claim's code is run, on the engines that count a claim's gas, the counts by hand):
