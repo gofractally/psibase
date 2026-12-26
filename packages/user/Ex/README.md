@@ -234,9 +234,10 @@ exactly this on its own chain, and says which of the two it had to do).
   HAS WON OR LOST the client plugin says (`Owes.profit`: of what was
   borrowed and has traded, at the pool's price, the interest so far
   counted in, the fee of closing not; `client-plugin/CONTRACT-NOTES.md`
-  26) and the terminal view shows; on the page the figure is still
-  behind its switch (`profit`). BUILT of the stage, and closed on a network
-  until `ex` opens it ("Opening margin on a network", above; with the
+  26), and the terminal view and the page show it (on the page a
+  position's "Profit / loss" is a button: resting on it says what the
+  figure counts, pressed it opens its guide). BUILT of the stage, and
+  closed on a network until `ex` opens it ("Opening margin on a network", above; with the
   bits closed every action answers as before, and a margin action
   `margin not open`): a market's price clock and the
   trade protections that stand on it (the speed limit, the surcharge and

@@ -895,7 +895,7 @@ describe("the contract's shape", () => {
     });
     it("`network`: the flags are a network's (the live hooks' own: hooks-live.test.ts holds those to the same), over the same figures; the first market's margin is open and no other's", async () => {
         const d = dummy({ margin: "long", network: true });
-        expect(await now(d.features)).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true });
+        expect(await now(d.features)).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true, profit: true });
         expect([(await now(d.margin_market(1)))?.open, (await now(d.margin_market(2)))?.open, (await now(dummy({ network: true }).margin_market(1)))?.open]).toEqual([true, false, undefined]);
         // (without the option: the mock-up's own flags, stage 2 with them)
         expect((await now(dummy({ margin: "long" }).features)).stage2).toBe(true);

@@ -17,18 +17,19 @@
 .lvl .lb [data-end=from]{left:0} .lvl .lb [data-end=full]{right:0}
 /* THE MARGIN LEVEL ROW IS A BUTTON that opens the guide to its bar: the small sign beside its name says so */
 .lvrow{position:relative;text-align:left;border-radius:6px;cursor:pointer}
-.lvrow .q{display:inline-grid;place-items:center;width:14px;height:14px;margin-left:6px;border:1px solid currentColor;border-radius:50%;font-size:10px;font-weight:700;font-style:normal;line-height:1;vertical-align:1px}
-.lvrow .q::before{content:"i"}
-.lvrow:hover .q,.lvrow:focus-visible .q{color:var(--accent)}
-.lvrow:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lvrow .q,.ppl .q{display:inline-grid;place-items:center;width:14px;height:14px;margin-left:6px;border:1px solid currentColor;border-radius:50%;font-size:10px;font-weight:700;font-style:normal;line-height:1;vertical-align:1px}
+.lvrow .q::before,.ppl .q::before{content:"i"}
+.lvrow:hover .q,.lvrow:focus-visible .q,.ppl:hover .q,.ppl:focus-visible .q{color:var(--accent)}
+.lvrow:focus-visible,.ppl:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* (pressed with a finger the row is 44 high; the line does not grow with it) */
-@media (pointer:coarse),(max-width:700px){ .lvrow::after{content:"";position:absolute;inset:calc((100% - 44px)/2) 0} }
-/* THE GUIDE: the same bar, larger, each part labelled where it stands */
-#lguide{width:min(380px,calc(100vw - 24px));font-size:13px;line-height:1.4}
-#lguide header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line2)}
-#lguide h3{border:0}
-#lguide .lgx{min-width:44px;min-height:44px;margin-right:4px;border-radius:8px;font-size:20px;color:var(--ink2)}
-#lguide .lgx:hover{background:var(--chip)}
+@media (pointer:coarse),(max-width:700px){ .lvrow::after,.ppl::after{content:"";position:absolute;inset:calc((100% - 44px)/2) 0} }
+/* THE GUIDE: the same bar, larger, each part labelled where it stands. (The guide to a position's profit figure is the
+   same sheet with its own lines: `#pguide`.) */
+#lguide,#pguide{width:min(380px,calc(100vw - 24px));font-size:13px;line-height:1.4}
+#lguide header,#pguide header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line2)}
+#lguide h3,#pguide h3{border:0}
+#lguide .lgx,#pguide .lgx{min-width:44px;min-height:44px;margin-right:4px;border-radius:8px;font-size:20px;color:var(--ink2)}
+#lguide .lgx:hover,#pguide .lgx:hover{background:var(--chip)}
 #lguide .lgbar{display:grid;gap:6px;margin:14px 16px 10px;white-space:normal}
 #lguide .lgbar .lb{display:block;width:auto;height:12px;border-radius:6px}
 #lguide .lgbar .lb i{border-radius:6px}
@@ -41,9 +42,13 @@
 #lguide .lgkey li{display:grid;grid-template-columns:12px 1fr;gap:8px;align-items:baseline}
 #lguide .sw{width:12px;height:8px;border-radius:4px;background:var(--up)}
 #lguide .sw.warn{background:var(--warn)}
-#lguide p{margin:8px 16px 0;color:var(--ink2)}
-#lguide p:last-child{margin-bottom:16px}
+#lguide p,#pguide p{margin:8px 16px 0;color:var(--ink2)}
+#lguide p:last-child,#pguide p:last-child{margin-bottom:16px}
 #lguide p b{color:var(--ink);white-space:nowrap}
+/* (the profit guide's two figures: a name and its figure a line, the figures in one column at the right) */
+#pguide .pgrows{display:grid;grid-template-columns:1fr auto;gap:6px 12px;margin:14px 16px 6px}
+#pguide .pgrows dt{color:var(--ink2)}
+#pguide .pgrows dd{margin:0;text-align:right;font-weight:600;white-space:nowrap}
 .warnink{color:var(--warn)}
 
 /* a loan and what it costs now, one line: what is owed @ the rate it runs at (an APR) */
@@ -251,10 +256,11 @@
 .pos .pm{font-size:16px;min-width:0}
 .pos .psize{font-weight:550}
 .pos .sp{flex:1}
-.pos .ppl{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}
+/* (the profit figure is a button that opens its guide: the small sign beside its name says so, as on the level's row) */
+.pos .ppl{position:relative;display:flex;flex-direction:column;align-items:flex-end;line-height:1.2;border-radius:6px;cursor:pointer}
 .pos .ppl small{font-size:11px;color:var(--ink3)}
 .pos .ppl b{font-size:15px;font-weight:600;white-space:nowrap}
-.pos .ppl i{font-style:normal;font-weight:500;font-size:12.5px;margin-left:4px}
+.pos .ppl b i{font-style:normal;font-weight:500;font-size:12.5px;margin-left:4px}
 .plevel{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:13px}
 .plevel>span:first-child{color:var(--ink2)}
 .plevel .lvl .lb{width:150px}

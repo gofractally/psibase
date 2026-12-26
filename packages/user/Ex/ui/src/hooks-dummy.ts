@@ -1492,7 +1492,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
         // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
-        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true } : {
+        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true, profit: true } : {
             stage2, lending: stage2,
             ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true, margin_first: true } : null),
         })), // prettier-ignore

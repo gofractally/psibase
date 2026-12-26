@@ -550,15 +550,16 @@ export type Settings = {
     tolerance: Ppm;
 };
 /**
- * WHAT IS SWITCHED ON, each flag named for what it switches. On a network (the live hooks) only `margin` is on: the
- * rest is what the plugin has no answer for yet, kept in the mock-up (the dummy hooks) and absent from the live page.
+ * WHAT IS SWITCHED ON, each flag named for what it switches. On a network (the live hooks) `margin`, `margin_level`,
+ * `order_most` and `profit` are on: the rest is what the plugin has no answer for yet, kept in the mock-up (the dummy
+ * hooks) and absent from the live page.
  * `margin`: the margin order form, the Positions tab and their sheets (components/margin.tsx), over the plugin's own
  * figures; offered in a market whose margin is open (`MarginMarket.open`).
  * `stage2`: over dummy data, the Stop order type in Spot and the pool's exit over 24 h; `lending` goes with it.
  * `lending`: the Lending tab, the Lend order kind and its tag, "Give notice".
  * `order_loan`: "Borrowed for this order" on a waiting margin order (without it its row says what a cancel repays).
  * `margin_stops`: the Stop tab of the margin form and "Stop / take profit" of a position.
- * `profit`: a position's profit or loss (`Owes.profit`).
+ * `profit`: a position's profit or loss, a button that opens its guide (`Owes.profit`: the plugin's, on on a network).
  * `order_most`: Max and the percent buttons of the margin form (`order_most`: asked at a press, on on a network).
  * `margin_level`: the margin level as a figure and its bar (`Owes.level`, `level_after`: the plugin's, on on a
  * network); without the flag the page says only "Under 1.25x" where the collateral does not carry the loan.

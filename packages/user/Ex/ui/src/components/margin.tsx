@@ -35,11 +35,12 @@
 // THE ONE DIFFERENCE FROM OTHER EXCHANGES, shown by figures alone: a limit order's loan is taken WHEN IT IS POSTED
 // ("Borrows now"), and interest runs while it waits.
 //
-// WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the margin
-// level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
+// WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the Stop
+// tab and stops of a position, "Borrowed for this order". (The margin level as a figure, Max and a position's profit
+// or loss have flags too: the plugin answers them, and they are on on a network.)
 import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
+import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Profit, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
 import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
@@ -187,6 +188,59 @@ function LevelGuide({ ppm, needed, st, at, px, close }: { ppm: number; needed: n
                 </ul>
                 <p data-part="cover">Forced cover is checked at a slowed average price: in a fast move it can come a little before or after the bar shows.{at && <> Liq. price <b>≈ {px.text(px.ratio(at))}</b></>}</p>
                 <p data-part="counts">The level counts what buying the whole loan back would cost (the fee, the forced-cover charge, a safety margin and the price that purchase would move), so it is lower than collateral divided by the loan.</p>
+            </div>
+        </dialog>
+    ); // prettier-ignore
+}
+/** WHAT THE PROFIT FIGURE COUNTS: what a pointer resting on it is told, and its guide's first line. */
+const PROFIT_COUNTS = "Interest so far counted in, the closing fee left out";
+/** A share for reading, to hundredths of a percent, CUT and never rounded up (the plugin's millionths: 224,557 is 22.45%). */
+const share = (ppm: number) => (Math.floor(ppm / 100) / 100).toFixed(2) + "%";
+/**
+ * WHAT THE LOAN HAS WON OR LOST, the plugin's figure (`Owes.profit`: quote atoms, a loss where it says so, and the
+ * share in millionths; null: nothing of the loan has traded yet, and a dash stands). The page writes it and works
+ * nothing out: a shape and a sign beside the colour, the amount, the share cut. IT IS A BUTTON, as the margin level's
+ * row is (a small sign beside its name says so): a pointer resting on it is told what the figure counts, and pressed,
+ * or Enter or Space on it, it opens its guide. Closed, the guide leaves the keys where they were, on the figure.
+ */
+function ProfitFigure({ pl, owes, m, px, price }: { pl: Profit | null; owes: Owes; m: Market; px: ReturnType<typeof prices>; price: number }) {
+    const [open, setOpen] = useState(false), at = useRef<HTMLButtonElement>(null), was = useRef(open); // prettier-ignore
+    useEffect(() => {
+        if (was.current && !open) at.current?.focus();
+        was.current = open;
+    }, [open]);
+    const sign = pl?.loss ? "−" : "+";
+    return (
+        <>
+            <button type="button" ref={at} className="ppl" data-profit aria-haspopup="dialog" aria-expanded={open} title={PROFIT_COUNTS} onClick={() => setOpen(true)}>
+                <small>Profit / loss<GuideSign /></small>
+                <b data-pl className={!pl ? "" : pl.loss ? "down" : "up"}>{!pl ? "—" : <>{pl.loss ? "▼ " : "▲ "}{sign}{about(units(pl.amount, m.quote.precision), m.quote.precision, 2)} <Tok t={m.quote} m={m} /> <i>{sign}{share(pl.ppm)}</i></>}</b>
+            </button>
+            {open && <ProfitGuide pl={pl} owes={owes} m={m} px={px} price={price} close={() => setOpen(false)} />}
+        </>
+    ); // prettier-ignore
+}
+/**
+ * HOW TO READ THE PROFIT FIGURE: the price it is taken at (the pool's, now) and the interest so far, the plugin's
+ * figures; then, in words, what is counted and what is not, that it is of the loan alone, and that what still waits
+ * in an order is left out. Where the plugin says no figure: that nothing of the loan has traded yet. It closes by its
+ * own close, by Escape and by a press outside it. Nothing is asked for it: every figure is the row's.
+ */
+function ProfitGuide({ pl, owes, m, px, price, close }: { pl: Profit | null; owes: Owes; m: Market; px: ReturnType<typeof prices>; price: number; close: () => void }) {
+    const ref = useRef<HTMLDialogElement>(null), t = tokenOf(m, owes.token); // prettier-ignore
+    useEffect(() => {
+        const d = ref.current;
+        if (d && !d.open) d.showModal?.();
+    }, []);
+    return (
+        <dialog id="pguide" ref={ref} aria-labelledby="pg-title" onClose={close} onCancel={close} onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
+            <div className="lgin">
+                <header><h3 id="pg-title">Profit / loss</h3><button type="button" className="lgx" id="pg-close" aria-label="Close" onClick={close}>×</button></header>
+                {pl
+                    ? <dl className="pgrows"><dt>Price now</dt><dd data-part="price">{px.text(price)}</dd><dt>Interest so far</dt><dd data-part="interest">{read(pl.interest, t)} <Tok t={t} m={m} /></dd></dl>
+                    : <p data-part="none">Nothing of the loan has traded yet.</p>}
+                <p data-part="counts">{PROFIT_COUNTS}.</p>
+                <p data-part="of">It is what the loan has won or lost at the price now. What you traded with your own funds is not in it, and what still waits in an order is left out.</p>
             </div>
         </dialog>
     ); // prettier-ignore
@@ -1072,7 +1126,6 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
     const long = owes.token === m.quote.id, size = long ? owes.collateral : owes.amount, st = standingOf(owes), t = tokenOf(m, owes.token); // prettier-ignore
     const set = armed(stops, id), sl = set.find((s) => s.kind !== "TAKE_PROFIT"), tp = set.find((s) => s.kind === "TAKE_PROFIT"); // prettier-ignore
     const pl = features.profit ? owes.profit : undefined;
-    const sign = pl?.loss ? "−" : "+";
     return (
         <article className="pos" data-pos={id} data-standing={st} data-side={long ? "LONG" : "SHORT"} aria-busy={worked || undefined}>
             <header>
@@ -1082,7 +1135,7 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 <span className="psize" data-size>{long ? holds(size, m.base) : read(size, m.base)} <Tok t={m.base} m={m} /></span>
                 {waiting.length > 0 && <span className="tag wait" data-waiting>{waiting.length === 1 ? "1 waiting order" : waiting.length + " waiting orders"}</span>}
                 <span className="sp" />
-                {pl !== undefined && <span className="ppl"><small>Profit / loss</small><b data-pl className={!pl ? "" : pl.loss ? "down" : "up"}>{!pl ? "—" : <>{pl.loss ? "▼ " : "▲ "}{sign}{about(units(pl.amount, m.quote.precision), m.quote.precision, 2)} <Tok t={m.quote} m={m} /> <i>{sign}{(pl.ppm / 1e4).toFixed(2)}%</i></>}</b></span>}
+                {pl !== undefined && <ProfitFigure pl={pl} owes={owes} m={m} px={px} price={P} />}
             </header>
             {features.margin_level && owes.level != null
                 ? <LevelRow className="plevel" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px}><span>Margin level<GuideSign /></span><LevelBar ppm={owes.level} needed={needed} standing={st} /><StandingTag st={st} needed={needed} /></LevelRow>

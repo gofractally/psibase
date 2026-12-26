@@ -22,7 +22,7 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 const cases = fixture as unknown as Record<string, { data: Record<string, unknown> }>;
 /** The plugin's answer `name`, as the live hooks hand it on. */
 const said = <T,>(name: string, field: string, ids = false) => shape(cases[name].data[field], ids) as T;
-const LIVE: Features = { stage2: false, margin: true, margin_level: true, order_most: true };
+const LIVE: Features = { stage2: false, margin: true, margin_level: true, order_most: true, profit: true };
 const APPLIED: Receipt = { state: "APPLIED", id: "1", refused: null };
 
 let root: Root | null = null;
@@ -145,8 +145,8 @@ describe("a position, on a network", () => {
         expect([isPrice(text(".pos [data-liq]"), owes.at!, market), isPrice(text(".pos [data-drift]"), owes.in_a_day!, market), /^≈ [\d,.]+ after a day's interest$/.test(text(".pos [data-drift]") ?? ""), text(".pos [data-drift]")!.startsWith(text(".pos [data-liq]")!)]).toEqual([true, true, true, false]);
         // THE MARGIN LEVEL is the plugin's figure, read (never a sum of the page's), and its bar is full well before it.
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width, owes.level > 2_000_000]).toEqual([times(owes.level), "100%", true]);
-        // WHAT THE PLUGIN HAS NO ANSWER FOR is not there: profit and loss, stops.
-        expect([document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]"), document.querySelector(".pos [data-sl]"), /Profit|Stop|Take profit/.test(text(".pos") ?? "")]).toEqual([null, null, null, false]);
+        // WHAT THE PLUGIN HAS NO ANSWER FOR is not there: stops.
+        expect([document.querySelector(".pos [data-stops]"), document.querySelector(".pos [data-sl]"), /Stop|Take profit/.test(text(".pos") ?? "")]).toEqual([null, null, false]);
         // (its waiting order: what a cancel would repay now, the plugin's figure, written with ≈)
         expect([text(".pos .pwait [data-back]"), text(".pos [data-waiting]")]).toEqual(["≈ " + coin(orders[0].cancel_repays!, 1), "1 waiting order"]);
         expect((document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled).toBe(!owes.holds);
@@ -166,6 +166,58 @@ describe("a position, on a network", () => {
         expect(head()).toEqual(["▲ Near liq. price", times(1_050_000), "warnink"]);
         await screen.again(formOf(market, under));
         expect(head()).toEqual(["Under " + times(side.open_margin_ppm), times(1_050_000), ""]);
+    });
+
+    it("says what the loan has won or lost as the plugin answered it: a shape and a sign with the amount, in the quote token, and the share, cut and never rounded up; a dash in no colour where the plugin says none; and nothing of it where its flag is off", async () => {
+        const row = (p: Position) => (m: typeof import("./components/margin")) => <m.MarginPositions positions={[p]} orders={[]} extras={[]} stops={[]} open={() => undefined} />;
+        const figure = () => [text(".pos [data-pl]"), document.querySelector(".pos [data-pl]")!.className];
+        /** The plugin's amount as the page writes one of the quote token (two places), and its share cut to hundredths of a percent (the test's own writing). */
+        const won = owes.profit!, money = about(units(won.amount, 2), 2, 2), cut = (ppm: number) => (Math.floor(ppm / 100) / 100).toFixed(2) + "%"; // prettier-ignore
+        // (the play's sale on loan has won)
+        const screen = await mount("", LIVE, {}, row(position));
+        expect([won.loss, ...figure()]).toEqual([false, `▲ +${money} issuer.#2 +${cut(won.ppm)}`, "up"]);
+        // A LOSS, of a share that is no whole hundredth: the other shape and sign, and the share CUT (22.4557% is 22.45%, never 22.46%)
+        await screen.again(row({ ...position, owes: { ...owes, profit: { ...won, loss: true, ppm: 224_557 } } }));
+        expect(figure()).toEqual([`▼ −${money} issuer.#2 −22.45%`, "down"]);
+        // NOTHING OF THE LOAN HAS TRADED YET (the plugin says no figure): a dash, in no colour
+        await screen.again(row({ ...position, owes: { ...owes, profit: null } }));
+        expect(figure()).toEqual(["—", ""]);
+        // (its flag off: nothing of it is drawn)
+        await mount("", { ...LIVE, profit: false }, {}, row(position));
+        expect([document.querySelector(".pos [data-pl]"), /Profit/.test(text(".pos") ?? "")]).toEqual([null, false]);
+    });
+
+    it("the profit figure is a button with a sign that it can be pressed, and a pointer resting on it is told what the figure counts; pressed, its guide: the price now as the row says it and the interest so far as the plugin says it, what is counted and what is not; it closes by its own close, by Escape and by a press outside it, the keys back on the figure, and a press inside it leaves it open", async () => {
+        const FIGURE = ".pos .ppl", at = () => document.querySelector(FIGURE) as HTMLElement, guide = (part: string) => text(`#pguide [data-part="${part}"]`), onFigure = () => document.activeElement === at(); // prettier-ignore
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect([at().tagName, at().getAttribute("title"), at().getAttribute("aria-expanded"), !!at().querySelector(".q"), document.querySelector("#pguide")]).toEqual(["BUTTON", "Interest so far counted in, the closing fee left out", "false", true, null]);
+        await press(FIGURE);
+        expect([text("#pguide h3"), at().getAttribute("aria-expanded")]).toEqual(["Profit / loss", "true"]);
+        // (the price now is the row's own; the interest so far is the plugin's, of the token owed, and here it is some)
+        const price = [...document.querySelectorAll(".pos .pgrid .stat")].find((cell) => cell.querySelector("small")?.textContent === "Price")!.querySelector("b")!.textContent;
+        expect([guide("price"), guide("interest"), owes.profit!.interest > 0n]).toEqual([price, coin(owes.profit!.interest, 1), true]);
+        expect([guide("counts"), guide("of"), guide("none")]).toEqual(["Interest so far counted in, the closing fee left out.", "It is what the loan has won or lost at the price now. What you traded with your own funds is not in it, and what still waits in an order is left out.", null]);
+        await press("#pg-close");
+        expect([document.querySelector("#pguide"), at().getAttribute("aria-expanded"), onFigure()]).toEqual([null, "false", true]);
+        at().blur();
+        await press(FIGURE);
+        // (Escape: the browser tells an open sheet that it is cancelled)
+        await act(async () => void document.querySelector("#pguide")!.dispatchEvent(new Event("cancel")));
+        expect([document.querySelector("#pguide"), onFigure()]).toEqual([null, true]);
+        at().blur();
+        await press(FIGURE);
+        await press('#pguide [data-part="of"]');
+        expect([!!document.querySelector("#pguide"), onFigure()]).toEqual([true, false]);
+        // (outside it: a press that lands on the sheet's own backdrop)
+        await press("#pguide");
+        expect([document.querySelector("#pguide"), onFigure()]).toEqual([null, true]);
+    });
+
+    it("the guide of a figure the plugin does not say (a dash) says that nothing of the loan has traded yet, and no price and no interest", async () => {
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, profit: null } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        await press(".pos .ppl");
+        const guide = (part: string) => text(`#pguide [data-part="${part}"]`);
+        expect([guide("none"), guide("price"), guide("interest"), guide("counts")]).toEqual(["Nothing of the loan has traded yet.", null, null, "Interest so far counted in, the closing fee left out."]);
     });
 
     it("a waiting order of which the plugin says no repayment (null, where the account's rows could not be said) has no repayment line and never a nought; one it says a repayment of has its line", async () => {
@@ -1876,7 +1928,7 @@ describe("a forced cover among the past trades, as the plugin says it", () => {
 });
 
 describe("what the plugin has no answer for is not on a network's page", () => {
-    it("with a network's flags over the mock-up's own data: no Lending tab, no Stop tab in Margin, no Max, no profit and loss, no stops of a position; the Positions tab is there", async () => {
+    it("with a network's flags over the mock-up's own data: no Lending tab, no Stop tab in Margin, no Max, no stops of a position; the Positions tab is there, and a position's profit or loss", async () => {
         (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions&form=margin");
         vi.resetModules();
         const { hooks } = await import("#hooks");
@@ -1889,7 +1941,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         const tabs = [...document.querySelectorAll("#atabs button")].map((b) => (b.textContent ?? "").replace(/\d+$/, ""));
         expect(tabs).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
         expect([[...document.querySelectorAll("#form .types button")].map((b) => b.textContent), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual([["Limit", "Market", "Transfer"], "margin"]);
-        expect([document.querySelector("#mmax"), [...document.querySelectorAll("#form .pct button")].map((b) => b.textContent), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]")]).toEqual([null, ["25%", "50%", "75%", "Max"], null, null]);
+        expect([document.querySelector("#mmax"), [...document.querySelectorAll("#form .pct button")].map((b) => b.textContent), document.querySelectorAll(".pos [data-pl]").length, document.querySelector(".pos [data-stops]")]).toEqual([null, ["25%", "50%", "75%", "Max"], 1, null]);
         // THE STRIP IS THE ONE ROW IT IS IN SPOT (no margin figure, no rate in it); the two rates of borrowing now stand
         // among the Pool tab's figures, as the market's margin side says them, and nowhere on another chart tab.
         let rates: MarginMarket | null = null;

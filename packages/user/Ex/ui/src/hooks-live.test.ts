@@ -653,7 +653,7 @@ describe("an intent", () => {
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
         // (on a network the margin screens are on; what the plugin has no answer for is off, each by its own flag)
-        expect(features).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true });
+        expect(features).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true, profit: true });
     });
 
     it("says the account it pays from: a market order of the margin account, and one of the exchange balance; a deposit straight into a market's margin account; each move by its own call", async () => {
