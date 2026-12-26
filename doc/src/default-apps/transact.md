@@ -278,15 +278,20 @@ other account's:
 - The producers' two accounts (`prods-weak`, `prods-strong`) are entered by enough of the
   producers, each with its own account's keys. A change of the producers, or of a producer's
   keys, does not move the number of either account.
-- What an open socket of `x-events` subscribed to before. A subscription keeps the account it
-  was made under, and the token it was made under is not looked at again for its sake: what
-  was subscribed then goes on being delivered after the token has ended, until the socket
-  closes (https://github.com/gofractally/psibase/issues/3381). The socket is closed where it
-  next asks a subscription or a query WITHOUT a token of its own, as said above. The earlier
-  subscriptions stay, with no look, where the socket afterwards only listens; signs out with an
-  empty token; brings another token that the node takes; sends each query with a token of its
-  own that has ended (answered `401`, the socket stays open); or only unsubscribes from other
-  services. None of these makes anything new in the old account's name.
+- What an open socket of `x-events` subscribed to before, while the socket keeps it. A
+  subscription reads as the account it was made under, and the token it was made under is not
+  looked at again for its sake: what was subscribed then goes on being delivered after the
+  token has ended (https://github.com/gofractally/psibase/issues/3381). The socket is closed
+  where it next asks a subscription or a query WITHOUT a token of its own, as said above. The
+  earlier subscriptions stay, with no look, where the socket afterwards only listens; brings
+  its tokens only WITH a query or a subscription (each then reads as its own token's account,
+  and what the socket had stays the old account's); sends each query with a token of its own
+  that has ended (answered `401`, the socket stays open); or only unsubscribes from other
+  services. None of these makes anything new in the old account's name. They END where the
+  socket is sent a token ALONE, with no query and no subscription in the same message, that
+  makes it somebody else: the empty token (signed out) or another account's. That message
+  drops everything the socket was subscribed to. A token that comes alone and is of the same
+  account drops nothing.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 

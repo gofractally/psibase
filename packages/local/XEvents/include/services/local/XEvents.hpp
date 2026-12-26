@@ -106,6 +106,22 @@ namespace LocalService
    ///    message is applied.
    /// 6. A message without a token that carries an `unsubscribe` and
    ///    neither of those is applied, with no look at the kept token.
+   /// 7. WHAT THE SOCKET HAD, WHERE A TOKEN CHANGES WHO IT IS. A filter
+   ///    reads as the account the socket was when the filter was made.
+   ///    - A message that brings a `token` (2 or 3) and carries NEITHER a
+   ///      `subscribe` NOR a `query`, and after which the socket is
+   ///      somebody else than before (another account, a guest in place
+   ///      of an account or of nobody, or nobody), DROPS EVERY FILTER
+   ///      THE SOCKET HAS. Nothing is said on the socket for it. This is
+   ///      the client whose user changed: what it was sent as the last
+   ///      user ends there, whatever it asks next.
+   ///    - A token that comes WITH a `subscribe` or a `query` drops
+   ///      nothing. It says whom that message's own filters read as, and
+   ///      what the earlier messages asked for goes on, each filter as
+   ///      the account it was made under. This is the socket that serves
+   ///      every app of a page, each app's token with that app's query.
+   ///    - A token that comes alone and leaves the socket who it was (the
+   ///      token it has, or another of the same account) drops nothing.
    ///
    /// The word is the one a request is told the same thing with
    /// (`WWW-Authenticate: Bearer error="invalid_token"`), and the client
@@ -116,23 +132,25 @@ namespace LocalService
    /// socket as it did: a message that is not this record, and a query
    /// over the sizes above.
    ///
-   /// WHAT IS NOT LOOKED AT (gofractally/psibase#3381). A subscription
-   /// keeps the account it was made under for as long as the socket is
-   /// open, and the token it was made under is never looked at again for
-   /// its sake. So what a socket subscribed to while its token was a
-   /// session goes on being sent to it, what is for that account alone
-   /// too, after that token has ended, where the socket afterwards:
+   /// WHAT IS NOT LOOKED AT (gofractally/psibase#3381). A filter that the
+   /// socket keeps reads as the account it was made under, and the token
+   /// it was made under is never looked at again for its sake. So what a
+   /// socket subscribed to while its token was a session goes on being
+   /// sent to it, what is for that account alone too, after that token
+   /// has ended, for as long as no message drops it (7). It stays where
+   /// the socket afterwards:
    /// - sends nothing that asks a subscribe or a query;
-   /// - signs out with an empty token (2);
-   /// - brings another token that the node takes (3): what it asks from
-   ///   then on is read as the new account, and the subscriptions it had
-   ///   stay the old account's;
+   /// - brings its tokens only WITH a query or a subscribe (7): what such
+   ///   a message asks is read as its token's account, and the filters
+   ///   the socket had stay the old account's;
    /// - sends each query with a token of its own that has ended (4: the
    ///   query is answered `tokenNotTakenStatus` and the socket stays
    ///   open);
    /// - only unsubscribes, from other services (6).
    /// None of these makes anything new in the old account's name: the
-   /// kept token is looked at before that (5).
+   /// kept token is looked at before that (5). It ends where a token
+   /// comes alone and makes the socket somebody else (7): the empty
+   /// token, and another account's.
    inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
    inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
    inline constexpr std::uint16_t    tokenNotTakenStatus = 401;
@@ -145,15 +163,18 @@ namespace LocalService
    {
       /// Who the queries and subscriptions that FOLLOW are read as: the
       /// token a query carries as `Authorization: Bearer`. A browser cannot
-      /// put a header on a WebSocket, so this is the first message. What
-      /// the socket already subscribed to keeps the account it was made
+      /// put a header on a WebSocket, so this is the first message. Sent
+      /// WITH a query or a subscribe, it leaves what the socket already
+      /// subscribed to as it is, each filter as the account it was made
       /// under: being signed in is per app, and one socket serves every
-      /// app, so the token is sent again whenever the next app's user is a
-      /// different one. An empty token: nobody (signed out). A token that
-      /// does not check out refuses the whole message: its query is
-      /// answered `tokenNotTakenStatus`, and a message without a query
-      /// closes the socket (`tokenNotTakenCode`). The whole rule is above
-      /// (`tokenNotTakenCode`).
+      /// app, so the token is sent with the next app's query whenever
+      /// that app's user is a different one. Sent ALONE, where it makes
+      /// the socket somebody else, it drops what the socket had
+      /// subscribed to: the client's user changed. An empty token: nobody
+      /// (signed out). A token that does not check out refuses the whole
+      /// message: its query is answered `tokenNotTakenStatus`, and a
+      /// message without a query closes the socket (`tokenNotTakenCode`).
+      /// The whole rule is above (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;

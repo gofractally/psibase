@@ -966,12 +966,17 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   brings no token and asks a subscribe or a query: one that has ended (a
   change of the account's authority, gofractally/psibase#2817) closes the
   socket, `4401` `invalid_token`, and nothing of the message is applied. A
-  message that only unsubscribes gets no look. **Open**
-  (gofractally/psibase#3381): a filter keeps the account it was made under
-  and its token is not looked at again for its sake. The filters made for a
-  token that has ended go on being served until the socket closes where the
-  socket afterwards only listens, signs out with an empty token, brings
-  another token the node takes, sends each query with a token of its own
+  message that only unsubscribes gets no look. A message that brings a
+  token ALONE (no query and no subscribe with it) and makes the socket
+  somebody else (the empty token, or another account's) drops every filter
+  the socket has: the node is given the empty set. A token that comes with
+  a query or a subscribe drops nothing, and neither does one of the same
+  account. **Open** (gofractally/psibase#3381): a filter the socket keeps
+  reads as the account it was made under and its token is not looked at
+  again for its sake. The filters made for a token that has ended go on
+  being served, until the socket closes or such a token-alone message
+  comes, where the socket afterwards only listens, brings its tokens only
+  with a query or a subscribe, sends each query with a token of its own
   that has ended (answered 401, the socket stays open), or only
   unsubscribes from other services.
 * **Who writes, and when an event becomes visible: per transaction.** The

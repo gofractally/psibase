@@ -159,6 +159,9 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    }
    // To tell whether this message changed what the socket receives
    const auto before = psio::to_pssz(row->filters);
+   // ... and whether it changed who the socket is
+   const auto wasUser  = row->user;
+   const bool wasGuest = row->guest;
 
    if (request.token && request.token->empty())
    {
@@ -183,7 +186,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       }
       // What follows is read as this account (a guest's token: as nobody,
       // by somebody the node knows). What is already subscribed to keeps
-      // the account it was made under.
+      // the account it was made under, where it is kept (below).
       row->user  = session.user.value_or(AccountNumber{});
       row->guest = !session.user;
       row->token = *request.token;
@@ -213,6 +216,19 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
          return;
       }
    }
+   // A TOKEN THAT COMES ALONE AND MAKES THE SOCKET SOMEBODY ELSE DROPS
+   // WHAT THE SOCKET HAD (XEvents.hpp, 7). A filter reads as the account
+   // it was made under. A client that says a new token, or an empty one,
+   // and nothing else is one whose user changed: what it was sent as the
+   // last user ends here, whatever it asks next. A token that comes with
+   // a query or a subscribe is the other road (one socket for every app
+   // of a page, each app's token with that app's query): it says whom
+   // this message's own filters read as, and what the earlier messages
+   // asked for goes on. The node is told of the empty set below, as of
+   // every change.
+   if (request.token && !request.subscribe && !request.query &&
+       (row->user != wasUser || row->guest != wasGuest))
+      row->filters.clear();
    // On a node that answers only whom it can bill (the identity gate,
    // gofractally/psibase#2285) the socket is held to what a request would
    // be: nobody without a token is refused (false: the socket is closed),
@@ -295,7 +311,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    {
       table.put(*row);
    }
-   // A message that only says who is asking changes nothing on the node
+   // A message that leaves the socket's filters as they were changes
+   // nothing on the node
    if (psio::to_pssz(row->filters) == before)
       return;
    // The node takes the whole set each time; it replaces the socket's
