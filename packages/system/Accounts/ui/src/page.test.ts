@@ -830,6 +830,25 @@ describe("the Keys panel (the mock's sample of what the service draws)", () => {
         expect(KEY_FORMATS.map((format) => format.name)).toEqual(expect.arrayContaining(["k1", "r1"]));
     });
 
+    it("takes the checker account of each format the one table has from that table (common-lib verifier.ts: the default for the key's type) and writes none of those itself: where the table names another account the panel offers that one; the two formats no table has keep the account written here", async () => {
+        const table = "../../../../user/CommonApi/common/packages/common-lib/src/verifier.ts";
+        vi.resetModules();
+        vi.doMock(table, () => ({ verifierForKeyType: (type: string) => `verify-new-${type}` }));
+        try {
+            const fresh = await import("./panels-mock");
+            expect(fresh.KEY_FORMATS.map((format) => [format.id, format.verifier])).toEqual([
+                ["k1", "verify-new-secp256k1"],
+                ["r1", "verify-new-secp256r1"],
+                ["p384", "verify-new-secp384r1"],
+                ["mldsa", "verify-mld"],
+                ["falcon", "verify-fn5"],
+            ]);
+        } finally {
+            vi.doUnmock(table);
+            vi.resetModules();
+        }
+    });
+
     it("marks the format the key has now, and that one only", () => {
         for (const slot of ["owner", "manager"] as const) {
             const key = body(slot).querySelector<HTMLElement>("[data-key]")!;

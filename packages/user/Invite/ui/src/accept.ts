@@ -29,7 +29,7 @@
 // of the record: every word of it is set as text.
 import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
-import { LIST_FAILED, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
+import { INVITE_KEY_CHECKER, LIST_FAILED, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -53,12 +53,6 @@ const record: Record = JSON.parse(document.getElementById("invite-record")?.text
 const main = document.getElementById("invite")!;
 const root = location.host.split(".").slice(1).join(".");
 const hostOf = (app: string) => `${location.protocol}//${app}.${root}`;
-/**
- * The default checker ACCOUNT of a P-256 key (psibase/verifier: the default for the key's type). The invite's key is
- * claimed with the id of the code this account holds when the transaction is signed, as this host answers it
- * (create.ts): the name is what the id is looked up by, never what the claim carries.
- */
-const INVITE_KEY_CHECKER = "verify-r1";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) => {
     const made = document.createElement(tag);

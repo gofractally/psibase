@@ -242,6 +242,10 @@ export { accountNumber };
  * labels and nothing else. They are NOT what a claim names its checker by: that is the id of the code a checker
  * account holds NOW, which the host answers and which is another whenever the code is replaced (signing.ts
  * `claimChecker`). Nothing that forms a claim reads this, and nothing the host answers comes here.
+ *
+ * WRITTEN HERE ON PURPOSE, AND READ FROM NO TABLE: not from common-lib verifier.ts either, whose default checker
+ * account for a type may one day be another. If these read it, every key of every account would change with it.
+ * Held by checker-label.test.ts (the numbers, against the vectors) and derivation-v3.test.ts (the keys made of them).
  */
 export const TYPE_LABEL = {
     /** secp256k1 */

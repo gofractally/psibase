@@ -48,7 +48,7 @@
 //
 // Nothing here touches the page: accept.ts gives it the node (`Node`).
 
-// (A method's number from psio's own codec, an account's from the pages' shared one, and these three modules of the
+// (A method's number from psio's own codec, an account's from the pages' shared one, and these four modules of the
 // shared library, from their sources: none imports anything of a page.)
 import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
@@ -63,6 +63,15 @@ import {
     signatureBudget,
     whatAKeySigns,
 } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { verifierForKeyType } from "../../../CommonApi/common/packages/common-lib/src/verifier";
+
+/**
+ * The default checker ACCOUNT of the invite's key, a P-256 key, BY THE ONE TABLE of key types and their checker
+ * accounts (common-lib verifier.ts, the twin of psibase/verifier): this page keeps no name of its own. The invite's
+ * key is claimed with the id of the code this account holds when the transaction is signed, as this host answers it
+ * (`sendFresh`): the name is what the id is looked up by, never what the claim carries.
+ */
+export const INVITE_KEY_CHECKER = verifierForKeyType("secp256r1");
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 /** `detail`: the chain's own words for a refusal this page has no code for (`refusalDetail`), to be shown behind "Details". */

@@ -111,6 +111,18 @@ describe("the creating transaction", () => {
         expect(toHex(idOfCode("the code verify-r1 holds"))).not.toBe(wireOf(accountNumber("verify-r1")));
     });
 
+    it("looks its key's checker ACCOUNT up in the one table (common-lib verifier.ts: the default for a P-256 key), and keeps no name of its own: where the table names another account, that one is the invite key's", async () => {
+        const table = "../../../CommonApi/common/packages/common-lib/src/verifier";
+        vi.resetModules();
+        vi.doMock(table, () => ({ verifierForKeyType: (type: string) => (type === "secp256r1" ? "verify-new" : "verify-other") }));
+        try {
+            expect((await import("./create")).INVITE_KEY_CHECKER).toBe("verify-new");
+        } finally {
+            vi.doUnmock(table);
+            vi.resetModules();
+        }
+    });
+
     it("READS THE ID FOR EACH CREATING TRANSACTION: the host's answer changed between two presses, and the second carries the new id", async () => {
         const { node, sent, host } = nodeOf({ seconds: S }, [{ ok: false, why: "account already exists" }, { ok: true }]);
         await sendFresh(node, ACTION, claim());
