@@ -563,7 +563,13 @@ impl Chain {
                     producers[0].name
                 },
                 status.current.term,
-                status.head.as_ref().map_or(0, |head| head.header.blockNum),
+                // What the block names as committed: the block before the
+                // head it is built on, which is the block before the one
+                // this status was read in (zero where that was a chain's
+                // first). Not the cached `head`: `finish_block` moves that
+                // one on, and the number a test's blocks carry must not
+                // depend on whether the test finished them itself.
+                crate::get_block_num(&status.current.previous),
             )
         } else {
             (account!("firstprod"), 0, 0)
@@ -624,9 +630,24 @@ impl Chain {
     /// Finish a block
     ///
     /// This does nothing if a block isn't currently being produced.
+    ///
+    /// The block finished is the chain's head from here on, and what a
+    /// test signs for ([`Chain::signing_head`], [`Chain::fill_tapos`]) is
+    /// that head. Only the head is read again: the time the next block is
+    /// counted from and the number it names as committed stay what they
+    /// were when the block was started, so the next block is the one it
+    /// would have been had `start_block` finished this one.
     pub fn finish_block(&self) {
         unsafe { tester_raw::finishBlock(self.chain_handle) }
         self.producing.replace(false);
+        if let Some(cached) = &mut *self.status.borrow_mut() {
+            if let Some(now) = self
+                .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+                .unwrap()
+            {
+                cached.head = now.head;
+            }
+        }
     }
 
     /// Pushes a block given as the row a block log stores it in: what
