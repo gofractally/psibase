@@ -522,7 +522,6 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
       return b;
     }),
   ]);
-  let compiler;
   const workspace = tools.manifests([
     text.decode(fs.readFile("/work/Cargo.toml")),
   ])[0].workspace;
@@ -613,7 +612,9 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
     const env = Object.entries(kv).map((a) => a.join("="));
     const compile = async () => {
       log("rustc  " + name + " · " + type);
-      compiler ??= await WebAssembly.compile(compilerBytes);
+      // Compile from the verified bytes per crate. Reusing the module across
+      // rustc invocations can trap or crash the WebKit worker during LLVM passes.
+      const compiler = await WebAssembly.compile(compilerBytes);
       try {
         execute(compiler, job, args, env, true);
       } catch (e) {
@@ -641,11 +642,6 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
     units,
     fs,
     tools,
-    // A new module per pass avoids a WebKit LLVM SSAUpdater trap on the
-    // second API compilation. Keep the exact checked bytes and the VFS.
-    nextPass() {
-      compiler = undefined;
-    },
     compile(name, type = "rlib") {
       const unit = units.get(name);
       failUnless(

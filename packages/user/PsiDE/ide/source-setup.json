@@ -52,7 +52,7 @@
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "ecc2ac0ba84eba40123c1918ee840bf4601f9d198ad290b24930fc18b5959759"
+      "sha256": "d76e705be464b321f7e7f50898d46d8ece9a5419d9316c2e97e2e64f7c5bbfcc"
     },
     "sdk/cargo/clang.sha256": {
       "bytes": 65,

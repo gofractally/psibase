@@ -153,7 +153,6 @@ async function compileCargo(project, log, attempt, cache) {
     files.set(path, data);
   }
   log("Schema  " + schemas.size + " records from Rust types");
-  driver.nextPass();
   await driver.compile(account + "-client-api");
   for (const [name, path] of Object.entries(modules)) {
     let code;
