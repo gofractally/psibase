@@ -1468,8 +1468,11 @@ Faults put into the node after the change was committed, one at a time, each cau
 the test named and by no test of another thing but where said. The first ten rows are the
 first round's. Nine of them were put again into the second round's code and caught as
 before; the tenth is of a line that is gone (the caller's count is no longer set aside
-for the call). The other rows are the second round's, each run with all of the tests
-above in place.
+for the call). The rows after them, down to the value set while a code starts, are the
+second round's, each run with the tests 1 to 12 in place. The last nine rows are the
+third round's (the largest abort, and what a second reading found held by no test), each
+put into the code as it is now and run against both test binaries. The rows of the first
+two rounds were not put again into the third round's code.
 
 | The fault | Caught by | With |
 |---|---|---|
@@ -1499,6 +1502,15 @@ above in place.
 | the caller's context is not given back where the call was refused | 10 | the same text on the node that applies the block, after the dropped failure |
 | that the asked code made a call is kept of the caller's run | 10 | the mark was set |
 | a value set while a code starts is dropped before `called` | 10 (and 3.2's test) | answered nothing where `01` is right |
+| the node keeps one byte less of an abort than 4,096 | 13 | told of 4,095 (`-4096`) for an abort of 4,097 bytes |
+| an abort of exactly 4,096 bytes loses its last byte | 13 | told of 4,095 at the question of exactly 4,096; the question of 4,097 passed |
+| only what a caller is told is cut, and the trace keeps all of an abort | 13 | the call's error in the trace had 4,097 bytes |
+| the bytes of an abort are not left as the caller's result | 13 and 11 | `getResult` stated 0 and had nothing, where 4,096 and 17 are right |
+| the abort of code that was asked is said to be a value | 13 and 1, 7, 8, 11, 12 | `4096` where `-4097` is right; `2` for the abort `no`; the library took the abort with the byte `01` for a yes |
+| an id is not counted where its group has entered an account of its number | 14 | with room for two, the id was run after the account |
+| an account is not counted where an id of its number was run for its group | 14 | with room for two, the account was entered after the id |
+| an event for the user interface is held to the check of going on | 8 | `a service went on after it was told of an abort: no` where the text of the mode is right |
+| a code that was told may send its event whatever its mode | 8 | the event was taken, the code aborted in its turn, and the service was answered and its run taken |
 
 Faults put into the library after the function was committed, one at a time, the stand-in
 service built again with each. Each was caught by test 12, at the question named:
@@ -1514,6 +1526,8 @@ service built again with each. Each was caught by test 12, at the question named
 | `call` takes the value 3 | `byCall` was answered `01` and returned |
 | `call_into` takes the value 3 | `byCallInto` was answered `01` and returned |
 | the hash that was signed is not handed on | `false` for the real signature |
+| the claim the library forms names no code (its `service` is 0) | `false` for the code that accepts only a claim that names it |
+| the claim the library forms names the service that asks | the same |
 
 (The zeroed buffer has no fault of its own that a test can see: while the size is read
 exactly, the one byte that is read is one the node wrote. So it is faulted together with
