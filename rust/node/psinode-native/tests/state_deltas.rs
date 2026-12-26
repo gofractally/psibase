@@ -2103,6 +2103,52 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     assert_eq!(applied, Ok([5, 1, 0]));
 }
 
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, AND NO DELTA BRINGS A ROW
+/// OF ONE (gofractally/psibase#3374). The primary of a number is the
+/// number without its lowest 8 bits: these are the numbers 0 to 255. A
+/// code row of 0, of 1 or of 255 in a delta a joiner applies is refused as
+/// a put of it in a block is, in the same words; the same row for 256, the
+/// first number that is an account, is taken. No block could have left
+/// such a row.
+#[test]
+fn a_code_row_of_no_account_in_a_delta_is_refused() {
+    let mut node = Node::new("no-account-code-row");
+    node.produce(Vec::new());
+    let put = |account: u64| -> Result<[u64; 3], String> {
+        let row = psibase::CodeRow {
+            codeNum: AccountNumber::new(account),
+            flags: 0,
+            codeHash: [0x11; 32],
+            vmType: 0,
+            vmVersion: 1,
+        };
+        let mut delta = state_delta::Writer::new(3, 3);
+        delta.put(
+            state_delta::NATIVE,
+            &psio::to_key(&psibase::code_key(row.codeNum)),
+            &psio::to_pssz(&row),
+        );
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.to_string())
+    };
+    for number in [0, 1, 255] {
+        assert_eq!(
+            put(number).err().as_deref(),
+            Some(
+                "state delta: native table 2: \
+                 CodeRow is of no account: the primary of its account is 0"
+            ),
+            "number {number}"
+        );
+    }
+    assert_eq!(put(256), Ok([1, 0, 0]));
+}
+
 /// The claim gas record (native table 32, doc/consensus/claims-build.md,
 /// 4.2) in a delta a joiner applies: its row is held to its form and its
 /// key, by the cases of the vector file (`table.rows` of `claim-gas.json`,

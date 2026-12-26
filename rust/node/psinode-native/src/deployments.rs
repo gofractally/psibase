@@ -596,7 +596,18 @@ mod tests {
 
     #[test]
     fn canonical_under_permutation_and_complete_removal() {
-        let ids = [u64::MAX, 1, 2, 3, 5, 7, 1 << 63, (1 << 63) + 1, 37, 38];
+        let ids = [
+            u64::MAX,
+            0x101,
+            0x102,
+            0x103,
+            0x105,
+            0x107,
+            1 << 63,
+            (1 << 63) + 1,
+            0x125,
+            0x126,
+        ];
         let a = Memory::default();
         let b = Memory::default();
         let mut old = install(&a, ids.into_iter());
@@ -811,14 +822,14 @@ mod tests {
     #[test]
     fn a_row_of_a_delta_is_held_to_its_form() {
         let extended = Leaf {
-            account: 7,
+            account: 0x700,
             site: [1; 32],
             code: [2; 32],
             vm: [0, 1],
             further: vec![(2, [3; 32]), (7, [4; 32])],
         };
         let key = Link {
-            prefix: 7,
+            prefix: 0x700,
             len: 64,
             hash: [0; 32],
         }
@@ -851,18 +862,24 @@ mod tests {
             &no_hash,
             "deployment leaf has a further entry with no hash",
         );
-        // (the leaf of account 0, and a key that is not a node's)
-        let zero = Link {
-            prefix: 0,
-            len: 64,
-            hash: [0; 32],
+        // (a leaf of a number whose primary is 0, which is no account;
+        // 256 is the first that is one; and a key that is not a node's)
+        let leaf_key = |account: u64| {
+            Link {
+                prefix: account,
+                len: 64,
+                hash: [0; 32],
+            }
+            .key()
+        };
+        for number in [0, 1, 255] {
+            refused(&leaf_key(number), &row, "deployment leaf of no account");
         }
-        .key();
-        refused(&zero, &row, "empty deployment leaf");
+        validate(&leaf_key(256), Some(&row)).unwrap();
         refused(&key[..11], &row, "invalid deployment key");
         // a fork under a key that is not its children's parent
         let db = Memory::default();
-        install(&db, [1, 3].into_iter());
+        install(&db, [0x100, 0x300].into_iter());
         let (fork_key, fork) = db
             .borrow()
             .iter()

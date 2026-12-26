@@ -3,8 +3,8 @@
 //! fork databases: what the node makes of the code row and the row of
 //! code entries of each account a block wrote, what it does when a row of
 //! its own tree is damaged, what the end of a block looks at and costs, the
-//! order it takes the accounts in, and that a block whose header has no
-//! root is not taken.
+//! order it takes the accounts in, that the numbers whose primary is 0 are
+//! no account, and that a block whose header has no root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -29,6 +29,7 @@
 
 mod common;
 use common::Scratch;
+use psibase::deployments::{Deployment, Proof};
 use psibase::{
     sha256, AccountNumber, Action, BlockTime, Checksum256, Claim, CodeEntriesRow, CodeEntry,
     CodeRow, DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction,
@@ -36,7 +37,7 @@ use psibase::{
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
-use psinode_native::deployments::{work, Work};
+use psinode_native::deployments::{work, Proved, Work};
 use psinode_native::fork_db::{ForkDb, ForkError};
 use psinode_native::state_delta::{self, Record};
 use psinode_native::state_deltas::StateDeltas;
@@ -70,13 +71,24 @@ struct Rows {
 
 /// An account's leaf, as (what is hashed, the leaf's row); `None` for an
 /// account that has no leaf: one with no code hash and no row of entries.
+/// And `None` for a number whose primary is 0, whatever rows it is given:
+/// the numbers 0 to 255 are no account ([`leaf_of_any_number`] is the leaf
+/// without that rule).
+fn leaf(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
+    if account >> 8 == 0 {
+        return None;
+    }
+    leaf_of_any_number(account, rows)
+}
+
+/// What [`leaf`] is for an account, asked of any number.
 ///
 /// The row: the hash of the entry of kind 1 (32 zero bytes where there is
 /// none), the code hash, the vm type, the vm version (the three zero where
 /// the code hash is), then each entry of another kind as its kind and its
 /// hash, in rising order. What is hashed: `40`, the account number least
 /// significant byte first, the row.
-fn leaf(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
+fn leaf_of_any_number(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
     let code = rows.code.filter(|(hash, _, _)| *hash != [0; 32]);
     if code.is_none() && rows.entries.is_empty() {
         return None;
@@ -247,8 +259,13 @@ fn named(account: &str) -> u64 {
 }
 
 /// Every form of code row and of row of code entries the write checks
-/// admit, each on an account of its own; and five accounts by number,
-/// which part at the lowest bit, at the highest, and in between.
+/// admit, each on an account of its own; five accounts by number, which
+/// part at the lowest bit, at the highest, and in between (256 is the first
+/// number that is an account, 257 and 511 its sub-numbers 1 and 255); and
+/// the numbers 0, 1 and 255, whose primary is 0: no account. Each of those
+/// three is given a code row here and has no leaf (no state holds such a
+/// row: the write checks refuse it,
+/// `a_code_row_of_no_account_is_refused_at_the_write`).
 fn forms() -> Vec<Form> {
     let code = |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32], vm_type, vm_version));
     let form = |name, account: &'static str, code, entries: &[(u8, u8)]| Form {
@@ -298,9 +315,12 @@ fn forms() -> Vec<Form> {
         ),
         form("no row", "ivan", None, &[]),
         form("code row with no hash", "judy", Some(([0; 32], 0, 1)), &[]),
+        numbered("account 0", 0, 0x0a),
         numbered("account 1", 1, 0x01),
-        numbered("account 2", 2, 0x02),
-        numbered("account 3", 3, 0x03),
+        numbered("account 255", 255, 0x0f),
+        numbered("account 256", 0x100, 0x10),
+        numbered("account 257", 0x101, 0x11),
+        numbered("account 511", 0x1ff, 0x1f),
         numbered("account with the highest bit alone", 1 << 63, 0x80),
         numbered("account of all ones", u64::MAX, 0xff),
     ]
@@ -315,21 +335,21 @@ fn trees() -> Vec<(&'static str, Vec<&'static str>)> {
         .collect();
     vec![
         ("no leaf", vec![]),
-        ("one leaf", vec!["account 1"]),
+        ("one leaf", vec!["account 256"]),
         (
             "two that part at the lowest bit",
-            vec!["account 2", "account 3"],
+            vec!["account 256", "account 257"],
         ),
         (
             "two that part at the highest bit",
-            vec!["account 1", "account with the highest bit alone"],
+            vec!["account 256", "account with the highest bit alone"],
         ),
         (
             "the five by number",
             vec![
-                "account 1",
-                "account 2",
-                "account 3",
+                "account 256",
+                "account 257",
+                "account 511",
                 "account with the highest bit alone",
                 "account of all ones",
             ],
@@ -401,6 +421,10 @@ fn made() -> Value {
             "leaf, and hashed, hash, key and row are null. Otherwise row is the leaf's row of native",
             "table 33 under key, hashed is 40, the account number least significant byte first, and",
             "the row, and hash is the SHA-256 of hashed.",
+            "An account whose primary is 0 is no account: the numbers 0 to 255 (the primary is the",
+            "number without its lowest 8 bits). The cases account 0, account 1 and account 255 are",
+            "given a code row and have no leaf. No state holds such a row: a node refuses it where",
+            "it is written.",
             "trees: the tree of the leaves of the cases named: the root a block header carries and",
             "every row of native table 33, in key order.",
         ],
@@ -450,6 +474,7 @@ fn the_vectors_are_what_the_rule_gives() {
     let text = |case: &Value, name: &str| case[name].as_str().map(unhex);
     let mut with_leaf = 0;
     let mut further = 0;
+    let mut no_account = Vec::new();
     for case in file["leaves"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let account: u64 = case["account"].as_str().unwrap().parse().unwrap();
@@ -458,8 +483,14 @@ fn the_vectors_are_what_the_rule_gives() {
         }
         let entries = case["entries"].as_array().unwrap();
         let hash_of_code = case["codeRow"]["codeHash"].as_str().map(unhex);
-        let has_leaf = hash_of_code.is_some_and(|hash| hash != [0; 32]) || !entries.is_empty();
+        let has_rows = hash_of_code.is_some_and(|hash| hash != [0; 32]) || !entries.is_empty();
+        // (the primary: the number without its lowest 8 bits)
+        let has_leaf = account >> 8 != 0 && has_rows;
         assert_eq!(case["hasLeaf"].as_bool().unwrap(), has_leaf, "{name}");
+        if account >> 8 == 0 {
+            assert!(has_rows, "{name}: it is the number that leaves it no leaf");
+            no_account.push(account);
+        }
         if !has_leaf {
             for part in ["hashed", "hash", "key", "row"] {
                 assert!(case[part].is_null(), "{name}: {part}");
@@ -487,6 +518,7 @@ fn the_vectors_are_what_the_rule_gives() {
         (13, 4),
         "cases with a leaf, and with an entry of a kind above 1"
     );
+    assert_eq!(no_account, [0, 1, 255], "the numbers that are no account");
     let leaves = file_leaves(&file);
     for case in file["trees"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -592,15 +624,31 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 }
 
 fn genesis() -> SignedTransaction {
+    genesis_with(&[])
+}
+
+/// The first block's transaction: `transact`, and the same module as the
+/// service of each of these numbers.
+fn genesis_with(more: &[u64]) -> SignedTransaction {
+    let module = wat::parse_str(TRANSACT).unwrap();
+    let mut services = vec![GenesisService::of_module(
+        psibase::TRANSACTION_SERVICE,
+        CodeRow::IS_PRIVILEGED,
+        1,
+        &module,
+    )];
+    for account in more {
+        services.push(GenesisService::of_module(
+            AccountNumber::new(*account),
+            0,
+            1,
+            &module,
+        ));
+    }
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService::of_module(
-            psibase::TRANSACTION_SERVICE,
-            CodeRow::IS_PRIVILEGED,
-            1,
-            &wat::parse_str(TRANSACT).unwrap(),
-        )],
+        services,
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -838,6 +886,21 @@ impl Node {
         block.expect("a block")
     }
 
+    /// Produces the next block, offered this one transaction, and what
+    /// the transaction failed with: `None` where it is in the block.
+    fn produce_one(&mut self, transaction: SignedTransaction) -> (SignedBlock, Option<String>) {
+        self.start();
+        let bc = self.db.get_block_context().unwrap().clone();
+        let (_trace, result) = bc.push_transaction(transaction, true, true);
+        let state = self.db.finish_block().expect("a block");
+        assert_eq!(self.db.store_failed(), None);
+        let stored = self.db.get(state.block_id()).unwrap().expect("the block");
+        let block = (*stored.block).clone();
+        let failed = result.err().map(|e| e.to_string());
+        assert_eq!(scripts(&block), usize::from(failed.is_none()));
+        (block, failed)
+    }
+
     /// Takes a block from another node. What the fork database made of
     /// it: the id of the new head, if the head moved.
     fn receive(&mut self, block: &SignedBlock) -> Result<Option<Checksum256>, ForkError> {
@@ -985,9 +1048,12 @@ fn check(node: &Node, block: &SignedBlock, what: &str) -> Hash {
 
 /// The writes that give each case of the vectors its rows: the put of its
 /// code row and the put of its row of code entries.
+///
+/// The cases of the numbers that are no account are not written: the write
+/// checks refuse their rows, and one refused write undoes its transaction.
 fn written(forms: &[Form]) -> Vec<Op> {
     let mut ops = Vec::new();
-    for form in forms {
+    for form in forms.iter().filter(|form| form.account >> 8 != 0) {
         if let Some((hash, vm_type, vm_version)) = form.rows.code {
             ops.push(put_code(form.account, hash, vm_type, vm_version));
         }
@@ -1831,6 +1897,233 @@ fn the_accounts_of_a_block_are_taken_in_rising_order() {
     }
 }
 
+// ── The numbers that are no account ─────────────────────────────────────────
+
+/// What a node says of a code row whose account has primary 0.
+const CODE_ROW_OF_NO_ACCOUNT: &str = "CodeRow is of no account: the primary of its account is 0";
+
+/// What the library's check says of a row of code entries of one.
+const CODE_ENTRIES_OF_NO_ACCOUNT: &str =
+    "CodeEntriesRow is of an account whose primary is 0, which is no account";
+
+/// What a node says of a first block with a service of such a number.
+const NO_ACCOUNT: &str = "an account whose primary is 0 is no account";
+
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, AND A CODE ROW OF ONE IS
+/// REFUSED WHERE IT IS WRITTEN. The primary of a number is the number
+/// without its lowest 8 bits, so these are the numbers 0 to 255: no name
+/// is one of them. A transaction that puts a code row of 0, of 1 or of 255
+/// fails with the node's word for it and is not in its block; the block
+/// has the root of the block before and no row is left. The same row for
+/// 256, the first number that is an account, is taken and has its leaf.
+#[test]
+fn a_code_row_of_no_account_is_refused_at_the_write() {
+    let mut node = Node::new("no-account-code");
+    let first = node.produce(Vec::new());
+    let root = check(&node, &first, "the first block");
+    for (n, account) in [0_u64, 1, 255].into_iter().enumerate() {
+        let put = script(n as u32 + 1, &[put_code(account, [0x11; 32], 0, 1)]);
+        let (block, failed) = node.produce_one(put);
+        let failed = failed.unwrap_or_else(|| panic!("number {account}: the row was taken"));
+        assert!(
+            failed.contains(CODE_ROW_OF_NO_ACCOUNT),
+            "number {account}: {failed}"
+        );
+        assert_eq!(hex(&check(&node, &block, "a row refused")), hex(&root));
+        assert!(!node.native().contains_key(&code_key(account)));
+    }
+    let (block, failed) = node.produce_one(script(9, &[put_code(256, [0x11; 32], 0, 1)]));
+    assert_eq!(failed, None, "256 is an account");
+    assert_ne!(hex(&check(&node, &block, "the row of 256")), hex(&root));
+    assert!(node.native().contains_key(&node_key(64, 256)));
+}
+
+/// AND A ROW OF CODE ENTRIES OF ONE IS REFUSED WHERE IT IS WRITTEN. A
+/// transaction that puts a row of code entries (native table 34) of 0, of
+/// 1 or of 255, in every other way a row the check admits, fails with the
+/// check's word for it and is not in its block; the same row for 256 is
+/// taken and has its leaf. (The check and its words are the library's,
+/// `CodeEntriesRow::canonical`: the one check the service that writes the
+/// rows makes too.)
+#[test]
+fn a_row_of_code_entries_of_no_account_is_refused_at_the_write() {
+    let mut node = Node::new("no-account-entries");
+    let first = node.produce(Vec::new());
+    let root = check(&node, &first, "the first block");
+    let put = |n: u32, account: u64| {
+        let row = CodeEntriesRow {
+            account: AccountNumber::new(account),
+            entries: vec![CodeEntry {
+                kind: 1,
+                hash: [0x12; 32],
+            }],
+        };
+        script(n, &[Op::Put(entries_key(account), psio::to_pssz(&row))])
+    };
+    for (n, account) in [0_u64, 1, 255].into_iter().enumerate() {
+        let (block, failed) = node.produce_one(put(n as u32 + 1, account));
+        let failed = failed.unwrap_or_else(|| panic!("number {account}: the row was taken"));
+        assert!(
+            failed.contains(CODE_ENTRIES_OF_NO_ACCOUNT),
+            "number {account}: {failed}"
+        );
+        assert_eq!(hex(&check(&node, &block, "a row refused")), hex(&root));
+        assert!(!node.native().contains_key(&entries_key(account)));
+    }
+    let (block, failed) = node.produce_one(put(9, 256));
+    assert_eq!(failed, None, "256 is an account");
+    assert_ne!(hex(&check(&node, &block, "the row of 256")), hex(&root));
+    assert!(node.native().contains_key(&node_key(64, 256)));
+}
+
+/// THE FIRST BLOCK HAS NO SERVICE OF SUCH A NUMBER. A first block whose
+/// transaction names a service of 0, of 1 or of 255 beside `transact`
+/// fails with the node's word for it; one that names a service of 256 is
+/// a chain's first block, and 256 has its leaf.
+#[test]
+fn the_first_block_refuses_a_service_of_no_account() {
+    let first_block_with = |account: u64| -> (Node, Result<(), String>) {
+        let mut node = Node::new(&format!("no-account-first-{account}"));
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let head = node.db.get_head_state().block_num();
+        node.db.start_block(time(head), producer, 1, 0).unwrap();
+        let bc = node.db.get_block_context().unwrap().clone();
+        let (_trace, result) = bc.push_transaction(genesis_with(&[account]), true, true);
+        (node, result.map_err(|e| e.to_string()))
+    };
+    for account in [0, 1, 255] {
+        let (_node, result) = first_block_with(account);
+        let failed = result.expect_err("the first block was made");
+        assert!(failed.contains(NO_ACCOUNT), "number {account}: {failed}");
+    }
+    let (mut node, result) = first_block_with(256);
+    assert_eq!(result, Ok(()), "256 is an account");
+    let state = node.db.finish_block().expect("the first block");
+    let stored = node.db.get(state.block_id()).unwrap().expect("the block");
+    check(&node, &stored.block, "a first block with a service of 256");
+    assert!(node.native().contains_key(&node_key(64, 256)));
+    assert_eq!(leaves(&node.native()).len(), 2);
+}
+
+/// The proof of `account` in the tree these rows of table 33 are: the
+/// mask of the bits at which a fork is on the way to its leaf, and the
+/// hash of the other child of each, from the leaf upward.
+fn proof_path(rows: &Table, account: u64) -> (u64, Vec<Hash>) {
+    let root = &rows[&[TREE[0], TREE[1], 0][..]];
+    let (mut prefix, mut len) = (u64::from_be_bytes(root[..8].try_into().unwrap()), root[8]);
+    let (mut mask, mut siblings) = (0_u64, Vec::new());
+    while len < 64 {
+        let fork = &rows[&node_key(len, prefix)];
+        let bit = 63 - len;
+        let (taken, other) = if (account >> bit) & 1 == 0 {
+            (&fork[..41], &fork[41..])
+        } else {
+            (&fork[41..], &fork[..41])
+        };
+        mask |= 1 << bit;
+        siblings.push(other[9..].try_into().unwrap());
+        (prefix, len) = (u64::from_be_bytes(taken[..8].try_into().unwrap()), taken[8]);
+    }
+    assert_eq!(prefix, account, "the tree has the account's leaf");
+    siblings.reverse();
+    (mask, siblings)
+}
+
+/// IT IS THE TREE'S RULE THAT KEEPS THE NUMBERS 1 TO 255 OUT, NOT THE
+/// FORM OF A PROOF. The form of a proof has a floor of its own, the
+/// number 0; it has a place for any other number. So that no proof of a
+/// number that is no account checks against the root of a chain is held
+/// by the tree: the end of a block gives such a number no leaf, whatever
+/// rows the state holds for it.
+///
+/// A node's state is given, while the node is down, a code row for 0, for
+/// 1 and for 255: rows no write lets in. A block then has the end of the
+/// block meet each (it removes the row of code entries none of them has)
+/// and changes one account's code row. The end of the block looks at that
+/// one account and at no other; the tree is the tree of the accounts, and
+/// the node proves 1 and 255 absent. A proof of each made by hand, of the
+/// tree the same rows would give if the number were an account, is a
+/// right proof of that tree, and does not check against the root the
+/// block's header carries.
+#[test]
+fn a_number_that_is_no_account_has_no_leaf_whatever_rows_it_has() {
+    let mut node = Node::new("no-account-tree");
+    node.produce(Vec::new());
+    let alice = named("alice");
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    check(&node, &third, "two leaves");
+    let numbers = [0_u64, 1, 255];
+    let code = Rows {
+        code: Some(([0x55; 32], 0, 1)),
+        entries: Vec::new(),
+    };
+    for number in numbers {
+        let row = CodeRow {
+            codeNum: AccountNumber::new(number),
+            flags: 0,
+            codeHash: [0x55; 32],
+            vmType: 0,
+            vmVersion: 1,
+        };
+        node = node.with_row(&code_key(number), Some(&psio::to_pssz(&row)));
+    }
+
+    let mut ops: Vec<Op> = numbers
+        .iter()
+        .map(|number| Op::Remove(entries_key(*number)))
+        .collect();
+    ops.push(put_code(alice, [0x12; 32], 0, 1));
+    let before = work();
+    let fourth = node.produce(vec![script(2, &ops)]);
+    assert_eq!(scripts(&fourth), 1);
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads),
+        (1, 2),
+        "the one account and no other: {did:?}"
+    );
+    let root = check(&node, &fourth, "rows of numbers that are no account");
+    let native = node.native();
+    assert_eq!(leaves(&native).len(), 2, "transact and alice");
+
+    for number in [1_u64, 255] {
+        assert!(native.contains_key(&code_key(number)), "the row is there");
+        assert!(!native.contains_key(&node_key(64, number)));
+        {
+            let database = Database::new(node.shared.clone(), node.db.get_head_revision());
+            let _reading = database.start_read().unwrap();
+            let proved =
+                psinode_native::deployments::proof(&database, AccountNumber::new(number)).unwrap();
+            assert_eq!(proved, Proved::Absent, "number {number}");
+        }
+        // By hand: the tree the same rows give if the number is an account.
+        let (hashed, row) = leaf_of_any_number(number, &code).unwrap();
+        let mut with = leaves(&native);
+        with.insert(number, (sha256(&hashed), row));
+        let would = tree(&with);
+        let (mask, siblings) = proof_path(&would.rows, number);
+        let proof = Proof {
+            deployment: Deployment {
+                account: number,
+                site: [0; 32],
+                code: [0x55; 32],
+                vm: [0, 1],
+            },
+            mask,
+            siblings,
+        };
+        assert_eq!(hex(&proof.deployment.leaf()), hex(&sha256(&hashed)));
+        assert!(
+            proof.verify(number, &would.root),
+            "number {number}: the form of a proof has a place for it"
+        );
+        assert!(
+            !proof.verify(number, &root),
+            "number {number}: the tree of the chain has no leaf for it"
+        );
+    }
+}
+
 // ── Every header has the root ───────────────────────────────────────────────
 
 /// What a node says of a header without the member.
@@ -1857,7 +2150,10 @@ fn a_block_whose_header_has_no_root_is_not_taken() {
         "the first block has the root of the tree its writes leave"
     );
     assert_eq!(hex(&root), hex(&own.values().next().unwrap().0));
-    let third = a.produce(vec![script(1, &[put_code(1, [0x11; 32], 0, 1)])]);
+    let third = a.produce(vec![script(
+        1,
+        &[put_code(named("alice"), [0x11; 32], 0, 1)],
+    )]);
     check(&a, &third, "a leaf more");
 
     let without = |block: &SignedBlock| {
