@@ -1315,97 +1315,40 @@ fn chains_won(host: &Host, waits: (u64, u64)) -> Won {
     ))
 }
 
-/// WHAT A LOAN HAS WON OR LOST, THE ARITHMETIC, on figures a person can check by hand. In atoms of the
-/// quote token, at the pool's price (its quote over its base): one who owes the quote has what the borrowed
-/// funds bought, at that price, less what is owed; one who owes the base has what the borrowed was sold for,
-/// less what buying back what is owed costs at that price. Beside it the same in millionths of the quote
-/// side of what traded, and the interest so far.
+/// WHAT A LOAN HAS WON OR LOST, THE ARITHMETIC: THE MODEL'S OWN CASES (`ex_model::profit::CASES`, figures a
+/// person can check by hand: a long and a short that has won, and that has lost; each rounded against the
+/// person; a part of the loan that waits in an order, left out at the order's own price; nothing traded, and
+/// a pool with no price: no figure). The rule stands once, in the reference; the plugin's own arithmetic is
+/// held to every case of it, and every case it answers otherwise is named.
 #[test]
 fn a_loans_profit_is_what_it_was_traded_for_at_the_price_now_less_what_is_owed() {
-    type Loan = ex_client_plugin::picture::Owed;
-    let of = |p: &Loan, amount: u64, pool: (u64, u64), waits: (u64, u64)| {
-        won(ex_client_plugin::preview::profit(
-            p,
-            p.token == BASE,
-            amount,
-            pool,
-            waits,
-        ))
-    };
-    let none = (0, 0);
-    // A LONG: 4,000 of the quote were borrowed and bought 40 of the base; 4,010 are owed, 10 of them interest.
-    // A SHORT: 40 of the base were borrowed and sold for 4,400; 41 are owed, 1 of them interest.
-    let (long, short) = (loan(QUOTE, 4_000, 40), loan(BASE, 40, 4_400));
-    let at = |price: u64| (1_000, 1_000 * price);
-    // THE INTEREST SO FAR IS COUNTED IN. The long at 110: the 40 are worth 4,400, 390 over the 4,010 owed,
-    // 9.75% of the 4,000; at 90 they are worth 3,600, 410 under. The short at 100: buying the 41 back costs
-    // 4,100, 300 under the 4,400, 6.8181% of them; at 120 it costs 4,920, 520 over.
-    assert_eq!(
-        [
-            of(&long, 4_010, at(110), none),
-            of(&long, 4_010, at(90), none),
-            of(&short, 41, at(100), none),
-            of(&short, 41, at(120), none)
-        ],
-        [
-            Some((390, false, 97_500, 10)),
-            Some((410, true, 102_500, 10)),
-            Some((300, false, 68_181, 1)),
-            Some((520, true, 118_181, 1))
-        ]
-    );
-    // ROUNDED AGAINST THE PERSON. A pool of 3 and 1,000: buying the 41 back costs 13,666.67, counted as
-    // 13,667; the long's 40 are worth 13,333.33, counted as 13,333.
-    let thirds = (3, 1_000);
-    assert_eq!(
-        [of(&short, 41, thirds, none), of(&long, 4_010, thirds, none)],
-        [
-            Some((9_267, true, 2_106_136, 1)),
-            Some((9_323, false, 2_330_750, 10))
-        ]
-    );
-    // WHAT OF THE LOAN STILL WAITS IN AN ORDER HAS WON OR LOST NOTHING. Of the long's 4,000, 1,000 wait in a
-    // bid at 100, to buy 10: 3,000 traded, for 30 of the base, worth 3,300 at 110; 3,010 of what is owed is
-    // theirs: 290, of 3,000. Of the short's 40, 10 wait in an ask at 110, to sell for 1,100: 30 were sold
-    // for 3,300, and 31 are bought back for 3,100: 200.
-    assert_eq!(
-        [
-            of(&long, 4_010, at(110), (1_000, 10)),
-            of(&short, 41, at(100), (10, 1_100))
-        ],
-        [
-            Some((290, false, 96_666, 10)),
-            Some((200, false, 60_606, 1))
-        ]
-    );
-    // WHAT WAITS IS LEFT OUT AT ITS OWN ORDER'S PRICE, not at the loan's average. The long's 1,000 wait in a
-    // bid at 50, to buy 20: then the 3,000 that traded bought 20, worth 2,200 at 110, against 3,010: 810
-    // lost. The short's 10 wait in an ask at 140, to sell for 1,400: the 30 that traded sold for 3,000,
-    // against 3,100 to buy 31 back: 100 lost.
-    assert_eq!(
-        [
-            of(&long, 4_010, at(110), (1_000, 20)),
-            of(&short, 41, at(100), (10, 1_400))
-        ],
-        [Some((810, true, 270_000, 10)), Some((100, true, 33_333, 1))]
-    );
-    // ALL OF IT WAITS (her orders hold as much as the loan, or more: some of that is her own): nothing has
-    // traded, and nothing is said.
-    assert_eq!(
-        [
-            of(&long, 4_010, at(110), (4_000, 40)),
-            of(&short, 41, at(100), (55, 6_050))
-        ],
-        [None, None]
-    );
-    // NO PRICE: a pool that lacks either token says nothing.
-    assert_eq!(
-        [
-            of(&long, 4_010, (0, 0), none),
-            of(&short, 41, (0, 5), none),
-            of(&short, 41, (5, 0), none)
-        ],
-        [None, None, None]
+    let cases = ex_model::profit::CASES;
+    let otherwise: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let token = if case.loan.base_owed { BASE } else { QUOTE };
+            let says = won(ex_client_plugin::preview::profit(
+                &loan(token, case.loan.principal, case.loan.cost),
+                case.loan.base_owed,
+                case.loan.owed,
+                case.pool,
+                case.waits,
+            ));
+            let meant = case.says.map(|p| (p.amount, p.loss, p.ppm, p.interest));
+            (says != meant).then(|| {
+                format!(
+                    "- {}\n    the plugin: {says:?}\n    the case: {meant:?}",
+                    case.what
+                )
+            })
+        })
+        .collect();
+    assert!(
+        otherwise.is_empty(),
+        "the plugin answers {} of the model's {} cases otherwise:\n{}",
+        otherwise.len(),
+        cases.len(),
+        otherwise.join("\n")
     );
 }
 
