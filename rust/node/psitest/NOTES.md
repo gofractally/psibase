@@ -134,6 +134,12 @@ shared by all chains of a process, as in the C++.
   - `push_stored_block` leaves the Rust library's kept status as it was (the C++ library
     reads it again): `signing_head` and `fill_tapos` name the head from before the pushed
     block until `finish_block` or `start_block`, and the next `commitNum` is counted from it.
+  WHAT `finish_block` CHANGED IN THE RUST LIBRARY, which reads the head again there: nothing
+  that a block's start is passed (its time, producer, term and `commitNum` are what they
+  were); but a transaction a test fills after `finish_block` names the block just finished
+  as its reference block (N, where it named N - 1), so that transaction's bytes and id, and
+  with them the hash of the transactions (`trxHash`) in the header of the block that holds
+  it, are not what they were before.
 * **`pushTransaction`** needs a block being built ("Not building a block").
   It verifies every proof in a read-only context on the state at the start
   of the block, at the block's time, then runs the transaction with undo

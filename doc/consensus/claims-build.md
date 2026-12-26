@@ -4951,6 +4951,24 @@ pages of an instance not drawn, made with and grown by).
     named.) NOT BUILT: the same from the C++ build of `Transact`, the one in the packages,
     which hands 0.
 
+THE BILLING SERVICE'S PACKAGE TESTS, AND WHAT A RUN OF THEM ON A BUILT SET OF PACKAGES
+SHOULD SHOW (none ran where it was written: 4.7, item 3). At a tree before the tests of
+the disk invariant were mended (`code_over_count`, in the service's tests/chain.rs), 29
+tests fail, by one cause: the node counts code stored after the boot at the larger of its
+length and 4 times what it inflates to, and the tests' scan counted the stored row. SEEN,
+in a run on a set of packages built from such a tree: the 29 failing, and for one of them
+(`free`) its difference, -270,509, at tests/disk.rs:385 there. BY READING: 28 of the 29
+install TestStorage (18 in tests/disk.rs, 7 in tests/disk_market.rs, 3 in
+tests/storage.rs) and fail at that line with that figure, which is its one module's; the
+29th, `invites`, installs Invite and Credentials and fails at its last check ("end of
+invites", the assert at tests/chain.rs:1403 there) with -12,010,755. THAT FIGURE IS
+COMPUTED, from the ten modules those two packages and what they need store in that set,
+AND WAS NOT READ FROM A RUN. From the mend on, the 29 are to pass.
+The name of the action `cpu_proof_rate` (4.7) was checked for a clash with another
+method's number by the tree's Python codec alone: it packs to 458511655904772096, reads
+back as itself and is no hash name. The checker of the four ports
+(`tools/methods/README.md`) was NOT RUN.
+
 BUILT, G6 in the node (4.2):
 
 27. `a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction`: on a chain
