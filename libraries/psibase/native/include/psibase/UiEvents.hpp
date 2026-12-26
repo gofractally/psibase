@@ -98,7 +98,9 @@ namespace psibase
    {
       std::uint64_t timeMs   = 0;  // eventClockMs when it was written
       BlockNum      blockNum = 0;
-      std::uint32_t unused   = 0;
+      // The block's time (its header's, seconds since 1970) in the records
+      // of a block; 0 in headChanged, which is of no block's making
+      std::uint32_t blockTime = 0;
       Checksum256   blockId  = {};
       Checksum256   previous = {};
    };
@@ -208,6 +210,8 @@ namespace psibase
    {
       BlockNum                     block = 0;
       std::uint32_t                sub   = 0;
+      // The block's time: its header's, seconds since 1970
+      std::uint32_t                time  = 0;
       std::span<const UiStreamRun> runs;
       std::uint64_t                expires = 0;  // eventClockMs
       const EventStream*           stream  = nullptr;
@@ -229,11 +233,12 @@ namespace psibase
 
    /// The bytes that stand in front of the bodies to make, with them, the
    /// packed EventSocketMessage holding an EventsOfBlock: which message it
-   /// is, the block, the subscription, and where each body begins. Returns
-   /// the size of the whole message.
+   /// is, the block, the subscription, the block's time, and where each
+   /// body begins. Returns the size of the whole message.
    std::size_t eventsOfBlockHeader(std::vector<char>&             header,
                                    BlockNum                       block,
                                    std::uint32_t                  sub,
+                                   std::uint32_t                  time,
                                    std::span<const std::uint32_t> bodySizes);
 
    /// What is sent events: a WebSocket. Called on the dispatch thread; an
@@ -317,6 +322,7 @@ namespace psibase
       // The first of its block: with it, the block is there from its start
       bool          first    = true;
       BlockNum      blockNum = 0;
+      std::uint32_t time     = 0;  // the block's, seconds since 1970
       Checksum256   blockId  = {};
       Checksum256   previous = {};
       std::uint64_t pos      = 0;  // of its first record
@@ -478,9 +484,11 @@ namespace psibase
       UiEventBlock(const UiEventBlock&)            = delete;
       UiEventBlock& operator=(const UiEventBlock&) = delete;
 
-      // blockNum and previous are set before the block's first event;
-      // blockId when the block is finished
+      // blockNum, time and previous are set before the block's first
+      // event; blockId when the block is finished
       BlockNum    blockNum = 0;
+      // The header's time, seconds since 1970
+      std::uint32_t time = 0;
       Checksum256 blockId  = {};
       Checksum256 previous = {};
 
@@ -714,7 +722,8 @@ namespace psibase
       // newer); false: a newer one took its place
       bool current(UiEventBlock& block);
       void control(EventRecord type, std::uint64_t token, std::uint8_t flags,
-                   BlockNum blockNum, const Checksum256& blockId, const Checksum256& previous);
+                   BlockNum blockNum, std::uint32_t blockTime, const Checksum256& blockId,
+                   const Checksum256& previous);
       void emit(UiEventBlock& block, AccountNumber caller, EventKind kind,
                 std::span<const char> event);
       void rollback(UiEventBlock& block, const UiEventBlock::Mark& m);
@@ -813,6 +822,7 @@ namespace psibase
          bool          active   = false;
          std::uint64_t token    = 0;
          BlockNum      blockNum = 0;
+         std::uint32_t time     = 0;
          Checksum256   previous = {};
          // It does not continue from the last finished block (a fork is
          // being switched to): nothing of it is delivered until it is
@@ -832,7 +842,10 @@ namespace psibase
          std::uint32_t              delivered = 0;
          std::vector<StreamedBlock> held;
       } cur;
-      void begin(std::uint64_t token, BlockNum blockNum, const Checksum256& previous);
+      void begin(std::uint64_t      token,
+                 BlockNum           blockNum,
+                 std::uint32_t      time,
+                 const Checksum256& previous);
       void part(StreamedBlock&& p);
       void deliverNow(StreamedBlock&& p);
       void abandonCurrent();

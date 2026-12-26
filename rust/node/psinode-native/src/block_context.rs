@@ -2333,10 +2333,13 @@ impl BlockContext {
         let Some(hub) = hub.as_ref() else {
             return;
         };
-        let block_num = self.current.borrow().header.blockNum;
+        let (block_num, block_time) = {
+            let current = self.current.borrow();
+            (current.header.blockNum, current.header.time.ticks())
+        };
         // With nobody subscribed this is one check and nothing more (no
         // copy, no allocation); the events stay for the next call.
-        if !hub.publish_transaction(block_num, index, *id, &events[from..]) {
+        if !hub.publish_transaction(block_num, block_time, index, *id, &events[from..]) {
             return;
         }
         self.events_streamed.set(events.len());

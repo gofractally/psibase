@@ -229,6 +229,10 @@ pub struct EventsOfBlock {
     pub block: u32,
     pub sub: u32,
     pub events: Vec<psio::pssz::Nested<UiEventBody>>,
+    /// The block's time, its header's: seconds since 1970. It is known
+    /// when the block starts, so the events of a transaction carry it
+    /// before the block is finished (gofractally/psibase#2659).
+    pub time: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct EventsReset {
@@ -336,23 +340,25 @@ pub fn check_event(caller: AccountNumber, kind: u32, event: &[u8]) -> Option<Che
 /// building the value.
 ///
 /// `[u8 which message][u32 size of the record's fixed part][u32 block]
-/// [u32 sub][u32 where the list begins]`, the list `[u32 where body i
-/// begins] * n`, and the bodies.
+/// [u32 sub][u32 where the list begins][u32 time]`, the list `[u32 where
+/// body i begins] * n`, and the bodies.
 pub fn events_of_block_message<'a>(
     block: BlockNum,
     sub: u32,
+    time: u32,
     bodies: impl Iterator<Item = &'a [u8]> + Clone,
 ) -> Vec<u8> {
-    const FIXED: usize = 1 + 4 + 4 + 4 + 4;
+    const FIXED: usize = 1 + 4 + 4 + 4 + 4 + 4;
     let n = bodies.clone().count();
     let size: usize = bodies.clone().map(|b| b.len()).sum();
     let mut out = Vec::with_capacity(FIXED + 4 * n + size);
     out.push(1); // which alternative of EventSocketMessage
-    let list_at: u32 = 4 + 4 + 4;
+    let list_at: u32 = 4 + 4 + 4 + 4;
     out.extend_from_slice(&list_at.to_le_bytes());
     out.extend_from_slice(&block.to_le_bytes());
     out.extend_from_slice(&sub.to_le_bytes());
     out.extend_from_slice(&list_at.to_le_bytes());
+    out.extend_from_slice(&time.to_le_bytes());
     let mut at = (n * 4) as u32; // from the start of the list
     for body in bodies.clone() {
         out.extend_from_slice(&at.to_le_bytes());
@@ -519,6 +525,13 @@ pub struct PublishedBlock {
     pub producer: AccountNumber,
     pub commit_num: BlockNum,
     pub events: Vec<EmittedEvent>,
+}
+
+impl PublishedBlock {
+    /// The header's time as the header has it: seconds since 1970.
+    pub fn time(&self) -> u32 {
+        (self.time_us / 1_000_000) as u32
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +928,8 @@ struct TopicEntry {
 
 struct RecentBlock {
     block_num: BlockNum,
+    /// The block's time: its header's, seconds since 1970
+    time: u32,
     expires: Instant,
     events: Vec<CheckedEvent>,
 }
@@ -923,6 +938,8 @@ struct RecentBlock {
 /// built by this node, or being executed, and not the head yet.
 struct OpenBlock {
     block_num: BlockNum,
+    /// The block's time: its header's, seconds since 1970
+    time: u32,
     last_tx: u32,
     /// How many events the executing thread handed over for it (whether or
     /// not they were well formed)
@@ -1323,7 +1340,8 @@ impl Dispatcher {
         if picked.is_empty() {
             return true;
         }
-        let data = events_of_block_message(open.block_num, sub.sub, picked.iter().copied());
+        let data =
+            events_of_block_message(open.block_num, sub.sub, open.time, picked.iter().copied());
         let key = sub.key;
         if !self.send(key, data) {
             return false;
@@ -1440,7 +1458,8 @@ impl Dispatcher {
         if picked.is_empty() {
             return true;
         }
-        let data = events_of_block_message(block.block_num, sub.sub, picked.iter().copied());
+        let data =
+            events_of_block_message(block.block_num, sub.sub, block.time, picked.iter().copied());
         let key = sub.key;
         self.send(key, data)
     }
@@ -1477,7 +1496,7 @@ impl Dispatcher {
     /// C++ `UiEventDispatcher::deliver`: one run of a block's events (a
     /// transaction's, or a whole block's). The sockets that were given a
     /// frame are in `served` afterwards.
-    fn deliver(&mut self, block_num: BlockNum, events: &[CheckedEvent]) {
+    fn deliver(&mut self, block_num: BlockNum, time: u32, events: &[CheckedEvent]) {
         self.touched.clear();
         self.served.clear();
         if !self.topics.is_empty() {
@@ -1525,6 +1544,7 @@ impl Dispatcher {
             let data = events_of_block_message(
                 block_num,
                 number,
+                time,
                 picked.iter().map(|i| events[*i as usize].body.as_slice()),
             );
             if self.send(key, data) {
@@ -1619,6 +1639,7 @@ impl Dispatcher {
             }
             self.open = Some(OpenBlock {
                 block_num,
+                time: transaction.block_time,
                 last_tx: transaction.tx_index,
                 raw: 0,
                 events: Vec::new(),
@@ -1634,7 +1655,7 @@ impl Dispatcher {
         self.counters
             .events
             .fetch_add(events.len() as u64, Ordering::Relaxed);
-        self.deliver(block_num, &events);
+        self.deliver(block_num, transaction.block_time, &events);
         if let Some(open) = &mut self.open {
             open.last_tx = transaction.tx_index;
             open.raw += transaction.events.len();
@@ -1794,7 +1815,7 @@ impl Dispatcher {
             self.counters
                 .events
                 .fetch_add((events.len() - sent) as u64, Ordering::Relaxed);
-            self.deliver(block.block_num, &events[sent..]);
+            self.deliver(block.block_num, block.time(), &events[sent..]);
             if let Some(outbox) = &mut self.outbox {
                 outbox.block(
                     block.block_num,
@@ -1806,6 +1827,7 @@ impl Dispatcher {
             }
             self.recent.push_back(RecentBlock {
                 block_num: block.block_num,
+                time: block.time(),
                 expires: now + self.lifetime,
                 events,
             });
@@ -1951,6 +1973,7 @@ impl UiEventHub {
     pub fn publish_transaction(
         &self,
         block_num: BlockNum,
+        block_time: u32,
         tx_index: u32,
         tx_id: Checksum256,
         events: &[EmittedEvent],
@@ -1958,7 +1981,7 @@ impl UiEventHub {
         self.per_transaction()
             && self
                 .stream
-                .publish_if_wanted(block_num, tx_index, tx_id, events)
+                .publish_if_wanted(block_num, block_time, tx_index, tx_id, events)
     }
 
     /// A block some of whose transactions were published will not be the
@@ -2292,6 +2315,25 @@ mod tests {
         );
     }
 
+    /// The messages of `doc/consensus/vectors/events-of-block.json`.
+    fn vector_messages() -> Vec<Vec<u8>> {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../doc/consensus/vectors/events-of-block.json"
+        ))
+        .unwrap();
+        vectors["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                let hex = message["hex"].as_str().unwrap();
+                (0..hex.len() / 2)
+                    .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
     fn the_events_message_is_the_packed_events_of_block_written_without_building_it() {
         let mut d = dispatcher();
@@ -2302,18 +2344,19 @@ mod tests {
             Instant::now(),
         );
         s.take();
-        give(
-            &mut d,
-            block(
-                1234,
-                vec![
-                    emitted("tokens", 0, public(1, "first")),
-                    emitted("symbol", 0, public(1, "not this service")),
-                    emitted("tokens", 1, public(2, "")),
-                    emitted("tokens", 0, public(4, &"z".repeat(300))),
-                ],
-            ),
+        // (the block, the subscription, the time and the events of the
+        // first message of doc/consensus/vectors/events-of-block.json)
+        let mut published = block(
+            1234,
+            vec![
+                emitted("tokens", 0, public(1, "first")),
+                emitted("symbol", 0, public(1, "not this service")),
+                emitted("tokens", 1, public(2, "")),
+                emitted("tokens", 0, public(4, &"z".repeat(300))),
+            ],
         );
+        published.time_us = 1_766_102_400 * 1_000_000;
+        give(&mut d, published);
         let messages = std::mem::take(&mut *s.messages.lock().unwrap());
         assert_eq!(messages.len(), 1);
         // The same thing built as a value and packed by psio
@@ -2335,18 +2378,29 @@ mod tests {
                 .unwrap()
             })
             .collect(),
+            time: 1_766_102_400,
         };
         assert_eq!(
             messages[0],
             psio::to_pssz(&EventSocketMessage::EventsOfBlock(expected))
         );
+        // And both are the bytes every node and every host has: the shared
+        // vector, written out by hand from the layout
+        let vectors = vector_messages();
+        assert_eq!(vectors.len(), 2);
+        assert_eq!(messages[0], vectors[0]);
+        assert_eq!(
+            events_of_block_message(5, 6, 7, std::iter::empty()),
+            vectors[1]
+        );
         // No events at all is a message too
         assert_eq!(
-            events_of_block_message(5, 6, std::iter::empty()),
+            events_of_block_message(5, 6, 7, std::iter::empty()),
             psio::to_pssz(&EventSocketMessage::EventsOfBlock(EventsOfBlock {
                 block: 5,
                 sub: 6,
-                events: vec![]
+                events: vec![],
+                time: 7,
             }))
         );
     }
