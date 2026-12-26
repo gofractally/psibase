@@ -25,9 +25,12 @@
 //!
 //! WHAT IS KEPT FOR A RUN ([`Remembered`]): what the run used
 //! (`claim_gas::Run`: the count, the codes it called, the pages), which is
-//! what the claim's budget is held to where the run is taken; and each
-//! code the run called, as its id and the hash the id named for that run
-//! ([`Called`]). A run that called nothing has none.
+//! what the claim's budget is held to where the run is taken; WHETHER THE
+//! RUN MADE A CALL; and each code it called, as its id and the hash the
+//! id named for that run ([`Called`]). A run can have made a call and
+//! called no code but its own (a call to its own id): it is kept as a run
+//! that made a call, with no called code, because that is the form of
+//! what its token commits to.
 //!
 //! THE QUESTION A CHECK ASKS ([`recall`]): the run under this token, if
 //! every code it called is HELD on the state the check is made on, under
@@ -68,10 +71,11 @@ pub type Called = (CodeId, Checksum256);
 pub struct Remembered {
     /// What the run used.
     pub run: Run,
-    /// The codes it called, each once, in the order of their ids. (The
-    /// code the claim itself names is not among them: a token commits to
-    /// it apart.)
-    pub called: Vec<Called>,
+    /// `None`: the run made no call. Otherwise the codes it called, each
+    /// once, in the order of their ids: none where every call it made was
+    /// to its own id. (The code the claim itself names is never among
+    /// them: a token commits to it apart.)
+    pub called: Option<Vec<Called>>,
 }
 
 /// The most codes one run can have called: a check enters at most
@@ -112,7 +116,13 @@ pub struct Holds {
 
 struct Entry {
     run: Run,
-    called: Box<[Called]>,
+    called: Option<Box<[Called]>>,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        bytes_of(self.called.as_ref().map_or(0, |called| called.len()))
+    }
 }
 
 /// The memory. A node has one ([`remember`], [`recall`], [`holds`],
@@ -130,20 +140,25 @@ impl ClaimMemory {
     }
 
     /// Remembers the run of the pre-check that left `token`: what it used,
-    /// and the codes it called (none: `&[]`). The codes are a set: their
-    /// order and a code given twice say nothing.
+    /// and what it called. `None`: it made no call. `Some`: it made a call,
+    /// to these codes (to none of them where it called only its own id).
+    /// The codes are a set: their order and a code given twice say nothing.
     ///
     /// Where this run would be one more than [`MAX_RUNS`], or would take
     /// the bytes over [`MAX_BYTES`], everything remembered so far is
     /// dropped first. A token remembered again stands for the later run.
-    pub fn remember(&mut self, token: &Checksum256, run: Run, called: &[Called]) {
-        let mut called = called.to_vec();
-        called.sort_unstable();
-        called.dedup();
+    pub fn remember(&mut self, token: &Checksum256, run: Run, called: Option<&[Called]>) {
+        let called = called.map(|called| {
+            let mut called = called.to_vec();
+            called.sort_unstable();
+            called.dedup();
+            called.into_boxed_slice()
+        });
         if let Some(before) = self.runs.remove(token) {
-            self.bytes -= bytes_of(before.called.len());
+            self.bytes -= before.bytes();
         }
-        let size = bytes_of(called.len());
+        let entry = Entry { run, called };
+        let size = entry.bytes();
         if size > MAX_BYTES {
             // (no run calls so many: nothing is dropped to make room for
             // what could not be kept by itself)
@@ -153,20 +168,14 @@ impl ClaimMemory {
             self.forget();
         }
         self.bytes += size;
-        self.runs.insert(
-            *token,
-            Entry {
-                run,
-                called: called.into_boxed_slice(),
-            },
-        );
+        self.runs.insert(*token, entry);
     }
 
     /// What is remembered under `token`, with no question to any state.
     fn get(&self, token: &Checksum256) -> Option<Remembered> {
         self.runs.get(token).map(|entry| Remembered {
             run: entry.run,
-            called: entry.called.to_vec(),
+            called: entry.called.as_ref().map(|called| called.to_vec()),
         })
     }
 
@@ -176,6 +185,8 @@ impl ClaimMemory {
     /// ([`held_copy`]), and `None` where it holds none. A code the run
     /// called that is not held there, or is other code under the same id,
     /// and no run is answered. So is a token nothing is remembered under.
+    /// A run that made no call, or called only its own id, asks the state
+    /// nothing.
     ///
     /// The codes in the answer are as THE STATE has them, which is as the
     /// run had them. What the caller then makes of them
@@ -214,16 +225,20 @@ fn as_held(
     remembered: Remembered,
     mut held: impl FnMut(CodeId) -> Result<Option<Checksum256>>,
 ) -> Result<Option<Remembered>> {
-    let mut now = Vec::with_capacity(remembered.called.len());
-    for (id, hash) in remembered.called {
+    let Remembered { run, called } = remembered;
+    let Some(called) = called else {
+        return Ok(Some(Remembered { run, called: None }));
+    };
+    let mut now = Vec::with_capacity(called.len());
+    for (id, hash) in called {
         match held(id)? {
             Some(found) if found == hash => now.push((id, found)),
             _ => return Ok(None),
         }
     }
     Ok(Some(Remembered {
-        run: remembered.run,
-        called: now,
+        run,
+        called: Some(now),
     }))
 }
 
@@ -268,11 +283,12 @@ struct CalledCode {
 /// * `called`: the codes the run called, each as its id and the hash the
 ///   id named. A set: their order and a code given twice say nothing.
 ///
-/// WHICH RUNS: every run that MADE A CALL, also one that called only its
-/// own id. Such a run entered no other code, so `called` is empty and it
-/// drew the setup of none, and all the same it hangs on the limit of open
-/// calls. A run that made no call keeps the token it has always had,
-/// which this is never equal to: the two are hashes of different forms.
+/// WHICH RUNS: every run that MADE A CALL ([`Remembered::called`] is
+/// `Some`), also one that called only its own id. Such a run entered no
+/// other code, so `called` is empty and it drew the setup of none, and all
+/// the same it hangs on the limit of open calls. A run that made no call
+/// keeps the token it has always had, which this is never equal to: the
+/// two are hashes of different forms.
 pub fn calling_context(
     code: &Checksum256,
     limits: &Checksum256,
@@ -302,7 +318,7 @@ fn memory() -> MutexGuard<'static, ClaimMemory> {
 }
 
 /// [`ClaimMemory::remember`], of the process's memory.
-pub fn remember(token: &Checksum256, run: Run, called: &[Called]) {
+pub fn remember(token: &Checksum256, run: Run, called: Option<&[Called]>) {
     memory().remember(token, run, called);
 }
 
@@ -524,10 +540,10 @@ mod tests {
     fn a_run_is_answered_only_where_every_code_it_called_is_held() {
         let mut memory = ClaimMemory::new();
         let (a, b) = (code(1), code(2));
-        memory.remember(&token(1), run(700, 2), &[a, b]);
+        memory.remember(&token(1), run(700, 2), Some(&[a, b]));
         let remembered = Remembered {
             run: run(700, 2),
-            called: vec![a, b],
+            called: Some(vec![a, b]),
         };
         let recall = |held: &[Called]| memory.recall(&token(1), state(held)).unwrap();
         assert_eq!(recall(&[a, b]), Some(remembered.clone()));
@@ -552,12 +568,12 @@ mod tests {
     fn the_codes_a_run_called_are_a_set() {
         let mut memory = ClaimMemory::new();
         let (a, b) = (code(1), code(2));
-        memory.remember(&token(1), run(700, 2), &[b, a, b]);
+        memory.remember(&token(1), run(700, 2), Some(&[b, a, b]));
         assert_eq!(
             memory.recall(&token(1), state(&[a, b])).unwrap(),
             Some(Remembered {
                 run: run(700, 2),
-                called: vec![a, b]
+                called: Some(vec![a, b]),
             })
         );
         assert_eq!(memory.holds().bytes, bytes_of(2));
@@ -568,12 +584,16 @@ mod tests {
         );
     }
 
-    /// A run that called nothing is answered with no question to the
-    /// state.
+    /// WHETHER A RUN MADE A CALL IS KEPT, apart from the codes it called:
+    /// a run that made none, and a run that called only its own id, which
+    /// entered no other code, are answered as the two they are. Neither
+    /// asks the state anything, and both are counted as a run with no
+    /// called code.
     #[test]
-    fn a_run_that_called_nothing_asks_the_state_nothing() {
+    fn a_run_that_called_only_its_own_id_is_kept_as_one_that_made_a_call() {
         let mut memory = ClaimMemory::new();
-        memory.remember(&token(1), run(300, 0), &[]);
+        memory.remember(&token(1), run(300, 0), None);
+        memory.remember(&token(2), run(400, 0), Some(&[]));
         let asked = |id: CodeId| -> Result<Option<Checksum256>> {
             panic!("the state was asked for {id:?}")
         };
@@ -581,8 +601,22 @@ mod tests {
             memory.recall(&token(1), asked).unwrap(),
             Some(Remembered {
                 run: run(300, 0),
-                called: Vec::new()
+                called: None
             })
+        );
+        assert_eq!(
+            memory.recall(&token(2), asked).unwrap(),
+            Some(Remembered {
+                run: run(400, 0),
+                called: Some(Vec::new())
+            })
+        );
+        assert_eq!(
+            memory.holds(),
+            Holds {
+                runs: 2,
+                bytes: 2 * bytes_of(0)
+            }
         );
     }
 
@@ -592,7 +626,7 @@ mod tests {
     fn an_error_of_the_state_is_handed_on_and_nothing_is_dropped() {
         let mut memory = ClaimMemory::new();
         let a = code(1);
-        memory.remember(&token(1), run(700, 1), &[a]);
+        memory.remember(&token(1), run(700, 1), Some(&[a]));
         let failed = memory.recall(&token(1), |_| Err(Error::msg("the state cannot be read")));
         assert_eq!(
             failed.map_err(|e| e.what()),
@@ -615,8 +649,8 @@ mod tests {
     fn what_is_held_is_counted_run_by_run() {
         let mut memory = ClaimMemory::new();
         assert_eq!(memory.holds(), Holds::default());
-        memory.remember(&token(1), run(300, 0), &[]);
-        memory.remember(&token(2), run(700, 3), &[code(1), code(2), code(3)]);
+        memory.remember(&token(1), run(300, 0), None);
+        memory.remember(&token(2), run(700, 3), Some(&[code(1), code(2), code(3)]));
         assert_eq!(
             memory.holds(),
             Holds {
@@ -624,7 +658,7 @@ mod tests {
                 bytes: 56 + (56 + 3 * 40)
             }
         );
-        memory.remember(&token(2), run(900, 1), &[code(4)]);
+        memory.remember(&token(2), run(900, 1), Some(&[code(4)]));
         assert_eq!(
             memory.holds(),
             Holds {
@@ -636,7 +670,7 @@ mod tests {
             memory.recall(&token(2), state(&[code(4)])).unwrap(),
             Some(Remembered {
                 run: run(900, 1),
-                called: vec![code(4)]
+                called: Some(vec![code(4)]),
             })
         );
         memory.forget();
@@ -651,7 +685,7 @@ mod tests {
     fn the_memory_starts_over_at_its_count_for_runs_that_called_nothing() {
         let mut memory = ClaimMemory::new();
         for n in 0..MAX_RUNS as u64 {
-            memory.remember(&token(n), run(n, 0), &[]);
+            memory.remember(&token(n), run(n, 0), None);
         }
         assert_eq!(
             memory.holds(),
@@ -662,7 +696,7 @@ mod tests {
         );
         assert!(memory.holds().bytes <= MAX_BYTES);
         assert!(memory.recall(&token(0), state(&[])).unwrap().is_some());
-        memory.remember(&token(MAX_RUNS as u64), run(1, 0), &[]);
+        memory.remember(&token(MAX_RUNS as u64), run(1, 0), None);
         assert_eq!(memory.holds(), Holds { runs: 1, bytes: 56 });
         assert_eq!(memory.recall(&token(0), state(&[])).unwrap(), None);
         assert!(memory
@@ -684,7 +718,7 @@ mod tests {
         let fit = MAX_BYTES / each;
         assert!(fit < MAX_RUNS / 16, "{fit} of the largest runs fit");
         for n in 0..fit as u64 {
-            memory.remember(&token(n), run(n, MOST_CALLED as u64), &called);
+            memory.remember(&token(n), run(n, MOST_CALLED as u64), Some(&called));
             assert_eq!(
                 memory.holds(),
                 Holds {
@@ -696,7 +730,11 @@ mod tests {
         assert!(memory.holds().bytes <= MAX_BYTES);
         assert!(memory.recall(&token(0), state(&called)).unwrap().is_some());
         // One more does not fit
-        memory.remember(&token(fit as u64), run(1, MOST_CALLED as u64), &called);
+        memory.remember(
+            &token(fit as u64),
+            run(1, MOST_CALLED as u64),
+            Some(&called),
+        );
         assert_eq!(
             memory.holds(),
             Holds {
@@ -722,7 +760,10 @@ mod tests {
         let mut before = Holds::default();
         for n in 0..3 * MAX_RUNS as u64 {
             let called: Vec<Called> = (0..(n % 7) as u8).map(code).collect();
-            memory.remember(&token(n), run(n, n % 7), &called);
+            // (of the runs with no called code, every other one made no
+            // call and the rest called their own id)
+            let made = (n % 7 != 0 || n % 2 == 0).then_some(called.as_slice());
+            memory.remember(&token(n), run(n, n % 7), made);
             let now = memory.holds();
             assert!(now.runs <= MAX_RUNS && now.bytes <= MAX_BYTES, "{now:?}");
             let size = bytes_of(called.len());
@@ -897,8 +938,8 @@ mod tests {
         forget();
         assert_eq!(holds(), Holds::default());
         let a = code(1);
-        remember(&token(1), run(700, 1), &[a]);
-        remember(&token(2), run(300, 0), &[]);
+        remember(&token(1), run(700, 1), Some(&[a]));
+        remember(&token(2), run(300, 0), None);
         assert_eq!(
             holds(),
             Holds {
@@ -912,7 +953,7 @@ mod tests {
             asked.join().unwrap(),
             Some(Remembered {
                 run: run(700, 1),
-                called: vec![a]
+                called: Some(vec![a]),
             })
         );
         assert_eq!(recall(&token(1), state(&[])).unwrap(), None);
