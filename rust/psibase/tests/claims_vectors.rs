@@ -1,7 +1,8 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
 //! to the four vector files a generator wrote that imports neither node's
 //! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`,
-//! `stored-code.json`.
+//! `stored-code.json`. And to one member of the cost file the engine
+//! writes, `claim-gas-costs.json`: the divisor of a page.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
@@ -807,8 +808,9 @@ fn a_put_of_the_claim_gas_record_is_as_the_vectors_say() {
 /// by case as the file says (`table.changedBy`): yes where the transaction
 /// that makes the put has a claim and its own proofs are accepted under
 /// the pair it writes. Every case is a transaction the pair in force
-/// accepts. THIS SHOWS THE FUNCTION AND NOTHING OF A CHAIN: no node asks
-/// G6 yet, so no transaction is held to it.
+/// accepts. THIS SHOWS THE FUNCTION AND NOTHING OF A CHAIN: the Rust node
+/// asks G6 at the put with this function, and its own tests hold it to
+/// the same cases of the file.
 #[test]
 fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
     let file = vectors("claim-gas.json");
@@ -961,6 +963,38 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
         );
     }
     assert_eq!(claim_gas::page(claim_gas::DEFAULT_SETUP), 250_000);
+}
+
+/// THE DIVISOR OF A PAGE IS ONE NUMBER KEPT IN TWO PLACES: the library's
+/// `claim_gas::PAGES_A_SETUP`, which is what a node charges a page by
+/// (`claim_gas::page`), and the engine's, which it writes into its cost
+/// file (`claim-gas-costs.json`, `node.pagesASetup`; the engine's own
+/// test holds that file to its constant). The library's is held to the
+/// file's here, so neither moves alone. (The fault: the engine and its
+/// file say another divisor than the one a page is charged by, and
+/// nothing fails.)
+#[test]
+fn a_page_is_charged_by_the_divisor_the_cost_file_states() {
+    let file = vectors("claim-gas-costs.json");
+    let divisor = file["node"]["pagesASetup"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no number `node.pagesASetup`"));
+    assert_eq!(claim_gas::PAGES_A_SETUP, divisor);
+    // (and `page` is the setup divided by it, rounded down)
+    for setup in [
+        0,
+        divisor - 1,
+        divisor,
+        divisor + 1,
+        claim_gas::DEFAULT_SETUP,
+        u64::MAX,
+    ] {
+        assert_eq!(
+            claim_gas::page(setup),
+            setup / divisor,
+            "a setup of {setup}"
+        );
+    }
 }
 
 #[test]
