@@ -216,20 +216,40 @@ fn refused_words(url: &str, status: &str, body: &str) -> String {
     }
 }
 
-fn unauthorized_words(url: &str, body: &str) -> String {
-    let sign_in = serde_json::from_str::<serde_json::Value>(body)
+/// Whether `body` is the refusal of a node that answers only someone it
+/// knows (`{"error":"sign-in required"}`).
+fn wants_a_sign_in(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
-        .is_some_and(|e| e == "sign-in required");
-    if sign_in {
+        .is_some_and(|e| e == "sign-in required")
+}
+
+/// What a node said with a 401, and no more: the address, the status and
+/// its reason.
+fn unauthorized_said(url: &str, body: &str) -> String {
+    if wants_a_sign_in(body) {
+        format!("{url}: 401 Unauthorized: sign-in required")
+    } else {
+        format!("{url}: 401 Unauthorized: {}", refusal_words(body))
+    }
+}
+
+/// The same and, where the node answers only someone it knows, how this
+/// tool says who it is: by a sign-in by key. Not what the reading of the
+/// stored keys says ([`ReadFor`]): a sign-in by key begins with that
+/// reading, so there the advice sends a person in a circle.
+fn unauthorized_words(url: &str, body: &str) -> String {
+    let said = unauthorized_said(url, body);
+    if wants_a_sign_in(body) {
         format!(
-            "{url}: 401 Unauthorized: sign-in required\n\
+            "{said}\n\
              This node answers only someone it knows. Sign in with \
              `psibase login <ACCOUNT> --sign <KEY>` and give what it prints \
              as --token, or in PSIBASE_TOKEN."
         )
     } else {
-        format!("{url}: 401 Unauthorized: {}", refusal_words(body))
+        said
     }
 }
 
@@ -459,7 +479,8 @@ enum KeysReply {
     Answered(Vec<u8>),
     /// 401: the node answers only someone it knows, and whoever asked is
     /// nobody to it. The request is asked once more, as a guest. With it,
-    /// what the node said: the failure, where it was a guest who asked.
+    /// what the node said and no more ([`unauthorized_said`]): the
+    /// failure, where it was a guest who asked.
     AskAsGuest(anyhow::Error),
 }
 
@@ -479,11 +500,71 @@ fn stored_keys_reply(
     let words = String::from_utf8_lossy(body);
     let of_what_was_sent = speaks_of_what_was_sent(status);
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        let said = answered(unauthorized_words(url, &words), of_what_was_sent);
+        let said = answered(unauthorized_said(url, &words), of_what_was_sent);
         return Ok(KeysReply::AskAsGuest(said));
     }
     let words = refused_words(url, &status.to_string(), &words);
     Err(answered(words, of_what_was_sent))
+}
+
+/// [`stored_keys_reply`] of a response, as it arrives.
+async fn keys_reply(response: reqwest::Response) -> Result<KeysReply, anyhow::Error> {
+    let (url, status) = (response.url().clone(), response.status());
+    let body = if status.is_success() {
+        response.bytes().await?.to_vec()
+    } else {
+        response.text().await.unwrap_or_default().into_bytes()
+    };
+    stored_keys_reply(url.as_str(), status, &body)
+}
+
+/// What the stored keys are read for. It decides what a person is told
+/// where the node wants a sign-in for the reading and no guest reads it
+/// either ([`KeysReading::answer`]): what the node refused, and what they
+/// can do that is not what they are doing.
+///
+/// On no road is that the advice of a 401 elsewhere, to sign in with
+/// `psibase login --sign` ([`unauthorized_words`]): a sign-in by key
+/// begins with this reading and stops where this one stopped. What does
+/// read it is a token the node gave an account and still takes; who has
+/// none can only go to whoever runs the node, with the node's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFor {
+    /// A login the `psibase` tool then signs and posts
+    /// ([`login_at_head`]). Whoever reads the words is signing in by key.
+    Login,
+    /// A transaction the tool then signs and pushes ([`push_at_head`]).
+    Push,
+    /// A program that signs and sends itself ([`get_checked_keys`],
+    /// [`get_key_claims`], [`get_stored_keys`]). It may have no option to
+    /// be given a token by, so none is named.
+    Program,
+}
+
+impl ReadFor {
+    /// What a person is told under what the node refused.
+    fn where_no_guest_reads(self) -> String {
+        const AT_THE_TOOL: &str = "\
+            The sign-in the node asks for is a token it gave an account and still takes, \
+            any account's: if you hold one, give it as --token or in PSIBASE_TOKEN. \
+            If not, take what the node said, which follows, to whoever runs it.";
+        match self {
+            ReadFor::Login => format!(
+                "The login stopped before it was signed: a sign-in by key begins with that \
+                 reading, so another try stops here too.\n{AT_THE_TOOL}"
+            ),
+            ReadFor::Push => format!(
+                "The push stopped before it was signed. `psibase login --sign` begins with \
+                 the same reading and stops here too.\n{AT_THE_TOOL}"
+            ),
+            ReadFor::Program => "\
+                `psibase login --sign` begins with the same reading and stops here too.\n\
+                The sign-in the node asks for is a token it gave an account and still takes, \
+                any account's: if this program can be given one to send, give it that. \
+                If not, take what the node said, which follows, to whoever runs the node."
+                .to_string(),
+        }
+    }
 }
 
 /// How long a guest's proof is good for after it is made, in seconds. The
@@ -552,14 +633,19 @@ async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String,
     };
     let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
     let exp = chrono::Utc::now().timestamp() + GUEST_LOGIN_SECONDS;
-    let given: Given = as_json(
-        client
-            .post(transact::SERVICE.url(base_url)?.join("/guest-login")?)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .body(guest_login_body(&key, root_host, exp)?),
-    )
-    .await?;
+    let response = client
+        .post(transact::SERVICE.url(base_url)?.join("/guest-login")?)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(guest_login_body(&key, root_host, exp)?)
+        .send()
+        .await?;
+    // Read as a request of the reading is: what the node said of a login
+    // it did not take, and no advice to sign in under a 401
+    let given: Given = match keys_reply(response).await? {
+        KeysReply::Answered(body) => serde_json::from_slice(&body)?,
+        KeysReply::AskAsGuest(said) => return Err(said),
+    };
     Ok(given.access_token)
 }
 
@@ -569,6 +655,9 @@ async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String,
 struct KeysReading<'a> {
     base_url: &'a Url,
     client: &'a reqwest::Client,
+    /// What the keys are read for: what a person is told where no guest
+    /// reads them either.
+    read_for: ReadFor,
     /// A guest's token, once the node has wanted to know who asks. It is
     /// this reading's: sent with its requests alone, and dropped with it.
     guest: Option<String>,
@@ -586,30 +675,38 @@ impl KeysReading<'_> {
     /// The failure of the reading: a guest that is answered 401 too (no
     /// second guest login is made, and nothing is asked a third time), a
     /// guest login the node refuses, and any other refusal or failure at
-    /// either asking ([`stored_keys_reply`]).
+    /// either asking ([`stored_keys_reply`]). The first two say what the
+    /// node refused and, under it, what the person the keys are read for
+    /// can do ([`ReadFor`]); the node's own words follow as it said them.
     async fn answer<B>(&mut self, request: B) -> Result<Vec<u8>, anyhow::Error>
     where
         B: Fn() -> reqwest::RequestBuilder,
     {
         const A_GUEST_TOO: &str =
-            "The node wants a sign-in for that reading, and answered a guest the same";
+            "The node wants a sign-in for that reading, and answered a guest the same.";
         const NO_GUEST: &str =
-            "The node wants a sign-in for that reading, and gave no guest login to read as";
+            "The node wants a sign-in for that reading, and gave no guest login to read as.";
         let said = match self.reply(request()).await? {
             KeysReply::Answered(body) => return Ok(body),
             KeysReply::AskAsGuest(said) => said,
         };
         if self.guest.is_some() {
-            return Err(said.context(A_GUEST_TOO));
+            return Err(said.context(self.told(A_GUEST_TOO)));
         }
         let token = guest_login(self.base_url, self.client)
             .await
-            .context(NO_GUEST)?;
+            .with_context(|| self.told(NO_GUEST))?;
         self.guest = Some(token);
         match self.reply(request()).await? {
             KeysReply::Answered(body) => Ok(body),
-            KeysReply::AskAsGuest(said) => Err(said.context(A_GUEST_TOO)),
+            KeysReply::AskAsGuest(said) => Err(said.context(self.told(A_GUEST_TOO))),
         }
+    }
+
+    /// `refused`, what the node refused, and under it what the person the
+    /// keys are read for can do.
+    fn told(&self, refused: &str) -> String {
+        format!("{refused}\n{}", self.read_for.where_no_guest_reads())
     }
 
     /// `request`, sent as this reading asks now, and what its reply says.
@@ -618,14 +715,7 @@ impl KeysReading<'_> {
             Some(token) => request.bearer_auth(token),
             None => request,
         };
-        let response = request.send().await?;
-        let (url, status) = (response.url().clone(), response.status());
-        let body = if status.is_success() {
-            response.bytes().await?.to_vec()
-        } else {
-            response.text().await.unwrap_or_default().into_bytes()
-        };
-        stored_keys_reply(url.as_str(), status, &body)
+        keys_reply(request.send().await?).await
     }
 }
 
@@ -646,6 +736,16 @@ pub async fn get_stored_keys(
     client: &reqwest::Client,
     accounts: &[AccountNumber],
 ) -> Result<Vec<StoredKeys>, anyhow::Error> {
+    stored_keys_for(ReadFor::Program, base_url, client, accounts).await
+}
+
+/// [`get_stored_keys`], read for `read_for`.
+async fn stored_keys_for(
+    read_for: ReadFor,
+    base_url: &Url,
+    client: &reqwest::Client,
+    accounts: &[AccountNumber],
+) -> Result<Vec<StoredKeys>, anyhow::Error> {
     const FAILED: &str = "Failed to read the keys `auth-sig` holds for the accounts that sign";
     if accounts.is_empty() {
         return Ok(vec![]);
@@ -655,6 +755,7 @@ pub async fn get_stored_keys(
     let mut reading = KeysReading {
         base_url,
         client,
+        read_for,
         guest: None,
     };
     let published = reading
@@ -698,6 +799,8 @@ trait Readings: Sync {
 struct Node<'a> {
     base_url: &'a Url,
     client: &'a reqwest::Client,
+    /// What its stored keys are read for.
+    read_for: ReadFor,
 }
 
 #[async_trait]
@@ -706,7 +809,7 @@ impl Readings for Node<'_> {
         &self,
         accounts: &[AccountNumber],
     ) -> Result<Vec<StoredKeys>, anyhow::Error> {
-        get_stored_keys(self.base_url, self.client, accounts).await
+        stored_keys_for(self.read_for, self.base_url, self.client, accounts).await
     }
     async fn checkers(&self) -> Result<Checkers, anyhow::Error> {
         get_checkers(self.base_url, self.client.clone()).await
@@ -733,7 +836,12 @@ pub async fn get_checked_keys(
     keys: &[AnyPrivateKey],
     signs_for: &SignsFor,
 ) -> Result<Vec<CheckedKey>, anyhow::Error> {
-    checked_keys(&Node { base_url, client }, keys, signs_for).await
+    let node = Node {
+        base_url,
+        client,
+        read_for: ReadFor::Program,
+    };
+    checked_keys(&node, keys, signs_for).await
 }
 
 async fn checked_keys<R: Readings>(
@@ -754,7 +862,12 @@ pub async fn get_key_claims(
     keys: &[Vec<u8>],
     signs_for: &SignsFor,
 ) -> Result<Vec<Claim>, anyhow::Error> {
-    let ids = claim_ids(&Node { base_url, client }, keys, signs_for).await?;
+    let node = Node {
+        base_url,
+        client,
+        read_for: ReadFor::Program,
+    };
+    let ids = claim_ids(&node, keys, signs_for).await?;
     keys.iter()
         .map(|key| Ok(key_claim(ids.checker_of(key)?, key)))
         .collect()
@@ -1019,7 +1132,11 @@ where
         PUSH_LEVEL_FINAL
     };
     sign_and_send(
-        &Node { base_url, client },
+        &Node {
+            base_url,
+            client,
+            read_for: ReadFor::Push,
+        },
         keys,
         signs_for,
         make,
@@ -1097,7 +1214,12 @@ where
     S: FnOnce(Vec<u8>) -> Fut,
     Fut: std::future::Future<Output = Result<T, anyhow::Error>>,
 {
-    sign_login_and_send(&Node { base_url, client }, keys, signs_for, login, send).await
+    let node = Node {
+        base_url,
+        client,
+        read_for: ReadFor::Login,
+    };
+    sign_login_and_send(&node, keys, signs_for, login, send).await
 }
 
 /// [`login_at_head`], with the node's readings given: the ids, then the
@@ -3615,6 +3737,7 @@ mod claim_id_tests {
             &Node {
                 base_url: &url,
                 client: &client,
+                read_for: ReadFor::Push,
             },
             &[alices, prods],
             &signs_for,
