@@ -1331,10 +1331,10 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             ))
             .into(),
         }],
-        claims: vec![Claim {
-            service: psibase::verifier_for(&inv_pubkey_der).unwrap(),
-            rawData: inv_pubkey_der.clone().into(),
-        }],
+        // The claim names the code that checks the invite's key by the id
+        // of that code, read from the chain: never the checker account's
+        // number
+        claims: vec![chain.key_claim(&inv_pubkey_der)],
     };
     chain.fill_tapos(&mut trx, 2);
     trx.tapos.claimBudget = chain.signature_budget(1);

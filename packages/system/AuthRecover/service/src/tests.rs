@@ -72,12 +72,11 @@ mod tests {
         if activate {
             actions.push(Wrapper::pack_from(BOB).activate())
         }
+        // Each claim names the code that checks its key by the id of that
+        // code, read from the chain: never the checker account's number
         let claims = keys
             .iter()
-            .map(|k| Claim {
-                service: psibase::verifier_for(&k.public_key().0).unwrap(),
-                rawData: k.public_key().0.into(),
-            })
+            .map(|k| chain.key_claim(&k.public_key().0))
             .collect();
         let mut tx = Transaction {
             tapos: Default::default(),

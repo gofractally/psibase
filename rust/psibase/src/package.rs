@@ -8,10 +8,10 @@ use crate::site_files::{remove_site_action, SitePlan};
 use crate::PackageHandle;
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
-    preapprove_action, reg_server, remove_code_action, set_code_action, solve_dependencies,
-    version_match, AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow,
-    GenesisService, MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp,
-    PackagePreference, SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
+    preapprove_action, reg_server, remove_code_action, solve_dependencies, version_match,
+    AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService,
+    MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference,
+    SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
 };
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
@@ -427,6 +427,55 @@ pub struct PackagedService<R: Read + Seek> {
     postboot: Vec<PrettyAction>,
     /// The handle of the bytes this was read from.
     handle: PackageHandle,
+    /// The code made of this package's modules so far.
+    code: CodeOfModules,
+}
+
+/// THE CODE OF A PACKAGE'S MODULES, ONE COPY FOR EACH MODULE. A package
+/// holds each module as it was built, and every step that stores a
+/// module's code needs it compressed: the first block of a boot
+/// (`get_genesis`), the boot's step for the packages after it
+/// (`install_code`) and an install (`install_accounts`). A module is
+/// compressed the first time one of them asks for its code, and every
+/// later step is handed the same bytes.
+///
+/// Compressing at the published setting is what a boot costs, most of all
+/// where this library runs as wasm (a boot from a browser): no step pays
+/// it a second time for the same module, and two accounts that are given
+/// the same module pay it once. The copies are kept by the package's
+/// object and go with it: nothing is shared between packages, kept
+/// between runs or written anywhere.
+struct CodeOfModules {
+    /// What makes code of a module: [`crate::compress_code`]. (A field, so
+    /// that a test can count the calls.)
+    compress: fn(&[u8]) -> Vec<u8>,
+    /// By the SHA-256 of the module.
+    made: HashMap<[u8; 32], Vec<u8>>,
+}
+
+impl CodeOfModules {
+    fn new() -> Self {
+        Self {
+            compress: crate::compress_code,
+            made: HashMap::new(),
+        }
+    }
+
+    /// The code of `module`, compressed now if no step asked for it
+    /// before.
+    fn of(&mut self, module: &[u8]) -> &Vec<u8> {
+        let compress = self.compress;
+        self.made
+            .entry(Sha256::digest(module).into())
+            .or_insert_with(|| compress(module))
+    }
+}
+
+/// `setCode` of `account` with code that is made already: `code` is the
+/// module compressed, and the size stated is the module's own.
+fn set_code_of(account: AccountNumber, module: &[u8], code: Vec<u8>) -> Action {
+    let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, inflated_size, code.into())
 }
 
 /// The schemas of services by account. A schema is shared (`Arc`): a map
@@ -644,6 +693,15 @@ fn read<T: Read>(reader: &mut T) -> Result<Vec<u8>, anyhow::Error> {
 }
 
 impl<R: Read + Seek> PackagedService<R> {
+    /// For a test: `compress` makes this package's code in place of
+    /// [`crate::compress_code`], so that the test can count its calls and
+    /// know code that did not come from the package's one copy.
+    #[cfg(test)]
+    pub(crate) fn compress_with(&mut self, compress: fn(&[u8]) -> Vec<u8>) {
+        assert!(self.code.made.is_empty(), "code was made already");
+        self.code.compress = compress;
+    }
+
     pub fn new(mut reader: R) -> Result<Self, anyhow::Error> {
         let handle = crate::package_handle_of(&mut reader)?.to_bytes();
         reader.rewind()?;
@@ -757,6 +815,7 @@ impl<R: Read + Seek> PackagedService<R> {
             postinstall,
             postboot,
             handle,
+            code: CodeOfModules::new(),
         })
     }
     pub fn name(&self) -> &str {
@@ -772,16 +831,33 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn handle(&self) -> &PackageHandle {
         &self.handle
     }
+    /// The package's services as services of a chain's first block.
+    ///
+    /// A package holds each module as it was built: it is compressed here
+    /// and its length stated. THE CODE IS THE CODE AN INSTALL OF THE
+    /// PACKAGE STORES, byte for byte ([`crate::compress_code`], as
+    /// `install_code` and `install_accounts` make it): a code's id is the
+    /// hash of those bytes, and a key is stored with the id of its
+    /// checker's code (doc/consensus/claims-build.md, 3.3), so other bytes
+    /// for the same module would give a checker's account another id at
+    /// the first install of its package, for nothing. A module is
+    /// compressed once for all of these steps ([`CodeOfModules`]).
+    ///
+    /// That is held for the steps of ONE BUILD of this library. An install
+    /// by another build of it (this library as wasm in a browser, and a
+    /// native tool) is NOT held to the same bytes yet: at the published
+    /// quality the encoder may choose differently between the two
+    /// (doc/consensus/claims.md, "Who compresses").
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
-            // A package holds the module as it was built: whoever boots
-            // a chain from it compresses it and states its length.
             let module = read(&mut self.archive.by_index(*index)?)?;
-            services.push(GenesisService::of_module(
+            let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+            services.push(GenesisService::of_code(
                 *account,
                 translate_flags(&info.flags)?,
                 crate::native_tables::DEFAULT_VM_VERSION,
-                &module,
+                self.code.of(&module).clone(),
+                inflated_size,
             ))
         }
         Ok(())
@@ -791,10 +867,9 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn install_code(&mut self, actions: &mut Vec<Action>) -> Result<(), anyhow::Error> {
         // service accounts
         for (account, index, info) in &self.services {
-            actions.push(set_code_action(
-                *account,
-                read(&mut self.archive.by_index(*index)?)?.into(),
-            ));
+            let module = read(&mut self.archive.by_index(*index)?)?;
+            let code = self.code.of(&module).clone();
+            actions.push(set_code_of(*account, &module, code));
             let flags = translate_flags(&info.flags)?;
             if flags != 0 {
                 actions.push(setcode::Wrapper::pack().setFlags(*account, flags));
@@ -1166,10 +1241,11 @@ impl<R: Read + Seek> PackagedService<R> {
             self.create_account(*account, sender, &mut group)?;
             let module = read(&mut self.archive.by_index(*index)?)?;
             if let Some(uploader) = &mut uploader {
-                // A package holds the module as it was built: it is
-                // compressed here and its length stated.
+                // A package holds the module as it was built: its code is
+                // the one compressed copy this package keeps of it, and
+                // its length is stated.
                 let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
-                let code = crate::compress_code(&module);
+                let code = self.code.of(&module).clone();
                 // the hash code is known and staged by: of the compressed bytes
                 let code_hash: [u8; 32] = Sha256::digest(&code).into();
                 uploader
@@ -1190,7 +1266,8 @@ impl<R: Read + Seek> PackagedService<R> {
                     code_hash.into(),
                 ));
             } else {
-                group.push(set_code_action(*account, module));
+                let code = self.code.of(&module).clone();
+                group.push(set_code_of(*account, &module, code));
             }
             let flags = translate_flags(&info.flags)?;
             if flags != 0 {
