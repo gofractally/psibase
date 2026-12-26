@@ -107,12 +107,32 @@ pub struct Upload {
     /// transaction: where the entry names the folder already and the
     /// store holds it, the two change nothing.
     pub publishes: bool,
+    /// `last` changes the folder kept at `/site` and publishes nothing:
+    /// the upload is to a path BELOW `/site` (`/site/img`), and the write
+    /// that names the folder there makes the folder at `/site` anew. What
+    /// the account's address serves is what its code entry names, so the
+    /// pages are as they were ([Upload::not_published] is what a tool
+    /// says then).
+    pub below_site: bool,
 }
 
 impl Upload {
     /// How many transactions it is.
     pub fn transactions(&self) -> usize {
         self.chunks.len() + self.structure.len() + usize::from(!self.last.is_empty())
+    }
+
+    /// The one line a tool prints after an upload that changed the folder
+    /// kept at `/site` and published nothing (`below_site`), with the
+    /// command that publishes. None: there is nothing of the kind to say.
+    pub fn not_published(&self, account: AccountNumber) -> Option<String> {
+        self.below_site.then(|| {
+            format!(
+                "The folder kept at {account}{SITE_PATH} changed and is NOT published: what the \
+                 address of {account} serves is as it was. To publish it: psibase files upload \
+                 <the directory of the whole site> --to site -S {account}"
+            )
+        })
     }
 }
 
@@ -144,6 +164,12 @@ pub fn upload(
     // account's code entry names it and the file store holds what the
     // entry names: the name alone publishes nothing.
     let publishes = path == SITE_PATH;
+    // A path below `/site` is a place inside the folder kept there: the
+    // write that names it changes that folder, and nothing is published.
+    let below_site = names
+        && path
+            .strip_prefix(SITE_PATH)
+            .is_some_and(|below| below.starts_with('/'));
     let mut last = Vec::new();
     if names {
         last.push(ipfs::Wrapper::pack_from(account).setPath(path.to_string(), id));
@@ -157,6 +183,7 @@ pub fn upload(
         last,
         names,
         publishes,
+        below_site,
     }
 }
 
@@ -530,6 +557,57 @@ mod tests {
             [(ipfs::SERVICE, MethodNumber::from("setPath"))]
         );
         assert!(!other.publishes);
+    }
+
+    /// AN UPLOAD BELOW `/site` PUBLISHES NOTHING, AND THE TOOL SAYS SO. The
+    /// write that names `/site/img` changes the folder kept at `/site`,
+    /// and what the account's address serves is what its code entry names:
+    /// the pages are as they were. The tool says that in one line, with
+    /// the command that publishes. It says nothing of the kind after an
+    /// upload that published (`/site` itself), one to another name, or one
+    /// that changed nothing.
+    // FAULT: the line is left out below `/site`, so a person takes the
+    // changed folder for what is served; or it is said where the upload
+    // published, where the name only begins like `/site`, or where
+    // nothing changed.
+    #[test]
+    fn an_upload_below_the_site_folder_says_it_is_not_published_and_how_to_publish() {
+        let (_, app) = folder("rdnotes", None);
+        let me = account!("rdnotes");
+        let nothing = HashSet::new();
+        const LINE: &str =
+            "The folder kept at rdnotes/site changed and is NOT published: what the \
+            address of rdnotes serves is as it was. To publish it: psibase files upload <the \
+            directory of the whole site> --to site -S rdnotes";
+
+        for path in ["/site/img", "/site/a/b"] {
+            let below = upload(&app.plan, me, &nothing, path, None);
+            // The name, and nothing that publishes.
+            assert_eq!(
+                methods(&below.last),
+                [(ipfs::SERVICE, MethodNumber::from("setPath"))],
+                "{path}"
+            );
+            assert!(below.names && !below.publishes, "{path}");
+            assert_eq!(below.not_published(me).as_deref(), Some(LINE), "{path}");
+        }
+
+        // `/site` itself: published, in the same transaction.
+        let site = upload(&app.plan, me, &nothing, "/site", None);
+        assert!(site.publishes);
+        assert_eq!(site.not_published(me), None);
+        // Another name, one that begins like it, one that has it further in.
+        for path in ["/notes-1", "/site-2", "/sites/img", "/kept/site/img"] {
+            let other = upload(&app.plan, me, &nothing, path, None);
+            assert_eq!(other.not_published(me), None, "{path}");
+        }
+        // Below `/site`, and the folder is there already: nothing is
+        // written, so the kept folder did not change.
+        let have: HashSet<Cid> = app.plan.handles().into_iter().collect();
+        let id = app.plan.id.to_string();
+        let same = upload(&app.plan, me, &have, "/site/img", Some(&id));
+        assert!(same.last.is_empty());
+        assert_eq!(same.not_published(me), None);
     }
 
     #[test]

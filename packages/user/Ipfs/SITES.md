@@ -70,7 +70,10 @@ Never the folder the store followed last, and never the folder at a path.
 - **Who sends them.** `psibase install` and a boot
   (`SitePlan::switch_actions` in `rust/psibase/src/site_files.rs`, one
   group that no transaction splits), `psibase files deploy` and `psibase
-  files upload --to site` (`psibase::publish_actions`). NOT YET: the Files
+  files upload --to site` (`psibase::publish_actions`). An upload to a
+  path below it (`--to site/img`) changes the folder kept at `/site` and
+  publishes nothing: the tool says so in one line, with the command that
+  publishes. NOT YET: the Files
   app's own page and its client plugin, which keep a folder at `/site`
   and publish nothing until gofractally/psibase#3385 is built.
 - **Not covered: pages kept by `sites`.** A package without `site-store =
