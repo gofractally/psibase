@@ -2,11 +2,12 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { methodToNumber } from "../../../../../../external/psio/js/src/compress-name";
+import type { Checker } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { VERIFIER, accountNumber, publicKeyHex } from "./account-keys";
+import { accountNumber, publicKeyHex } from "./account-keys";
 import { inviteAddress, inviteOrigin, readClaim, readOutcome, signedClaim } from "./invite";
-import { FILE_HEAD, askOf, readSigned, signedHashOf, toHex, wireOf } from "./new-form.testkit";
-import type { SigningHead } from "./signing";
+import { FILE_HEAD, HOST_CHECKERS, askOf, checkersOf, idOfCode, packCheckers, readSigned, signedHashOf, toHex, wireOf } from "./new-form.testkit";
+import { type SigningHead, askCheckers } from "./signing";
 
 describe("a sign-up with a gift invite", () => {
     it("speaks to the invite service of this network and nobody else", () => {
@@ -63,13 +64,16 @@ describe("the new account's first transaction", () => {
     /** The same chain with twice the limit: another pair. */
     const OTHER_PAIR: SigningHead = { ...FILE_HEAD, claimGasLimit: FILE_HEAD.claimGasLimit * 2n };
 
-    /** One signing for the account `newcomer1`; `log`: every asking, of the head and of the network, in order. */
-    const sign = async (head: SigningHead = FILE_HEAD, log: string[] = [], account = "newcomer1") => {
+    /**
+     * One signing for the account `newcomer1`, where the host answers `checkers` for the code that checks a key now;
+     * `log`: every asking, of the head, of that list and of the network, in order.
+     */
+    const sign = async (head: SigningHead = FILE_HEAD, log: string[] = [], account = "newcomer1", checkers: Checker[] = HOST_CHECKERS) => {
         vi.stubGlobal("fetch", async (path: string) => {
             log.push(path);
             return { ok: false, status: 404 };
         });
-        return readSigned(await signedClaim(account, ACTIONS, publicHex, secret, askOf(head, log)));
+        return readSigned(await signedClaim(account, ACTIONS, publicHex, secret, askOf(head, log), checkersOf(checkers, log)));
     };
     afterEach(() => vi.unstubAllGlobals());
 
@@ -93,9 +97,37 @@ describe("the new account's first transaction", () => {
         ]);
     });
 
-    it("has one claim: the active key, checked by verify-k1 (its account number, least significant byte first)", async () => {
+    it("has one claim: the active key, and THE ID THE HOST ANSWERED for the code verify-k1 holds now (not that account's number, not another entry's id)", async () => {
         const { claims } = await sign();
-        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[wireOf(VERIFIER.k1), publicHex]]);
+        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[toHex(idOfCode("the code verify-k1 holds")), publicHex]]);
+        // (What it would be if the checker were named by its account: these 8 bytes are not that.)
+        expect(toHex(idOfCode("the code verify-k1 holds"))).not.toBe(wireOf(accountNumber("verify-k1")));
+    });
+
+    it("signs nothing where the host's list has no entry for verify-k1: it is refused in the words for a chain that cannot check that type of key", async () => {
+        const others = HOST_CHECKERS.filter((checker) => checker.account !== accountNumber("verify-k1"));
+        for (const checkers of [[], others, [{ account: accountNumber("verify-k1") + 1n, codeId: idOfCode("the code verify-k1 holds") }]] as Checker[][])
+            await expect(sign(FILE_HEAD, [], "newcomer1", checkers), `${checkers.length} entries`).rejects.toThrow(/^this chain cannot check that type of key$/);
+    });
+
+    it("READS THE ID FOR EACH SIGNING, from this page's own host: the host's answer changed between two, and the second carries the new id", async () => {
+        const answers = [HOST_CHECKERS, [{ account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds after it was replaced") }]];
+        const asked: unknown[][] = [];
+        const signAtHost = async () => {
+            vi.stubGlobal("fetch", async (path: string, init?: unknown) => {
+                asked.push([path, init]);
+                return new Response(packCheckers(answers.shift()!) as BodyInit, { headers: { "Content-Type": "application/octet-stream" } });
+            });
+            return readSigned(await signedClaim("newcomer1", ACTIONS, publicHex, secret, askOf(FILE_HEAD, []), askCheckers));
+        };
+        const ids = [toHex((await signAtHost()).claims[0].verifier), toHex((await signAtHost()).claims[0].verifier)];
+        expect([ids, asked]).toEqual([
+            [toHex(idOfCode("the code verify-k1 holds")), toHex(idOfCode("the code verify-k1 holds after it was replaced"))],
+            [
+                ["/common/checkers", { cache: "no-store" }],
+                ["/common/checkers", { cache: "no-store" }],
+            ],
+        ]);
     });
 
     it("is signed FOR THE BLOCK IT NAMES: the one proof is the key's signature of signedHash with that block's whole id", async () => {
@@ -104,17 +136,17 @@ describe("the new account's first transaction", () => {
         expect(secp256k1.verify(proofs[0], signedHashOf(transaction, FILE_HEAD.refBlockId), secp256k1.getPublicKey(secret, true))).toBe(true);
     });
 
-    it("reads the head once, and asks the network nothing else: it packs by itself", async () => {
+    it("reads the head and which code checks a key once each, and asks the network nothing else: it packs by itself", async () => {
         const log: string[] = [];
         await sign(FILE_HEAD, log);
-        expect(log).toEqual(["head"]);
+        expect(log).toEqual(["head", "checkers"]);
     });
 
-    it("reads the head again for the next signing: none is kept", async () => {
+    it("reads the head and which code checks a key again for the next signing: neither is kept", async () => {
         const log: string[] = [];
         await sign(FILE_HEAD, log);
         await sign(FILE_HEAD, log);
-        expect(log).toEqual(["head", "head"]);
+        expect(log).toEqual(["head", "checkers", "head", "checkers"]);
     });
 
     it("signs nothing where the chain's limit does not cover one signature", async () => {

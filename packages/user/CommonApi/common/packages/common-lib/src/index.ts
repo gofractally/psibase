@@ -4,6 +4,7 @@ export * from "./rpc";
 export * from "./refusal";
 // A transaction's header, for a signer in a page: the chain's signing head as the node packs it, and a header for it in each of the two modes of replay protection.
 export * from "./tapos";
+export * from "./checkers";
 // The transaction's bytes as doc/consensus/claims.md fixes them (the 13-byte header, a claim's code id, the id, what a key signs, the block an index names, the budget, the signing head), as pure functions, under one name. The one form: the helpers beside it (tapos.ts, rpc.ts) build on it.
 export * as transactionBytes from "./transaction-bytes";
 export * from "./verifier";

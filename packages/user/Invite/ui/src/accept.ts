@@ -29,7 +29,7 @@
 // of the record: every word of it is set as text.
 import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
-import { type Node, OUT_OF_FUEL, type Sent, askHead, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
+import { type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -53,8 +53,12 @@ const record: Record = JSON.parse(document.getElementById("invite-record")?.text
 const main = document.getElementById("invite")!;
 const root = location.host.split(".").slice(1).join(".");
 const hostOf = (app: string) => `${location.protocol}//${app}.${root}`;
-/** The verifier of a P-256 key's signature (psibase/verifier: the default for the key's type). */
-const INVITE_KEY_VERIFIER = "verify-r1";
+/**
+ * The default checker ACCOUNT of a P-256 key (psibase/verifier: the default for the key's type). The invite's key is
+ * claimed with the id of the code this account holds when the transaction is signed, as this host answers it
+ * (create.ts): the name is what the id is looked up by, never what the claim carries.
+ */
+const INVITE_KEY_CHECKER = "verify-r1";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) => {
     const made = document.createElement(tag);
@@ -104,9 +108,10 @@ const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<Sent> => {
 let notShown: string[] = [];
 let warned = false;
 
-/** The node at this host and the invite's key, as the creating transaction needs them (create.ts): the node is asked for its signing head and sent the transaction, and packs nothing. */
+/** The node at this host and the invite's key, as the creating transaction needs them (create.ts): the node is asked for its signing head and which code checks a key, and sent the transaction, and packs nothing. */
 const node = (key: CryptoKey): Node => ({
     head: askHead,
+    checkers: askCheckers,
     sign: (bytes) => sign(key, bytes),
     send,
 });
@@ -341,7 +346,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
         const sent = await sendFresh(
             node(key.sign),
             { sender: creation.sender, service: creation.service, method: creation.method, rawData: creation.data },
-            { service: INVITE_KEY_VERIFIER, rawData: toHex(key.publicKey) },
+            { account: INVITE_KEY_CHECKER, rawData: toHex(key.publicKey) },
         );
         if (sent.ok) {
             created = true;

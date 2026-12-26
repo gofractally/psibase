@@ -2,14 +2,23 @@
 //
 // The page signs two things by itself: the sign-in of a new account (signup.ts) and that account's first
 // transaction (invite.ts). Each packs its transaction with the shared library's module (common-lib
-// transaction-bytes.ts), which asks no node; the one thing asked of the node is THE SIGNING HEAD, and it is asked
-// by the signing function itself, once, when everything else is in hand: the passkey was used long before, and
-// nothing a person waits on comes after the head is read. So the head is HANDED IN AS A FUNCTION (`AskHead`),
-// never as a value read earlier.
+// transaction-bytes.ts), which asks no node; what is asked of the node is THE SIGNING HEAD and WHICH CODE CHECKS A
+// KEY NOW, and both are asked by the signing function itself, once, when everything else is in hand: the passkey
+// was used long before, and nothing a person waits on comes after they are read. So each is HANDED IN AS A FUNCTION
+// (`AskHead`, `AskCheckers`), never as a value read earlier, and nothing of either is kept for the next signing.
+//
+// THE KEY THIS PAGE SIGNS WITH IS ONE NO AUTH SERVICE HAS STORED YET (a new account's key, proven for the first
+// time): its claim names the id of the code that the default checker ACCOUNT of the key's type holds now
+// (`claimChecker`), as this page's own host answers it. That id has nothing to do with how the key was made: the
+// label of a key's type in the derivation (account-keys.ts `TYPE_LABEL`) is a number, for good, and is another
+// type than the 8 bytes here, so neither can be handed where the other is wanted.
+// (These modules of the shared library, from their sources: none imports anything of a page.)
+import { type Checker, checkerOf, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { type SigningHead, readSigningHead, signatureBudget } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type VerifiedKeyType, verifierForKeyType } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import { accountNumber } from "./account-keys";
 
-export type { SigningHead };
+export type { Checker, SigningHead };
 
 /** Asks the node for its signing head, now. */
 export type AskHead = () => Promise<SigningHead>;
@@ -21,15 +30,15 @@ export const askHead: AskHead = async () => {
     return readSigningHead(new Uint8Array(await reply.arrayBuffer()));
 };
 
+/** Asks the host which code checks a key, now. */
+export type AskCheckers = () => Promise<Checker[]>;
+
 /**
- * The 8 bytes by which a claim names its checker: the verify service's account number, least significant byte
- * first. (A claim names code by its id from a later step on: doc/consensus/claims-build.md, step 3.)
+ * Which code checks a key now, asked of this page's own host and never answered from a cache (common-lib
+ * checkers.ts `fetchCheckers`): the host's list, as it is at this asking. Throws in the library's words where the
+ * host did not answer one.
  */
-export const verifierOf = (service: bigint): Uint8Array => {
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setBigUint64(0, service, true);
-    return out;
-};
+export const askCheckers: AskCheckers = () => fetchCheckers();
 
 /** What is said where the budget's function gives nothing: nothing is signed then, and never with a budget of 0. */
 export const LIMIT_TOO_SMALL = "the chain's limit for proofs does not cover one signature";
@@ -47,3 +56,11 @@ export const accountOf = (name: string): bigint => {
     if (account === 0n) throw new Error(`${name} is not an account's name`);
     return account;
 };
+
+/**
+ * The 8 bytes by which a claim names the checker of a key of `type` THAT NO AUTH SERVICE HAS STORED: the id of the
+ * code the type's default checker account holds, in `checkers`, the host's list read for this signing. Throws
+ * (the library's `NO_CHECKER`) where the list has no entry for that account: this chain cannot check that type of
+ * key, nothing is signed, and nothing stands in for the id (not the account's number, not another entry's).
+ */
+export const claimChecker = (checkers: readonly Checker[], type: VerifiedKeyType): Uint8Array => checkerOf(checkers, accountOf(verifierForKeyType(type))).codeId;

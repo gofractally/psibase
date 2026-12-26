@@ -12,10 +12,20 @@
 //
 // IT IS PACKED HERE, in the form of doc/consensus/claims.md (sections 2, 3
 // and 8), with the shared library's module transaction-bytes.ts: the node
-// packs nothing of it. The one thing asked of the node before it is sent
-// is its SIGNING HEAD: the block to name, the head's time, and the pair
-// the budget for the one signature is counted in. The invite's key signs
-// for the WHOLE id of the block the transaction names.
+// packs nothing of it. What is asked of the node before it is sent is its
+// SIGNING HEAD (the block to name, the head's time, and the pair the
+// budget for the one signature is counted in) and WHICH CODE CHECKS A KEY
+// NOW. The invite's key signs for the WHOLE id of the block the
+// transaction names.
+//
+// THE CLAIM'S CHECKER (gofractally/psibase#3275). The invite's key is a
+// key no auth service has stored: its claim names the id of the code that
+// the default checker ACCOUNT of the key's type holds now, which this
+// page's host answers at `/common/checkers`. It is read with the head for
+// each signing and never kept: the code an account holds may be replaced
+// at any block. A host whose list has no entry for that account: this
+// chain cannot check that type of key, nothing is signed, and nothing
+// stands in for the id (`NO_CHECKER`).
 //
 // Ten seconds is less than a person takes over a passkey. So nothing here
 // is made ahead: the head is read, the header made, the transaction signed
@@ -35,10 +45,11 @@
 //
 // Nothing here touches the page: accept.ts gives it the node (`Node`).
 
-// (A method's number from psio's own codec, an account's from the pages' shared one, and these two modules of the
+// (A method's number from psio's own codec, an account's from the pages' shared one, and these three modules of the
 // shared library, from their sources: none imports anything of a page.)
 import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { type Checker, NO_CHECKER, checkerOf, fetchCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers";
 import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/refusal";
 import {
     HASH_SIGN_AHEAD_SECONDS,
@@ -55,13 +66,19 @@ export type Bytes = Uint8Array<ArrayBuffer>;
 export type Sent = { ok: true } | { ok: false; why: string; detail?: string };
 /** The creating action as the invite service gives it: names, and the packed arguments in hex. */
 export type CreatingAction = { sender: string; service: string; method: string; rawData: string };
-/** The claim of the invite's key: the verify service's name, and the key in hex. */
-export type CreatingClaim = { service: string; rawData: string };
+/**
+ * The claim of the invite's key: the key in hex, and `account`, the NAME of the default checker account of a key of
+ * its type. The account is not what the claim carries: its 8 bytes are the id of the code that account holds when
+ * the transaction is signed (`Node.checkers`).
+ */
+export type CreatingClaim = { account: string; rawData: string };
 
 /** What the creating transaction needs of the node and of the invite's key. */
 export type Node = {
     /** The node's signing head, asked now (`askHead`: never from a cache). */
     head(): Promise<SigningHead>;
+    /** Which code checks a key, asked now (`askCheckers`: never from a cache). */
+    checkers(): Promise<Checker[]>;
     /** The invite key's signature (hex) of the 86 bytes it is handed: a signer that hashes what it is given (link.ts `sign`). */
     sign(preimage: Bytes): Promise<string>;
     /** Sends the packed signed transaction and waits for its block. */
@@ -76,6 +93,13 @@ export const askHead = async (): Promise<SigningHead> => {
     if (!reply.ok) throw new Error(`the network did not say where its chain is (${reply.status})`);
     return readSigningHead(new Uint8Array(await reply.arrayBuffer()));
 };
+
+/**
+ * Which code checks a key now, asked of this page's own host and never answered from a cache (common-lib
+ * checkers.ts `fetchCheckers`): the host's list, as it is at this asking. Throws in the library's words where the
+ * host did not answer one.
+ */
+export const askCheckers = (): Promise<Checker[]> => fetchCheckers();
 
 /**
  * Whether the chain's words say that a hash-mode transaction's time was
@@ -151,13 +175,6 @@ const bytesOf = (hex: string): Bytes => {
     return Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 };
 
-/** The 8 bytes by which a claim names its checker: the verify service's account number, least significant byte first. */
-const verifierOf = (service: bigint): Bytes => {
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setBigUint64(0, service, true);
-    return out;
-};
-
 /**
  * Sends `action` as a hash-mode transaction made NOW: reads the head,
  * makes the header from the head's time, signs, sends. On a refusal of the
@@ -171,23 +188,40 @@ const verifierOf = (service: bigint): Bytes => {
  * signature nothing is signed: `LIMIT_TOO_SMALL`. A name that is no
  * account's, or bytes that are not hex, throw before the node is asked
  * anything.
+ *
+ * Each signing also reads, ONCE, which code checks a key: the claim's 8
+ * bytes are the id of the code `claim.account` holds at that reading, so
+ * a second signing carries what the host answers then. Where the host's
+ * list has no entry for the account nothing is signed and nothing is
+ * sent: `NO_CHECKER`, which the person is shown as a refusal with that
+ * sentence behind "Details". A list that cannot be read throws, as a head
+ * that cannot be read does.
  */
 export const sendFresh = async (node: Node, action: CreatingAction, claim: CreatingClaim): Promise<Sent> => {
     const pause = node.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     // (What every signing of it carries, as the chain has it: names as numbers, hex as bytes.)
     const actions = [{ sender: accountOf(action.sender), service: accountOf(action.service), method: methodToNumber(action.method), rawData: bytesOf(action.rawData) }];
-    const claims = [{ verifier: verifierOf(accountOf(claim.service)), rawData: bytesOf(claim.rawData) }];
+    const checkerAccount = accountOf(claim.account);
+    const key = bytesOf(claim.rawData);
     // (Each kind of refusal has its own one more try: at most four sendings.)
     let forTime = 1;
     let forFuel = 1;
     for (;;) {
         const head = await node.head();
-        const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, claims.length);
+        const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
         if (claimBudget === null) return { ok: false, why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL };
+        // (The id of the code the key type's checker account holds now: of this reading, for this signing alone.)
+        const listed = await node.checkers();
+        let verifier: Uint8Array;
+        try {
+            verifier = checkerOf(listed, checkerAccount).codeId;
+        } catch {
+            return { ok: false, why: NO_CHECKER, detail: NO_CHECKER };
+        }
         const packed = packTransaction({
             tapos: { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
             actions,
-            claims,
+            claims: [{ verifier, rawData: key }],
         });
         // (The signing is handed the head the header was made of: it refuses any other's block.)
         const { preimage } = await whatAKeySigns(packed, head);

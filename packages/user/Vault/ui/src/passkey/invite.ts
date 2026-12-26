@@ -22,8 +22,8 @@
 import { methodToNumber } from "../../../../../../external/psio/js/src/compress-name";
 import { SEQUENCED_FLAG, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { toB64Url } from "../enter/transport";
-import { VERIFIER, accountNumber, hexToBytes, signDigest } from "./account-keys";
-import { type AskHead, accountOf, oneSignatureBudget, verifierOf } from "./signing";
+import { accountNumber, hexToBytes, signDigest } from "./account-keys";
+import { type AskCheckers, type AskHead, accountOf, claimChecker, oneSignatureBudget } from "./signing";
 import type { FinaliseCode, Outcome } from "./signup";
 
 /** The invite service's host label: the one opener this page speaks to. */
@@ -148,14 +148,24 @@ const METHOD: { [method: string]: bigint } = { accept: methodToNumber("accept"),
  * the opener's window, which sends them when it gets to it. A sequenced
  * transaction is good for 120 blocks after the block it names, so that
  * hand-over cannot outlast it, as the ten seconds of the other mode could.
+ *
+ * THE CLAIM'S CHECKER (gofractally/psibase#3275). The new account's key
+ * is proven here for the first time: its claim names the id of the code
+ * that the default checker account of the key's type holds NOW, which this
+ * page's host answers (`checkers`: signing.ts), read with the head, for
+ * this signing and no other. A host whose list has no entry for it: this
+ * chain cannot check that type of key, and nothing is signed.
  */
-export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead): Promise<string> => {
+export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead, checkers: AskCheckers): Promise<string> => {
     const sender = accountOf(account);
+    // (The head, then which code checks the key: each once, and nothing else is asked.)
     const at = await head();
+    const claimBudget = oneSignatureBudget(at);
+    const verifier = claimChecker(await checkers(), "secp256k1");
     const packed = packTransaction({
-        tapos: { expiration: at.headTime, flags: SEQUENCED_FLAG, refBlockIndex: at.refBlockIndex, claimBudget: oneSignatureBudget(at) },
+        tapos: { expiration: at.headTime, flags: SEQUENCED_FLAG, refBlockIndex: at.refBlockIndex, claimBudget },
         actions: actions.map(({ method, rawData }) => ({ sender, service: TOKENS, method: METHOD[method], rawData: hexToBytes(rawData) })),
-        claims: [{ verifier: verifierOf(VERIFIER.k1), rawData: hexToBytes(activePublicHex) }],
+        claims: [{ verifier, rawData: hexToBytes(activePublicHex) }],
     });
     const { signedHash } = await whatAKeySigns(packed, at);
     return toB64Url(packSignedTransaction(packed, [hexToBytes(signDigest(signedHash, activeSecret))]));
