@@ -2,40 +2,58 @@
 // started here with a certificate of a CA made here, booted and set up over its own socket as
 // tools/page-load/boot-chain.sh and tools/signup/open-signup.sh do it (their steps, with no shell, and with nothing
 // waited for by the clock); then client-host.mjs beside this file on that chain; then the node ended and the run
-// folder removed.
+// folder removed. OR, IN ITS SECOND MODE, ANOTHER PROGRAM IN THE WALK'S PLACE, on the same chain or on a bare one.
 //
 //   node client-host-chain.mjs <build folder> <https port>
+//     THE WALK'S MODE. The chain: booted with DevDefault, the node's own services installed (XSignup, XIndex,
+//     XEvents), sign-up open, the identity gate on. Then client-host.mjs on it.
 //     PLAYWRIGHT_CORE  a directory that holds node_modules/playwright-core, as client-host.mjs takes it
 //     SHOP_PLUGIN      clpsi's test plugin, built (client-host.mjs, "STANDING"): without it the walk skips those steps
 //     VERIFY_WASM, VERIFY_SCHEMA   the test packages' verify service (client-host.mjs, "EVIDENCE"): both, or neither
+//
+//   node client-host-chain.mjs <build folder> <https port> [--bare] -- <program> [arguments...]
+//     A PROGRAM'S MODE. Without `--bare` the chain is made exactly as for the walk; with it, THE BARE CHAIN: booted
+//     with DevDefault, two blocks made, the network's token written to psi-token, the https port answering under the
+//     run CA, and nothing more (no XSignup, XIndex or XEvents, no sign-up, no gate). Then the program on it, in the
+//     walk's place: this program's own child, started by its argument array (no shell reads anything), what it says
+//     passed on as it says it, its status this program's, and ended with the run on any end, as the walk is.
+//     (What the program itself starts is the program's to end: only this program's own child is ended here.)
+//     IN ITS ARGUMENTS (not in its name) four texts are replaced by the run's values, as a whole argument or inside
+//     one, and nothing else is read into them:
+//       {CHAIN_DIR}  the chain's folder          {BUILD}  the build folder, as a whole path
+//       {HOST}       the network's name          {PORT}   the https port
+//     The walk's own inputs (SHOP_PLUGIN, VERIFY_WASM, VERIFY_SCHEMA) are not looked at in this mode.
+//
+//   IN BOTH MODES:
 //     PSIBASE_HOST     the network's name (default clienthost.localhost): one name under .localhost, which a test node
 //                      takes and a browser finds on this machine with no name server asked
 //     KEEP=<folder>    where the logs of a run that was not green are copied before the run folder goes: the node's
 //                      log and what each tool said. Nothing is copied over a file that is there, and none of it is
 //                      printed.
-//   The rest of the environment is passed on to the walk as it is (CHROME, SHOTS, CONSOLE, HELD_CAP_MS, ...).
+//   The rest of the environment is passed on to the walk, or to the program, as it is (CHROME, SHOTS, CONSOLE,
+//   HELD_CAP_MS, ...).
 //
 // THE BUILD FOLDER holds rust/rust-node-target/release/psinode-rs, rust/release/psibase and share/psibase/packages
 // (DevDefault with the Genesis package, so the network bills; XSignup, XIndex and XEvents for the node itself).
 //
-// THE WALK IS GIVEN: PSIBASE_HOST, PSIBASE (the build's psibase), CHAIN_DIR (the chain's folder: its socket, `psi-token`,
-// and node.log, in which the node tells every request it answered: its loggers are set to debug before its first
-// start), PSIBASE_CA (the run CA's folder), NODE_EXTRA_CA_CERTS (that CA's certificate) and TMPDIR (a folder in the
-// run folder: what the walk leaves in the temporary directory goes with the run).
+// THE WALK, OR THE PROGRAM, IS GIVEN: PSIBASE_HOST, PSIBASE (the build's psibase), CHAIN_DIR (the chain's folder: its
+// socket, `psi-token`, and node.log, in which the node tells every request it answered: its loggers are set to debug
+// before its first start), PSIBASE_CA (the run CA's folder), NODE_EXTRA_CA_CERTS (that CA's certificate) and TMPDIR (a
+// folder in the run folder: what is left in the temporary directory goes with the run).
 //
 // WHAT IT MAKES AND REMOVES: one folder, /tmp/client-host-chain-XXXXXX, with everything of the run in it. It is made
-// here and removed here, on any end this program can act at (the walk passed or failed, something thrown, a signal),
-// once the node, this program's own child, has ended. The node is ended through its child handle and through nothing
-// else; no process is looked for and nothing else is ever removed. THE LAST LINES SAY WHAT IS LEFT, if anything: the
-// node (its pid), the folder.
+// here and removed here, on any end this program can act at (the walk, or the program in its place, passed or failed,
+// something thrown, a signal), once the node, this program's own child, has ended. The node is ended through its
+// child handle and through nothing else; no process is looked for and nothing else is ever removed. THE LAST LINES SAY
+// WHAT IS LEFT, if anything: the node (its pid), the folder.
 //
 // NO KEY IS IN THIS FILE, and none in the tree is used. The run CA's key and the key of the node's certificate are
 // made in the run folder and go with it. The node is given no admin password: a test node's socket is its
 // administrator. Nothing signs for `prod`: a boot with no key leaves it on auth-any. The inviting account's key is
 // the node's own, in its vault: only its public half is read, for the account's creation.
 //
-// IT HOLDS NOTHING OF ITS OWN: every PASS and FAIL is the walk's. Its status is the walk's, and 1 where the walk was
-// not run or something is left.
+// IT HOLDS NOTHING OF ITS OWN: every PASS and FAIL is the walk's. Its status is the walk's, or the program's where a
+// program is run in the walk's place, and 1 where that was not run, was ended by a signal, or something is left.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -50,15 +68,30 @@ const INVITER = "signupsvc";
 const INVITER_FUEL = 10000000;
 const INVITER_BALANCE = 1000000000;
 
-const [buildGiven, port] = process.argv.slice(2);
-if (!buildGiven || !/^\d+$/.test(port ?? "")) {
-    console.error("usage: node client-host-chain.mjs <build folder> <https port>   (there is no default port: a default would be somebody's chain)");
+// THE ARGUMENTS: the build folder and the port; then nothing (the walk's mode), or `--` and a program with its own
+// arguments (a program's mode), with `--bare` before the `--` for the bare chain. Everything after the first `--` is
+// the program's, a later `--` too. Anything else is refused: a `--bare` nothing reads would be a chain nobody asked for.
+const argv = process.argv.slice(2);
+const dash = argv.indexOf("--");
+const [buildGiven, port, ...flags] = dash < 0 ? argv : argv.slice(0, dash);
+const [program, ...programArgs] = dash < 0 ? [] : argv.slice(dash + 1);
+const bare = flags.length === 1 && flags[0] === "--bare";
+if (!buildGiven || !/^\d+$/.test(port ?? "") || (flags.length > 0 && !bare) || (bare && dash < 0) || (dash >= 0 && !program)) {
+    console.error(
+        "usage: node client-host-chain.mjs <build folder> <https port>\n" +
+            "         (the walk, on a chain of its own)\n" +
+            "       node client-host-chain.mjs <build folder> <https port> [--bare] -- <program> [arguments...]\n" +
+            "         (a program in the walk's place; --bare: on the bare chain)\n" +
+            "       (there is no default port: a default would be somebody's chain)",
+    );
     process.exit(2);
 }
 const here = path.dirname(fileURLToPath(import.meta.url));
 const build = path.resolve(buildGiven);
 const host = process.env.PSIBASE_HOST ?? "clienthost.localhost";
 const walkFile = path.join(here, "client-host.mjs");
+/** What is run on the chain, in words: the walk, or the program in its place. */
+const whatRuns = program ? "the program" : "the walk";
 const tools = { node: path.join(build, "rust/rust-node-target/release/psinode-rs"), psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages") };
 // The node's head is one packed record: it is read by the shared library's own reader, from its source, which imports
 // nothing (replay-modes.mjs beside this file takes it the same way).
@@ -71,9 +104,27 @@ const refuse = (why) => {
 };
 const given = (name) => (process.env[name] ? [[name, process.env[name]]] : []);
 if (!/^[a-z][a-z0-9-]*\.localhost$/.test(host)) refuse(`PSIBASE_HOST is not one name under .localhost: ${host}`);
-if (!process.env.VERIFY_WASM !== !process.env.VERIFY_SCHEMA) refuse("VERIFY_WASM and VERIFY_SCHEMA are given together or not at all");
-for (const [what, file] of [["the walk", walkFile], ["the build's node", tools.node], ["the build's psibase", tools.psibase], ["the build's packages", tools.packages], ...given("SHOP_PLUGIN"), ...given("VERIFY_WASM"), ...given("VERIFY_SCHEMA")])
+// (The walk's own inputs are looked at where the walk is run, and only there.)
+const walkNeeds = program ? [] : [...given("SHOP_PLUGIN"), ...given("VERIFY_WASM"), ...given("VERIFY_SCHEMA")];
+if (!program && !process.env.VERIFY_WASM !== !process.env.VERIFY_SCHEMA) refuse("VERIFY_WASM and VERIFY_SCHEMA are given together or not at all");
+for (const [what, file] of [...(program ? [] : [["the walk", walkFile]]), ["the build's node", tools.node], ["the build's psibase", tools.psibase], ["the build's packages", tools.packages], ...walkNeeds])
     if (!fs.existsSync(file)) refuse(`${what} is not there: ${file}`);
+// (The program: a file that can be run, where the system will look for it: the path given, or, for a bare name, the
+// folders of PATH.)
+if (program) {
+    const runnable = (file) => {
+        try {
+            fs.accessSync(file, fs.constants.X_OK);
+            return fs.statSync(file).isFile();
+        } catch {
+            return false;
+        }
+    };
+    const places = program.includes("/") ? [path.resolve(program)] : (process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, program));
+    if (!places.some(runnable)) refuse(`the program is not there, or is not a file that can be run: ${program}`);
+}
+/** The program's arguments with the run's values in them: the four texts of the header, in one pass, and nothing else. */
+const filled = (values) => programArgs.map((text) => text.replace(/\{(CHAIN_DIR|BUILD|HOST|PORT)\}/g, (_, name) => values[name]));
 
 const started = Date.now();
 const run = fs.mkdtempSync(RUN_PREFIX);
@@ -83,7 +134,7 @@ const socket = path.join(dirs.chain, "socket");
 const caPem = path.join(dirs.ca, "ca.pem");
 console.log(`started ${new Date(started).toISOString()}; the run folder: ${run}`);
 
-/** `node`, `tool`, `walk`: this program's own children, as it last had them. `red`: why the run is not green. */
+/** `node`, `tool`, `walk` (the walk, or the program in its place): this program's own children, as it last had them. `red`: why the run is not green. */
 const state = { node: undefined, nodeWhy: undefined, tool: undefined, walk: undefined, red: [], kept: false, finished: false, finishing: undefined };
 /** Whether a child of this program's is still there, by its own handle. */
 const running = (child) => !!child && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
@@ -168,8 +219,8 @@ process.on("exit", () => {
     console.log(there.length ? `LEFT BEHIND: ${there.join("; ")}` : `nothing is left: the node is stopped and ${run} is removed`);
     if (there.length && !process.exitCode) process.exitCode = 1;
 });
-// A SIGNAL THIS PROGRAM CAN CATCH: a walk that is running, its own child, is passed the signal and the run goes on to
-// its end from there; with no walk running, the end is made at once.
+// A SIGNAL THIS PROGRAM CAN CATCH: a walk that is running (or the program in its place), its own child, is passed the
+// signal and the run goes on to its end from there; with none running, the end is made at once.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(signal, () => {
         state.red.push(`ended by ${signal}`);
@@ -242,9 +293,9 @@ const ask = (name, target, { method = "GET", headers = {}, body } = {}) =>
         request.end(body);
     });
 /** A request to the node's https port as a visitor's program on this machine makes it, taking only a certificate under the run CA. */
-const askPort = (name, target) =>
+const askPort = (name, target, headers = {}) =>
     new Promise((resolve, reject) => {
-        const request = https.request({ host: "127.0.0.1", port: Number(port), servername: name, path: target, agent: false, ca: fs.readFileSync(caPem), headers: { Host: `${name}:${port}` } }, (reply) => read(reply, resolve));
+        const request = https.request({ host: "127.0.0.1", port: Number(port), servername: name, path: target, agent: false, ca: fs.readFileSync(caPem), headers: { Host: `${name}:${port}`, ...headers } }, (reply) => read(reply, resolve));
         request.on("error", reject);
         request.setTimeout(15000, () => request.destroy(new Error("no answer in 15 s")));
         request.end();
@@ -377,7 +428,10 @@ const openSignup = async (token) => {
     return open.slice(0, 200);
 };
 
-/** The walk's status: undefined while it has not ended with one. `ready`: the chain was made ready and the walk was started on it. */
+/**
+ * The walk's status (or the program's, in its place): undefined while it has not ended with one. `ready`: the chain
+ * was made ready and the walk, or the program, was started on it.
+ */
 let status;
 let ready = false;
 try {
@@ -390,11 +444,13 @@ try {
     });
     // (The node's own services, as boot-chain.sh and tools/tokens-demo/demo-chain.sh install them: sign-up, the
     // history indexer, the event socket. The wallet and the home page are in DevDefault: nothing is installed on the
-    // chain after its boot.)
-    await stage("the node's own services installed: XSignup, XIndex, XEvents", async () => {
-        await psibase("the install of XSignup", ["install", "--package-source", tools.packages, "--local", "-y", "XSignup"]);
-        await psibase("the install of XIndex and XEvents", ["install", "--package-source", tools.packages, "--local", "-y", "XIndex", "XEvents"]);
-    });
+    // chain after its boot. THE BARE CHAIN has none of the three, and with them goes what needs them: sign-up, and
+    // the gate, which sends a visitor to a sign-in nobody could get through.)
+    if (!bare)
+        await stage("the node's own services installed: XSignup, XIndex, XEvents", async () => {
+            await psibase("the install of XSignup", ["install", "--package-source", tools.packages, "--local", "-y", "XSignup"]);
+            await psibase("the install of XIndex and XEvents", ["install", "--package-source", tools.packages, "--local", "-y", "XIndex", "XEvents"]);
+        });
     let token;
     // (The network's token, made by the boot: the walk reads it in <chain>/psi-token. It is printed nowhere.)
     await stage("the network's token read and written to psi-token", async () => {
@@ -403,34 +459,55 @@ try {
         if (!Number.isInteger(token)) throw new Error("the chain has no network token: is the Genesis package in the build's DevDefault?");
         fs.writeFileSync(path.join(dirs.chain, "psi-token"), `${token}\n`);
     });
-    await stage("sign-up opened", () => openSignup(token));
-    // (From here a signed-out visit to an app is sent to the sign-in page, as it is on a deployment.)
-    await stage("the identity gate on", async () => {
-        const reply = await ask(`x-http.${host}`, "/identity_gate", { method: "PUT", body: JSON.stringify({ required: true }) });
-        if (reply.status < 200 || reply.status > 299) throw new Error(`x-http's /identity_gate: ${reply.status} ${reply.text.slice(0, 200)}`);
-    });
-    // (Asked as a visitor would, through the port: what the node presents there is taken by Node under the run CA.)
+    if (!bare) {
+        await stage("sign-up opened", () => openSignup(token));
+        // (From here a signed-out visit to an app is sent to the sign-in page, as it is on a deployment.)
+        await stage("the identity gate on", async () => {
+            const reply = await ask(`x-http.${host}`, "/identity_gate", { method: "PUT", body: JSON.stringify({ required: true }) });
+            if (reply.status < 200 || reply.status > 299) throw new Error(`x-http's /identity_gate: ${reply.status} ${reply.text.slice(0, 200)}`);
+        });
+    }
+    // (Asked as a visitor would, through the port: what the node presents there is taken by Node under the run CA. The
+    // bare chain has no sign-up service to ask: there the chain's head is asked for, which a visitor may read where no
+    // gate is on, and read as it is read over the socket.)
     await stage("the https port answers a visitor with a certificate under the run CA", async () => {
+        if (bare) {
+            const reply = await askPort(`transact.${host}`, "/common/tapos/head", { Accept: "application/octet-stream" });
+            if (reply.status !== 200) throw new Error(`https://transact.${host}:${port}/common/tapos/head: ${reply.status} ${reply.text.slice(0, 200)}`);
+            return `the chain's head, block ${readSigningHead(new Uint8Array(reply.bytes)).headNum}`;
+        }
         const reply = await askPort(`x-signup.${host}`, "/status");
         if (reply.status !== 200 || JSON.parse(reply.text).open !== true) throw new Error(`https://x-signup.${host}:${port}/status: ${reply.status} ${reply.text.slice(0, 200)}`);
+        return undefined;
     });
-    console.log(`chain: ready ${Math.round((Date.now() - started) / 1000)} s after the start`);
+    console.log(`chain: ready ${Math.round((Date.now() - started) / 1000)} s after the start${bare ? " (the bare chain: no XSignup, XIndex or XEvents, no sign-up, no gate)" : ""}`);
 
     const env = { ...process.env, PSIBASE_HOST: host, PSIBASE: tools.psibase, CHAIN_DIR: dirs.chain, PSIBASE_CA: dirs.ca, NODE_EXTRA_CA_CERTS: caPem, TMPDIR: dirs.tmp };
-    const mode = `SHOP_PLUGIN ${env.SHOP_PLUGIN ? "given" : "not given"}; ${env.VERIFY_WASM ? "VERIFY_WASM and VERIFY_SCHEMA given: the mode WITH the verify service" : "VERIFY_WASM and VERIFY_SCHEMA not given: the mode WITHOUT the verify service"}`;
-    console.log(`the walk on that chain: node ${path.basename(walkFile)} ${port} (${mode})\n`);
+    // WHAT IS RUN ON THE CHAIN: the walk beside this file, by this Node; or the program in its place, by its name and
+    // its arguments as they were given, the run's values put into the arguments. (The program's arguments are the
+    // caller's and are not repeated here: only their number is said.)
+    let file = process.execPath;
+    let args = [...process.execArgv, walkFile, String(port)];
+    if (program) {
+        file = program;
+        args = filled({ CHAIN_DIR: dirs.chain, BUILD: build, HOST: host, PORT: String(port) });
+        console.log(`the program on that chain, in the walk's place: ${program}, with ${args.length} argument${args.length === 1 ? "" : "s"}\n`);
+    } else {
+        const mode = `SHOP_PLUGIN ${env.SHOP_PLUGIN ? "given" : "not given"}; ${env.VERIFY_WASM ? "VERIFY_WASM and VERIFY_SCHEMA given: the mode WITH the verify service" : "VERIFY_WASM and VERIFY_SCHEMA not given: the mode WITHOUT the verify service"}`;
+        console.log(`the walk on that chain: node ${path.basename(walkFile)} ${port} (${mode})\n`);
+    }
     ready = true;
     const walked = await new Promise((resolve) => {
-        state.walk = spawn(process.execPath, [...process.execArgv, walkFile, String(port)], { stdio: "inherit", env });
+        state.walk = spawn(file, args, { stdio: "inherit", env });
         state.walk.on("error", (e) => resolve({ why: `it could not be started: ${e.message}` }));
         state.walk.on("exit", (code, signal) => resolve(signal ? { why: `it was ended by ${signal}` } : { code, why: code === 0 ? undefined : `it ended with status ${code}` }));
     });
     state.walk = undefined;
     status = walked.code;
-    if (walked.why) state.red.push(`the walk on the chain: ${walked.why}`);
+    if (walked.why) state.red.push(`${whatRuns} on the chain: ${walked.why}`);
 } catch (e) {
-    state.red.push(`${ready ? "the walk on the chain could not be run" : "the chain was not made ready, and no walk was run on it"}: ${String(e?.message ?? e).split("\n")[0]}`);
+    state.red.push(`${ready ? `${whatRuns} on the chain could not be run` : `the chain was not made ready, and ${program ? "the program was not" : "no walk was"} run on it`}: ${String(e?.message ?? e).split("\n")[0]}`);
 }
 await finish().catch((e) => state.red.push(`the end itself: ${String(e?.message ?? e).split("\n")[0]}`));
-// (The walk's status; 1 where it has none, and where it passed but the run is not green or something is left.)
+// (The walk's status, or the program's; 1 where it has none, and where it passed but the run is not green or something is left.)
 process.exit(state.red.length === 0 && left().length === 0 ? (status ?? 1) : status || 1);
