@@ -687,8 +687,11 @@ pub enum OwnKeys {
         needed: u8,
     },
     /// By proposal. `unread` is none where everything was read and the keys are not enough (the record
-    /// has too few, or this device holds too few). Otherwise it says WHAT COULD NOT BE READ, in the
-    /// words it failed with: the send still goes by proposal, and those words go with it.
+    /// has too few, or this device holds too few). Otherwise it says WHAT WAS NOT READ, AND WHY: the
+    /// send still goes by proposal, and those words go with it. EACH STATE HAS A SENTENCE OF ITS OWN,
+    /// as in the caution of a description and in the rule: a read that failed ("could not be read") is
+    /// not a record that was answered and cannot be read ("was answered and cannot be read"), whatever
+    /// stands in the brackets.
     Propose { unread: Option<String> },
 }
 
@@ -717,6 +720,12 @@ pub fn own_keys(
         unread: Some(format!("{account} sends by proposal here: {what}")),
     };
     let unread = |what: &str, why: &str| said(format!("{what} could not be read ({why})"));
+    // (Not a read that failed: the record came, and it is what cannot be read.)
+    let broken = |why: &str| {
+        said(format!(
+            "its record was answered and cannot be read ({why})"
+        ))
+    };
     let record = match record {
         Asked::Shown(record) => record,
         // Not one of its people: no key of it is known here, and nothing failed.
@@ -731,11 +740,11 @@ pub fn own_keys(
     };
     let keys = match key_members(record) {
         Ok(keys) => keys,
-        Err(why) => return unread("its record", &why),
+        Err(why) => return broken(&why),
     };
     let needed = match needed_for(record, actions) {
         Ok(needed) => needed,
-        Err(why) => return unread("its record", &why),
+        Err(why) => return broken(&why),
     };
     if keys.len() < needed as usize {
         return OwnKeys::Propose { unread: None };

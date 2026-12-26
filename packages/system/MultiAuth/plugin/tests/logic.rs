@@ -698,7 +698,7 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
         own_keys("acme", &Asked::Shown(garbled), &acts, never),
         OwnKeys::Propose {
             unread: Some(
-                "acme sends by proposal here: its record could not be read \
+                "acme sends by proposal here: its record was answered and cannot be read \
                  (member 3: its checker is 8 zero bytes, which name no code)"
                     .to_string()
             )
@@ -718,7 +718,8 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
             own_keys("acme", &Asked::Shown(numberless), &acts, never),
             OwnKeys::Propose {
                 unread: Some(format!(
-                    "acme sends by proposal here: its record could not be read ({why})"
+                    "acme sends by proposal here: its record was answered and cannot be read \
+                     ({why})"
                 ))
             },
             "{why}"
@@ -729,7 +730,7 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
         own_keys("acme", &Asked::Shown(json!(null)), &acts, never),
         OwnKeys::Propose {
             unread: Some(
-                "acme sends by proposal here: its record could not be read \
+                "acme sends by proposal here: its record was answered and cannot be read \
                  (it gives no number for `approvalsNeeded`)"
                     .to_string()
             )
@@ -761,6 +762,79 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
         ),
         "acme sends by proposal, and nobody is there to propose it. \
          (acme sends by proposal here: its record could not be read (x).)"
+    );
+}
+
+/// THE FAULT: two states of a read printed as ONE sentence. On a send, a read that failed and a record
+/// that was answered and cannot be read were both "its record could not be read (...)", while the
+/// caution of a description and the rule told the two apart. A person who is told "could not be read"
+/// tries again; a record that cannot be read does not get better by that. On each of the three surfaces
+/// every state that is said has a sentence of its own, also where what stands in the brackets is the same.
+#[test]
+fn a_read_that_failed_and_a_record_that_cannot_be_read_are_two_sentences_on_every_surface() {
+    let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
+    let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
+        panic!("the vault is not asked about a record that was not read")
+    };
+    // THE SAME WORDS IN THE BRACKETS FOR BOTH: a read that failed with them, and a record that came
+    // without the number, of which each of the three readers says them.
+    let why = "it gives no number for `approvalsNeeded`";
+    let failed = Asked::Failed(why.to_string());
+    let broken = Asked::Shown(
+        json!({ "members": [], "membersHidden": false, "approvers": 1, "lifetime": WEEK }),
+    );
+    let on_a_send = |asked: &Asked| match own_keys("acme", asked, &acts, never) {
+        OwnKeys::Propose { unread: Some(said) } => said,
+        other => panic!("{asked:?} says nothing on a send: {other:?}"),
+    };
+    let in_a_caution = |asked: &Asked| record_to_compare("acme", asked).unwrap_err();
+    let of_the_rule = |asked: &Asked| rule_of("acme", asked).unwrap_err();
+
+    assert_eq!(
+        [on_a_send(&failed), on_a_send(&broken)],
+        [
+            format!("acme sends by proposal here: its record could not be read ({why})"),
+            format!(
+                "acme sends by proposal here: its record was answered and cannot be read ({why})"
+            ),
+        ]
+    );
+    assert_eq!(
+        [in_a_caution(&failed), in_a_caution(&broken)],
+        [
+            format!(
+                "acme's record as it is now could not be read ({why}): what this would change is \
+                 not compared with it."
+            ),
+            format!(
+                "acme's record as it is now was answered and cannot be read ({why}): what this \
+                 would change is not compared with it."
+            ),
+        ]
+    );
+    assert_eq!(
+        [of_the_rule(&failed), of_the_rule(&broken)],
+        [
+            format!("acme's rule could not be read: {why}"),
+            format!("acme's rule was answered and cannot be read: {why}"),
+        ]
+    );
+
+    // EVERY STATE THAT A SURFACE SAYS, IT SAYS IN A SENTENCE NO OTHER STATE HAS THERE.
+    let said = [failed, broken, Asked::NoSession, Asked::NoRecord];
+    let each_its_own = |sentences: Vec<String>| {
+        let different: std::collections::BTreeSet<&String> = sentences.iter().collect();
+        assert_eq!(different.len(), sentences.len(), "{sentences:?}");
+    };
+    each_its_own(said.iter().map(on_a_send).collect());
+    each_its_own(said.iter().map(of_the_rule).collect());
+    // (A caution says the two kinds of "not shown" as well.)
+    let hidden = json!({ "members": [], "membersHidden": true });
+    each_its_own(
+        said.iter()
+            .chain(&[Asked::NotMember, Asked::Public(hidden)])
+            .map(in_a_caution)
+            .collect(),
     );
 }
 
