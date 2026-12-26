@@ -6,7 +6,8 @@
 
 mod common;
 
-use common::{sample, Host, Prepared};
+use common::{said, sample, Host, Node, Prepared};
+use serde_json::json;
 
 const SHARED: &str = include_str!("../../ui/new/src/queries/shared.graphql");
 
@@ -112,4 +113,129 @@ fn the_account_pages_query_and_its_answers() {
     let item = host.items(page).pop().unwrap();
     assert!(!item.followed);
     kept("waiting.unfollowed.answer", &item.answer);
+}
+
+/// What the same query is answered as THE PERSON'S OWN COMMANDS reach the chain, beside somebody else's change of
+/// the same account. A command of that page is done when one of these answers shows what it did (its `approve`,
+/// `reject`, `withdraw`, the two sends and the two proposals): the same kind of files, read by that page's tests.
+#[test]
+fn the_account_pages_answers_as_the_person_acts() {
+    let mut host = Host::start(sample());
+    let page = host.open(Prepared::new(WAITING).request());
+    host.item(page);
+
+    // She approves what waits in larimerllc: with hers it has its approvals (2 of 3).
+    let events = host.node.approve(31, "alice");
+    host.block(events);
+    kept("waiting.own-approved.answer", &host.item(page).answer);
+
+    // It is sent: nothing waits there.
+    let events = host.node.close(31, 2, "");
+    host.block(events);
+    kept("waiting.gone.answer", &host.item(page).answer);
+
+    // Somebody else proposes there (32).
+    let (_, events) = host
+        .node
+        .propose("larimerllc", "bob", "new desks", &[("tokens", "credit")]);
+    host.block(events);
+    kept("waiting.other-proposed.answer", &host.item(page).answer);
+
+    // She proposes there herself (33).
+    let (_, events) = host
+        .node
+        .propose("larimerllc", "alice", "the roof", &[("tokens", "credit")]);
+    host.block(events);
+    kept("waiting.own-proposed.answer", &host.item(page).answer);
+
+    // She rejects the other one: it stays open.
+    let events = host.node.reject(32, "alice");
+    host.block(events);
+    kept("waiting.own-rejected.answer", &host.item(page).answer);
+
+    // A change of control (34), which takes all three: she approves it, and it does not have its approvals.
+    let (control, events) = host.node.propose(
+        "larimerllc",
+        "bob",
+        "dave approves too",
+        &[("auth-multi", "setRecord")],
+    );
+    host.block(events);
+    host.item(page);
+    let events = host.node.approve(control, "alice");
+    host.block(events);
+    kept("waiting.own-approved-short.answer", &host.item(page).answer);
+}
+
+/// A person and an account WHOSE NAMES DO NOT FIT THEIR NUMBERS (long names, gofractally/psibase#2608): the
+/// world of that page's own tests of such names. In our-team-of-2026-treasur alice, tkpklnzl and carol approve,
+/// and everything takes all three; one proposal of alice's is open, which `also` approved too. The person is
+/// tkpklnzl.
+const TEAM: &str = "our-team-of-2026-treasur";
+const HASHED: &str = "tkpklnzl";
+
+fn team(also: &[&str]) -> Host {
+    let mut node = Node::default();
+    node.block = 40;
+    node.reader = HASHED.to_string();
+    node.set_record(TEAM, &[("alice", 3), (HASHED, 3), ("carol", 3)], 3, 3);
+    let (id, _) = node.propose(TEAM, "alice", "", &[("auth-multi", "inviteMembers")]);
+    for member in also {
+        node.approve(id, member);
+    }
+    Host::start_with(node, HASHED, false)
+}
+
+/// What the same query is answered as SUCH A PERSON'S OWN COMMANDS reach the chain. The service says them and
+/// the account as the texts of their numbers; the answers name both BY NAME, as the page does, and a command of
+/// the page is done by finding the person in them: the same kind of files, read by that page's tests.
+#[test]
+fn the_account_pages_answers_for_names_that_do_not_fit_their_numbers() {
+    assert!(said(TEAM).starts_with('#') && said(HASHED).starts_with('#'));
+    let waiting = Prepared::new(WAITING);
+    let row = |answer: &[u8]| waiting.read(answer)["data"]["shared"][0].clone();
+
+    // What waits for the person there: alice's proposal, approved by her.
+    let mut host = team(&[]);
+    let page = host.open(waiting.request());
+    kept("waiting.names.answer", &host.item(page).answer);
+
+    // The person approves: two of the three it takes.
+    let events = host.node.approve(31, HASHED);
+    host.block(events);
+    let item = host.item(page);
+    assert_eq!(
+        (
+            &row(&item.answer)["account"],
+            &row(&item.answer)["waiting"][0]["approved"]
+        ),
+        (&json!(TEAM), &json!(["alice", HASHED]))
+    );
+    kept("waiting.names.own-approved-short.answer", &item.answer);
+}
+
+/// The same where THE LAST APPROVAL IS SUCH A PERSON'S (carol approved before): with theirs it has its approvals,
+/// and it is sent.
+#[test]
+fn the_account_pages_answers_for_the_last_approval_of_such_a_person() {
+    let waiting = Prepared::new(WAITING);
+    let row = |answer: &[u8]| waiting.read(answer)["data"]["shared"][0]["waiting"][0].clone();
+    let mut host = team(&["carol"]);
+    let page = host.open(waiting.request());
+    let item = host.item(page);
+    assert_eq!(row(&item.answer)["approved"], json!(["alice", "carol"]));
+    kept("waiting.names.last.answer", &item.answer);
+    let events = host.node.approve(31, HASHED);
+    host.block(events);
+    let item = host.item(page);
+    assert_eq!(
+        (&row(&item.answer)["approved"], &row(&item.answer)["ready"]),
+        (&json!(["alice", "carol", HASHED]), &json!(true))
+    );
+    kept("waiting.names.own-approved.answer", &item.answer);
+
+    // It is sent: nothing waits there.
+    let events = host.node.close(31, 2, "");
+    host.block(events);
+    kept("waiting.names.gone.answer", &host.item(page).answer);
 }

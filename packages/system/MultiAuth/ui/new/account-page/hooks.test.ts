@@ -6,6 +6,8 @@
 //   person's own send is another call, made only when asked for. (What the chain does with either, and who is
 //   billed: ../../service/src/tests/billing.rs. What makes the mark: ../../plugin/tests/logic.rs.)
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
@@ -103,12 +105,29 @@ describe("what an action would do", () => {
 });
 
 describe("the send of a proposal that has its approvals", () => {
-    const ME = "bob";
-    /** The proposal's account: by its name, as a read says an account. */
+    /** The person signed in, and the proposal's account: each by its name, as a read says an account. */
+    const ME = "tkpklnzl";
     const ACCOUNT = "our-team-of-2026-treasur";
+    /**
+     * WHAT WAITS, AS THE CLIENT PLUGIN ANSWERS A COMMAND'S LIVE QUERY when it is opened: `waits()` names the answer
+     * the plugin wrote for that state, for this person and account, in its own tests (../src/fixtures/waiting.names.*,
+     * kept by ../../../client-plugin/tests/page_queries.rs). A command that was taken is done when such an answer
+     * shows what it did (commands-live.test.ts holds that part); what is held here is what it sends, and answers.
+     */
+    const answering = (waits: () => string) => {
+        world.plugin = {
+            live: (_query, onItem) => {
+                let open = true;
+                queueMicrotask(() => open && onItem({ block: 43, pending: false, followed: true, answer: new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../src/fixtures", `${waits()}.bin`))) }));
+                return () => void (open = false);
+            },
+            onState: (handler) => (handler({ status: "live", user: ME, reason: "" }), () => {}),
+            onSession: () => () => {},
+        };
+    };
     /** A proposal as the client plugin gives one to a page (`proposal`): approved by enough, not sent. */
     const held = (over: Record<string, unknown> = {}) => ({
-        id: "7",
+        id: "31",
         account: ACCOUNT,
         on_behalf_of: [],
         points_at: "0",
@@ -137,6 +156,7 @@ describe("the send of a proposal that has its approvals", () => {
     /** The plugin's calls, each answered (or failed) in turn by `answers`; a call that goes through sends the proposal. */
     const sending = async (answers: (Error | null)[], now: Record<string, unknown> | null = held()) => {
         world.read = async (method) => (method === "proposal" ? now : []);
+        answering(() => (now ? "waiting.names.own-approved.answer" : "waiting.names.gone.answer"));
         world.functionCall = async (call) => {
             calls.push(call);
             const answer = answers.shift();
@@ -150,14 +170,14 @@ describe("the send of a proposal that has its approvals", () => {
 
     it("is the account's own send: ONE call of the service's plugin, with the proposal's account and its number, answered as sent", async () => {
         await sending([null]);
-        expect(await hooks.sendPreApproved(7)).toStrictEqual({ sent: true });
-        expect(calls).toEqual([{ service: "auth-multi", plugin: "plugin", intf: "api", method: "sendPreApproved", params: [ACCOUNT, 7n] }]);
+        expect(await hooks.sendPreApproved(31)).toStrictEqual({ sent: true });
+        expect(calls).toEqual([{ service: "auth-multi", plugin: "plugin", intf: "api", method: "sendPreApproved", params: [ACCOUNT, 31n] }]);
     });
 
     it("where the plugin marks it \"out of fuel\" that is answered, with the proposal's account; nothing is thrown, and nothing more is sent", async () => {
         await sending([marked()]);
-        expect(await hooks.sendPreApproved(7)).toStrictEqual({ sent: false, outOfFuel: ACCOUNT });
-        expect(calls.map((call) => [call.method, call.params])).toEqual([["sendPreApproved", [ACCOUNT, 7n]]]);
+        expect(await hooks.sendPreApproved(31)).toStrictEqual({ sent: false, outOfFuel: ACCOUNT });
+        expect(calls.map((call) => [call.method, call.params])).toEqual([["sendPreApproved", [ACCOUNT, 31n]]]);
     });
 
     it("goes by the plugin's mark alone: the network's own words, the same words from anybody else, and every other refusal are thrown as they came", async () => {
@@ -178,26 +198,26 @@ describe("the send of a proposal that has its approvals", () => {
         ]) {
             calls = [];
             await sending([failure]);
-            await expect(hooks.sendPreApproved(7), failure.message).rejects.toBe(failure);
+            await expect(hooks.sendPreApproved(31), failure.message).rejects.toBe(failure);
             expect(calls.map((call) => call.method), failure.message).toEqual(["sendPreApproved"]);
         }
     });
 
     it("a proposal that is not open any more is not sent at all", async () => {
         await sending([], null);
-        await expect(hooks.sendPreApproved(7)).rejects.toThrow("That proposal is not open any more.");
+        await expect(hooks.sendPreApproved(31)).rejects.toThrow("That proposal is not open any more.");
         expect(calls).toEqual([]);
     });
 
     it("the person's own send is ONE call, with the proposal's number and nothing else, and what it is refused for is thrown as it came", async () => {
         await sending([null]);
-        expect(await hooks.payAndSend(7)).toBeUndefined();
-        expect(calls).toEqual([{ service: "auth-multi", plugin: "plugin", intf: "api", method: "payAndSend", params: [7n] }]);
+        expect(await hooks.payAndSend(31)).toBeUndefined();
+        expect(calls).toEqual([{ service: "auth-multi", plugin: "plugin", intf: "api", method: "payAndSend", params: [31n] }]);
         // (Its own "out of fuel" would be the person's: never answered as the account's.)
         for (const failure of [marked(), pluginError("transact", "plugin", `${ME} has insufficient resource balance`)]) {
             calls = [];
             await sending([failure]);
-            await expect(hooks.payAndSend(7), failure.message).rejects.toBe(failure);
+            await expect(hooks.payAndSend(31), failure.message).rejects.toBe(failure);
             expect(calls.map((call) => call.method), failure.message).toEqual(["payAndSend"]);
         }
     });
@@ -206,12 +226,13 @@ describe("the send of a proposal that has its approvals", () => {
         const before = held({ approved: [{ member: "alice", when: "2026-12-14T02:15:00" }, { member: "carol", when: "2026-12-14T03:15:00" }], can_still_approve: [ME], approvals: "2", complete: false });
         let now: Record<string, unknown> = before;
         world.read = async (method) => (method === "proposal" ? now : []);
+        answering(() => (now === before ? "waiting.names.last.answer" : "waiting.names.own-approved.answer"));
         world.functionCall = async (call) => {
             calls.push(call);
             now = held();
         };
         await hooks.awaiting(ME);
-        expect(await hooks.approve(7)).toBe(true);
-        expect(calls).toEqual([{ service: "auth-multi", plugin: "plugin", intf: "api", method: "approve", params: [7n] }]);
+        expect(await hooks.approve(31)).toBe(true);
+        expect(calls).toEqual([{ service: "auth-multi", plugin: "plugin", intf: "api", method: "approve", params: [31n] }]);
     });
 });

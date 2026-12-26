@@ -524,16 +524,23 @@ const drawPeople = async () => {
                 go(edit.confirm ? "Confirm and save" : "Save", `lg${changed ? "" : " off"}`, {
                     disabled: !changed,
                     data: { do: "save" },
-                    onclick: async () => {
+                    onclick: async (event) => {
                         if (!edit.confirm) return (edit.confirm = true), void drawPeople();
+                        // ON ITS WAY, until the chain shows it (the hooks' part): the button says so, and nothing of
+                        // the form can be pressed or typed in meanwhile. However long that takes, nothing else is said.
+                        for (const control of document.querySelectorAll("#tab button, #tab input")) control.disabled = true;
+                        event.currentTarget.textContent = "Saving…";
                         let id;
                         try {
                             if (edit.added.length) id = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
                             if (recordChanged) id = await hooks.proposeSetRecord(who, next, "");
                         } catch (e) {
                             // REFUSED: said, and nothing more is sent. What the person changed stays on the page as it
-                            // is, to be saved again.
-                            if (id === undefined) return sayNot("Not saved", e);
+                            // is (drawn again, its controls back), to be saved again.
+                            if (id === undefined) {
+                                await drawPeople();
+                                return sayNot("Not saved", e);
+                            }
                             // THE INVITES WERE TAKEN, and the record's change was refused after them: that proposal
                             // stands, and is said by its number. The people invited are no longer unsaved (pressing
                             // again proposes the rest alone, and nobody twice); the tab is drawn again from the
@@ -771,6 +778,9 @@ const openProposal = (p, told, who, maySend) => {
     const dot = (yes, n) => h("span", { class: `d${yes ? " y" : ""}`, text: yes ? "✓" : String(n) });
     const twoStep = h("div", { class: "two-step" }, dot(done, 1), h("span", {}, h("b", { text: "Your approval" })), h("span", { class: `ln${done ? " y" : ""}` }), dot(done, 2), h("span", { text: `Sent as ${hooks.nameOf(p.sentAs)}` }));
     const finish = h("div", { class: "finish" });
+    // A PRESS THAT IS ON ITS WAY, until the chain shows it (the hooks' part): the pressed button says so ("Approving…",
+    // "Rejecting…", "Withdrawing…", "Sending…") and none of the proposal's controls can be pressed meanwhile. However
+    // long that takes, nothing else is said: no clock ends it.
     const busy = (event, text) => {
         for (const b of finish.children) b.disabled = true;
         event.currentTarget.textContent = text;
@@ -788,11 +798,11 @@ const openProposal = (p, told, who, maySend) => {
     if (done) finish.append(go("Sent", "lg off", { disabled: true }));
     // (Ready: "Send now" for a member who may propose or approve, whether or not they approved it. Whoever may only
     // look is shown that it is ready, and no control for it.)
-    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), maySend && send].filter(Boolean));
-    else if (own) finish.append(go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }));
+    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: (event) => (busy(event, "Withdrawing…"), answer(p, "withdraw")) }), maySend && send].filter(Boolean));
+    else if (own) finish.append(go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: (event) => (busy(event, "Withdrawing…"), answer(p, "withdraw")) }));
     else if (mayApprove)
         finish.append(
-            go("Reject", "lg danger", { data: { do: "reject" }, onclick: () => answer(p, "reject") }),
+            go("Reject", "lg danger", { data: { do: "reject" }, onclick: (event) => (busy(event, "Rejecting…"), answer(p, "reject")) }),
             go(last ? "Approve and send" : "Approve", "lg", {
                 data: { do: "approve" },
                 onclick: async (event) => {

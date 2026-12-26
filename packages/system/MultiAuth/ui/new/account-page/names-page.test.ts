@@ -5,6 +5,10 @@
 //   - a read says every account BY ITS NAME: the host writes an account of a compiled answer by its name before
 //     the client plugin has it (packages/user/Supervisor/ui/src/host/pql.ts, `compiled`), and the plugin hands the
 //     texts on;
+//   - a live answer of what waits says every account BY ITS NAME too: the bytes the plugin wrote for this very person
+//     and account in its own tests (../src/fixtures/waiting.names.*, kept by
+//     ../../../client-plugin/tests/page_queries.rs). A command is done when such an answer shows what it did, so the
+//     person must be found in it by the name the page has for them;
 //   - `describe` works an action's packed arguments out itself and says an account as the text of its number,
 //     which is no name where the name does not fit the number (`#` and 13 characters); the client plugin's `names`
 //     gives the names.
@@ -18,6 +22,8 @@
 //   - the People tab knows which row is theirs;
 //   - the address the host is given for an action of the account opens the account's page.
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import fs from "node:fs";
+import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
@@ -61,7 +67,7 @@ const RECORD = {
     your_level: "approve",
 };
 const held = (over: Record<string, unknown> = {}) => ({
-    id: "7",
+    id: "31",
     account: ACCOUNT,
     on_behalf_of: [],
     points_at: "0",
@@ -96,8 +102,29 @@ const DESCRIBED = {
 /** What the service has now, and what was sent to it. */
 let now: Record<string, unknown> | null = held();
 let sent: { method: string; params: unknown[] }[] = [];
+/**
+ * WHAT WAITS NOW, AS THE CLIENT PLUGIN ANSWERS THE PAGE'S LIVE QUERY: the name of the answer it wrote for that state
+ * (`waiting.names.*`). A query is answered when it is opened, and every open one again when the service took a
+ * command (`took`).
+ */
+let waits = "waiting.names.answer";
+let open = new Set<(item: any) => void>();
+const answered = () => ({ block: 43, pending: false, followed: true, answer: new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../src/fixtures", `${waits}.bin`))) });
+const took = (name: string) => {
+    waits = name;
+    for (const onItem of [...open]) onItem(answered());
+};
 const serve = () => {
     world.preLoadPlugins = async () => {};
+    world.plugin = {
+        live: (_query, onItem) => {
+            open.add(onItem);
+            queueMicrotask(() => open.has(onItem) && onItem(answered()));
+            return () => void open.delete(onItem);
+        },
+        onState: (handler) => (handler({ status: "live", user: ME, reason: "" }), () => {}),
+        onSession: () => () => {},
+    };
     world.read = async (method, args) => {
         if (method === "names") return (args.accounts as string[]).map((account) => NAMES[account] ?? account);
         // (The service has a record of the account of the address, and of no other account.)
@@ -112,7 +139,10 @@ const serve = () => {
         if (call.method === "describe") return structuredClone(DESCRIBED);
         sent.push({ method: call.method, params: call.params });
         // (The service takes the person's approval.)
-        if (call.method === "approve") now = held({ approved: [...(held().approved as any[]), { member: ME, when: "2026-12-14T04:15:00" }], can_still_approve: ["carol"], approvals: "2" });
+        if (call.method === "approve") {
+            now = held({ approved: [...(held().approved as any[]), { member: ME, when: "2026-12-14T04:15:00" }], can_still_approve: ["carol"], approvals: "2" });
+            took("waiting.names.own-approved-short.answer");
+        }
         return undefined;
     };
 };
@@ -135,6 +165,8 @@ beforeAll(async () => {
 beforeEach(() => {
     now = held();
     sent = [];
+    waits = "waiting.names.answer";
+    open = new Set();
     serve();
 });
 
@@ -142,7 +174,7 @@ describe("the page of an account, for a person, whose names do not fit their num
     it("lists what waits for the person as waiting for them, and says by name whom it would add", async () => {
         await show("waiting");
         expect(texts("h2[data-section]")).toEqual(["Waiting for you"]);
-        const card = q(`[data-proposal="7"]`)!;
+        const card = q(`[data-proposal="31"]`)!;
         expect(card.querySelector(".title")!.textContent).toBe(`Invite ${ADDED} to ${ACCOUNT}`);
         expect(card.querySelector(".sub2")!.textContent).toContain(`${ACCOUNT} · proposed by alice`);
         expect(card.querySelector(".meter small")!.textContent).toContain("you or carol can approve");
@@ -150,7 +182,7 @@ describe("the page of an account, for a person, whose names do not fit their num
     });
 
     it("offers them Approve and Reject on the proposal's own page, which says by name whom it would add", async () => {
-        await show("waiting/7");
+        await show("waiting/31");
         expect(texts(`[data-do="reject"], [data-do="approve"]`)).toEqual(["Reject", "Approve"]);
         expect(texts(`[data-told] .big-title`)).toEqual([`Invite ${ADDED} to ${ACCOUNT}`]);
         expect(texts(`[data-section="Invited"] .k b`)).toEqual([ADDED]);
@@ -158,40 +190,47 @@ describe("the page of an account, for a person, whose names do not fit their num
     });
 
     it("says their approval as soon as the service has it", async () => {
-        await show("waiting/7");
+        await show("waiting/31");
         q(`[data-do="approve"]`)!.click();
         await settle();
-        expect(sent).toEqual([{ method: "approve", params: [7n] }]);
+        expect(sent).toEqual([{ method: "approve", params: [31n] }]);
         expect(q("#said")?.textContent).toContain("Approved. 2 of 3 have approved.");
     });
 
     it("takes their last approval, then asks for the account's send by the account's name; where the account is out of fuel the offer says both by name, and \"Pay from\" is the person's own send", async () => {
         const last = { approved: [...(held().approved as any[]), { member: "carol", when: "2026-12-14T03:15:00" }], can_still_approve: [ME], approvals: "2" };
         now = held(last);
+        waits = "waiting.names.last.answer";
         // (The service's own plugin's error for an account that cannot pay: its mark, as a failed call carries it.)
         const broke = Object.assign(new Error(`out-of-fuel: ${ACCOUNT} is out of fuel`), { name: "PluginError", pluginId: { service: "auth-multi", plugin: "plugin" } });
         world.functionCall = async (call) => {
             if (call.method === "describe") return structuredClone(DESCRIBED);
             sent.push({ method: call.method, params: call.params });
-            if (call.method === "approve") now = held({ approved: [...last.approved, { member: ME, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "3", complete: true });
+            if (call.method === "approve") {
+                now = held({ approved: [...last.approved, { member: ME, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "3", complete: true });
+                took("waiting.names.own-approved.answer");
+            }
             if (call.method === "sendPreApproved") throw broke;
-            if (call.method === "payAndSend") now = null;
+            if (call.method === "payAndSend") {
+                now = null;
+                took("waiting.names.gone.answer");
+            }
             return undefined;
         };
-        await show("waiting/7");
+        await show("waiting/31");
         expect(texts(`[data-do="approve"]`)).toEqual(["Approve and send"]);
         q(`[data-do="approve"]`)!.click();
         await settle();
         expect(sent).toEqual([
-            { method: "approve", params: [7n] },
-            { method: "sendPreApproved", params: [ACCOUNT, 7n] },
+            { method: "approve", params: [31n] },
+            { method: "sendPreApproved", params: [ACCOUNT, 31n] },
         ]);
         expect(texts("#offer .sheet h3, #offer .sheet p")).toEqual([`@${ACCOUNT} is out of fuel`, "Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}, including the space it uses?`]);
         expect(texts("#offer .sheet button")).toEqual(["Not now", `Pay from ${ME}`]);
         expect(page().textContent).not.toContain("#");
         q(`#offer [data-do="pay"]`)!.click();
         await settle();
-        expect(sent.slice(2)).toEqual([{ method: "payAndSend", params: [7n] }]);
+        expect(sent.slice(2)).toEqual([{ method: "payAndSend", params: [31n] }]);
         expect(q("#said")?.textContent).toBe(`Sent. Paid from @${ME}.`);
     });
 
@@ -222,7 +261,7 @@ describe("the address the host is given for an action of an account whose name d
         await open(`/#/${ACCOUNT}/waiting`);
         expect(q("h1[data-account]")?.dataset.account).toBe(ACCOUNT);
         expect(q("#tab")?.dataset.tab).toBe("waiting");
-        expect(q(`[data-proposal="7"] .title`)?.textContent).toBe(`Invite ${ADDED} to ${ACCOUNT}`);
+        expect(q(`[data-proposal="31"] .title`)?.textContent).toBe(`Invite ${ADDED} to ${ACCOUNT}`);
     });
 
     it("opens no account, written with the text of the account's number", async () => {
