@@ -214,7 +214,8 @@ async function walk(id, base, site, depth = 0) {
       (/^\/(site\/)?_(csp|csp-paths|spa|routes|immutable\.txt)(\.br)?$/.test(
         name,
       ) ||
-        name === "/appstore/img/icon.svg.br") &&
+        name === "/appstore/img/icon.svg.br" ||
+        (name === "/psibase.json" && st.size <= 1048576)) &&
       !profile.policy[e.handle]
     ) {
       const data = await read("ipfs", "/ipfs/" + e.handle);

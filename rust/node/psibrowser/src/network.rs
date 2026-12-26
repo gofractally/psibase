@@ -288,8 +288,12 @@ pub fn hosted(
     let updates = proxy.clone();
     let builder = WebViewBuilder::new();
     #[cfg(not(feature = "pside-webkit-test"))]
-    let builder =
-        builder.with_data_store_identifier(store(&dir, &format!("verified/{root}/{profile}")));
+    let builder = if verified.is_ok() {
+        builder.with_data_store_identifier(store(&dir, &format!("verified/{root}/{profile}")))
+    } else {
+        // Refusal never opens the trusted profile or installs native bridges.
+        builder.with_incognito(true)
+    };
     #[cfg(feature = "pside-webkit-test")]
     let builder = {
         let _ = profile;
@@ -310,7 +314,7 @@ pub fn hosted(
             }
         });
     // Use Home's frame host for the native channel. A SharedWorker has no WK handler.
-    let builder = if ai {
+    let builder = if ai && verified.is_ok() {
         builder.with_initialization_script_for_main_only(format!(
         "if(location.origin==='https://supervisor.{network}'&&location.pathname==='/host.html'){{const u=new URL(location.href);u.searchParams.set('host','frame');history.replaceState(history.state,'',u);}}"
     ),false)
@@ -318,7 +322,11 @@ pub fn hosted(
         builder
     };
     #[cfg(not(feature = "pside-webkit-test"))]
-    let builder = hosted_passkeys::configure(builder, proxy.clone(), &network);
+    let builder = if verified.is_ok() {
+        hosted_passkeys::configure(builder, proxy.clone(), &network)
+    } else {
+        builder
+    };
     let view = builder.build(&window).map_err(|e| e.to_string())?;
     let attached = verified
         .as_ref()
@@ -382,6 +390,15 @@ pub fn hosted(
             Event::UserEvent(Msg::Deployment(notice)) if attached.is_ok() && !outdated => {
                 use live_deployments::Notice;
                 match notice {
+                    Notice::Updated(name) if !paused => {
+                        window.set_title(&format!("{name} updated automatically  •  {authority}"));
+                    }
+                    Notice::Updated(_) => (),
+                    Notice::Review(request) => {
+                        if !paused {
+                            request.show(&authority)
+                        }
+                    }
                     Notice::Offline => {
                         paused = true;
                         window.set_title(&format!(
@@ -436,7 +453,22 @@ pub fn hosted(
                     Err(e) => eprintln!("Cannot select network: {e}"),
                     _ => (),
                 },
-                "reload" | "show-home" if outdated || attached.is_err() => {
+                "app-pins" => match &verified {
+                    Ok(host) if !outdated && !paused => {
+                        if let Err(error) = host.manage(&authority) {
+                            upgrade_dialog::message("Could not change app updates", &error);
+                        }
+                    }
+                    _ => upgrade_dialog::message(
+                        "App updates unavailable",
+                        "Reopen the verified network before changing your app settings.",
+                    ),
+                },
+                "reload" | "show-home"
+                    if outdated
+                        || attached.is_err()
+                        || verified.as_ref().is_ok_and(|v| v.pins.deferred()) =>
+                {
                     window.set_title(&reopen(&authority, ai));
                 }
                 "reload" if !loading => {

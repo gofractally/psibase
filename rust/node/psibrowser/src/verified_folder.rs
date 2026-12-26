@@ -207,12 +207,23 @@ pub fn load(
     root: [u8; 32],
     mut read: impl FnMut(&str) -> Check<Vec<u8>>,
 ) -> Check<(Directory, Blobs)> {
+    load_batched(root, |paths| paths.iter().map(|path| read(path)).collect())
+}
+
+pub fn load_batched(
+    root: [u8; 32],
+    mut get: impl FnMut(&[&str]) -> Check<Vec<Vec<u8>>>,
+) -> Check<(Directory, Blobs)> {
     if root == [0; 32] {
         return Err("Missing site commitment".into());
     }
     let mut tree = Tree::default();
     let expected = Cid::node(root);
-    tree.walk(expected, "", 0, &mut read)?;
+    tree.walk(expected, "", 0, &mut |path| {
+        get(&[path])?
+            .pop()
+            .ok_or_else(|| "Missing directory page".into())
+    })?;
     // Check the flattened paths themselves under exactly the SDK's upload
     // rules. Never fetch a single policy file from an unverified listing.
     let folders = files::build_folders(&tree.packed, &tree.empty)?;
@@ -231,15 +242,37 @@ pub fn load(
     if has_file("/psibase.json") && has_file("/server") {
         return Err("An app's server path must be a directory".into());
     }
-    let mut policy = Blobs::new();
+    // Independent content-addressed files may be fetched in parallel only
+    // after their parent directory has been verified. Keep deterministic order.
+    let mut needed = std::collections::BTreeMap::new();
     for (path, (id, size)) in &tree.files {
-        if !(setting(path) || path == "/appstore/img/icon.svg.br") || policy.contains_key(id) {
+        // Package policy can restrict automatic updates. Only a bounded,
+        // CID-checked plain manifest can advertise a preference.
+        let metadata = path == "/psibase.json" && *size <= files::CHUNK as u64;
+        if !(setting(path) || metadata || path == "/appstore/img/icon.svg.br") {
             continue;
         }
         if *size > files::CHUNK as u64 {
             return Err("Site policy file is too large".into());
         }
-        let data = read(&format!("/ipfs/{id}"))?;
+        if needed.insert(id, size).is_some_and(|prev| prev != size) {
+            return Err("Conflicting site policy lengths".into());
+        }
+    }
+    let paths = needed
+        .keys()
+        .map(|id| format!("/ipfs/{id}"))
+        .collect::<Vec<_>>();
+    let mut policy = Blobs::new();
+    if paths.is_empty() {
+        return Ok((tree.files, policy));
+    }
+    let paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    let data = get(&paths)?;
+    if data.len() != paths.len() {
+        return Err("Incomplete site policy".into());
+    }
+    for ((id, size), data) in needed.into_iter().zip(data) {
         if data.len() as u64 != *size || Cid::of_chunk(&data).to_string() != *id {
             return Err("Site policy file differs from its commitment".into());
         }

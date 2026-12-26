@@ -2,6 +2,7 @@
 //! supplied by the origin. Only bytes that match the selected file are used.
 //! Metadata, MIME, routing, security policy and generated documents are local.
 use crate::{
+    app_pins::{Pins, Release},
     deployments::Site,
     live_deployments::{Live, Notice, Watch},
 };
@@ -49,17 +50,82 @@ enum Provider {
     Signed(Arc<Live>),
 }
 
+fn historic_release(c: &Catalog, app: &str) -> Check<Release> {
+    let site = c.sites.get(app).ok_or("App not in this checkpoint")?;
+    let modules = site
+        .binaries
+        .keys()
+        .map(String::as_str)
+        .chain([app])
+        .filter_map(|name| {
+            c.codes
+                .get(name)
+                .map(|r| (name.to_owned(), r.leaf.value.clone()))
+        })
+        .collect();
+    let manifest = site
+        .files
+        .get("/psibase.json")
+        .and_then(|(id, _)| c.policy.get(id));
+    Release::new(
+        app,
+        site,
+        &modules,
+        c.linkage.get(app),
+        manifest.map(Vec::as_slice),
+    )
+}
+impl Provider {
+    fn release(&self, f: &Fetch, app: &str) -> Check<Release> {
+        match self {
+            Provider::Historic(c) => {
+                c.live(f, &[app], false)?;
+                historic_release(c, app)
+            }
+            Provider::Signed(live) => {
+                let page = live.page(f, &[app], Some(app))?;
+                live.finish(f, &page, &[app])?;
+                page.release.ok_or_else(|| "No verified app release".into())
+            }
+        }
+    }
+    fn current(&self, f: &Fetch) -> Check<()> {
+        match self {
+            Provider::Historic(c) => c.live(f, &CORE, true),
+            Provider::Signed(live) => live.confirm(f, &CORE),
+        }
+    }
+}
 pub struct Hosted {
+    pub pins: Arc<Pins>,
+    provider: Arc<Provider>,
+    fetch: Arc<Fetch>,
     pub root: String,
     pub fingerprint: String,
     pub transport: Transport,
     _watch: Option<Watch>,
 }
 
+impl Hosted {
+    pub fn manage(&self, network: &str) -> Check<()> {
+        self.pins
+            .manage(network, |name| self.provider.release(&self.fetch, name))
+    }
+}
 pub fn open(
     authority: &str,
     dir: &Path,
     notify: impl Fn(Notice) + Send + 'static,
+) -> Check<Hosted> {
+    open_with_review(authority, dir, notify, |app, before, after, initial| {
+        crate::upgrade_dialog::review(authority, app, before, after, false, initial)
+    })
+}
+fn open_with_review(
+    authority: &str,
+    dir: &Path,
+    notify: impl Fn(Notice) + Send + 'static,
+    review: impl FnMut(&str, Option<&str>, &str, bool) -> crate::upgrade_dialog::Decision,
 ) -> Check<Hosted> {
     #[derive(serde::Deserialize)]
     struct Version {
@@ -68,6 +134,7 @@ pub fn open(
     let bytes = Catalog::read(authority)?;
     let version: Version =
         serde_json::from_slice(&bytes).map_err(|_| "Malformed network enrollment")?;
+    let notify = Arc::new(std::sync::Mutex::new(notify));
     let (catalog, root, fingerprint, fetch, watch) = match version.format {
         1 => {
             let c = Catalog::parse(authority, dir, &bytes)?;
@@ -79,16 +146,48 @@ pub fn open(
         2 => {
             let c = Arc::new(Live::open(authority, dir, &bytes)?);
             let fetch = Arc::new(Fetch::new(authority, &c.root, "signed:")?);
-            let watch = c.watch(fetch.clone(), notify)?;
+            let events = notify.clone();
+            let watch = c.watch(fetch.clone(), move |event| {
+                if let Ok(send) = events.lock() {
+                    send(event)
+                }
+            })?;
             let (root, id) = (c.root.clone(), c.fingerprint.clone());
             (Provider::Signed(c), root, id, fetch, Some(watch))
         }
         _ => return Err("Unknown enrollment format".into()),
     };
+    let chain = match &catalog {
+        Provider::Historic(c) => c.chain(),
+        Provider::Signed(c) => c.chain_id(),
+    };
+    let pins = Arc::new(Pins::open(dir, authority, chain)?);
+    if let Provider::Signed(live) = &catalog {
+        live.prepare_core(&fetch)?;
+    }
+    let mut releases = std::collections::BTreeMap::new();
+    for app in CORE {
+        let release = match &catalog {
+            Provider::Historic(c) => historic_release(c, app)?,
+            Provider::Signed(_) => catalog.release(&fetch, app)?,
+        };
+        releases.insert(app.to_string(), release);
+    }
+    pins.startup(&releases, review)?;
+    // A second signed update may have arrived while the sheet was open.
+    catalog.current(&fetch)?;
+    let provider = Arc::new(catalog);
+    let catalog = provider.clone();
+    let gate = pins.clone();
+    let client = fetch.clone();
     let trace = std::env::var_os("PSIDE_VERIFY_TRACE").is_some();
     let transport = verified_transport::start(&root, 443, move |req| {
         let start = std::time::Instant::now();
-        let mut result = match dispatch(&catalog, &fetch, &req) {
+        let mut result = match dispatch(&catalog, &client, &req, &gate, |request| {
+            if let Ok(send) = notify.lock() {
+                send(request)
+            }
+        }) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("PsiDE blocked {}: {e}", req.host);
@@ -130,6 +229,9 @@ pub fn open(
         fingerprint,
         transport,
         _watch: watch,
+        pins,
+        provider,
+        fetch,
     })
 }
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
@@ -142,7 +244,19 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
 fn route(req: &Request) -> &str {
     req.target.split('?').next().unwrap_or("")
 }
-fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
+fn dispatch(
+    provider: &Provider,
+    f: &Fetch,
+    req: &Request,
+    pins: &Pins,
+    notify: impl Fn(Notice),
+) -> Check<Response> {
+    let authorize = |name: &str, release: &Release| -> Check<()> {
+        if pins.check(name, release, |r| notify(Notice::Review(r)))? {
+            notify(Notice::Updated(name.to_owned()));
+        }
+        Ok(())
+    };
     let root = match provider {
         Provider::Historic(c) => &c.root,
         Provider::Signed(c) => &c.root,
@@ -168,31 +282,31 @@ fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
             body: b"Service workers are disabled in verified mode".to_vec(),
         });
     }
+    let owner = if !matches!(req.method.as_str(), "GET" | "HEAD")
+        || is_data(app, path, &req.method)
+        || app == "x-signup"
+        || matches!(
+            path,
+            "/common/chainid"
+                | "/common/rootdomain"
+                | "/common/thisservice"
+                | "/common/enter"
+                | "/common/enter.js"
+                | "/common/enter.css"
+        )
+        || matches!(
+            (app, path),
+            ("sites", "/plugin-hashes") | ("ipfs", "/plugin-ids")
+        ) {
+        None
+    } else if path.starts_with("/common/") {
+        Some("common-api")
+    } else {
+        Some(app)
+    };
     let mut names = CORE.to_vec();
     let c = match provider {
         Provider::Signed(live) => {
-            let owner = if !matches!(req.method.as_str(), "GET" | "HEAD")
-                || is_data(app, path, &req.method)
-                || app == "x-signup"
-                || matches!(
-                    path,
-                    "/common/chainid"
-                        | "/common/rootdomain"
-                        | "/common/thisservice"
-                        | "/common/enter"
-                        | "/common/enter.js"
-                        | "/common/enter.css"
-                )
-                || matches!(
-                    (app, path),
-                    ("sites", "/plugin-hashes") | ("ipfs", "/plugin-ids")
-                ) {
-                None
-            } else if path.starts_with("/common/") {
-                Some("common-api")
-            } else {
-                Some(app)
-            };
             if let Some(a) = owner {
                 if !names.contains(&a) {
                     names.push(a)
@@ -207,6 +321,13 @@ fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
             names.sort_unstable();
             names.dedup();
             let page = live.page(f, &names, owner)?;
+            if let Some(name) = owner {
+                authorize(
+                    name,
+                    page.release.as_ref().ok_or("Missing release identity")?,
+                )?;
+                live.finish(f, &page, &names)?;
+            }
             let mut response = reply(&page, f, req, app, path, dest)?;
             // Do not turn a successful state-changing POST into an apparent
             // failure if it just published a new version.
@@ -233,6 +354,9 @@ fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
     // Check before submitting anything and again after waiting for a download.
     if req.method == "POST" {
         c.live(f, &names, false)?
+    }
+    if let Some(name) = owner {
+        authorize(name, &historic_release(c, name)?)?;
     }
     let result = reply(c, f, req, app, path, dest)?;
     if req.method != "POST" || matches!(dest, "iframe" | "document" | "frame") {
@@ -701,6 +825,65 @@ mod test {
         r.headers.push(("sec-fetch-mode".into(), "navigate".into()));
         r.headers[1].1 = format!("https://home.{root}");
         assert!(between_hosts(root, "vault", &r));
+    }
+    // Run as separate processes around a deployment on an isolated signed
+    // chain. The marker and fresh directory prevent accidental use of a real
+    // WebKit profile. Only a successful transport can reach the disposable key.
+    #[test]
+    #[ignore = "requires a disposable signed-chain upgrade between invocations"]
+    fn vault_restart_fixture() {
+        use crate::upgrade_dialog::Decision;
+        let authority = std::env::var("PSIDE_TEST_AUTHORITY").unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("PSIDE_PIN_TEST_DIR").unwrap());
+        let phase = std::env::var("PSIDE_PIN_PHASE").unwrap();
+        assert!(dir.is_absolute() && authority.split(':').next().unwrap().ends_with(".localhost"));
+        let marker = dir.join("isolated-pin-test");
+        if phase == "baseline" {
+            fs::create_dir(&dir).unwrap();
+            fs::write(&marker, b"fixture").unwrap();
+        }
+        assert_eq!(fs::read(&marker).unwrap(), b"fixture");
+        let mut reviewed = false;
+        let client = open_with_review(
+            &authority,
+            &dir,
+            |_| {},
+            |name, old, _, first| {
+                reviewed = true;
+                match phase.as_str() {
+                    "baseline" if first && old.is_none() => Decision::Approve,
+                    "reject" if name == "vault" && !first && old.is_some() => Decision::Later,
+                    _ => panic!("unexpected request to approve {name}"),
+                }
+            },
+        );
+        if phase == "reject" {
+            assert!(reviewed);
+            assert!(
+                matches!(client,Err(ref message) if message.contains("vault update was not approved"))
+            );
+            return;
+        }
+        let host = client.unwrap();
+        assert_eq!(reviewed, phase == "baseline");
+        let req = request(&host.root, "vault", "/enter.html");
+        assert_eq!(
+            dispatch(&host.provider, &host.fetch, &req, &host.pins, |_| panic!(
+                "unexpected change"
+            ))
+            .unwrap()
+            .status,
+            200
+        );
+        let secret = crate::webcrypto::master_key(&dir).unwrap();
+        let digest = psibase::files_format::sha256(&secret);
+        let expected = dir.join("disposable-key-digest");
+        if phase == "baseline" {
+            fs::write(expected, digest).unwrap()
+        } else {
+            assert_eq!(phase, "restore");
+            assert_eq!(fs::read(expected).unwrap(), digest);
+        }
     }
     #[test]
     #[ignore = "requires an enrolled signed chain, served from its matching HTTPS authority"]

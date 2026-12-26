@@ -75,6 +75,7 @@ rcgen = "0.14"
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSComboBox", "NSCell", "objc2-core-foundation", "NSControl", "NSResponder", "NSTextField", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSData"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
 block2 = "0.6"

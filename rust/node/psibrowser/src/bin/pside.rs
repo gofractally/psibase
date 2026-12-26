@@ -13,22 +13,26 @@ mod tls;
 #[path = "../webcrypto.rs"]
 mod webcrypto;
 
-#[path = "../deployments.rs"]
-mod deployments;
+#[path = "../app_pins.rs"]
+mod app_pins;
 #[path = "../../../psinode-http/src/deployment_wire.rs"]
 mod deployment_wire;
-#[path = "../signed_deployments.rs"]
-mod signed_deployments;
-#[path = "../verified_folder.rs"]
-mod verified_folder;
+#[path = "../deployments.rs"]
+mod deployments;
 #[path = "../live_deployments.rs"]
 mod live_deployments;
+#[path = "../signed_deployments.rs"]
+mod signed_deployments;
+#[path = "../upgrade_dialog.rs"]
+mod upgrade_dialog;
 #[path = "../verified.rs"]
 mod verified;
 #[path = "../verified_common.rs"]
 mod verified_common;
 #[path = "../verified_fetch.rs"]
 mod verified_fetch;
+#[path = "../verified_folder.rs"]
+mod verified_folder;
 #[path = "../verified_site.rs"]
 mod verified_site;
 #[path = "../verified_transport.rs"]
@@ -195,6 +199,8 @@ fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<muda::Menu> {
             true,
             &[
                 &item("show-home", "Open Home", Code::Digit2),
+                &item("app-pins", "App Updates…", Code::KeyU),
+                &Std::separator(),
                 &item("reload", "Reload", Code::KeyR),
             ],
         )

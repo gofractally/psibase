@@ -60,12 +60,44 @@ fn account(s: &str) -> Check<AccountNumber> {
     AccountNumber::from_exact(s).map_err(|_| "Invalid deployment account".into())
 }
 
+// Only independent GETs run in parallel. The verifier applies their results
+// in signed block order and requires all claims under a single final root.
+fn parallel<T: Copy + Send, U: Send>(
+    items: &[T],
+    job: impl Fn(T) -> Check<U> + Sync,
+) -> Check<Vec<U>> {
+    if let [one] = items {
+        return job(*one).map(|v| vec![v]);
+    }
+    let job = &job;
+    let mut out = Vec::with_capacity(items.len());
+    for chunk in items.chunks(4) {
+        std::thread::scope(|scope| -> Check<()> {
+            let mut handles = Vec::new();
+            for &item in chunk {
+                handles.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || job(item))
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            for handle in handles {
+                out.push(handle.join().map_err(|_| "Proof worker stopped")??);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(out)
+}
+
 const STREAM_AGE: u64 = 15;
 fn trace() -> bool {
     std::env::var_os("PSIDE_VERIFY_TRACE").is_some()
 }
 
 pub enum Notice {
+    Review(crate::app_pins::Request),
+    Updated(String),
     Online,
     Offline,
     Changed(String),
@@ -135,6 +167,7 @@ pub struct Page<'a> {
     owner: &'a Live,
     loaded: Option<(String, Arc<Package>)>,
     codes: BTreeMap<String, Hash>,
+    pub release: Option<crate::app_pins::Release>,
 }
 impl Pages for Page<'_> {
     fn root(&self) -> &str {
@@ -319,9 +352,43 @@ impl Live {
         }
         // All participating accounts must have been proven at one root.
         for _ in 0..4 {
-            for a in &wanted {
-                if !s.claims.contains_key(a) {
-                    self.obtain(s, f, Some(a))?;
+            let missing = wanted
+                .iter()
+                .map(String::as_str)
+                .filter(|a| !s.claims.contains_key(*a))
+                .collect::<Vec<_>>();
+            if let [one] = missing.as_slice() {
+                self.obtain(s, f, Some(one))?;
+            } else if !missing.is_empty() {
+                let start = Instant::now();
+                let mut batch = parallel(&missing, |a| {
+                    account(a)?;
+                    let path = format!("/native/deployments/{a}");
+                    if trace() {
+                        eprintln!("Deployment lookup {path}");
+                    }
+                    let raw = f.evidence("", &path)?;
+                    // The unsigned sort key is a scheduling hint only. Every
+                    // response still goes through accept before use.
+                    let msg = psibase::exact_pssz::<Envelope>(&raw)
+                        .map_err(|_| "Invalid deployment batch")?;
+                    if msg.header.len() > 4096 {
+                        return Err("Oversized deployment header".into());
+                    }
+                    let info = psibase::BlockInfo::from_packed(&msg.header)
+                        .map_err(|_| "Invalid deployment header")?;
+                    Ok((info.header.blockNum, a, raw))
+                })?;
+                batch.sort_by_key(|item| item.0);
+                for (_, name, raw) in batch {
+                    self.accept(s, Some(name), &raw)?;
+                }
+                if trace() {
+                    eprintln!(
+                        "Deployment parallel proofs count={} {:?}",
+                        missing.len(),
+                        start.elapsed()
+                    );
                 }
             }
             if wanted.iter().all(|a| s.claims.contains_key(a)) {
@@ -546,6 +613,9 @@ impl Live {
             worker,
         })
     }
+    pub fn chain_id(&self) -> &str {
+        &self.chain
+    }
     pub fn head_stamp(&self) -> Check<(String, String)> {
         let s = self
             .state
@@ -580,6 +650,119 @@ impl Live {
         }
         Ok(checks)
     }
+    // The cache holds only untrusted directory evidence. Replay every listing
+    // through the normal UnixFS verifier, against the newly proven site CID.
+    // One bounded slot per core app. Never cache file responses or grants here.
+    fn directory(
+        &self,
+        f: &Fetch,
+        a: &str,
+        root: Hash,
+    ) -> Check<(crate::verified_site::Directory, HashMap<String, Vec<u8>>)> {
+        let fetch = |path: &str| f.evidence("ipfs", path);
+        if !crate::deployments::CORE.contains(&a) {
+            return verified_folder::load_batched(root, |paths| parallel(paths, fetch));
+        }
+        const LIMIT: usize = 4 << 20;
+        let path = self.store.with_extension(format!("{a}.directory"));
+        if let Ok(data) = fs::metadata(&path).and_then(|m| {
+            if m.len() <= LIMIT as u64 {
+                fs::read(&path)
+            } else {
+                Ok(Vec::new())
+            }
+        }) {
+            if data.len() <= LIMIT && data.starts_with(&root) {
+                let mut remaining = &data[32..];
+                if let Ok(result) = verified_folder::load(root, |_| {
+                    let n = u32::from_le_bytes(
+                        remaining
+                            .get(..4)
+                            .ok_or("Missing cached record")?
+                            .try_into()
+                            .unwrap(),
+                    ) as usize;
+                    let bytes = remaining.get(4..4 + n).ok_or("Truncated cached record")?;
+                    remaining = &remaining[4 + n..];
+                    Ok(bytes.to_vec())
+                }) {
+                    if trace() {
+                        eprintln!("Deployment verified cached directory {a}");
+                    }
+                    return Ok(result);
+                }
+            }
+        }
+        let mut data = root.to_vec();
+        let result = verified_folder::load_batched(root, |urls| {
+            let responses = parallel(urls, fetch)?;
+            for bytes in &responses {
+                if data.len() <= LIMIT {
+                    data.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                    data.extend_from_slice(bytes);
+                }
+            }
+            Ok(responses)
+        })?;
+        if data.len() <= LIMIT {
+            let tmp = path.with_extension("partial");
+            if fs::write(&tmp, data).is_ok() {
+                let _ = fs::rename(tmp, path);
+            }
+        }
+        Ok(result)
+    }
+    fn package(&self, f: &Fetch, a: &str, root: Hash) -> Check<Arc<Package>> {
+        let (files, policy) = self.directory(f, a, root)?;
+        let mut binaries = BTreeMap::new();
+        for (path, (id, _)) in &files {
+            if let Some(name) = crate::deployments::service_owner(a, path) {
+                account(&name)?;
+                if binaries.insert(name, id.clone()).is_some() || binaries.len() > 256 {
+                    return Err("Invalid service bundle".into());
+                }
+            }
+        }
+        let site = Site {
+            id: files::Cid::node(root).to_string(),
+            files,
+            receipt: None,
+            binaries,
+        };
+
+        Ok(Arc::new(Package { site, policy }))
+    }
+    pub fn prepare_core(&self, f: &Fetch) -> Check<()> {
+        let core = crate::deployments::CORE;
+        let snapshot = {
+            let s = self
+                .state
+                .lock()
+                .map_err(|_| "Deployment state unavailable")?;
+            s.ready()?;
+            core.map(|a| (a, s.active[a].site))
+        };
+        let start = Instant::now();
+        let packages = parallel(&snapshot, |(a, root)| self.package(f, a, root))?;
+        let mut names = core.to_vec();
+        for p in &packages {
+            names.extend(p.site.binaries.keys().map(String::as_str));
+        }
+        names.sort_unstable();
+        names.dedup();
+        let mut s = self
+            .state
+            .lock()
+            .map_err(|_| "Deployment state unavailable")?;
+        self.authorize(&mut s, f, &names)?;
+        for (a, p) in core.into_iter().zip(packages) {
+            s.packages.insert(a.into(), p);
+        }
+        if trace() {
+            eprintln!("Deployment parallel core directories {:?}", start.elapsed());
+        }
+        Ok(())
+    }
     pub fn page<'a>(&'a self, f: &Fetch, names: &[&str], owner: Option<&str>) -> Check<Page<'a>> {
         let mut s = self
             .state
@@ -590,28 +773,24 @@ impl Live {
             owner: self,
             loaded: None,
             codes: BTreeMap::new(),
+            release: None,
         };
         if let Some(a) = owner {
             if !s.packages.contains_key(a) {
                 let root = s.claims.get(a).ok_or("Missing account proof")?.site;
-                let (files, policy) = verified_folder::load(root, |path| f.evidence("ipfs", path))?;
-                let mut binaries = BTreeMap::new();
-                for (path, (id, _)) in &files {
-                    if let Some(name) = crate::deployments::service_owner(a, path) {
-                        account(&name)?;
-                        if binaries.insert(name, id.clone()).is_some() || binaries.len() > 256 {
-                            return Err("Invalid service bundle".into());
-                        }
-                    }
+                // The feed must keep advancing while the first IPFS walk is
+                // in flight. Recheck under the current root before admission.
+                drop(s);
+                let package = self.package(f, a, root)?;
+                s = self
+                    .state
+                    .lock()
+                    .map_err(|_| "Signed deployment session stopped")?;
+                self.authorize(&mut s, f, names)?;
+                if s.claims.get(a).map(|d| d.site) != Some(root) {
+                    return Err("Package changed while loading".into());
                 }
-                let site = Site {
-                    id: files::Cid::node(root).to_string(),
-                    files,
-                    receipt: None,
-                    binaries,
-                };
-                s.packages
-                    .insert(a.to_string(), Arc::new(Package { site, policy }));
+                s.packages.entry(a.to_owned()).or_insert(package);
             }
             let p = s.packages[a].clone();
             let mut entries = names.to_vec();
@@ -622,6 +801,28 @@ impl Live {
             for key in p.site.binaries.keys() {
                 page.codes.insert(key.clone(), s.claims[key].code);
             }
+            // Bind the same claims used to serve this response, including
+            // numbered services and changes that leave the site unchanged.
+            let modules = p
+                .site
+                .binaries
+                .keys()
+                .map(String::as_str)
+                .chain([a])
+                .map(|name| (name.to_string(), files::hex(&s.claims[name].leaf())))
+                .collect();
+            let manifest = p
+                .site
+                .files
+                .get("/psibase.json")
+                .and_then(|(id, _)| p.policy.get(id));
+            page.release = Some(crate::app_pins::Release::new(
+                a,
+                &p.site,
+                &modules,
+                self.linkage.get(a),
+                manifest.map(Vec::as_slice),
+            )?);
             page.loaded = Some((a.into(), p));
         }
         Ok(page)

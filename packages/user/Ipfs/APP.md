@@ -86,6 +86,7 @@ host (`packages/user/Supervisor/ui/src/host/deps.ts`) and `clpsi`
 ```json
 {
   "account": "todo",
+  "automatic-updates": false,
   "code": {
     "server/service.wasm": "",
     "server/query.wasm": "+1",
@@ -107,6 +108,7 @@ Every member may be left out (`{}` is an app of pages).
 | Member | Meaning |
 |---|---|
 | `account` | The account the app was built for. Required with `code`: a service reads and writes its tables under the name compiled into it, so its code runs only as that account (below). A deploy by another account is refused by the command |
+| `automatic-updates` | A boolean. Set this to `false` to require approval for the release. Setting it to `true` or omitting it lets the client offer automatic updates to users who opt in. |
 | `code` | The code files, by their path in the folder, and the account each is the code of. The name says which, and the map must say the same: `server/service.wasm` is `""` (the app's account), `server/query.wasm` is `"+1"`, `server/index<N>.wasm` is `"+<N+1>"` (N from 1 to 252), `server/validate.wasm` is `"+255"`. A code file in `server/` that the map does not name is refused, and so is `server/nodelocal.wasm` in the map |
 | `site` | What the site's settings are: `single-page`, `content-policy`. The settings themselves are the files `site/_spa` and `site/_csp`; what is said here must be what the files say, or the command refuses |
 | `dependencies` | The services the app was built against, by account: `reason` for people, and `schema`, the sha-256 (hex) of the bytes of that service's schema file (below). For clients to check before a deploy; a mismatch is a warning, not a failure. **Nothing writes or checks `schema` yet** |
@@ -115,6 +117,11 @@ The plugin's and the terminal view's places are fixed by the layout, so the
 manifest does not name them. The app's name and description are in
 `profile.json`. A member that is not in this table is refused, so a
 mistyped one is not passed over.
+
+The verified Mac client reads the update policy from the deployed folder's
+authenticated `psibase.json`. Only the user can enable automatic updates.
+A package cannot override a local pin. Vault, Home, Supervisor and Common API
+always require approval to change, regardless of this setting.
 
 **Code under `server/` is the module as compiled, not compressed**, until
 compressed code is built (gofractally/psibase#2480). A `.wasm.br` there is

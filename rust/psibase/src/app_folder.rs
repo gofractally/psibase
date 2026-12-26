@@ -129,6 +129,15 @@ pub struct AppManifest {
     /// read. Left out (an app of pages only): any account may deploy it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Whether the publisher allows user opt-in to automatic updates.
+    /// A release cannot grant itself consent or override a client pin.
+    #[serde(
+        rename = "automatic-updates",
+        default,
+        deserialize_with = "update_policy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automatic_updates: Option<bool>,
     /// The code files, by their path in the folder, and the account each
     /// is the code of: `""` the app's account, `"+1"` its query service,
     /// and so on. What is said must be what the file's name says
@@ -141,6 +150,11 @@ pub struct AppManifest {
     /// The services the app was built against, by account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, AppDependency>,
+}
+
+// Omission preserves older manifests. An explicit null is not a policy.
+fn update_policy<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    <bool as serde::Deserialize>::deserialize(input).map(Some)
 }
 
 fn target_of(sub: u8) -> String {
@@ -443,6 +457,27 @@ mod tests {
             AppManifest::parse(&serde_json::to_string(&manifest).unwrap()).unwrap(),
             manifest
         );
+    }
+
+    #[test]
+    fn automatic_updates_is_an_optional_boolean() {
+        let old = AppManifest::parse("{}").unwrap();
+        assert_eq!(old.automatic_updates, None);
+        assert_eq!(serde_json::to_string(&old).unwrap(), "{}");
+        for allowed in [false, true] {
+            let text = format!(r#"{{"automatic-updates":{allowed}}}"#);
+            let manifest = AppManifest::parse(&text).unwrap();
+            assert_eq!(manifest.automatic_updates, Some(allowed));
+            assert_eq!(serde_json::to_string(&manifest).unwrap(), text);
+        }
+        for invalid in [
+            r#"{"automatic-updates":null}"#,
+            r#"{"automatic-updates":"false"}"#,
+            r#"{"automatic-updates":1}"#,
+            r#"{"automatic-updates":false,"automatic-updates":true}"#,
+        ] {
+            assert!(AppManifest::parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

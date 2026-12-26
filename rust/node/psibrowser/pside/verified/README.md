@@ -1,5 +1,21 @@
 # Deployment verification on Mac
 
+## Local release policy
+
+Both hosted profiles apply native update policy. The trust file is scoped to the canonical authority and chain. It is separate from the signed high-water mark. A refusal can advance the verified height without advancing a pin. Only the Mac process writes the book, under an exclusive lock and atomic replacement. A missing book requires explicit initial trust. A malformed or incomplete book blocks startup. The threat model assumes the local client, its application data and the OS are trusted.
+
+Before attaching a protected WebKit store, opening the app transport or installing any privileged bridge, the native client checks the four core identities. One initial confirmation covers the set. On subsequent starts the client asks separately for each change and commits the set together. A rejection or a closed dialog leaves the approved set intact. Reopening, refreshing, changing a version label, or deploying yesterday's release under a new block cannot authorize a different digest.
+
+The displayed fingerprint is SHA-256 of the compact JSON tuple `["pside-release-1", account, siteCID, modules, linkage]`. The modules object has sorted account keys for the app and the service files in the site. Signed networks use the deployment leaf digests including code and VM. Legacy checkpoints use the verified CodeSet payloads when present. Linkage is the app's installed import map. Other applications and their independent deployments are checked under their own pins. The network's normal publication authorization still applies. There is no additional signing quorum, owner signature, forced login or grant rotation.
+
+A verified package may declare `"automatic-updates": false` at the top level of `psibase.json`. This prevents unattended acceptance. True or omission allows the user to opt in for ordinary apps. Unreadable, unsupported or compressed policy cannot grant automation. The request gate checks executable sites before handing their bytes to WebKit. A rejected ordinary release remains blocked for the session. Reopen to review again. The title bar reports an unattended update.
+
+The signed client overlaps four independent proof reads. It applies responses in block order and requires a common signed root, retrying missing claims when a block boundary changes that root. It can fetch four core directories concurrently and independently fetch the policy files of each verified directory in groups of four. Only the latest directory evidence for each core account is cached locally, up to 4 MiB each. Every cache hit reconstructs the content links under a newly proven site CID. No executable response or authorization decision comes from the directory cache.
+
+### Reproducing the restart test
+
+Use the isolated, enrolled localhost test chain described below. Set `PSIDE_PIN_TEST_DIR` to a new absolute path inside a disposable test directory. Run `cargo test --locked --release --features pside --bin pside -- --ignored vault_restart_fixture` in separate processes with `PSIDE_PIN_PHASE=baseline`, then publish a different Vault site on the isolated network and run twice with `PSIDE_PIN_PHASE=reject`. Restore the original deployment and run once more with `PSIDE_PIN_PHASE=restore`. The baseline and restoration exercise the real transport and a disposable local test key. The two intervening starts must fail before either becomes available. Remove the disposable test directory afterwards. Never use a personal profile.
+
 ## Signed deployment directory (format 2)
 
 The network operator enrolls a stable single-producer CFT chain with a dedicated P-256 verify-r1 signing key and a [deployment root in its headers](../../../../../doc/consensus/deployment-directory.md). The trust anchor comes from an independently trusted synchronized Unix socket. The serving endpoint and app content may be untrusted. Do not enroll from the public file server. The producer key must be exclusive to this chain because block signatures do not contain a separate chain ID.
