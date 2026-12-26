@@ -5876,6 +5876,13 @@ fn auth_sig_keys_and_the_states_of_an_account() {
 // sent to packages/system/AuthSig/test/vectors/ui-changed.json, which the
 // C++ build's test writes on the Linux build machine: until that run the
 // file has no bytes, and the step says so.
+//
+// AFTER IT, THE FIVE ACTIONS OF A RECOVERY PARTNER are held to
+// packages/system/AuthSig/test/vectors/partner-actions.json, which the same
+// run writes: an action with each case's name and packed arguments was
+// applied in the story. A fault there: the two builds of the service take
+// different bytes for one action, and a client that builds it for one is
+// refused by the other.
 #[test]
 fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
     use psinode_native::block_context::EmittedEvent;
@@ -5949,12 +5956,19 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
             })
             .collect()
     };
+    // Every action that was applied, by its name and its packed arguments
+    // (for the step after the last)
+    let applied: std::cell::RefCell<Vec<(MethodNumber, Vec<u8>)>> = Default::default();
     // One transaction of one action in a block of its own at `now + 1`:
     // what the action returned or the refusal, and what auth-sig said
     let mut step = |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| {
         let named = checker(VERIFY_K1_WASM);
+        let sent = (act.method, act.rawData.clone());
         let (proofs, answer, events) = run_emitting(chain, now, &mut nonce, named, act, keys);
         proofs.expect("proof");
+        if answer.is_ok() {
+            applied.borrow_mut().push(sent);
+        }
         (answer, told(&events))
     };
     let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
@@ -6385,6 +6399,47 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
                 hex(event)
             );
         }
+    }
+
+    // THE FIVE ACTIONS OF A RECOVERY PARTNER, AS A TRANSACTION CARRIES
+    // THEM, ARE THE SECOND FILE'S: an action with each case's name and
+    // bytes was applied above, by this build of the service as by the
+    // other. Who builds one of them elsewhere (auth-sig's client plugin)
+    // is held to the file.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../packages/system/AuthSig/test/vectors/partner-actions.json"
+    ))
+    .unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| case["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "confirm",
+            "reject",
+            "endPause",
+            "rejectRecovery",
+            "unfreeze"
+        ]
+    );
+    let applied = applied.borrow();
+    for case in cases {
+        let name = case["method"].as_str().unwrap();
+        assert_eq!(case["account"], USER, "{name}");
+        let data = case["data"].as_str().unwrap_or_else(|| {
+            panic!(
+                "partner-actions.json has no bytes for {name}: the C++ build's test writes \
+                 them (AuthSig-events-test, run with PSIO_WRITE_FIXTURES=1)"
+            )
+        });
+        assert!(
+            applied
+                .iter()
+                .any(|(method, sent)| *method == MethodNumber::from(name) && hex(sent) == data),
+            "{name}: no action with the arguments {data} was applied"
+        );
     }
 }
 

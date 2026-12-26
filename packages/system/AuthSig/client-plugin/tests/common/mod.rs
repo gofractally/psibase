@@ -22,6 +22,12 @@
 //! the test says ([`Host::open`]), and its items are kept by its request
 //! ([`Host::item`]).
 //!
+//! A TRANSACTION the plugin hands the host (`submit`) is kept as it left
+//! the plugin ([`Host::submitted`]) and applied in the node's next block,
+//! or refused as the test says ([`Host::refusals`]). The host sends it as
+//! the signed-in account's own, to the plugin's own service: an action as
+//! a plugin hands it over has a name and arguments, and nothing else.
+//!
 //! ONE HOST A TEST. What the plugin holds is the plugin's own (a test has
 //! a thread, and so a plugin, of its own); a second host in one test would
 //! meet what the first left.
@@ -239,6 +245,12 @@ pub fn checker_list(entries: &[(&str, &str)]) -> Vec<u8> {
 
 // ------------------------------------------------------------ the host
 
+/// The id the host answers for the `nth` transaction it was handed (from
+/// 1), in hex as a host says one: each another.
+pub fn transaction_id(nth: usize) -> String {
+    format!("{nth:02x}").repeat(32)
+}
+
 /// What the node says to a request of the service's query side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Says {
@@ -294,6 +306,18 @@ pub struct Host {
     pub checker_list: Vec<u8>,
     /// How often the plugin asked the host for a pause.
     pub pauses: usize,
+    /// Every transaction the plugin had the host submit (`submit`), in
+    /// order: its actions, as they left the plugin. A transaction handed
+    /// over any other way (under a standing permission, with evidence, as
+    /// a part of a shared one) is in `other`, by its method.
+    pub submitted: Vec<Vec<host::Action>>,
+    /// What the node says to the next transactions, in turn: a refusal, as
+    /// the host says one (`kind: sentence`). None left: a transaction is
+    /// applied in the node's next block, and answered with that block and
+    /// with [`transaction_id`] of how many were submitted.
+    pub refusals: VecDeque<String>,
+    /// The node does not say which block a transaction was applied in.
+    pub says_no_block: bool,
     /// Every other request to the host, by method.
     pub other: Vec<String>,
     /// Every subscription the plugin made: its request and its query.
@@ -453,6 +477,23 @@ impl Host {
                         self.pauses += 1;
                         continue;
                     }
+                    (None, "submit") => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        self.submitted.push(a.actions);
+                        if let Some(refusal) = self.refusals.pop_front() {
+                            broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&refusal));
+                            continue;
+                        }
+                        self.block += 1;
+                        psio::to_pssz(&host::Applied {
+                            id: transaction_id(self.submitted.len()),
+                            block: match self.says_no_block {
+                                true => None,
+                                false => Host::stamp(self.block),
+                            },
+                            answers: None,
+                        })
+                    }
                     (None, "subscribe") => {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(a.request.content_type, host::PQL, "a compiled query");
@@ -504,6 +545,17 @@ impl Host {
             events,
         });
         self.block
+    }
+
+    /// The events of the block the node is at (the block a transaction was
+    /// applied in: the host answered the transaction first), as a
+    /// subscriber is sent them.
+    pub fn events_of_this_block(&mut self, events: Vec<Vec<u8>>) {
+        self.update(Update {
+            block: self.block,
+            answer: None,
+            events,
+        });
     }
 
     /// The newest subscription ends, as the host says an end of `kind`.

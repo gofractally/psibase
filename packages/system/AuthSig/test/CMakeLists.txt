@@ -15,9 +15,11 @@ foreach(suffix "" "-debug")
 endforeach()
 
 # The UI event the service emits when what is stored of an account changed,
-# and the file that is held to it: vectors/ui-changed.json (the body a
-# subscriber is sent). Read and written where it is in the source tree, as
-# the pql test's files are.
+# and the two files that are held to the running service there:
+# vectors/ui-changed.json (the body a subscriber is sent) and
+# vectors/partner-actions.json (the name and the packed arguments of the
+# five actions of a recovery partner). Read and written where they are in
+# the source tree, as the pql test's files are.
 add_system_test(AuthSig-events src/AuthSig-events-test.cpp)
 foreach(suffix "" "-debug")
     if(TARGET AuthSig-events-test${suffix})

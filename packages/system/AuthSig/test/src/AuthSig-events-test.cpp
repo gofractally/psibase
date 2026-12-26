@@ -15,11 +15,18 @@
 // that is on people's devices knows the event by its bit and reads its data
 // as it was packed. Change either in the service and this fails.
 //
-// ONE FILE IS HELD TO WHAT THE RUNNING SERVICE EMITS, so that every reader
-// is held to one file and not to its own reading:
-//   ../vectors/ui-changed.json   the body a subscriber is sent for the
-//                                event, for two accounts
-// A run with PSIO_WRITE_FIXTURES=1 in its environment writes it from the
+// TWO FILES ARE HELD TO THE RUNNING SERVICE, so that whoever reads or
+// builds these bytes elsewhere is held to one file and not to its own
+// reading:
+//   ../vectors/ui-changed.json       the body a subscriber is sent for the
+//                                    event, for two accounts
+//   ../vectors/partner-actions.json  the five actions of a recovery partner
+//                                    (confirm, reject, endPause,
+//                                    rejectRecovery, unfreeze): the name and
+//                                    the packed arguments of each, as the
+//                                    service's declaration packs them and as
+//                                    an action that was applied here had them
+// A run with PSIO_WRITE_FIXTURES=1 in its environment writes them from the
 // service and FAILS (a run that writes compares nothing); every other run
 // compares and writes nothing. Nobody computes these bytes by hand.
 #include <catch2/catch_all.hpp>
@@ -33,6 +40,7 @@
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -87,6 +95,32 @@ namespace
    PSIO_REFLECT(File, about, rule, cases)
 
    const std::string vectorPath = std::string{AUTHSIG_TEST_DIR} + "/vectors/ui-changed.json";
+
+   struct ActionCase
+   {
+      std::string name;
+      // The action's name in the service
+      std::string method;
+      // The account the action is about, as it is spelled
+      std::string account;
+      // The id of the set of new keys, in the two actions that name one
+      std::optional<std::uint32_t> requestId;
+      // Hex: the action's packed arguments. Written by a run with
+      // PSIO_WRITE_FIXTURES=1, never by hand. Nothing: the case has not
+      // been run yet, and the test fails for it
+      std::optional<std::string> data;
+   };
+   PSIO_REFLECT(ActionCase, name, method, account, requestId, data)
+   struct ActionFile
+   {
+      std::string              about;
+      std::vector<std::string> rule;
+      std::vector<ActionCase>  cases;
+   };
+   PSIO_REFLECT(ActionFile, about, rule, cases)
+
+   const std::string actionsPath =
+       std::string{AUTHSIG_TEST_DIR} + "/vectors/partner-actions.json";
 
    bool writing()
    {
@@ -195,6 +229,10 @@ namespace
       // names (for the file)
       std::vector<std::pair<AccountNumber, std::vector<char>>> bodies;
 
+      // Every action that was applied, by its name and its packed
+      // arguments (for the second file)
+      std::vector<std::pair<MethodNumber, std::vector<char>>> applied;
+
       Fixture()
       {
          // Whatever setting up the chain emitted is not this test's
@@ -210,9 +248,17 @@ namespace
          KeyList list;
          for (auto key : keys)
             list.push_back(key->pair());
-         std::vector<Action> actions;
+         const MethodNumber      method = action.method;
+         const std::vector<char> data   = action.rawData;
+         std::vector<Action>     actions;
          actions.push_back(std::move(action));
-         return TraceResult(t.pushTransaction(t.makeTransaction(std::move(actions)), list));
+         TraceResult result(t.pushTransaction(t.makeTransaction(std::move(actions)), list));
+         // (asked of the trace itself: `succeeded` also writes a note
+         // for a refusal, and a refusal is what some steps are for)
+         const auto& error = result.trace().error;
+         if (!error.has_value() || error->empty())
+            applied.emplace_back(method, data);
+         return result;
       }
 
       void advance(std::int64_t seconds) { t.startBlock(seconds * 1000); }
@@ -439,11 +485,70 @@ TEST_CASE("auth-sig says what changed: to the account, and to its partner by the
          CHECK(*body == *c.body);
       }
    }
+
+   // THE FIVE ACTIONS OF A RECOVERY PARTNER, AS A TRANSACTION CARRIES THEM,
+   // ARE THE SECOND FILE'S. For each case: the action is built here by the
+   // service's own declaration, from the case's arguments; an action with
+   // that name and those bytes was applied above; and its bytes are the
+   // file's. Who builds one of them elsewhere (auth-sig's client plugin) is
+   // held to the file.
+   auto actionBytes = readFile(actionsPath);
+   INFO(actionsPath);
+   REQUIRE(actionBytes.has_value());
+   auto actionFile = psio::from_ijson<ActionFile>(*actionBytes);
+   REQUIRE(actionFile.cases.size() == 5);
+   std::vector<std::string> methods;
+   for (auto& c : actionFile.cases)
+   {
+      INFO(c.name);
+      // Each of the five once
+      CHECK(std::find(methods.begin(), methods.end(), c.method) == methods.end());
+      methods.push_back(c.method);
+      const AccountNumber   account{std::string_view{c.account}};
+      const bool            namesASet = c.method == "unfreeze" || c.method == "rejectRecovery";
+      std::optional<Action> action;
+      REQUIRE(c.requestId.has_value() == namesASet);
+      if (c.method == "confirm")
+         action = f.byAlice.confirm(account);
+      else if (c.method == "reject")
+         action = f.byAlice.reject(account);
+      else if (c.method == "endPause")
+         action = f.byAlice.endPause(account);
+      else if (c.method == "unfreeze")
+         action = f.byAlice.unfreeze(account, *c.requestId);
+      else if (c.method == "rejectRecovery")
+         action = f.byAlice.rejectRecovery(account, *c.requestId);
+      if (!action.has_value())
+         FAIL("`" << c.method << "` is none of the five actions");
+      CHECK(action->method.str() == c.method);
+      // (whoever sent it: the sender is no part of an action's bytes)
+      bool wasApplied = false;
+      for (const auto& [method, sent] : f.applied)
+         wasApplied = wasApplied || (method == action->method && sent == action->rawData);
+      if (!wasApplied)
+         FAIL_CHECK("no action with this name and these arguments was applied in the story above");
+      const std::string data = hex(action->rawData);
+      if (writing())
+         c.data = data;
+      else
+      {
+         INFO("the file has no bytes for this case: they are made by a run of this test with "
+              "PSIO_WRITE_FIXTURES=1");
+         REQUIRE(c.data.has_value());
+         CHECK(data == *c.data);
+      }
+   }
+
    if (writing())
    {
       auto laidOut = psio::format_json(psio::to_ijson(file), psio::json_layout{.indent = 1});
       laidOut += '\n';
       writeFile(vectorPath, laidOut);
-      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
+      auto actionsLaidOut =
+          psio::format_json(psio::to_ijson(actionFile), psio::json_layout{.indent = 1});
+      actionsLaidOut += '\n';
+      writeFile(actionsPath, actionsLaidOut);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << " and " << actionsPath
+                                           << "; run again without it to compare");
    }
 }
