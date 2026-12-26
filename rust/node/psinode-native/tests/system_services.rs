@@ -4211,6 +4211,230 @@ fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_ch
     );
 }
 
+// TRANSACT HANDS THE BILLING SERVICE THE GAS A TRANSACTION STATES FOR THE
+// CHECKS OF ITS CLAIMS (doc/consensus/claims-build.md, 4.7): the third
+// argument of `useCpuSys`, in the units a run is counted in. It is the
+// WHOLE amount the header's 16 bits state under the pair the node held the
+// transaction to (the one in force at the block it names), as the library
+// reads the pattern (`claim_gas::gas`): not the pattern, and not what the
+// runs used. A transaction with no claim states nothing: 0.
+//
+// What these tests show and what they do not: the chain has, at `vserver`,
+// a module that takes every call and does nothing, and its boot turns
+// resource monitoring on, so the Rust Transact makes the calls it makes on
+// a chain that bills, and the arguments of `useCpuSys` are read from the
+// transaction's trace. What a billing service does with them is not shown
+// here (its own tests are its package's), and neither is the C++ build of
+// Transact, which is the one in the packages.
+
+/// A chain as [`chain_of_alice`] makes it, with resource monitoring on
+/// and, at `vserver`, a module that takes every call, does nothing and
+/// answers nothing ([`answers`]).
+fn chain_that_bills(name: &str) -> Chain {
+    Chain::with_services(
+        name,
+        TRANSACT_WASM.to_vec(),
+        true,
+        vec![("vserver", 0, answers(None))],
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    action(
+                        "accounts",
+                        "accounts",
+                        "newAccount",
+                        psio::to_pssz(&(
+                            account("alice"),
+                            account("auth-any"),
+                            NewAccountMode::RequireNew,
+                        )),
+                    ),
+                    // (Transact takes this from `vserver` only)
+                    action(
+                        "vserver",
+                        "transact",
+                        "resMonitoring",
+                        psio::to_pssz(&(true,)),
+                    ),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        },
+    )
+}
+
+/// The arguments of every call of `vserver::useCpuSys` in a transaction's
+/// trace, in order, read as the three the billing service declares: who
+/// pays, the nanoseconds the transaction ran, the proof gas it states.
+fn cpu_billed(trace: &psibase::TransactionTrace) -> Vec<(AccountNumber, u64, u64)> {
+    fn walk(trace: &psibase::ActionTrace, out: &mut Vec<(AccountNumber, u64, u64)>) {
+        if trace.action.service == account("vserver")
+            && trace.action.method == MethodNumber::from("useCpuSys")
+        {
+            let arguments = &trace.action.rawData[..];
+            out.push(psio::from_pssz(arguments).unwrap_or_else(|e| {
+                panic!(
+                    "useCpuSys was not handed its three arguments: {e} ({} bytes)",
+                    arguments.len()
+                )
+            }));
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                walk(inner, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        walk(trace, &mut out);
+    }
+    out
+}
+
+/// One transaction of alice's in the block `bc`, which names the block
+/// `named` (its number and its id), states `budget` and carries a claim
+/// and a proof for each key: what the node's check of its proofs kept
+/// (the node accepts them, or this fails), and what Transact handed
+/// `useCpuSys` when the transaction was applied.
+fn run_billed(
+    bc: &Rc<BlockContext>,
+    expiration: i64,
+    named: (u32, psibase::Checksum256),
+    budget: u16,
+    keys: &[&Key],
+) -> (
+    psinode_native::block_context::ProofsChecked,
+    Vec<(AccountNumber, u64, u64)>,
+) {
+    let tapos = Tapos {
+        expiration: TimePointSec::from_ticks(expiration),
+        flags: 0,
+        refBlockIndex: psibase::recent_block_slots(named.0).0,
+        claimBudget: budget,
+    };
+    let act = action("alice", "transact", "setWork", psio::to_pssz(&(false,)));
+    let trx = Rc::new(signed_by(&named.1, tapos, vec![act], keys));
+    let (_, checked) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    let checked = checked
+        .map_err(|e| e.what())
+        .expect("the node takes the proofs");
+    bc.proofs_checked(checked.clone());
+    let (trace, result, _) = bc.push_shared(trx, true, true);
+    result
+        .map_err(|e| e.what())
+        .expect("the transaction is applied");
+    (checked, cpu_billed(&trace))
+}
+
+// THE STATED BUDGET IN UNITS, STATED AND NOT USED, AND 0 WITH NO CLAIM.
+// Two transactions carry the same check (one K1 signature) under two
+// budgets, each more than the check uses: each is billed its own stated
+// gas, so the two figures differ where the runs do not, and both are above
+// what either run drew.
+// FAULTS this fails from: no third argument (the service handed two
+// before this); the header's 16 bits handed as they are; 0 handed for a
+// transaction with a claim; what the run used handed in the place of what
+// was stated.
+#[test]
+fn transact_hands_the_billing_service_the_gas_a_transaction_states() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    let key = k1_key(31);
+    let mut chain = chain_that_bills("billed-stated-gas");
+    let head = status(&chain).head.unwrap();
+    let named = (head.header.blockNum, head.blockId);
+    let expiration = seconds(head.header.time) + 5;
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+
+    // (room for 150,000,000 units beyond the setup, and for 2,000,000,000)
+    let small = claim_gas::budget(DEFAULT_PAIR, &[150_000_000]).unwrap();
+    let large = claim_gas::budget(DEFAULT_PAIR, &[2_000_000_000]).unwrap();
+    let stated_small = claim_gas::gas(DEFAULT_PAIR.limit, small);
+    let stated_large = claim_gas::gas(DEFAULT_PAIR.limit, large);
+    assert!((151_000_000..152_000_000).contains(&stated_small));
+    assert!((2_001_000_000..2_002_000_000).contains(&stated_large));
+    for (budget, stated) in [(small, stated_small), (large, stated_large)] {
+        let (checked, billed) = run_billed(&bc, expiration, named, budget, &[&key]);
+        assert_eq!(billed.len(), 1, "one call of useCpuSys a transaction");
+        assert_eq!((billed[0].0, billed[0].2), (account("alice"), stated));
+        // It is the node's own figure for what the transaction stated,
+        assert_eq!(checked.gas, stated);
+        // and the run drew less than the SMALLER of the two budgets: with
+        // the setup of its claim, what the node counted of it.
+        assert_eq!(checked.runs.len(), 1);
+        let drew = u128::from(DEFAULT_PAIR.setup) + checked.runs[0].used(DEFAULT_PAIR);
+        assert!(drew < u128::from(stated_small), "{drew}");
+    }
+
+    // No claim: nothing is stated, and 0 is handed.
+    let (checked, billed) = run_billed(&bc, expiration, named, 0, &[]);
+    assert_eq!(billed.len(), 1);
+    assert_eq!((billed[0].0, billed[0].2), (account("alice"), 0));
+    assert_eq!((checked.gas, checked.runs.len()), (0, 0));
+    chain.finish(bc);
+}
+
+// THE PAIR IS THE ONE IN FORCE AT THE BLOCK THE TRANSACTION NAMES, which
+// is the pair the node held it to (4.2): on a chain whose pair has
+// changed, the same 16 bits state one amount in a transaction that names
+// the block of the change and another in one that names the block before
+// it, and both are in the same block here.
+// FAULT this fails from: the gas worked out under the record's current
+// pair whatever block is named (or under the default pair on a chain that
+// has written its own).
+#[test]
+fn the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named() {
+    use psibase::claim_gas::{self, Pair, Record, DEFAULT_PAIR};
+    const CHANGED: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 2,
+        setup: 2_500_000,
+    };
+    let key = k1_key(32);
+    let mut chain = chain_that_bills("billed-pair-named");
+    // (one block past the boot, so that the block before the change is
+    // not the chain's first)
+    signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
+    let before = status(&chain).head.unwrap();
+    let change = before.header.blockNum + 1;
+    let record = Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: change,
+    };
+    signing_head_under(&mut chain, 0, Some(&record), DEFAULT_PAIR);
+    let head = status(&chain).head.unwrap();
+    assert_eq!(head.header.blockNum, change);
+
+    // One pattern, which holds the check under either pair
+    let budget = claim_gas::budget(CHANGED, &[150_000_000]).unwrap();
+    let under_changed = claim_gas::gas(CHANGED.limit, budget);
+    let under_default = claim_gas::gas(DEFAULT_PAIR.limit, budget);
+    assert!((152_500_000..153_000_000).contains(&under_changed));
+    assert!((305_000_000..306_000_000).contains(&under_default));
+    let expiration = seconds(head.header.time) + 5;
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    for (named, stated) in [
+        ((change, head.blockId), under_changed),
+        ((change - 1, before.blockId), under_default),
+    ] {
+        let (checked, billed) = run_billed(&bc, expiration, named, budget, &[&key]);
+        assert_eq!(billed.len(), 1);
+        assert_eq!((billed[0].0, billed[0].2), (account("alice"), stated));
+        assert_eq!(checked.gas, stated, "what the node held it to");
+    }
+    chain.finish(bc);
+}
+
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
 // (gofractally/psibase#2720; the C++ service's cases are "Transact applied:
 // ..." in packages/system/Transact/test/Transact-test.cpp). `applied` names
