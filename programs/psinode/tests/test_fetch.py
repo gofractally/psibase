@@ -189,14 +189,22 @@ class TestFetch(unittest.TestCase):
                     return reply.headers.get('WWW-Authenticate')
 
             # Passed on: another scheme; Bearer with no `error`; the word
-            # inside a quoted value, which is no parameter
-            for kept in ['Basic realm="up"', 'Bearer realm="up"', 'Bearer realm="error=x"']:
+            # inside a quoted value, which is no parameter; and another
+            # scheme's `error`, after a parameter of it whose value is the
+            # bare word "bearer" (a parameter's value names no scheme)
+            for kept in ['Basic realm="up"', 'Bearer realm="up"', 'Bearer realm="error=x"',
+                         'Basic realm=bearer, error=x']:
                 self.assertEqual(through_the_proxy(kept), kept)
             # Taken off: the form of the node's own sign, however it is
-            # spelled; and with it the whole header it stands in
+            # spelled; and with it the whole header it stands in. The value
+            # of `error` may be a bare word, and so may the value of a
+            # parameter before it: `realm=up` names no scheme, and the
+            # `error` after it is still Bearer's
             for taken in ['Bearer error="invalid_token"',
                           'bearer realm="up", ERROR = "insufficient_scope"',
-                          'Basic realm="up", Bearer error="invalid_token"']:
+                          'Basic realm="up", Bearer error="invalid_token"',
+                          'Bearer error=invalid_token',
+                          'Bearer realm=up, error="invalid_token"']:
                 self.assertIsNone(through_the_proxy(taken), taken)
         finally:
             server.shutdown()
