@@ -272,3 +272,50 @@ fn allotments_whose_sum_passes_64_bits_are_over_the_servers_storage(
     goes_on(&chain)?;
     Ok(())
 }
+
+// A REPLAY FACTOR OF 0 IS REFUSED. Both capacities are divided by the
+// factor (`NetworkSpecs::derive_net`, `derive_cpu`). The setter refuses 0
+// with `Block replay factor must be greater than 0`; the variables and
+// the capacities are what they were, and the chain makes a block and
+// takes a transaction. The least factor, 1, is taken: nothing is divided
+// away for replay, so the CPU capacity is the second less the system's
+// share, and the bandwidth is more than it was.
+// WHAT 0 DID BEFORE THE REFUSAL (by reading): the transaction that set it
+// failed where the bandwidth is derived, by a division by zero and in no
+// words of the service; nothing of it was kept.
+// FAULT THIS CATCHES: a setter that fails for 0 in other words than the
+// refusal's, or takes it; a refusal that also refuses 1.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_replay_factor_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
+    let vars = get_network_vars(&chain);
+    assert!(vars.block_replay_factor > 1);
+    let before = specs(&chain);
+    let with = |factor: u8| NetworkVariables {
+        block_replay_factor: factor,
+        ..vars.clone()
+    };
+
+    assert_error(
+        set_variables(&chain, &with(0)),
+        "Block replay factor must be greater than 0",
+    );
+    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+    let after = specs(&chain);
+    assert_eq!(
+        (after.cpu_ns, after.net_bps),
+        (before.cpu_ns, before.net_bps)
+    );
+    goes_on(&chain)?;
+
+    set_variables(&chain, &with(1)).get()?;
+    let least = specs(&chain);
+    assert_eq!(least.cpu_ns, SECOND - vars.per_block_sys_cpu_ns);
+    assert!(
+        least.net_bps > before.net_bps,
+        "{} {}",
+        least.net_bps,
+        before.net_bps
+    );
+    goes_on(&chain)?;
+    Ok(())
+}
