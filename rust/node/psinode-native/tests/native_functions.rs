@@ -1332,6 +1332,22 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         0,
     );
     assert_eq!(check(&chain, id_of(&same_id)), None);
+    // (a call that reaches a code while its first entry is still in
+    // `start` is refused as for any service: here it calls its own id)
+    let calls_early = store(
+        &mut chain,
+        &checker_with(
+            r#"(func (export "start") (param i64)
+                 (drop (call $call (local.get 0) (local.get 0) (i64.const 0)
+                   (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))))"#,
+            &returns(1),
+        ),
+        0,
+    );
+    assert_eq!(
+        check(&chain, id_of(&calls_early)).as_deref(),
+        Some("service was called while it was being initialized")
+    );
 
     // NO CODE, AND CODE THE CHAIN DOES NOT HOLD: the zero id; an id that
     // was never bound; code of a kind the chain does not run (vmType 1).

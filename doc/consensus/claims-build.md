@@ -305,7 +305,9 @@ the first that fails refusing the transaction:
   that. The words of a refusal at V4 are the engine's own words for admission and
   compiling; no vector here holds them. And where a caller aborts after code it called
   did, a node ends the run with the caller's text, or with the first abort's text where it
-  is set to show where an abort began: either way the claim is refused.
+  is set to show where an abort began: either way the claim is refused. On a node so set,
+  the text for a caller that goes on is `a service went on after it was told of an abort: `
+  followed by the first abort's text.
 - **One profile.** The module is compiled under the strict profile (`vmVersion` 0) and the
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
@@ -321,7 +323,10 @@ the first that fails refusing the transaction:
   called) the node makes its one instance and runs, in this order and as one action: the
   module's start function, if it has one; its export `start`, if it has one, handed the
   code's id as a number; then `called`. A later call to the same code in the same check
-  runs `called` alone. For the claim's own code `called` is handed `sender` 0, `service`
+  runs `called` alone. A call that reaches a code while its first entry is still in its
+  start function or in `start` (it calls its own id there, or code it called calls back)
+  is refused as for any service (host-api.md, section 9): `service was called while it
+  was being initialized`. For the claim's own code `called` is handed `sender` 0, `service`
   the id as a number, `method` `verifySys`, and the packed `VerifyArgs` as the arguments.
   The claim is accepted when the run ends without an abort and the value the claim's own
   code returned is exactly the one byte `01`. That value is the last `setRetval` of its
@@ -365,7 +370,8 @@ the first that fails refusing the transaction:
   a transaction's, not a node's own (subjective) work, not an index thread's, and it has no
   privilege.
 - **What it may call.** Verify code, by its id, as itself: `call` with `service` the
-  callee's id and `sender` its own id. It may call its own id. The checks of a call, in
+  callee's id and `sender` its own id. It may call its own id (not before its first entry
+  has reached `called`: The entry, above). The checks of a call, in
   their order: room on the stack and the chain's call depth, as for any call; the flags (a
   call that asks for another run mode, either of the two run-mode flags: `Can only change
   run mode in a transaction`; any other flag value: `Invalid call flags: N`); the sender
@@ -410,10 +416,12 @@ the first that fails refusing the transaction:
   by the limits it was compiled under, for as long as its process runs and its store has
   room (the Rust node: a map that starts over at 4096 modules, and a store on disk only
   where the operator has set one). So it compiles again after a restart without a store
-  on disk, after the map has started over, and every code again after each change of the
-  limits for proofs. Step 4 bills a claim's run in gas and charges `setup` for each code
-  made ready (claims.md, section 7); `setup` has to be set knowing all of this. This
-  branch does not go on a chain that takes strangers' transactions before then.
+  on disk, after the map has started over, and every code again after a change of the
+  limits for proofs that the compiled form hangs on (`vmOptions`; a change of
+  `numExecutionMemories` alone compiles nothing again). Step 4 bills a claim's run in gas
+  and charges `setup` for each code made ready (claims.md, section 7); `setup` has to be
+  set knowing all of this. This branch does not go on a chain that takes strangers'
+  transactions before then.
 - **A producer's claim** still names the account of a listed verify service by its 8
   bytes, and a block's signature is checked as before, until step 5, with ONE change: a
   listed verify service too is refused the three section calls (the table above). The

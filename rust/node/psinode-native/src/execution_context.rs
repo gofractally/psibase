@@ -352,8 +352,8 @@ impl ExecutionContext {
             // The service is re-entered while one of its calls is suspended
             // in a host function.
             if self.initializing.get() {
-                // The C++ would construct a second instance over the running
-                // one here. No service does this; refuse it.
+                // Refused, with this text in both nodes
+                // (doc/consensus/host-api.md, section 9).
                 return (
                     ac,
                     Err(Error::caused(
