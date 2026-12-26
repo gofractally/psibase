@@ -575,8 +575,10 @@ transaction, so no budget and no pair, and the run is given one more than the la
 limit of the record's two pairs, with nothing drawn for a code or a page
 (`run_action`, `rust/node/psitest/src/host.rs`, by `count_pre_check`); a run over that
 fails with `a run is over the budget`, and no other run mode is counted. Held by
-`rust/node/psitest/tests/run_action.rs`, whose chain is three checkers written as text
-and needs no package. Until then the run was not counted: it had no gas and ended at
+`rust/node/psitest/tests/run_action.rs`, a test for each of the three (the run counted;
+the limit, to the unit and with the larger limit in either pair; the three other modes
+not counted), whose chains are checkers written as text and need no package. Until
+then the run was not counted: it had no gas and ended at
 its first operator (`wasm trap: all fuel consumed by WebAssembly`). That was seen in
 the test of `verify-384`; by reading it was so in the other two, and for every claim of
 a transaction pushed through the C++ tester library, which asks each claim's code this
