@@ -3,7 +3,8 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way,stays,moves,spot,foot,head,price,advanced,most,notice,tabs,nochart,same,offer,bals (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,profit,heads,way,stays,moves,spot,foot,head,price,advanced,most,notice,tabs,nochart,same,offer,bals (only these parts, by name: the ones a name is given to below)
+//   EX_SHOTS=<a folder that is there> (the pictures of the parts that keep some: "profit")
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -73,6 +74,14 @@
 //     finger) and a press, Enter or Space opens the guide: the same bar larger, each label where its part stands, the
 //     level now and the forced-cover price as the form says it, whole within the window in dark and in light; it
 //     closes by its own close, Escape and a press outside, the focus back on the row; one guide at a time;
+//   - "profit": A POSITION SAYS WHAT ITS LOAN HAS WON OR LOST, with a network's flags, in dark and in light, at a
+//     phone's two widths too: a shape, a sign and the share in the colour of a gain or of a loss, the row's own
+//     figures, on one line within its row and clear of the rest of the row's head; a button with its sign (44 high
+//     under a finger) that tells a resting pointer what it counts; a press, Enter or Space opens its guide, whole
+//     within the window: the price now as the row says it and the interest so far, each beside its name, in words that
+//     stand out from their ground; it closes by its own close, Escape and a press outside, the focus back on the
+//     figure; "Near liq. price" beside the level of a position that is near, on one line; a loan that has not traded
+//     says a dash, and its guide that one sentence. EX_SHOTS: a picture of each;
 //   - "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin
 //     column only where the margin of the market shown is open, the first figure "Spot" beside it and "Available"
 //     where there is none;
@@ -182,6 +191,9 @@ const ONLY_KEPT = !!process.env.EX_KEPT;
 // (EX_ONLY: only the parts it names; a part with a name is otherwise walked wherever the kept box is not all there is)
 const ONLY = process.env.EX_ONLY ? process.env.EX_ONLY.split(",") : null;
 const part = (name) => (ONLY ? ONLY.includes(name) : !ONLY_KEPT);
+// (EX_SHOTS: a folder that is there; the parts that keep pictures ("profit") write them into it, to be looked at)
+const SHOTS = process.env.EX_SHOTS ?? "";
+if (SHOTS && !fs.existsSync(SHOTS)) throw new Error(`EX_SHOTS names ${SHOTS}, which is not there`);
 // (the third of a size: true = only the measure of the kept box is walked there. 1280x800: the window the fault was
 // found in. 844x390: a phone on its side, where the form's own fields are more than what is left above the box.)
 // 402x670: the exchange's frame on a phone under Home's bar. The parts of a phone's own rules (below: "foot" and after)
@@ -2182,6 +2194,157 @@ for (const engine of ENGINES) {
                 await until(page, () => !!document.querySelector("#lguide"));
                 g = await guide(page);
                 ok(g.open && g.within && !g.scrolls && (await there(page)) === 1 && g.labels.fill.says === `Your level now: ${pos.figure}` && posLiq !== null && g.liq === posLiq, `a position's margin level row, ${scheme}: a press does not open the guide of that position, whole within the window`, { open: g.open, within: g.within, fill: g.labels?.fill?.says, figure: pos.figure, liq: [posLiq, g.liq] });
+                await page.close();
+            }
+        }
+        // ---- "profit": A POSITION SAYS WHAT ITS LOAN HAS WON OR LOST, AND THE FIGURE OPENS ITS GUIDE. With a network's flags
+        // over the sample states, dark and light, at a desk's width and at a phone's two: the figure with its shape, its
+        // sign and its share in the colour of a gain or of a loss, whole within its row on one line and clear of the rest
+        // of the row's head; a button with its sign (44 high under a finger); what a pointer resting on it is told; the
+        // guide by a press, by Enter and by Space, whole within the window, with the price now as the row says it and the
+        // interest so far, its words standing out from their ground; its three ways to close, the focus back on the figure;
+        // "Near liq. price" beside the level of a position that is near; a loan that has not traded: a dash, and the
+        // guide's one sentence. EX_SHOTS: a picture of each state and of each guide is kept there.
+        if (part("profit") && (!keptOnly || narrow)) {
+            const until = (page, when, arg = null) => page.waitForFunction(when, arg, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            const FIGURE = "#positions .pos .ppl", TIP = "Interest so far counted in, the closing fee left out"; // prettier-ignore
+            const picture = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${engine}-${width}x${height}-${name}.png`) }); }; // prettier-ignore
+            /** The guide is open as a sheet; it is gone. */
+            const OPEN = () => !!document.querySelector("#pguide")?.open, GONE = () => !document.querySelector("#pguide"); // prettier-ignore
+            /** The Positions pane of a sample state, with a network's flags, its first row scrolled to. */
+            const pane = async (state, scheme) => {
+                const page = await fresh(`flags=network&scheme=${scheme}&margin=${state}&atab=positions`, { tab: "account" });
+                await page.waitForSelector(FIGURE);
+                await page.locator("#positions .pos").first().scrollIntoViewIfNeeded();
+                return page;
+            };
+            /** The row's profit figure as it stands: what it is and says, where it lies in its row, what a pointer on it is told, and the row's own figures beside it. */
+            const figureOf = (page) =>
+                page.evaluate((selector) => {
+                    const f = document.querySelector(selector), row = f?.closest(".pos"); // prettier-ignore
+                    if (!f) return { there: false };
+                    const box = (e) => e.getBoundingClientRect(), b = box(f), r = box(row), q = f.querySelector(".q"), sign = q && box(q), pl = f.querySelector("[data-pl]"), p = box(pl), name = box(f.querySelector("small")); // prettier-ignore
+                    const own = (x, y) => { const top = document.elementFromPoint(x, y); return !!top && f.contains(top); }; // prettier-ignore
+                    const told = (x, y) => document.elementFromPoint(x, y)?.closest("[title]")?.title ?? null;
+                    // (everything else in the row's head that takes room: none of it lies on the figure)
+                    const others = [...row.querySelectorAll("header > *")].filter((e) => e !== f).map(box).filter((o) => o.width > 0 && o.height > 0);
+                    const num = (text) => Number((/[\d,]*\.?\d+/.exec(text ?? "") ?? ["NaN"])[0].replaceAll(",", ""));
+                    const cell = (label) => [...row.querySelectorAll(".pgrid .stat")].find((c) => c.querySelector("small")?.textContent === label)?.querySelector("b")?.textContent ?? null;
+                    // (the mark of a position near its forced cover: in the level's own row, clear of the bar and its figure, on one line as the row's "Long" is)
+                    const near = row.querySelector(".plevel [data-near]"), tag = near && box(near), lv = row.querySelector(".plevel"), in_ = lv && box(lv), bar = row.querySelector(".plevel .lvl"), fig = bar && box(bar), dir = box(row.querySelector("[data-dir]")); // prettier-ignore
+                    // (the coin of the figure's token: how far each edge of its face is from the coin's own, in px; null: no coin is drawn)
+                    const face = pl.querySelector(".coin .face:not(.back)"), round = face && box(face.closest(".coin")), fb = face && box(face); // prettier-ignore
+                    return {
+                        coin: face && [fb.left - round.left, fb.top - round.top, fb.right - round.right, fb.bottom - round.bottom].map((v) => Math.round(v * 10) / 10),
+                        there: true, tag: f.tagName, title: f.getAttribute("title"), expanded: f.getAttribute("aria-expanded"), focused: document.activeElement === f,
+                        sign: !!sign && sign.width >= 10 && sign.height >= 10 && sign.left >= b.left - 0.5 && sign.right <= b.right + 0.5 && sign.top >= b.top - 1 && sign.bottom <= b.bottom + 1, signSays: q ? getComputedStyle(q, "::before").content : null,
+                        says: pl.textContent.replace(/\s+/g, " ").trim(), colour: pl.className, ink: getComputedStyle(pl).color,
+                        within: b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.top >= r.top - 0.5 && b.bottom <= r.bottom + 0.5 && p.left >= b.left - 0.5 && p.right <= b.right + 0.5 && b.left >= 0 && b.right <= innerWidth,
+                        oneLine: p.height < 2 * parseFloat(getComputedStyle(pl).fontSize), onTop: own(b.left + b.width / 2, b.top + b.height / 2),
+                        apart: others.every((o) => o.right <= b.left + 0.5 || o.left >= b.right - 0.5 || o.bottom <= b.top + 0.5 || o.top >= b.bottom - 0.5),
+                        told: [told(p.left + 4, p.top + p.height / 2), told(name.left + 4, name.top + name.height / 2)],
+                        entry: num(row.querySelector("[data-entry]")?.textContent), price: num(cell("Price")), priceSays: cell("Price"), size: num(row.querySelector("[data-size]")?.textContent),
+                        near: near?.textContent ?? null,
+                        nearWhole: !!tag && !!in_ && !!fig && tag.left >= in_.left - 0.5 && tag.right <= in_.right + 0.5 && tag.top >= in_.top - 0.5 && tag.bottom <= in_.bottom + 0.5 && tag.right <= innerWidth && tag.left >= 0 && Math.abs(tag.height - dir.height) <= 1 && (tag.left >= fig.right - 0.5 || tag.right <= fig.left + 0.5 || tag.top >= fig.bottom - 0.5 || tag.bottom <= fig.top + 0.5),
+                        level: row.querySelector(".plevel .lvl > b")?.textContent ?? null, liqInk: row.querySelector("[data-liq]")?.className ?? null,
+                    }; // prettier-ignore
+                }, FIGURE);
+            /** What a figure says, in its parts: the shape, the amount's sign and figure, the token, the share's sign and figure; null: it says no such thing. */
+            const parts = (says) => {
+                const m = /^([▲▼]) ([+−])([\d,]+(?:\.\d+)?) (\S+) ([+−])(\d+\.\d\d)%$/.exec(says ?? "");
+                return m && { shape: m[1], sign: m[2], amount: Number(m[3].replaceAll(",", "")), token: m[4], shareSign: m[5], share: Number(m[6]) };
+            };
+            /** The figure is the row's own arithmetic of a long (the sample states' positions are longs): what the size has won or lost between the entry price and the price now, and that as a share of what it cost. */
+            const adds = (f, says) => !!says && Math.abs(says.amount - Math.abs(f.price - f.entry) * f.size) <= Math.max(0.006, 0.0005 * says.amount) && Math.abs(says.share - (100 * says.amount) / (f.entry * f.size)) <= 0.011;
+            /** WHOLE WITHIN ITS ROW, at every width: on one line, within the row and the window, on top at its own middle, and nothing else of the row's head on it. */
+            const whole = (f, state, scheme) => ok(f.there && f.within && f.oneLine && f.onTop && f.apart, `the profit figure of ${state}, ${scheme}: it is not whole within its row on one line, clear of the rest of the row's head`, { within: f.within, oneLine: f.oneLine, onTop: f.onTop, apart: f.apart, says: f.says });
+            /** The guide as it stands: whether it is the page's top sheet, whole within the window; its two figures, each beside its name; its words. */
+            const guideOf = (page) =>
+                page.evaluate(() => {
+                    const d = document.querySelector("#pguide");
+                    if (!d) return { open: false };
+                    const a = d.getBoundingClientRect(), said = (name) => d.querySelector(`[data-part="${name}"]`)?.textContent.replace(/\s+/g, " ").trim() ?? null; // prettier-ignore
+                    const rows = [...d.querySelectorAll(".pgrows dt")].map((t) => { const tb = t.getBoundingClientRect(), vb = t.nextElementSibling.getBoundingClientRect(); return { name: t.textContent, beside: Math.abs(tb.top - vb.top) < tb.height && vb.left >= tb.left + 20 && tb.left >= a.left && vb.right <= a.right }; }); // prettier-ignore
+                    return { open: d.open && d.matches(":modal"), within: a.left >= 0 && a.top >= 0 && a.right <= innerWidth && a.bottom <= innerHeight && a.width > 0, scrolls: d.scrollHeight > d.clientHeight + 1, title: d.querySelector("h3").textContent, price: said("price"), interest: said("interest"), counts: said("counts"), of: said("of"), none: said("none"), rows };
+                });
+            const guides = (page) => page.evaluate(() => document.querySelectorAll("#pguide").length);
+            for (const scheme of ["dark", "light"]) {
+                // A POSITION THAT HAS WON: the figure, a button with its sign; its shape, sign, amount and share, in the colour of a gain
+                let page = await pane("long", scheme);
+                const won = await figureOf(page), wonSays = parts(won.says); // prettier-ignore
+                await picture(page, `${scheme}-profit-won`);
+                ok(won.tag === "BUTTON" && won.sign && won.signSays === '"i"' && won.expanded === "false", `the profit figure, ${scheme}: it is not a button with its sign within it`, won);
+                ok(!!wonSays && wonSays.shape === "▲" && wonSays.sign === "+" && wonSays.shareSign === "+" && won.colour === "up" && won.price > won.entry && adds(won, wonSays), `the profit figure of a position that has won, ${scheme}: it does not say a gain with its shape, its sign and its share, the row's own figures`, { says: won.says, colour: won.colour, entry: won.entry, price: won.price, size: won.size });
+                whole(won, "a position that has won", scheme);
+                // (the figure's token has its coin, drawn as coins are everywhere: the face fills the coin's own round)
+                ok(!!won.coin && won.coin.every((v) => Math.abs(v) <= 0.5), `the profit figure, ${scheme}: the coin of its token is not drawn as a coin is, its face within its own round`, won.coin);
+                // (where a pointer hovers: resting on the figure or on its name, it is told what the figure counts; under a finger the figure is 44 high to press)
+                if (!narrow) ok(won.told[0] === TIP && won.told[1] === TIP, `the profit figure, ${scheme}: a pointer resting on it is not told what the figure counts`, won.told);
+                else { const high = await pressHigh(page, FIGURE); ok(high >= 43, `the profit figure, ${scheme}: under a finger it is not 44 high to press`, high); } // prettier-ignore
+                // A PRESS OPENS THE GUIDE: the page's top sheet, whole within the window with nothing to scroll
+                await tap(page, FIGURE);
+                await until(page, OPEN);
+                const g = await guideOf(page);
+                await picture(page, `${scheme}-profit-guide`);
+                ok(g.open && g.within && !g.scrolls && g.title === "Profit / loss" && (await guides(page)) === 1, `the profit guide, ${scheme}: it is not open as the top sheet, whole within the window`, g);
+                if (g.open) {
+                    // (the price now is the row's own; the interest so far is an amount of the token owed; then what is counted, and of what)
+                    ok(g.price === won.priceSays && /^[\d,.]+ \S+$/.test(g.interest ?? "") && g.rows.length === 2 && g.rows[0].name === "Price now" && g.rows[1].name === "Interest so far" && g.rows.every((r) => r.beside) && g.counts === TIP + "." && /^It is what the loan has won or lost at the price now\./.test(g.of ?? "") && g.none === null, `the profit guide, ${scheme}: it does not say the price now as the row says it and the interest so far, each beside its name, and what the figure counts`, g);
+                    // (drawn in the scheme's own colours: its words stand out from its ground)
+                    const inks = [await contrast(page, "#pguide h3"), await contrast(page, "#pguide .pgrows dt"), await contrast(page, "#pguide .pgrows dd"), await contrast(page, '#pguide [data-part="counts"]'), await contrast(page, '#pguide [data-part="of"]')];
+                    ok(inks.every((c) => c !== null && c >= 4.5), `the profit guide, ${scheme}: its words do not stand out from its ground`, inks);
+                }
+                // IT CLOSES BY ITS OWN CLOSE, and the figure has the focus again
+                if (g.open) await tap(page, "#pg-close");
+                let shut = await until(page, GONE);
+                let after = await figureOf(page);
+                ok(shut && after.focused && after.expanded === "false", `the profit guide, ${scheme}: its own close does not close it, with the focus back on the figure`, { shut, focused: after.focused, expanded: after.expanded });
+                // ENTER ON THE FIGURE OPENS IT, ESCAPE CLOSES IT with the focus back; SPACE OPENS IT, a press inside it does not close it, A PRESS OUTSIDE DOES
+                // (a guide its own close left open is closed by Escape first: the keys begin on the figure either way)
+                if (!shut) { await page.keyboard.press("Escape"); await until(page, GONE); } // prettier-ignore
+                await page.evaluate((s) => document.querySelector(s)?.focus(), FIGURE);
+                await page.keyboard.press("Enter");
+                const byEnter = await until(page, OPEN);
+                await page.keyboard.press("Escape");
+                shut = await until(page, GONE);
+                after = await figureOf(page);
+                await page.evaluate((s) => document.querySelector(s)?.focus(), FIGURE);
+                await page.keyboard.press("Space");
+                const bySpace = await until(page, OPEN);
+                if (bySpace) await page.mouse.click(...(await page.evaluate(() => { const b = document.querySelector('#pguide [data-part="of"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; }))); // prettier-ignore
+                const stays = (await guides(page)) === 1;
+                await page.mouse.click(3, 3);
+                const out = await until(page, GONE);
+                ok(byEnter && shut && after.focused && bySpace && stays && out, `the profit guide, ${scheme}: Enter or Space on the figure does not open it, or Escape does not close it with the focus back, or a press inside closes it, or a press outside does not`, { byEnter, shut, focused: after.focused, bySpace, stays, out });
+                await page.close();
+
+                // A POSITION THAT HAS LOST: the other shape and sign, in the colour of a loss
+                page = await pane("edge", scheme);
+                const lost = await figureOf(page), lostSays = parts(lost.says); // prettier-ignore
+                await picture(page, `${scheme}-profit-lost`);
+                ok(!!lostSays && lostSays.shape === "▼" && lostSays.sign === "−" && lostSays.shareSign === "−" && lost.colour === "down" && lost.ink !== won.ink && lost.price < lost.entry && adds(lost, lostSays), `the profit figure of a position that has lost, ${scheme}: it does not say a loss with its shape, its sign and its share, in a colour of its own`, { says: lost.says, colour: lost.colour, inks: [won.ink, lost.ink], entry: lost.entry, price: lost.price, size: lost.size });
+                whole(lost, "a position that has lost", scheme);
+                await page.close();
+
+                // A POSITION NEAR ITS FORCED COVER says so beside its level, whole within the row, the forced-cover price in the warning's ink
+                page = await pane("risk", scheme);
+                const near = await figureOf(page);
+                await picture(page, `${scheme}-profit-near`);
+                ok(near.near === "▲ Near liq. price" && near.nearWhole && /^\d\.\d\dx$/.test(near.level ?? "") && near.liqInk === "warnink", `a position near its forced cover, ${scheme}: its row does not say "Near liq. price" beside its level, whole within the row`, { near: near.near, whole: near.nearWhole, level: near.level, liq: near.liqInk });
+                whole(near, "a position near its forced cover", scheme);
+                await page.close();
+
+                // A LOAN THAT HAS NOT TRADED (all of it waits in an order): a dash in no colour, still a button; its guide says that and no figure
+                page = await pane("waiting", scheme);
+                const none = await figureOf(page);
+                await picture(page, `${scheme}-profit-none`);
+                ok(none.tag === "BUTTON" && none.says === "—" && none.colour === "", `the profit figure of a loan that has not traded, ${scheme}: it is not a dash in no colour, a button still`, { tag: none.tag, says: none.says, colour: none.colour });
+                whole(none, "a loan that has not traded", scheme);
+                await tap(page, FIGURE);
+                await until(page, OPEN);
+                const dash = await guideOf(page);
+                await picture(page, `${scheme}-profit-none-guide`);
+                ok(dash.open && dash.none === "Nothing of the loan has traded yet." && dash.price === null && dash.interest === null && dash.rows.length === 0, `the profit guide of a loan that has not traded, ${scheme}: it does not say that one sentence, with no price and no interest`, dash);
                 await page.close();
             }
         }
