@@ -179,6 +179,85 @@ export const askRuling = (
 };
 
 /**
+ * WHAT THE RULES OF AN APPROVAL REQUEST READ (ask-waits.ts `askWaits`; main.ts hands it over as things are at that
+ * moment). `last`: when each app's page last had an approval put up, ended or refused (`askRuling`). `listRead`: the
+ * store has answered the account's own list since the dock started as it (`waitsForStore`). `account`: the name can
+ * be an account's (`mayBeAccount`). WHAT THE STORE HAS SAID OF AN APP: `storeNamed`, it has named it to the dock (it
+ * lists it); `storeAsked`, it was asked about it by name; `storeAsking`, an asking about it is on its way.
+ * `offered`: a row of the dock's own menu offers a page of it. `standing`: the chain's answer where its account
+ * stands, as kept; undefined while there is none.
+ */
+export type AskState = {
+    asking: boolean;
+    active: string | undefined;
+    loaded: (app: string) => boolean;
+    mayShow: (app: string) => boolean;
+    mayAsk: (app: string) => boolean;
+    last: (app: string) => number | undefined;
+    at: number;
+    listRead: boolean;
+    account: (app: string) => boolean;
+    storeNamed: (app: string) => boolean;
+    storeAsked: (app: string) => boolean;
+    storeAsking: (app: string) => boolean;
+    offered: (app: string) => boolean;
+    standing: (app: string) => { there: boolean; producers: boolean } | undefined;
+};
+
+/**
+ * WHAT THE DOCK ASKS FIRST, BEFORE IT RULES ON A REQUEST FOR AN APPROVAL (gofractally/psibase#3417). An approval page
+ * is a frame of the owning app, so `mayShow` decides it; and whether one of the network's own pages may be framed
+ * rests on two answers the dock used to get only when the person opened a page of that account (main.ts `show`):
+ * the store's, whether it lists the app, and the chain's, where its account stands (`isNetworksOwn`). So a question
+ * from the accounts service was refused, with "is not one of your apps", unless its page had been opened first: the
+ * order of what the person did decided it. Where THE ONE REASON for not putting the page up is that the dock has
+ * not asked yet, it asks, and rules on the request again with the answer.
+ *
+ * THE SAME TWO QUESTIONS, IN THE SAME ORDER AS FOR A PAGE, and that order is the rule:
+ *   "store"  the store has not said whether it lists the owning app. NOT YET SAID IS NOT "NOT LISTED": the dock
+ *            knows of the store's list only what the store has named to it since it started (the account's own
+ *            apps, a page of the list that was read, the featured ones, an app asked about by name). The chain
+ *            asked alone would frame an app the store lists, which the person has not added, wherever the
+ *            producers speak for its account: the door around the gate (`mayPutOnTop`). Also while an asking about
+ *            it is on its way (`storeAsking`): that is not "it does not list it" either.
+ *   "chain"  the store has said, and the chain is asked where the account stands before anything is shown for it
+ *            (`asksStandingFirst`: an account the store does not list, or one a row of the dock's menu offers).
+ *   undefined  nothing is asked, and the request is ruled on as things are (`askRuling`), exactly as before: the
+ *            page may be framed already; an app the store lists that the menu does not offer (refused, with the
+ *            dock's bar); the chain has answered, whatever it said.
+ *
+ * AND NOTHING IS ASKED where something else is in the way or would be: the asker is blocked; a request waits
+ * already (`waiting`: one question at a time); a window is up, the asker is not in front, or its page is not loaded
+ * (`refusedForNotInstalled`: not installed is the ONE reason); the store has not yet answered the account's own
+ * list (`waitsForStore`: nothing is concluded from this device's copy, as for a frame); the name can be no account's.
+ */
+export const approvalAsksFirst = (
+    asked: { app: string; askerApp: string },
+    now: Omit<AskState, "last" | "at"> & { waiting: boolean },
+): "store" | "chain" | undefined => {
+    if (!now.mayAsk(asked.askerApp) || now.waiting || !refusedForNotInstalled(asked, now)) return undefined;
+    if (waitsForStore(asked.app, now.listRead) || !now.account(asked.app)) return undefined;
+    if (!now.storeNamed(asked.app) && (!now.storeAsked(asked.app) || now.storeAsking(asked.app))) return "store";
+    return asksStandingFirst({ listed: now.storeNamed(asked.app), offered: now.offered(asked.app), standing: now.standing(asked.app) }) ? "chain" : undefined;
+};
+
+/**
+ * A REQUEST THAT WAITED for the store's or the chain's answer IS RULED ON AGAIN, by the same rule (`askRuling`) and
+ * by things as they are when the answer has come. WHAT DIFFERS IS THE OFFER TO BLOCK: the dock asked the network for
+ * this request, so it counts WHEN IT ENDS, whichever way it ends (its page goes up, or it is refused), and the offer
+ * is made where that is less than `ASK_AGAIN_MS` after the asker's last one. (A request ruled on at once that is
+ * refused for another reason than "one is up" keeps no time and offers nothing, as before.) Without this a page
+ * could have the dock ask about one account after another with nothing ever offered. `now.at`: the moment it ends.
+ */
+export const waitedRuling = (
+    asked: { app: string; askerApp: string },
+    now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean; mayAsk: (app: string) => boolean; last: number | undefined; at: number },
+): { does: "blocked" | "show" | "busy" | "no"; offer: boolean } => {
+    const ruling = askRuling(asked, now);
+    return ruling.does === "blocked" ? ruling : { does: ruling.does, offer: now.last !== undefined && now.at - now.last < ASK_AGAIN_MS };
+};
+
+/**
  * THE DOCK'S SMALL BAR that offers to block an app that asked again at once, and the row in Settings that lets it
  * ask again. The dock's own words, the account first (`namedApp`); nothing the app said is in them.
  */
@@ -548,6 +627,43 @@ export const askedOnce = <W>() => {
 };
 
 /**
+ * ONE ASKING IN FLIGHT PER SUBJECT, WHOEVER WANTS THE ANSWER (main.ts: whether the store lists an app, and where an
+ * account stands on the chain, are wanted by `show` for a page and by `ask` for an approval page). Whoever asks about
+ * the same subject while an asking is on its way is handed THAT asking's answer: nothing is sent a second time. Once
+ * it has landed, answered or not, the next one asks anew: what is KEPT of an answer is the caller's to keep.
+ * `clear()`: the account changed; an asking from before is nobody's any more, and its landing does not take away one
+ * that was started since.
+ */
+export const sharedAsking = <A>() => {
+    const flying = new Map<string, Promise<A>>();
+    return {
+        flies: (of: string): boolean => flying.has(of),
+        ask: (of: string, start: () => Promise<A>): Promise<A> => {
+            const now = flying.get(of);
+            if (now) return now;
+            const mine: { flight?: Promise<A> } = {};
+            /** It has landed: nothing flies about the subject any more, unless another asking was started since (`clear`). */
+            const landed = () => {
+                if (flying.get(of) === mine.flight) flying.delete(of);
+            };
+            mine.flight = start().then(
+                (answer) => {
+                    landed();
+                    return answer;
+                },
+                (failed: unknown) => {
+                    landed();
+                    throw failed;
+                },
+            );
+            flying.set(of, mine.flight);
+            return mine.flight;
+        },
+        clear: (): void => flying.clear(),
+    };
+};
+
+/**
  * WHERE THE PERSON WAS WHEN AN APP WAS ASKED FOR, kept with the request while the store is asked about the app
  * (main.ts `show`, `storeAsking`), AND WHETHER THEY ARE STILL THERE when the answer comes (`stillWhereAsked`). An
  * answer that comes late must not take the person away from where they have gone since.
@@ -563,14 +679,35 @@ export const askedFrom = (by: { asker?: string; how?: Carried["how"] }, front: s
 export const stillWhereAsked = (wanted: AskedFrom, front: string | undefined): boolean => (wanted.asker ? front === wanted.asker : wanted.from ? front === wanted.from.front : !front);
 
 /**
+ * WHERE THE PERSON WAS WHEN AN APP'S PAGE ASKED FOR AN APPROVAL THAT HAD TO WAIT (ask-waits.ts), AND WHETHER THEY ARE
+ * STILL THERE when the answer comes: the same account (`who`), the same account in use and no role left unasked
+ * (`inUse`, `roleLeft`: a role entered or left since is another place), the very frame that asked still the dock's
+ * (`frame`: the dock's own record of it; undefined where there is none), and that app still in front
+ * (`stillWhereAsked`). Where they are not, the request is answered `undecided` and NOTHING is said: an answer that
+ * comes late raises nothing over where the person has gone since.
+ */
+export type AskerAt = { who: string | null; inUse: string | undefined; frame: unknown; front: string | undefined; roleLeft: boolean };
+export const askerStillThere = (asked: { askerApp: string }, was: AskerAt, now: AskerAt): boolean =>
+    !!was.who && now.who === was.who && now.inUse === was.inUse && !now.roleLeft && was.frame !== undefined && now.frame === was.frame && stillWhereAsked({ asker: asked.askerApp }, now.front);
+
+/**
  * THE DOCK'S NOTE WHEN AN APPROVAL WAS REFUSED because the app whose answer is needed is not installed (main.ts
  * `ask`, `refused`). Without it the asking app's call just failed and the person was told nothing. The dock's own
  * words, accounts first; the names are the listings' (`namedApp`), and nothing either app said is in it.
+ *
+ * `store`: the press to the app's page in the store, ONLY for an app the store lists (`listed`), where the person
+ * may add it.
+ *
+ * `unchecked`: THE DOCK COULD NOT CHECK (ask-waits.ts: the store or the chain could not be asked whether the page may
+ * be framed). "Is not one of your apps" is NOT said then: nothing was concluded. One sentence whichever of the two
+ * could not be asked (a person cannot act on which), and NO press to the store, also for an app it lists: its page
+ * there would ask the person to add what may need no adding (`unframedGets`). Nothing asks again by itself, and
+ * nothing was kept: the app's next request asks anew.
  */
-export const refusedWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { said: string; then: string; store: string; ok: string } => ({
+export const refusedWords = (at: { app: string; name: string; asker: { app: string; name: string }; listed?: boolean; unchecked?: boolean }): { said: string; then: string; store?: string; ok: string } => ({
     said: `${namedApp(at.asker.app, at.asker.name)} asked ${namedApp(at.app, at.name)} for something that needs your answer.`,
-    then: `@${at.app} is not one of your apps, so it was not asked and nothing was done.`,
-    store: "See it in the App Store",
+    then: at.unchecked ? `Home could not check @${at.app} just now, so it was not asked and nothing was done.` : `@${at.app} is not one of your apps, so it was not asked and nothing was done.`,
+    ...(at.listed && !at.unchecked ? { store: "See it in the App Store" } : {}),
     ok: "OK",
 });
 
