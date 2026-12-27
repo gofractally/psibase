@@ -24,9 +24,11 @@ const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair
  * HELD, NOT RED. The file's records still answer, beside each key, a checker of the width before the whole hash,
  * and the seam (./stored-checker.ts) takes 32 bytes and nothing shorter: that a record's checker goes through the
  * seam as it came cannot be shown from that file. Each such test is SKIPPED UNDER ITS OWN NAME, with this reason in
- * its name, and is turned back in the commit that follows the file's.
+ * its name, and with what turns it back: THE FILE MADE AGAIN BY ITS MAKER, the service's own test
+ * (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp), which writes it from the running service; nobody writes
+ * it by hand. The test is turned back in the commit that follows the file's.
  */
-const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back with the file";
+const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back when its maker, AuthSig's test AuthSig-pql-test.cpp, has written the file again from the running service";
 const held = (name: string, body: () => void) => it.skip(`${name} [${HELD}]`, body);
 
 // The record in the file's plain members: an account as its name, bytes as hex, a time as RFC 3339.

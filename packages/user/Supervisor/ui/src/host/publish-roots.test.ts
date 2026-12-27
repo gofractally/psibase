@@ -35,7 +35,7 @@ const DEFAULTS = (
 ).cases.find((c) => c.name === "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes")!;
 const [K1, P256] = DEFAULTS.entries.map((entry) => Uint8Array.from(entry.codeHash.match(/../g)!, (b) => parseInt(b, 16)));
 
-/** `checker`: what the account's record answers beside the key it signs with (not given: the first hash above, verify-r1's). */
+/** `checker`: what the account's record answers beside the key it signs with (not given: verify-r1's above). */
 const made = (
     o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown } = {},
 ) => {

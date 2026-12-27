@@ -945,9 +945,11 @@ describe("Supervisor.hostSubmit", () => {
          * HELD, NOT RED. The records of record-pql.json still answer, beside each key, a checker of the width before
          * the whole hash, and the seam (stored-checker.ts) takes 32 bytes and nothing shorter: what the sender's
          * record holds beside a key cannot reach a check from that file. The test is SKIPPED UNDER ITS OWN NAME, with
-         * this reason in its name, and is turned back in the commit that follows the file's.
+         * this reason in its name, and with what turns it back: THE FILE MADE AGAIN BY ITS MAKER, the service's own
+         * test (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp), which writes it from the running service;
+         * nobody writes it by hand. The test is turned back in the commit that follows the file's.
          */
-        const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back with the file";
+        const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back when its maker, AuthSig's test AuthSig-pql-test.cpp, has written the file again from the running service";
         const held = (name: string, body: () => Promise<void>) => it.skip(`${name} [${HELD}]`, body);
 
         it("EVIDENCE NEVER NAMES A KEY CHECKER, BY THE HASH OF ITS CODE, as the frame's own readers say it: an account that holds a copy of the code a checker account holds today is refused before anything is started; code whose hash differs from that one in its last byte only, and any other code, is signed for", async () => {

@@ -48,10 +48,12 @@ const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(1
  * HELD, NOT RED. The records of record-pql.json still answer, beside each key, a checker of the width before the
  * whole hash, and the seam (../stored-checker.ts) takes 32 bytes and nothing shorter: that a record's checker
  * reaches the set through the seam cannot be shown from that file. Each such test is SKIPPED UNDER ITS OWN NAME,
- * with this reason in its name, and is turned back in the commit that follows the file's. What the file's records
- * hold beside their keys, written out below, follows the file then too.
+ * with this reason in its name, and with what turns it back: THE FILE MADE AGAIN BY ITS MAKER, the service's own
+ * test (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp), which writes it from the running service; nobody
+ * writes it by hand. The test is turned back in the commit that follows the file's. What the file's records hold
+ * beside their keys, written out below, follows the file then too.
  */
-const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back with the file";
+const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back when its maker, AuthSig's test AuthSig-pql-test.cpp, has written the file again from the running service";
 const held = (name: string, body: () => Promise<void>) => it.skip(`${name} [${HELD}]`, body);
 const [P256, K1, OTHER, DIGITS] = ["98a79e4eef215b72", "93a44bbb96c75121", "191c49b64864b6ba", "1234567890123456"].map(bytesOf);
 
