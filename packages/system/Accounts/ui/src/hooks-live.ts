@@ -21,10 +21,17 @@
 //                   answer, null: the page has no Security tab.
 //   watchServices   NOT THIS PLUGIN'S: whether an account runs a service is `setcode`'s to say. One answer,
 //                   "cannot be said": the page says where its program is replaced.
-import { type ClientPluginState, account, dock, onlyInHome } from "@psibase/common-lib";
+//   watchRequest    the plugin's queries `request(id)` and `pageRequest(id)`, asked as one: the one request the
+//                   approval page (approve.html) is for. Followed.
+//
+// THE NODE'S LIBRARY IS THIS FILE'S FIRST IMPORT, AND A PAGE'S ENTRY IMPORTS THIS FILE FIRST: as the library is
+// read in a frame it says the page's hello to Home (the word of the load, and the path the document loaded with),
+// and Home draws a framed page only once that hello has come (within 4 s of making the frame, or its window says
+// the page "could not show its question here"). Nothing of the page's own goes before it.
+import { type ClientPluginState, account, dock, onlyInHome, ownsTab, siblingUrl } from "@psibase/common-lib";
 
 import type { AccountsHooks, Live, Session } from "./hooks";
-import { plugin, watchPageRequests, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
+import { plugin, watchPageRequests, watchRequest, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
 
 /** Whether the tab is on its way to Home: asked once, as the page starts. */
 let leaving: boolean | undefined;
@@ -86,6 +93,7 @@ export const hooks: AccountsHooks = {
     watchTrusted,
     watchPageRequests,
     watchTrustedPages,
+    watchRequest,
     answerRequest: async (id, allow, always) => void (await plugin().call("answer_request", { id, allow, always })),
     distrust: async (name, app) => void (await plugin().call("distrust", { account: name, app })),
     distrustEntry: async (name, app, kind) => void (await plugin().call("distrust_entry", { account: name, app, kind })),
@@ -107,4 +115,15 @@ export const hooks: AccountsHooks = {
 
     // (Nothing is known of an account's service here, so the App Store is not offered for it.)
     links: { signIn: () => account.links.signIn(), listInStore: () => "" },
+
+    // THE APPROVAL PAGE ON A PAGE OF ITS OWN. Whether it is the top of its tab is the browser's word (`ownsTab`).
+    // A sign-in and a choice of account are the library's own rounds, made in the person's press: they go to the
+    // sign-in page and come back to this same address. Another app's site is the library's address of it
+    // (`siblingUrl`: this network, that app's account, its first page).
+    own: {
+        tab: () => ownsTab(),
+        signIn: () => void account.signIn(),
+        chooseAccount: () => void account.switchTo(),
+        siteOf: (app) => siblingUrl(null, app, "/"),
+    },
 };

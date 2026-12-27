@@ -3,7 +3,7 @@
 // host in a web page").
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { ClientPluginState } from "@psibase/common-lib";
+import { type ClientPluginState, notEntered } from "@psibase/common-lib";
 
 import {
     type Begun,
@@ -26,6 +26,7 @@ import {
     placeOf,
     sameAccount,
     why,
+    whyNotPublished,
 } from "@/lib/words";
 
 /** The folders known under each folder of the account shown: what the tree draws. */
@@ -249,7 +250,8 @@ export const useFiles = (plugin: FilesPlugin) => {
             await plugin.call("publish_site", { folder: now.site_kept });
         } catch (error) {
             const asked = askedOf(error);
-            setSiteNote(asked ? { text: asked.sentence, asked } : { text: why(error) });
+            // (Which app is not signed in as which account, where that is why: the host's fields, by the library's reader.)
+            setSiteNote(asked ? { text: asked.sentence, asked } : { text: whyNotPublished(error, notEntered(error)) });
             // (Only while that folder is still the one shown: another one opened meanwhile stands.)
             const at = shown.current;
             if (!asked && at && at.account === now.account && at.path === now.path) await load(at);

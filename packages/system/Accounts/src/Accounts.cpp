@@ -94,8 +94,9 @@ namespace SystemService
       }
       else
       {
-         check(getSender() == getReceiver() || getSender() == AccountNumber("namemarket"),
-               "unauthorized");
+         // The service itself and nobody else: no account has this by its
+         // name (gofractally/psibase#3441).
+         check(getSender() == getReceiver(), "unauthorized");
       }
 
       preapprovedAccounts.push_back(name);

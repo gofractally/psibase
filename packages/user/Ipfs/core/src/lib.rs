@@ -1017,7 +1017,8 @@ pub fn split_path(path: &str) -> Result<Vec<&str>, &'static str> {
 ///
 /// Everything it reads is a file of the site folder, so the developer
 /// states it, it changes with the site in the one write that changes it,
-/// and the folder's id (what the deploy event proves) covers it:
+/// and the folder's id (what the event of the publish proves: the
+/// file store's `SiteSet`) covers it:
 ///
 /// - `_csp`: the policy of the site, as before. One line of text.
 /// - `_csp-paths`: the policies of single paths, where they differ from

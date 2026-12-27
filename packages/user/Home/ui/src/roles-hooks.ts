@@ -252,15 +252,25 @@ const SERVICE = appNamePattern;
 const isOwnedName = (text: string): boolean => !text.startsWith("#") && accountNumberFromString(text) !== 0n;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
+ * How long the node is given to answer ONE request of the dock's about the chain (main.ts `CANONICAL_ASK_MS`: the
+ * same figure, in the same form, a time handed to the request itself). A question of several requests (`standingOf`:
+ * an account, then its owners) gives each its own: a node that answers slowly over a chain of owners is still
+ * answered, and one that takes a request and never answers ends that request, and so the question.
+ */
+const CHAIN_ASK_MS = 10_000;
+/**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
  * address to ask at for a visitor, or before it is known who is there). Resolves ONLY WITH AN ANSWER. Where it could
  * not be asked (nobody known to ask for; the node refused or said nothing readable) it REJECTS (roles-core.ts
- * `couldNotAsk`): that is never "asked, and there is none".
+ * `couldNotAsk`): that is never "asked, and there is none". A NODE THAT TOOK THE REQUEST AND DID NOT ANSWER IN TIME
+ * (`CHAIN_ASK_MS`) could not be asked either: the request is ended, and this fails with the request's own failure, as
+ * it does where the connection was refused. No request waits without an end, and nothing is looked at again by a
+ * clock meanwhile.
  */
 const asked = async (service: string, query: string): Promise<Record<string, unknown>> => {
     const at = throughHome(person(), service, "/graphql");
     if (!at) throw couldNotAsk("who is signed in is not known");
-    const reply = await fetch(at, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
+    const reply = await fetch(at, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store", signal: AbortSignal.timeout(CHAIN_ASK_MS) });
     if (!reply.ok) throw couldNotAsk(`${service} answered ${reply.status}`);
     const data = ((await reply.json()) as { data?: unknown }).data;
     if (!data || typeof data !== "object") throw couldNotAsk(`${service} gave no answer`);

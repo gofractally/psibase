@@ -1,7 +1,19 @@
 // An amount is read exactly, whatever its size.
 import { describe, expect, it } from "vitest";
 
-import { about, amount, atMost, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, totalOf, totalText, typedFigure } from "./num";
+import { about, amount, atMost, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, share, totalOf, totalText, typedFigure } from "./num";
+
+describe("a share of what a loan has won or lost", () => {
+    /** What it says, and "(nothing)" behind it where it says that it is nothing. */
+    const says = (ppm: number, loss: boolean) => { const s = share(ppm, loss); return s.says + (s.nothing ? " (nothing)" : ""); }; // prettier-ignore
+    it("is said to the nearest hundredth of a percent, a half away from nothing, with its sign: 6.569% lost reads −6.57%, where a cut read −6.56%", () => {
+        // (the plugin's millionths: 65,690 lost; 65,650 and 65,649 won, either side of the half; 224,557 lost; half a hundredth lost, which is not nothing; a whole figure; a large one)
+        expect([says(65_690, true), says(65_650, false), says(65_649, false), says(224_557, true), says(50, true), says(24_000, false), says(12_345_678, false)]).toEqual(["−6.57%", "+6.57%", "+6.56%", "−22.46%", "−0.01%", "+2.40%", "+1234.57%"]);
+    });
+    it("one that rounds to nothing has no sign and says that it is nothing: 0.00%, never −0.00%, of a loss and of a gain", () => {
+        expect([share(0, true), share(49, true), share(0, false), share(49, false)]).toEqual(Array(4).fill({ says: "0.00%", nothing: true }));
+    });
+});
 
 describe("an amount for reading", () => {
     it("is exact past 2^53 of its smallest units: nothing of a 64-bit balance is lost", () => {

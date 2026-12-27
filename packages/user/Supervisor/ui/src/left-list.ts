@@ -1,5 +1,7 @@
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+
+import { DOCK_APP } from "./host/origin";
 // APPS THE VISITOR LOGGED OUT OF WHERE THE SIGN-IN PAGES' RECORDS COULD NOT
 // BE WRITTEN (gofractally/psibase#2390). An app's own "Log out" is done by
 // the supervisor's frame under the app's page (host/sign-out.ts), with no
@@ -112,6 +114,19 @@ export const takeSignedOut = (): string[] => {
     return accounts;
 };
 
+// THE NOTE IS READ BEFORE IT IS TAKEN UP TOO (gofractally/psibase#3409). It is the dock's word of a sign-out wherever
+// the sign-in pages' record could not be written, and until a sign-in page starts it is the only word of it those
+// pages have. A page that admits an account by the record alone and takes no note up (the switching page), or one that
+// was open before the sign-out, would admit the account by a record that does not know: so the one rule that says who
+// is in asks the note as well (sign-in/device.ts `inHere`). READ AND LEFT: taking it up, with what that does to the
+// record and to the apps' sessions, stays the sign-in page's as it starts (`takeUpLeft`). By the account's number, as
+// `forgetSignedOut` below; and with no exception for what names no account, so that on a doubt the answer is "noted".
+/** Whether the note names `account` as one that signed out of the dock. Nothing is changed. */
+export const notedSignedOut = (account: string): boolean => {
+    const number = accountNumberFromString(account);
+    return readOut().some((each) => each === account || accountNumberFromString(each) === number);
+};
+
 // AN ACCOUNT THAT WAS LOGGED IN TO AGAIN WITH ITS PASSKEY IS NO LONGER NOTED. The note is written by every sign-out
 // of the dock (host/sign-out.ts: the frame cannot tell whether the record it marks is the sign-in pages'), and a
 // sign-in page takes it up only as it starts. One that was open already, in another tab, can log the account in
@@ -123,6 +138,127 @@ export const forgetSignedOut = (account: string): void => {
     const accounts = readOut();
     const others = accounts.filter((each) => each !== account && (number === 0n || accountNumberFromString(each) !== number));
     if (others.length !== accounts.length) writeOut(others);
+};
+
+// ACCOUNTS WHOSE KEY THE VAULT DID NOT SAY IT FORGOT WHEN THEY SIGNED OUT OF THE DOCK (gofractally/psibase#3400). The
+// dock's sign-out does all the rest whatever the vault answered, and names the account here (host/sign-out.ts
+// `keyNotes`): a third note of this host, BY THE SAME RULE AS THE TWO ABOVE (the same `attributes`, the same `namesIn`
+// with an account's form: account names, which are nothing secret; the last sixteen; kept thirty days; written by a
+// script of this origin and by nothing else). It says one thing of an account: the vault was asked to forget its key
+// in this browser and did not say that it had. A sign-out of the dock as that account whose vault step was done drops
+// the name (`forgetKeyStands`).
+// THE LIMIT: A NOTE THAT IS NOT TAKEN UP WITHIN THE COOKIE'S LIFE IS LOST (thirty days; sooner in a browser that
+// shortens what a script writes). The frame names the account in the record it writes as well (host/sign-out.ts
+// `keyStandsWith`); where that record is not the sign-in pages' (kept apart) and the note is lost, the key stands
+// with nothing said.
+const STANDS = secure ? "__Host-KEYSTANDS" : "KEYSTANDS";
+
+const readStands = (): string[] => {
+    try {
+        return namesIn(
+            document.cookie
+                .split(/;\s*/)
+                .find((part) => part.startsWith(`${STANDS}=`))
+                ?.slice(STANDS.length + 1),
+            ACCOUNT,
+        );
+    } catch {
+        return [];
+    }
+};
+
+const writeStands = (accounts: string[]) => {
+    try {
+        document.cookie = `${STANDS}=${accounts.join(".")}; ${attributes}; Max-Age=${accounts.length ? KEPT_SECONDS : 0}`;
+    } catch {
+        // No cookies here: the sign-in pages do not hear of it.
+    }
+};
+
+/** For the frame under the dock's page: the vault did not say it forgot `account`'s key. */
+export const noteKeyStands = (account: string): void => {
+    // (`namesIn` keeps only names: anything else given here is not written.)
+    writeStands(namesIn([...readStands().filter((each) => each !== account), account].join("."), ACCOUNT));
+};
+
+/** For the frame under the dock's page: the vault said it forgot `account`'s key, and an older note of the account is dropped. By the account's number, as `forgetSignedOut`. */
+export const forgetKeyStands = (account: string): void => {
+    const number = accountNumberFromString(account);
+    const accounts = readStands();
+    const others = accounts.filter((each) => each !== account && (number === 0n || accountNumberFromString(each) !== number));
+    if (others.length !== accounts.length) writeStands(others);
+};
+
+/** The accounts that were noted so, once. The cookie is removed. */
+export const takeKeyStands = (): string[] => {
+    const accounts = readStands();
+    if (accounts.length) writeStands([]);
+    return accounts;
+};
+
+// AN ASKER OF THE SIGN-IN PROBE THAT WAS LEFT (gofractally/psibase#3405). The signed-in page (sign-in/probe.ts) tells
+// the dock whether this browser is signed in, and that somebody who logged out of the dock is not brought back in to
+// it was read from the record kept in the storage that page sees (sign-in/probe-answer.ts). Under the dock, in a
+// browser that keeps a framed origin's storage apart, that record is the frame's own copy, and IT IS GONE WHEN THAT
+// STORAGE IS: the installed app, ended and started again after "Sign out", was told yes and went through the sign-in
+// page by itself. A cookie of this host outlives the storage. So a FOURTH note of this host, BY THE SAME RULE AS THE
+// THREE ABOVE (the same `attributes`, the same `namesIn` with an app's form; the last sixteen; kept thirty days;
+// written by a script of this origin and by nothing else): the names of the probe's askers that were left. It says
+// "this browser left the dock": no account, nothing secret.
+// THE ONE DIFFERENCE: NOTHING TAKES IT ONCE. The other three are for the sign-in pages, and the first of those to
+// start takes them away. This one is for the probe, which is asked at every start: IT STANDS UNTIL IT IS DROPPED BY
+// NAME, and it is dropped in one place, the frame under the asker's own page where it finds the asker entered as an
+// account again (host/frame.ts `enter`, by host/entered-as.ts `askerEntered`).
+// WHO SAYS IT: the dock's sign-out that the frame does (host/sign-out.ts `signOutOf`, wired in
+// host/sign-out-frame.ts), and the sign-in page where it ends the dock's session at the person's press
+// (`noteLeftByPress`).
+// THE LIMIT: A NOTE THAT IS LOST (thirty days; sooner in a browser that shortens what a script writes) is a yes of
+// the probe again, once a tab: the tab goes through the sign-in page and comes back, as before this note was kept.
+const ASKER = secure ? "__Host-ASKERLEFT" : "ASKERLEFT";
+
+const readAskers = (): string[] => {
+    try {
+        return namesIn(
+            document.cookie
+                .split(/;\s*/)
+                .find((part) => part.startsWith(`${ASKER}=`))
+                ?.slice(ASKER.length + 1),
+        );
+    } catch {
+        return [];
+    }
+};
+
+const writeAskers = (askers: string[]) => {
+    try {
+        document.cookie = `${ASKER}=${askers.join(".")}; ${attributes}; Max-Age=${askers.length ? KEPT_SECONDS : 0}`;
+    } catch {
+        // No cookies here: the probe does not hear of it.
+    }
+};
+
+/** `asker` (an app that asks the sign-in probe: the dock) was left in this browser. */
+export const noteAskerLeft = (asker: string): void => {
+    // (`namesIn` keeps only names: anything else given here is not written.)
+    writeAskers(namesIn([...readAskers().filter((each) => each !== asker), asker].join(".")));
+};
+
+/** For the signed-in page: whether `asker` is noted as left. Asking takes nothing away. */
+export const askerLeft = (asker: string): boolean => readAskers().includes(asker);
+
+/** For the frame under an asker's own page: `asker` is entered as an account again, and its note is dropped. None named: nothing is done. */
+export const forgetAskerLeft = (asker: string | undefined): void => {
+    const askers = readAskers();
+    if (asker !== undefined && askers.includes(asker)) writeAskers(askers.filter((each) => each !== asker));
+};
+
+/**
+ * For the sign-in page, where it ends `app`'s session at the person's press (sign-in/main.ts, the `intent=guest`
+ * road: an app's sign-out that the frame under its page did not do). The dock is noted as left; any other app is no
+ * asker of the probe, and nothing is noted for it.
+ */
+export const noteLeftByPress = (app: string): void => {
+    if (app === DOCK_APP) noteAskerLeft(app);
 };
 
 // WHAT A SIGN-IN PAGE DOES WITH ITS OWN RECORDS FOR WHAT WAS NOTED, as it starts and before it decides anything for

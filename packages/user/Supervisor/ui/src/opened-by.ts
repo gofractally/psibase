@@ -39,3 +39,11 @@ export type SignsInBy = "key" | "passkey" | "unknown";
 
 /** How the account of `entry` signs in on this browser; `unknown` for an account that is not listed. */
 export const signsInBy = (entry: Opener | undefined): SignsInBy => (entry?.byKey === true ? "key" : entry?.credentialId ? "passkey" : "unknown");
+
+/**
+ * THE WAY BACK IN TO AN ACCOUNT ON THIS BROWSER (gofractally/psibase#3409): how it signs in here, or `key-file`: the
+ * key this browser keeps for it was BROUGHT IN from a key file (sign-in/device.ts `source: "imported"`), and neither
+ * a passkey nor a secret key typed in one's place makes that key again. That is a fact of the whole entry, not of
+ * what opened it, so it is read where the entry is: sign-in/device.ts `wayBackHere`. `signsInBy` answers as it did.
+ */
+export type WayBack = SignsInBy | "key-file";

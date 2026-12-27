@@ -8,7 +8,7 @@
 // later requests, a request is answered once. The question and the box of
 // a request are in the plugin's own words (a test holds them to
 // packages/system/Accounts/client-plugin/src/lib.rs).
-import type { About, Access, AccountsHooks, Asking, AskingPages, AuthService, Choice, Holder, Live, Outcome, Panel, Person, Profile, Related, ServiceState, Session, Slot, Slots, TrustedApp, TrustedPages } from "./hooks";
+import type { About, Access, AccountsHooks, Asking, AskingPages, AuthService, Choice, Holder, Live, Outcome, Panel, Person, Profile, Related, ServiceState, Session, Slot, Slots, TrustedApp, TrustedPages, Waiting } from "./hooks";
 
 /** The plugin's `question` and `always`. */
 export const question = (app: string, account: string) => `Allow ${app} to replace the program of ${account}?`;
@@ -444,6 +444,19 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         },
         watchPageRequests: (onItem) => watch<AskingPages[]>("pageRequests", "", () => (mine() ? [...pageRequests] : []), onItem),
         watchTrustedPages: (onItem) => watch<TrustedPages[]>("trustedPages", "", () => (mine() ? [...trustedPages] : []), onItem),
+        // (One request by its id, of whichever list: an id is of one. Null: none waits under it, or it is another person's.)
+        watchRequest: (id, onItem) =>
+            watch<Waiting | null>(
+                "request",
+                id,
+                () => {
+                    const about = mine() ? requests.find((r) => r.id === id) : undefined;
+                    if (about) return { about: "program", request: about };
+                    const pages = mine() ? pageRequests.find((r) => r.id === id) : undefined;
+                    return pages ? { about: "pages", request: pages } : null;
+                },
+                onItem,
+            ),
         distrustEntry: async (account, app, kind) => {
             does(`distrust-entry ${account} ${app} ${kind}`);
             trustedPages = trustedPages.filter((t) => t.account !== account || t.app !== app || t.kind !== kind);
@@ -460,6 +473,13 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             onPlace: (handler) => listen(placeHandlers, handler),
         },
         links: { signIn: () => "#sign-in", listInStore: (account) => `https://appstore.psinet.example/publish/${account}`, ...options.links },
+        // (The approval page on a page of its own: not inside Home. Its presses are written down, and lead nowhere.)
+        own: {
+            tab: () => options.insideHome !== true,
+            signIn: () => void did.push("sign in"),
+            chooseAccount: () => void did.push("choose the account"),
+            siteOf: (app) => `https://${app}.psinet.example/`,
+        },
 
         appAsks: (app, account, size = 48_211) => {
             if (trusted.some((t) => t.account === account && t.app === app)) return "";
