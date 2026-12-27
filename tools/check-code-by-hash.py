@@ -450,6 +450,9 @@ WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
 BEFORE_HELD = BEFORE + '; and those cases hold the claim packed in that form'
 ROW_OF_AN_ACCOUNT = ("the 8 bytes are an account's number in a row of code entries: the account 0, which "
                      'the cases refuse, and the account of the greatest number; no claim')
+TWINS = ("the 8 zero bytes are a producer's name, the account 0, before its claim, and the claim is of "
+         '32 bytes; and `service` names the verify services whose actions the file describes: no claim '
+         'in the form that left')
 MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
              "tools find the module's folder by it and compare it with the type asked for; no claim's "
              'code is made from it or compared with it')
@@ -468,7 +471,6 @@ LISTED = together(
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/leaving.json
         doc/consensus/vectors/peer-messages.json
-        libraries/psibase/common/tests/rust-twins.json
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
@@ -676,6 +678,9 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1  8 bytes or 16 hex beside a claim=1
     ''', why=WIDE_OF_AND_BEFORE),
+    listed(SET, 'none', STAYS, '''
+        libraries/psibase/common/tests/rust-twins.json  eight zero bytes packed before bytes=2  "service": "verify-=4
+    ''', why=TWINS),
     listed(SET, 'none', STAYS, '''
         packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
     ''', why=MODULE_OF),
