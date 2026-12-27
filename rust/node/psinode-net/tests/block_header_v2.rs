@@ -167,7 +167,7 @@ fn with_places(packed: &[u8], extra: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// Bytes that are NOT taken as a header (doc/consensus/header-v2.md, L2):
+/// Bytes that are NOT taken as a header (doc/consensus/header-v2.md, L3):
 /// (name, what they are, the header they are made from: its bytes and the
 /// places added). Written by hand; nothing here asks the node.
 fn refused_forms() -> Vec<(&'static str, &'static str, Vec<u8>, Vec<u8>)> {
@@ -507,11 +507,11 @@ fn made() -> Value {
         .map(|(name, header)| case(name, header))
         .collect();
     json!({
-        "comment": "doc/consensus/header-v2.md. header: the PSSZ of the BlockHeader. hashed: the PSSZ of the same header with authCode absent and every other member kept (previousDelta, deltaSet and deploymentRoot too). id: SHA-256(hashed) with blockNum, most significant byte first, over its first four bytes. members.newConsensus is the PSSZ of the Consensus (one CFT producer `prod` with the claim verify-sig a1a2a3, one service verify-sig, the default wasmConfig, no aggregateFinality). Made by rust/node/psinode-net/tests/block_header_v2.rs.",
+        "comment": "doc/consensus/header-v2.md. header: the PSSZ of the BlockHeader. hashed: the PSSZ of the same header with authCode absent and every other member kept (previousDelta, deltaSet and deploymentRoot too). id: SHA-256(hashed) with blockNum, most significant byte first, over its first four bytes. members.newConsensus is the PSSZ of the Consensus (one CFT producer `prod`, one service verify-sig, the default wasmConfig, no aggregateFinality; the producer's claim names the code of that service by the 32 bytes of its hash, with rawData a1a2a3). Made by rust/node/psinode-net/tests/block_header_v2.rs.",
         "useNote": "`use` of a case. \"codec\" (every one of `cases`): the header has no deploymentRoot. Its bytes are exactly a packed header and its id is the id of those bytes, and a reader is held to both; but NO BLOCK MAY CARRY IT: a node refuses a header without deploymentRoot wherever it takes one (a block, a header alone, a light record, a snapshot, a delta). \"rule\" (every one of `deploymentCases`): the header has deploymentRoot, as the header of every block has. Whether the root is the right one for a state is not a matter of these bytes.",
         "cases": cases,
         "deploymentCases": deployment_cases,
-        "refusedNote": "L2 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. The fifth place is that of deploymentRoot, which is 32 bytes or absent: a fifth place that holds nothing, or bytes of another length, is not a header. A sixth place is a member no node knows. The last form adds its place INSIDE the header, in a producer's claim of `newConsensus`: a claim in a header is exact with the header, though a transaction's claim of that shape is taken (signed-transaction.json, `takenLonger`). `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
+        "refusedNote": "L3 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. The fifth place is that of deploymentRoot, which is 32 bytes or absent: a fifth place that holds nothing, or bytes of another length, is not a header. A sixth place is a member no node knows. The last form adds its place INSIDE the header, in a producer's claim of `newConsensus`: a claim in a header is exact with the header, though a transaction's claim of that shape is taken (signed-transaction.json, `takenLonger`). `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
         "refused": refused_forms().into_iter().map(|(name, what, of, bytes)| {
             let skipped = psio::from_pssz::<BlockHeader>(&bytes).ok();
             json!({
@@ -706,7 +706,7 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
     assert_eq!(both[both.len() - 40..], tail[..]);
 }
 
-/// L2: the forms of `refused` are not headers. The file says so; the node
+/// L3: the forms of `refused` are not headers. The file says so; the node
 /// is held to it at each function that takes a header's bytes.
 #[test]
 fn bytes_that_are_not_exactly_a_packed_header_are_refused() {

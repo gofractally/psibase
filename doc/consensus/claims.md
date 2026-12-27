@@ -1263,6 +1263,12 @@ listed code only. The list stays in the consensus record, and it is the only ver
 header ever carries. A check of a producer's signature is counted, under one ceiling that
 is the same on every node; it states no budget, draws on none and is billed to nobody.
 
+THAT LAST SENTENCE IS TURNED BY THE OWNER'S WORD (24 December 2026: "a white listed set
+has no gas limit"; applied to this step on 27 December 2026): the check programs the
+producers list are NOT counted and have NO ceiling. The sentence is rewritten when that
+step is taken up. Nothing of a count or a ceiling for listed code is built, and none is to
+be built from the sentence as it stands.
+
 ## 10. Vector files
 
 | File | What it pins |

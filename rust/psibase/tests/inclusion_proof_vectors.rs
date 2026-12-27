@@ -9,6 +9,12 @@
 //! header and of the record, and a block's id. `tests/inclusion_proof.rs`
 //! is the file's reader, and it makes nothing of what it expects.
 //!
+//! ONE REFUSED CASE HAS A HEADER THE LIBRARY DOES NOT PACK: a claim of its
+//! consensus record has a longer fixed part, which a transaction's reader
+//! takes and a header's does not (doc/consensus/header-v2.md, L3). Its
+//! bytes are the format's packer's too, of the same records declared here
+//! with one member more in that claim (`longer`).
+//!
 //! The file is this test's text, and the test requires the file to be it:
 //!
 //! ```sh
@@ -459,6 +465,177 @@ fn one_more(bytes: &mut [u8], at: usize) {
     set32(bytes, at, v + 1);
 }
 
+/// The header and its records down to a producer's finality claim, as the
+/// library declares them, with THE TYPE OF THAT ONE CLAIM LEFT OPEN.
+/// `plain` has the library's claim there, and is held to the library's own
+/// packing of a header. `longer` has a claim with one member more, and is
+/// how the header of the last refused case is made: every length and
+/// every offset around that claim is the packer's own.
+macro_rules! header_with_finality_claim {
+    ($family:ident, $claim:ty) => {
+        mod $family {
+            use super::*;
+
+            #[derive(psio::PsszPack)]
+            pub struct Producer {
+                pub name: AccountNumber,
+                pub auth: Claim,
+                pub finality: Option<$claim>,
+            }
+            #[derive(psio::PsszPack)]
+            pub struct Producers {
+                pub producers: Vec<Producer>,
+            }
+            #[derive(psio::PsszPack)]
+            pub enum Data {
+                CftConsensus(Producers),
+                BftConsensus(Producers),
+            }
+            #[derive(psio::PsszPack)]
+            pub struct Record {
+                pub data: Data,
+                pub services: Vec<BlockHeaderAuthAccount>,
+                pub wasmConfig: psibase::BlockHeaderWasmConfig,
+                pub aggregateFinality: Option<Checksum256>,
+            }
+            #[derive(psio::PsszPack)]
+            pub struct PackedHeader {
+                pub previous: Checksum256,
+                pub blockNum: u32,
+                pub time: BlockTime,
+                pub producer: AccountNumber,
+                pub term: u32,
+                pub commitNum: u32,
+                pub consensusState: Checksum256,
+                pub trxHash: Checksum256,
+                pub eventMerkleRoot: Checksum256,
+                pub newConsensus: Option<Record>,
+                pub authCode: Option<Vec<psibase::BlockHeaderCode>>,
+                pub previousDelta: Option<StateDeltaRef>,
+                pub deltaSet: Option<DeltaSetRef>,
+                pub deploymentRoot: Option<Checksum256>,
+            }
+
+            /// The library's header, with each finality claim as `claim`
+            /// makes it.
+            pub fn of(header: &BlockHeader, claim: impl Fn(&Claim) -> $claim) -> PackedHeader {
+                let producers = |producers: &Vec<psibase::Producer>| Producers {
+                    producers: producers
+                        .iter()
+                        .map(|producer| Producer {
+                            name: producer.name,
+                            auth: producer.auth.clone(),
+                            finality: producer.finality.as_ref().map(&claim),
+                        })
+                        .collect(),
+                };
+                PackedHeader {
+                    previous: header.previous,
+                    blockNum: header.blockNum,
+                    time: header.time,
+                    producer: header.producer,
+                    term: header.term,
+                    commitNum: header.commitNum,
+                    consensusState: header.consensusState,
+                    trxHash: header.trxHash,
+                    eventMerkleRoot: header.eventMerkleRoot,
+                    newConsensus: header.newConsensus.as_ref().map(|record| Record {
+                        data: match &record.data {
+                            ConsensusData::CftConsensus(cft) => {
+                                Data::CftConsensus(producers(&cft.producers))
+                            }
+                            ConsensusData::BftConsensus(bft) => {
+                                Data::BftConsensus(producers(&bft.producers))
+                            }
+                        },
+                        services: record.services.clone(),
+                        wasmConfig: record.wasmConfig.clone(),
+                        aggregateFinality: record.aggregateFinality,
+                    }),
+                    authCode: header.authCode.clone(),
+                    previousDelta: header.previousDelta.clone(),
+                    deltaSet: header.deltaSet.clone(),
+                    deploymentRoot: header.deploymentRoot,
+                }
+            }
+        }
+    };
+}
+
+/// A claim as a program would pack it whose claim had one member more: a
+/// fixed part of 40 where a claim's is 36.
+#[derive(psio::PsszPack)]
+pub struct LongerClaim {
+    verifier: Checksum256,
+    rawData: Vec<u8>,
+    more: Vec<u8>,
+}
+
+header_with_finality_claim!(plain, Claim);
+header_with_finality_claim!(longer, LongerClaim);
+
+const THE_LONGER_CLAIM_IS_OF: &str = "header with new producers, one with a finality key";
+
+/// THE PROOF OF A CASE WITH A CONSENSUS RECORD, WITH ONE CLAIM OF THAT
+/// RECORD IN A LONGER FORM, and the id of those bytes. The claim is the
+/// record's one finality claim: 40, the 32 bytes, 40, 44 and its four
+/// bytes of rawData, where it was 36, the 32 bytes, 36 and the four
+/// bytes. The second place names nothing, at the claim's end, and nothing
+/// of rawData is lost. A TRANSACTION's claim of this shape is taken
+/// (`takenLonger` of signed-transaction.json: "a fixed part of 40, places
+/// 40 and 42 (the end)"). A header is held to exactness
+/// (doc/consensus/header-v2.md, L3), and a proof's header is a header: so
+/// the record is refused, though every hash of it holds. The id given
+/// with it is the id of the bytes as they are: SHA-256 of them with the
+/// block's number over the first four bytes. Nothing else of the proof is
+/// changed, so nothing but exactness refuses it.
+fn a_proof_whose_header_holds_a_longer_claim() -> (InclusionProof, Checksum256) {
+    let c = make_case(THE_LONGER_CLAIM_IS_OF, 3, 1, false, Header::Producers);
+    // The frame made here is the library's header: with the library's
+    // claim it packs to the library's bytes.
+    assert_eq!(
+        hex(&psio::to_pssz(&plain::of(&c.header, Claim::clone))),
+        hex(&c.header_bytes)
+    );
+    let bytes = psio::to_pssz(&longer::of(&c.header, |claim| LongerClaim {
+        verifier: claim.verifier,
+        rawData: claim.rawData.clone(),
+        more: Vec::new(),
+    }));
+    // Four bytes more, and they are that one claim's: its fixed part says
+    // 40, and a second place stands after the first.
+    let claim_in = |code: Checksum256, fixed: u32, places: &[u32], raw: &[u8]| {
+        let mut claim = fixed.to_le_bytes().to_vec();
+        claim.extend_from_slice(&code);
+        for place in places {
+            claim.extend_from_slice(&place.to_le_bytes());
+        }
+        claim.extend_from_slice(raw);
+        claim
+    };
+    let was = claim_in(finality_code(), 36, &[36], &[6, 7, 8, 9]);
+    let is = claim_in(finality_code(), 40, &[40, 44], &[6, 7, 8, 9]);
+    let count = |all: &[u8], part: &[u8]| all.windows(part.len()).filter(|w| *w == part).count();
+    assert_eq!(bytes.len(), c.header_bytes.len() + 4);
+    assert_eq!((count(&c.header_bytes, &was), count(&bytes, &was)), (1, 0));
+    assert_eq!((count(&c.header_bytes, &is), count(&bytes, &is)), (0, 1));
+    // (the two producers' `auth` are as they were)
+    for auth in [
+        claim_in(signature_code(), 36, &[36], &[1, 2, 3]),
+        claim_in(signature_code(), 36, &[36], &[4, 5]),
+    ] {
+        assert_eq!(
+            (count(&c.header_bytes, &auth), count(&bytes, &auth)),
+            (1, 1)
+        );
+    }
+    let mut id = sha256(&bytes);
+    id[..4].copy_from_slice(&c.header.blockNum.to_be_bytes());
+    let mut proof = c.expected.clone();
+    proof.header = bytes;
+    (proof, id)
+}
+
 /// Bytes that must not prove the transaction to be in the block.
 struct Refused {
     name: &'static str,
@@ -574,17 +751,35 @@ fn refused_cases() -> Vec<Refused> {
     });
     add_bytes("the fixed part alone", &|b| b.truncate(fixed));
     add_bytes("no bytes", &|b| b.clear());
+
+    // A header that is not exactly packed INSIDE its consensus record: of
+    // another case, the one named in the name. Every hash of it holds.
+    let of = make_case(THE_LONGER_CLAIM_IS_OF, 3, 1, false, Header::Producers);
+    let (proof, block_id) = a_proof_whose_header_holds_a_longer_claim();
+    result.push(Refused {
+        name: "of the case `header with new producers, one with a finality key`: in the \
+               header's record one claim has a fixed part of 40 where a claim's is 36, \
+               and the id is of the header's bytes as they are given",
+        transaction_id: of.transaction_id,
+        block_id,
+        packed: packed_by_hand(&proof),
+        proof,
+    });
     result
 }
 
 const ABOUT: &str = "The proof that a transaction is in a block (gofractally/psibase#3278). \
-Written by rust/psibase/tests/inclusion_proof_vectors.rs, which builds every \
-value by hand. Hashes and bytes are lower-case hex. `packed` is the PSSZ of the \
+Written by rust/psibase/tests/inclusion_proof_vectors.rs, which hashes every leaf, \
+node and step by hand; a header and the record are packed by the format's packer. \
+Hashes and bytes are lower-case hex. `packed` is the PSSZ of the \
 record { place: u32, leaves: u32, subjective: list of byte lists, siblings: bytes, \
 proofHash: 32 bytes, header: bytes }, which is declared never to change: no length \
 leads it, its fixed part is 52 bytes, and a reader refuses bytes that are not \
-exactly this packing (the last cases of `refused`). `header` is the block's header \
-as it is hashed, exactly packed and without authCode. Every header here has \
+exactly this packing (the cases of `refused` from the eleventh on). `header` is the \
+block's header as it is hashed, exactly packed and without authCode; EXACTLY PACKED \
+REACHES INTO ITS CONSENSUS RECORD: the last case of `refused` is a proof of another \
+case with one claim of the record in the longer form that a transaction's reader \
+takes (a fixed part of 40), and it is refused though every hash of it holds. Every header here has \
 deploymentRoot, as every block's has: the same 32 bytes in all of them, \
 SHA-256('deployment root'), the root of no tree; a reader of a proof checks it \
 against nothing. A reader: leaf = SHA-256(00, transactionId, \
@@ -736,7 +931,7 @@ fn every_case_is_the_record_packed_by_hand() {
         );
     }
     let refused = refused_cases();
-    assert_eq!(refused.len(), 19);
+    assert_eq!(refused.len(), 20);
     let whole = all.iter().find(|c| c.name == THE_REFUSED_ARE_OF).unwrap();
     let whole_packed = packed_by_hand(&whole.expected);
     for r in &refused {

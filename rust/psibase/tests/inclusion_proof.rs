@@ -4,11 +4,11 @@
 //! a push that carries it, and what the command-line client does with it.
 //!
 //! What is expected of the record is not made here. It is
-//! `doc/consensus/vectors/inclusion-proof.json`, which the test of the C++
-//! original writes with every value of every step
-//! (libraries/psibase/common/tests/inclusion_proof.cpp): this file is its
-//! Rust reader. Where a test makes a block of its own, the tree over it is
-//! the library's, which `tests/transaction_tree.rs` holds to the rule.
+//! `doc/consensus/vectors/inclusion-proof.json`, which its maker writes
+//! with every value of every step (`tests/inclusion_proof_vectors.rs`):
+//! this file is its Rust reader. Where a test makes a block of its own,
+//! the tree over it is the library's, which `tests/transaction_tree.rs`
+//! holds to the rule.
 #![allow(non_snake_case)]
 
 use psibase::{
@@ -358,7 +358,7 @@ const PROOFS_OF_ANOTHER_BLOCK: [&str; 2] =
 #[test]
 fn every_refused_record_of_the_vectors_proves_nothing() {
     let cases = refused();
-    assert_eq!(cases.len(), 19);
+    assert_eq!(cases.len(), 20);
     let mut records = 0;
     let mut of_another_block = Vec::new();
     for case in &cases {
@@ -382,10 +382,67 @@ fn every_refused_record_of_the_vectors_proves_nothing() {
             assert_eq!(inclusion_proof_block(id, &record), shown, "{name}");
         }
     }
-    // (the first ten, a byte after the record, and one byte short, which
-    // is a record with a shorter header)
-    assert_eq!(records, 12);
+    // (the first ten, a byte after the record, one byte short, which is
+    // a record with a shorter header, and the last, whose header holds a
+    // claim in a longer form)
+    assert_eq!(records, 13);
     assert_eq!(of_another_block, PROOFS_OF_ANOTHER_BLOCK);
+}
+
+/// A PROOF'S HEADER IS HELD TO EXACTNESS INSIDE ITS CONSENSUS RECORD TOO
+/// (doc/consensus/header-v2.md, L3). The last refused case of the file is
+/// the proof of the case with new producers, with one claim of the
+/// header's record in the longer form that a transaction's reader takes.
+/// The record is exactly a record. The format's plain reader READS the
+/// header in it, as the header of that case. Every hash holds for it, up
+/// to the id the file gives, which is the id of the header's bytes as they
+/// are. It is refused because those bytes are not the packing of the
+/// header they hold, and for nothing else.
+#[test]
+fn a_proof_whose_header_holds_a_claim_in_a_longer_form_is_refused() {
+    let cases = refused();
+    let case = cases.last().unwrap();
+    assert!(
+        case.name.contains("one claim has a fixed part of 40"),
+        "the last refused case is {}",
+        case.name
+    );
+    let of = the_case("header with new producers, one with a finality key");
+    let id = &case.transaction_id;
+    assert_eq!(id, &of.transaction_id);
+    // Exactly a record, and that case's record but for its header
+    let record = exact_pssz::<InclusionProof>(&case.packed)
+        .unwrap_or_else(|_| panic!("the bytes are not a record's packing"));
+    let mut with_the_plain_header = record.clone();
+    with_the_plain_header.header = of.proof.header.clone();
+    assert_eq!(with_the_plain_header, of.proof);
+    // The header in it is four bytes longer; the plain reader reads it as
+    // that case's header, so it is not the packing of the header it holds
+    let header: BlockHeader =
+        psio::from_pssz(&record.header).expect("the format's reader reads the header");
+    assert_eq!(psio::to_pssz(&header), of.proof.header);
+    assert_eq!(record.header.len(), of.proof.header.len() + 4);
+    // Every hash holds: the leaf folds to the header's trxHash, and the id
+    // the file gives is the id of the header's bytes as they are given
+    let path = split_transaction_tree_path(record.place, record.leaves, &record.siblings)
+        .expect("the path is whole");
+    let leaf = transaction_leaf(id, &subjective_data_hash(&record.subjective));
+    let root =
+        fold_transaction_tree_path(&leaf, record.place, record.leaves, &path, &header.previous)
+            .expect("the path folds");
+    assert_eq!(trx_hash_of(Some(&root), &record.proofHash), header.trxHash);
+    let mut of_the_bytes = sha256(&record.header);
+    of_the_bytes[..4].copy_from_slice(&header.blockNum.to_be_bytes());
+    assert_eq!(of_the_bytes, case.block_id);
+    assert_ne!(case.block_id, of.block_id);
+    // And it shows no block at all: not the one given, not that case's
+    assert!(packed_header_block_id(&record.header).is_err());
+    assert_eq!(inclusion_proof_block(id, &record), None);
+    assert_eq!(packed_inclusion_proof_block(id, &case.packed), None);
+    for block in [&case.block_id, &of.block_id] {
+        assert!(!check_inclusion_proof(id, &record, block));
+        assert!(!check_packed_inclusion_proof(id, &case.packed, block));
+    }
 }
 
 /// THE RULE of the form that takes the bytes, on every byte string of
@@ -405,7 +462,7 @@ fn the_packed_form_takes_bytes_only_when_they_are_the_packing_of_the_record_they
                 .map(|case| (case.transaction_id, case.packed)),
         )
         .collect();
-    assert_eq!(strings.len(), 18 + 19);
+    assert_eq!(strings.len(), 18 + 20);
     let (mut tried, mut packings, mut proofs, mut read_and_not_a_packing) = (0, 0, 0, 0);
     for (id, packed) in &strings {
         let mut neighbours = vec![packed.clone()];

@@ -1074,6 +1074,13 @@ fn a_hash_that_is_not_32_bytes_or_names_no_code_is_refused() {
         read(&K1_CODE).unwrap().unwrap().prior_owners[1],
         stored(&k1_key(1), K1_CODE)
     );
+    // A hash that begins with eight zero bytes names code, and is taken:
+    // only all 32 zero bytes name none.
+    let eight_zeros_then: Checksum256 = std::array::from_fn(|i| if i < 8 { 0 } else { 0x11 });
+    assert_eq!(
+        read(&eight_zeros_then).unwrap().unwrap().prior_owners[1],
+        stored(&k1_key(1), eight_zeros_then)
+    );
     // 31 and 33 bytes, none, and the first eight of a hash alone: each is
     // no hash, and none is read as a part of one.
     for bad in [
