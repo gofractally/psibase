@@ -640,16 +640,63 @@ interface BackupFile {
 const backupAad = (file: Pick<BackupFile, "chainId" | "account">) =>
     utf8ToBytes(`${BACKUP_KIND}/1\n${file.chainId}:${file.account}`);
 
-const passwordKey = async (password: string, kdf: BackupFile["kdf"], usage: KeyUsage) => {
-    if (kdf.name !== "scrypt" || kdf.N > 2 ** 20 || kdf.r > 16 || kdf.p > 4)
-        throw new Error("This backup was made in a way this version cannot read.");
-    const raw = await scryptAsync(utf8ToBytes(password.normalize("NFKC")), hexToBytes(kdf.salt), {
-        N: kdf.N,
-        r: kdf.r,
-        p: kdf.p,
-        dkLen: 32,
-    });
+/**
+ * The key a password makes with these numbers and this salt. THE NUMBERS ARE THE CALLER'S TO HAVE CHECKED: the vault's
+ * own (`SCRYPT`), or a file's after `formOf`.
+ */
+const passwordKey = async (password: string, numbers: typeof SCRYPT, salt: Uint8Array, usage: KeyUsage) => {
+    const raw = await scryptAsync(utf8ToBytes(password.normalize("NFKC")), salt, { N: numbers.N, r: numbers.r, p: numbers.p, dkLen: 32 });
     return crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, [usage]);
+};
+
+/** What the reader says of a file whose own form is at fault: never the password's sentence. */
+const UNREADABLE = "This backup was made in a way this version cannot read.";
+/**
+ * THE MOST WORK A FILE MAY ASK OF THE HASHING: N times r, twice what the vault itself writes (`SCRYPT`: 2^20, about
+ * 128 MB). The memory the hashing takes is 128 bytes times that: a file is text from outside, and one that names more
+ * is not hashed at all.
+ */
+const MAX_WORK = 2 ** 21;
+
+/**
+ * The bytes a field of a file holds as hex; of `bytes` bytes exactly, where that is said. Anything else is a fault of
+ * the file.
+ */
+const fileBytes = (text: unknown, bytes?: number): Uint8Array => {
+    if (typeof text !== "string" || text.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(text)) throw new Error(UNREADABLE);
+    if (bytes !== undefined && text.length !== 2 * bytes) throw new Error(UNREADABLE);
+    return hexToBytes(text);
+};
+
+/**
+ * THE FORM OF A BACKUP FILE, CHECKED WHOLE BEFORE ITS PASSWORD IS USED (gofractally/psibase#3461). A file is input
+ * from outside: every fault of ITS OWN says the file's sentence here, by these lines, and nothing of a file reaches
+ * the hashing or the opening unchecked.
+ *   - the key function: scrypt, by name; its numbers whole and at least 1, N a power of two and at least 2 (what the
+ *     hashing takes), none above what this version reads, and N times r within `MAX_WORK`;
+ *   - the salt, the nonce (12 bytes) and the sealed bytes: hex;
+ *   - the state, where the file has one: its nonce and its bytes, hex. (It lies outside what the password seals.)
+ * What only the password can tell (sealed bytes that were changed or cut, a network or an account written into another
+ * vault's file) is not a matter of form: such a file is well formed and does not open.
+ */
+const formOf = (file: BackupFile) => {
+    const kdf: Partial<Record<keyof BackupFile["kdf"], unknown>> | null | undefined = file.kdf;
+    if (typeof kdf !== "object" || kdf === null || kdf.name !== "scrypt") throw new Error(UNREADABLE);
+    const whole = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1;
+    const { N, r, p } = kdf;
+    if (!whole(N) || !whole(r) || !whole(p)) throw new Error(UNREADABLE);
+    if (N > 2 ** 20 || r > 16 || p > 4 || N * r > MAX_WORK) throw new Error(UNREADABLE);
+    // (A power of two, at least 2. N is at most 2^20 here.)
+    if (N < 2 || (N & (N - 1)) !== 0) throw new Error(UNREADABLE);
+    const state: Partial<Record<"nonce" | "data", unknown>> | null | undefined = file.state;
+    if (state !== undefined && (typeof state !== "object" || state === null)) throw new Error(UNREADABLE);
+    return {
+        numbers: { N, r, p },
+        salt: fileBytes(kdf.salt),
+        nonce: fileBytes(file.nonce, 12),
+        data: fileBytes(file.data),
+        state: state && { nonce: fileBytes(state.nonce), data: fileBytes(state.data) },
+    };
 };
 
 /** The text of a backup file for the account's vault, after the passkey. */
@@ -659,11 +706,12 @@ export const backupFile = async (account: string, password: string): Promise<str
     const v = await secretByPasskey(account);
     try {
         const head = { chainId: bytesToHex(await chainId()), account };
-        const kdf = { name: "scrypt" as const, ...SCRYPT, salt: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) };
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const kdf = { name: "scrypt" as const, ...SCRYPT, salt: bytesToHex(salt) };
         const nonce = crypto.getRandomValues(new Uint8Array(12));
         const data = await crypto.subtle.encrypt(
             { name: "AES-GCM", iv: nonce, additionalData: backupAad(head) as BufferSource },
-            await passwordKey(password, kdf, "encrypt"),
+            await passwordKey(password, SCRYPT, salt, "encrypt"),
             v as BufferSource,
         );
         const record = await store.load(await idOf(account));
@@ -686,14 +734,14 @@ export const backupFile = async (account: string, password: string): Promise<str
 };
 
 /**
- * Reads a vault from a backup file and holds it until the account's
- * passkey is used: it is then wrapped under that passkey (`openWith`), with
- * the same secret and so the same keys. Only where the account has no
- * vault: one that exists is never replaced.
+ * WHAT A BACKUP FILE OF `account`'S VAULT HOLDS, opened with its password: the vault's secret (the caller wipes it),
+ * the state as the file kept it, and the file's hint of what opened the vault last (exactly `true` or not there).
+ *
+ * IN THIS ORDER, each with a sentence of its own: what the file is (its kind and version); whose (this network, this
+ * account); ITS FORM, WHOLE (`formOf`), before the password is used; and only then the password. The one catch below
+ * is around the hashing and the opening alone: whatever fails there for a well-formed file is the password's to tell.
  */
-export const restoreVault = async (account: string, text: string, password: string) => {
-    const id = await idOf(account);
-    if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
+const readBackup = async (account: string, text: string, password: string): Promise<{ v: Uint8Array; state?: store.VaultRecord["state"]; byKey: boolean }> => {
     let file: BackupFile;
     try {
         file = JSON.parse(text);
@@ -704,27 +752,42 @@ export const restoreVault = async (account: string, text: string, password: stri
     const here = bytesToHex(await chainId());
     if (file.chainId !== here) throw new Error("That backup is of a vault on another network.");
     if (file.account !== account) throw new Error(`That backup is of ${file.account}'s vault, not ${account}'s.`);
+    const form = formOf(file);
     let v: Uint8Array;
     try {
         v = new Uint8Array(
             await crypto.subtle.decrypt(
-                { name: "AES-GCM", iv: hexToBytes(file.nonce) as BufferSource, additionalData: backupAad(file) as BufferSource },
-                await passwordKey(password, file.kdf, "decrypt"),
-                hexToBytes(file.data) as BufferSource,
+                { name: "AES-GCM", iv: form.nonce as BufferSource, additionalData: backupAad(file) as BufferSource },
+                await passwordKey(password, form.numbers, form.salt, "decrypt"),
+                form.data as BufferSource,
             ),
         );
     } catch {
         throw new Error("The password does not open that backup.");
     }
-    if (v.length !== 32) throw new Error("That backup is damaged.");
-    await store.holdRestore(
-        id,
-        v,
-        file.state && { nonce: hexToBytes(file.state.nonce), data: hexToBytes(file.state.data) },
-        // (The file's hint, exactly `true` or not there: it goes with what is held to the unlock that follows.)
-        file.byKey === true,
-    );
-    v.fill(0);
+    if (v.length !== 32) {
+        v.fill(0);
+        throw new Error("That backup is damaged.");
+    }
+    return { v, state: form.state ?? undefined, byKey: file.byKey === true };
+};
+
+/**
+ * Reads a vault from a backup file and holds it until the account's
+ * passkey is used: it is then wrapped under that passkey (`openWith`), with
+ * the same secret and so the same keys. Only where the account has no
+ * vault: one that exists is never replaced.
+ */
+export const restoreVault = async (account: string, text: string, password: string) => {
+    const id = await idOf(account);
+    if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
+    const read = await readBackup(account, text, password);
+    try {
+        // (The file's hint goes with what is held to the unlock that follows.)
+        await store.holdRestore(id, read.v, read.state, read.byKey);
+    } finally {
+        read.v.fill(0);
+    }
 };
 
 /** A request, made through Supervisor, to show one of a service's phrases or to take one in. */
