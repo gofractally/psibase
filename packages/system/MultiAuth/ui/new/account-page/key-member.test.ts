@@ -1,5 +1,5 @@
 // A KEY AMONG A SHARED ACCOUNT'S PEOPLE, drawn in happy-dom: the account page's own module
-// (packages/system/AuthSig/ui/site/main.js) as it is, over ../../site/hooks.js as it is.
+// (packages/system/AuthSig/ui/site/main.js) as it is, over ../src/account-hooks.js as it is.
 //
 // A KEY'S CHECKER IS 8 BYTES, NEVER A NAME (gofractally/psibase#3275): the id of the code that checks the key's
 // signatures, as the record holds it. The client plugin answers it as hex text (`checker`) and, beside it and for
@@ -10,11 +10,11 @@
 //   id of the code the chain holds now. No page works an id out, and none is put in its place here;
 // - the name is not carried into the page at all, and the People tab says nothing of what checks a key.
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
 
-const { hooks } = (await import("../../site/hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
+const { hooks } = (await import("../src/account-hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
 
 const ME = "erin";
 const ACCOUNT = "acme-treasury";
@@ -55,8 +55,9 @@ const RECORD = {
     changed: "2026-12-14T02:15:00",
     your_level: "approve",
 };
-/** The proposal the change becomes, as the client plugin lists it once the plugin's call went through. */
-const PROPOSED = { id: "9", account: ACCOUNT, on_behalf_of: [], points_at: "0", proposer: ME, reason: "", proposed: "2026-12-14T02:15:00", expires: "2026-12-21T02:15:00", expired: false, control: false, approved: [], rejected: [], can_still_approve: [], approvals_needed: "2", approvals: "0", complete: false, steps: [], sent_as: ACCOUNT, actions: [] };
+// (WHAT IS HELD HERE IS WHAT THE PLUGIN IS HANDED. A change that was taken is done once what waits shows its proposal,
+// by a live answer of the client plugin: commands-live.test.ts. No such answer is played here, so the command of each
+// test below stays under way, and nothing here waits for it.)
 let calls: any[] = [];
 const serve = () => {
     calls = [];
@@ -67,7 +68,6 @@ const serve = () => {
         if (method === "waiting_count") return 0;
         if (method === "may_act") return "approve";
         if (method === "proposal") return null;
-        if (method === "proposed_by") return calls.length ? [structuredClone(PROPOSED)] : [];
         return [];
     };
     world.functionCall = async (call) => void calls.push(call);
@@ -76,8 +76,6 @@ const serve = () => {
 const said = (member: Record<string, unknown>) => Object.fromEntries(Object.entries(member).filter(([, value]) => value !== undefined));
 
 beforeAll(async () => {
-    // (The page asks nothing by the clock in a test.)
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     document.body.innerHTML = `<div class="frame"><div class="acct-page tabbed" id="page"></div></div>`;
     world.hooks = hooks;
     await import("../../../../AuthSig/ui/site/main.js" as string);
@@ -127,7 +125,9 @@ describe("a key among the people of a shared account", () => {
     it("A NEW KEY GOES IN WITHOUT A CHECKER: the plugin is handed the key alone, beside the key that stays with its 8 bytes", async () => {
         const stays = { key: { checker: bytes(CHECKER), rawData: bytes(KEY) }, level: "approve", label: "laptop key" };
         const added = { key: { rawData: bytes(NEW_KEY) }, level: "approve", label: "phone key" };
-        await hooks.proposeSetRecord(ACCOUNT, { members: [{ account: ME, level: "approve", label: "" }, stays, added], needed: 2, control: 2, public: false, lifetime: 604800 }, "");
+        void hooks.proposeSetRecord(ACCOUNT, { members: [{ account: ME, level: "approve", label: "" }, stays, added], needed: 2, control: 2, public: false, lifetime: 604800 }, "");
+        await settle();
+        expect(calls.map((call) => call.method)).toEqual(["proposeSetRecord"]);
         expect(calls[0].params[1].map(said)).toStrictEqual([
             { account: ME, level: "approve", label: "" },
             { checker: bytes(CHECKER), key: bytes(KEY), level: "approve", label: "laptop key" },

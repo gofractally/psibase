@@ -12,10 +12,18 @@ interface api {
 
     /// Logs out the currently logged-in user.
     /// Callable only by the top-level app (or its plugin) and the supervisor.
+    ///
+    /// The app's session cookie is cleared first. An error where its host
+    /// could not be asked or did not clear it: NOTHING changed (the user is
+    /// still logged in, the token is still kept), and the call can be made
+    /// again.
     logout: func() -> result<_, error>;
 
     /// Disconnects a previously connected account from the active app
     /// Callable only by the top-level app (or its plugin) and host.
+    ///
+    /// An account that is logged in to the app is logged out first, as by
+    /// `logout`: an error, and nothing changed, where that failed.
     disconnect: func(account: string) -> result<_, error>;
 
     /// Prompts the user to connect an account to the active app
@@ -113,14 +121,23 @@ interface admin {
 
     /// Logs the current user out of `app`. Nothing happens if nobody is logged in.
     /// Callable only by the supervisor.
-    logout-for: func(app: string);
+    ///
+    /// The app's session cookie is cleared first. An error where its host could not be
+    /// asked or did not clear it: NOTHING changed (the user is still logged in to `app`,
+    /// the token is still kept), and the call can be made again.
+    logout-for: func(app: string) -> result<_, error>;
 
     /// Removes an account from this device: it is logged out of and disconnected from
     /// every app it was connected to, it is no longer a known account, and the private
     /// key stored for its current active key is deleted from the key vault. Nothing on
     /// chain changes. Nothing happens for an account that is not known here.
     /// Callable only by the supervisor.
-    forget-account: func(account: string);
+    ///
+    /// The apps are left one by one. An error at the FIRST app whose session cookie could
+    /// not be cleared: the apps before it stay left, that app and those after it are
+    /// untouched, the account is still a known account and its key is NOT deleted. The
+    /// call made again goes on from there.
+    forget-account: func(account: string) -> result<_, error>;
 
     /// Logs the user into the specified app and connects them to it.
     /// Callable only by host; the caller is responsible for any connection policy.
@@ -128,7 +145,8 @@ interface admin {
 
     /// Logs out the user logged into the specified app
     /// Callable only by host.
-    logout: func(app: string);
+    /// An error, and nothing changed, as for `logout-for`.
+    logout: func(app: string) -> result<_, error>;
 
     /// Connects the account to the specified app
     /// Callable only by host.
@@ -136,7 +154,9 @@ interface admin {
 
     /// Disconnects the account from the specified app, logging it out if logged in
     /// Callable by the accounts plugin and by host.
-    disconnect: func(account: string, app: string);
+    /// An error where the account is logged in to the app and the app's session cookie
+    /// could not be cleared: NOTHING changed (it is still logged in and still connected).
+    disconnect: func(account: string, app: string) -> result<_, error>;
 
     /// Gets the accounts connected to the specified app.
     /// Callable by the accounts plugin, by host, and by the supervisor (whose sign-in

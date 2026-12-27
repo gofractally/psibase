@@ -13,11 +13,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { Tapos as Header } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { readSigningHead, signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { fromHex, toHex } from "../host/host";
-import { accountNumber, claimsOf, packSignedTransaction, packTransaction, signedOf, taposOf } from "../host/transaction";
+import { claimsOf, packSignedTransaction, packTransaction, signedOf, taposOf } from "../host/transaction";
 import { pushAsOwnerToBlock, pushSignedToBlock } from "./owner-tx";
 
 // (The log of what this origin sent is not what is looked at here.)
@@ -78,7 +77,7 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
         if (at === "/graphql") return new Response(JSON.stringify({ data: { getAccount: { txSequence: Number(HEAD.headTime) + 4 } } }));
         throw new Error(`the node was asked ${at}`);
     });
-    const signer = { checker: "checker" in o ? o.checker : "verify-k1", claimHex: o.key ?? KEY, sign: (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), o.proof ?? PROOF) };
+    const signer = { checker: "checker" in o ? o.checker : K1, claimHex: o.key ?? KEY, sign: (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), o.proof ?? PROOF) };
     const ended = (sent: Promise<void>) =>
         sent.then(
             () => "done",
@@ -97,6 +96,9 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
     const claims = () => packed.map((one) => claimsOf(one).map((c) => [c.service, toHex(c.data)]));
     return { events, pushed, packed, push, asOwner, claims };
 };
+/** Two ids of checker code as an account's record answers them beside a key (8 bytes, in order), and an id as the number a claim's 8 bytes are read as. */
+const [P256, K1] = ["98a79e4eef215b72", "93a44bbb96c75121"].map((id) => fromHex(id));
+const idNumber = (id: Uint8Array) => new DataView(id.buffer, id.byteOffset, 8).getBigUint64(0, true);
 
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -121,7 +123,7 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
         const transaction = packTransaction(
             [{ sender: "karl", service: "auth-sig", method: "setActive", data: ARGUMENTS }],
             { expiration: HEAD.headTime, flags: 2, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1)! },
-            [{ service: accountNumber("verify-k1")!, data: fromHex(KEY) }],
+            [{ service: idNumber(K1), data: fromHex(KEY) }],
         );
         expect(w.pushed.map(toHex)).toEqual([toHex(packSignedTransaction(transaction, [fromHex(PROOF)]))]);
     });
@@ -176,36 +178,34 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
 // (gofractally/psibase#3275): never a constant, never one worked out from the key's type.
 describe("the claim's checker is the one the account's record holds beside the key", () => {
     it("A KEY THAT WAS TYPED IN: the claim carries the checker the record answered, where that is not the usual one of such a key", async () => {
-        const w = world({ checker: "verify-sig" });
-        expect([await w.push("frank"), w.claims()]).toEqual(["done", [[[accountNumber("verify-sig"), KEY]]]]);
+        const w = world({ checker: P256 });
+        expect([await w.push("frank"), w.claims()]).toEqual(["done", [[[idNumber(P256), KEY]]]]);
     });
 
     it("THE OWNER KEY IN THE VAULT: the claim carries the checker the record answered beside the owner key, where that is not the usual one", async () => {
         const w = world();
-        expect([await w.asOwner("gina", { owner: "verify-sig", active: "verify-sig" }), w.claims()]).toEqual(["done", [[[accountNumber("verify-sig"), KEY]]]]);
+        expect([await w.asOwner("gina", { owner: P256, active: P256 }), w.claims()]).toEqual(["done", [[[idNumber(P256), KEY]]]]);
     });
 
     it("THE OWNER'S TRANSACTION IS SIGNED FOR THE OWNER KEY'S PAIR, not the signing key's, where the two differ: the owner key, and the checker beside IT", async () => {
         const w = world();
-        expect([await w.asOwner("henry", { owner: "verify-k1", active: "verify-sig" }), w.claims()]).toEqual(["done", [[[accountNumber("verify-k1"), KEY]]]]);
+        expect([await w.asOwner("henry", { owner: K1, active: P256 }), w.claims()]).toEqual(["done", [[[idNumber(K1), KEY]]]]);
     });
 
     it("A RECORD THAT GIVES NO CHECKER BESIDE THE KEY: the person reads that the key could not be read; the node is asked nothing, the key signs nothing, nothing is pushed", async () => {
-        for (const checker of [undefined, null, "", 7, "Not A Name"]) {
+        // (Nothing; what is not 8 bytes; 8 zero bytes, which name no code; and AN ACCOUNT'S NAME or an id as text: no id is read from text.)
+        for (const checker of [undefined, null, "", 7, "verify-sig", "98a79e4eef215b72", Uint8Array.of(1, 2, 3, 4, 5, 6, 7), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), new Uint8Array(8)]) {
             const w = world({ checker });
             expect([await w.push("irene"), w.events], String(checker)).toEqual(["The key of irene could not be read. Nothing was signed.", []]);
             const o = world();
-            expect([await o.asOwner("irene", { owner: checker, active: "verify-k1" }), o.events], String(checker)).toEqual(["The key of irene could not be read. Nothing was signed.", []]);
+            expect([await o.asOwner("irene", { owner: checker, active: K1 }), o.events], String(checker)).toEqual(["The key of irene could not be read. Nothing was signed.", []]);
         }
     });
 
-    it("THE CLAIM'S 8 BYTES ARE THE CHECKER'S AS THEY ARE, never by way of a name: a checker account whose number is not the code of its spelling is carried whole", async () => {
-        // The vector file's first account whose NUMBER DOES NOT SPELL ITS NAME BACK (its name is hashed into it): the
-        // text of that number is not the name, and no literal name's number. (doc/consensus/vectors/account-names.json; read, not copied.)
-        const row = (JSON.parse(readFileSync(resolve(VECTORS, "account-names.json"), "utf8")) as { names: { name: string; number: string; hashed: boolean; text: string }[] }).names.find((n) => n.hashed && !n.name.includes("+"))!;
-        // (Its name gives the number; the number's text is not that name, and read as a name it gives no number at all.)
-        expect([accountNumber(row.name), accountName(BigInt(row.number)), accountNumber(row.text)]).toEqual([BigInt(row.number), row.text, undefined]);
-        const w = world({ checker: row.name });
-        expect([await w.push("oscar"), w.claims()]).toEqual(["done", [[[BigInt(row.number), KEY]]]]);
+    it("THE CLAIM'S 8 BYTES ARE THE CHECKER'S AS THEY ARE, never by way of a name: an id whose hex reads as an account's name is carried as its bytes, not as that name's number", async () => {
+        // The auth service's record vectors' id whose hex is decimal digits only (as text it would read as an account's
+        // name): the claim's number is the 8 bytes read as a claim's are, and no name's.
+        const w = world({ checker: fromHex("1234567890123456") });
+        expect([await w.push("oscar"), w.claims()]).toEqual(["done", [[[0x5634129078563412n, KEY]]]]);
     });
 });

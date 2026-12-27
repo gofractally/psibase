@@ -1341,6 +1341,15 @@ button.person:disabled,
     }
 }
 
+/* A touch screen wider than that (a phone on its side): a phone's browser zooms the whole page in when a field whose
+   text is under 16 px takes the caret, so the message box has the phone's size there too. (The search field and the
+   group's name are 16 px or more at every width.) A desk with a mouse keeps 15 px. */
+@media (pointer: coarse) {
+    .composer textarea {
+        font-size: 17px;
+    }
+}
+
 /* Who knocked, for an account with no chat key yet: one line each, above the first-run screen. */
 .knocks {
     margin: 0;

@@ -371,6 +371,37 @@ pub(crate) fn check_verify_code_version(flags: u64, vm_version: u8) -> Result<()
     )
 }
 
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT (gofractally/psibase#3374):
+/// the numbers 0 to 255. The primary is the number with its lowest 8 bits
+/// made zero (`AccountNumber::base`). No name's spelling is one of these
+/// numbers; 1 to 255 have a text all the same, the sub-numbers of the
+/// null primary (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). No block
+/// and no state delta leaves a code row of one: a put of one in a block
+/// is refused ([`verify_code_row`]), and so is a row of one in a state
+/// delta ([`verify_native_row_of_delta`]), each after the row's key is
+/// held to its account. The row of code entries of such a number is
+/// refused in both by the library's check of that row
+/// (`psibase::CodeEntriesRow::canonical`). A snapshot's rows are NOT held
+/// one by one: the signed hash of the whole state stands for them
+/// (gofractally/psibase#3379), so it is by that hash alone that a state
+/// taken from a snapshot holds neither row. Whatever rows such a number
+/// has, the deployment tree has no leaf for it
+/// (`psibase::deployments::Leaf::of_rows`).
+///
+/// (A node's own services, the code rows of `nativeSubjective`, are not
+/// held to this: they are in no block and no rule between nodes is about
+/// them.)
+pub const CODE_ROW_OF_NO_ACCOUNT: &str =
+    "CodeRow is of no account: the primary of its account is 0";
+
+fn check_code_row_account(code: &CodeRow) -> Result<()> {
+    check_as(
+        code.codeNum.base().value != 0,
+        Cause::Argument,
+        CODE_ROW_OF_NO_ACCOUNT,
+    )
+}
+
 fn verify_code_row(
     tc: &TransactionContext,
     key: &[u8],
@@ -407,7 +438,8 @@ fn verify_code_row(
         key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
         Cause::Argument,
         "CodeRow has incorrect key",
-    )
+    )?;
+    check_code_row_account(&code)
 }
 
 fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
@@ -770,6 +802,19 @@ fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {
     )
 }
 
+/// A row of an account's further code entries (native table 34,
+/// gofractally/psibase#3374): `value` under `key` is held to the table's
+/// canonical form, whoever writes it, in a block and in a delta a joiner
+/// applies. The rule and the text of each refusal are the library's
+/// (`psibase::CodeEntriesRow::canonical`), the one check the service that
+/// writes the rows makes too. The node gives no kind and no hash any
+/// meaning.
+fn verify_code_entries_row(key: &[u8], value: &[u8]) -> Result<()> {
+    nt::CodeEntriesRow::canonical(key, value)
+        .map(|_| ())
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
 /// `verifyWriteConstrained`: a write to `native`. A table this node does not
 /// know stops it following the chain (the tripwire of common `db.hpp`).
 fn verify_write_constrained(
@@ -813,6 +858,8 @@ fn verify_write_constrained(
             return Ok(());
         }
         claim_gas_changed_by(put.current, &tc.proofs.borrow())
+    } else if table == nt::CODE_ENTRY_TABLE {
+        verify_code_entries_row(key, value)
     } else {
         debug_assert!(!service_written_native_table(table));
         Err(Error::caused(
@@ -958,6 +1005,9 @@ pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Recor
 /// by its rule needs the row before and the block, and is held by the
 /// nodes that ran the blocks.
 ///
+/// A code row is held to its account too, as a put of it in a block is:
+/// no row is of a number that is no account ([`CODE_ROW_OF_NO_ACCOUNT`]).
+///
 /// The refusal is `state delta: native table N: ` and the write check's
 /// own text.
 pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()> {
@@ -968,6 +1018,11 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     }
     let table = native_table_of(key);
     let checked = (|| {
+        // Deployment rows can be removed when a branch collapses. Recent
+        // block slots have a different format and can never be removed.
+        if table == nt::DEPLOYMENT_TABLE {
+            return crate::deployments::validate(key, value);
+        }
         let Some(value) = value else {
             return check_as(
                 (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
@@ -992,7 +1047,8 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
                 Cause::Argument,
                 "CodeRow has incorrect key",
-            )
+            )?;
+            check_code_row_account(&code)
         } else if table == nt::CODE_BY_HASH_TABLE {
             verify_code_by_hash_row(key, value)?;
             // The stored-code rule, as a write in a block holds a row to
@@ -1067,6 +1123,8 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
             check_as(row.id_is_of_its_hash(), Cause::Argument, CODE_ID_ROW_ID)
         } else if table == nt::CLAIM_GAS_TABLE {
             verify_claim_gas_row(key, value).map(|_| ())
+        } else if table == nt::CODE_ENTRY_TABLE {
+            verify_code_entries_row(key, value)
         } else {
             Err(Error::caused(
                 Cause::Argument,
@@ -1360,10 +1418,13 @@ fn verify_write_session(
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
 /// node's alone (the rows of the commits to delta sets, 25 and 26, the
-/// record of recent blocks, 30, and the binding of code ids, 31) or is not
-/// a table of this database: a service neither puts nor removes there.
+/// record of recent blocks, 30, the binding of code ids, 31, and the
+/// deployment tree, 33) or is not a table of this database: a service
+/// neither puts nor removes there.
 /// The one row of the claim gas record (32) is put by a service and
-/// removed by nobody ([`verify_remove_constrained`]).
+/// removed by nobody ([`verify_remove_constrained`]). An account's row of
+/// code entries (34) is put and removed by a service: an account with no
+/// entry has no row.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
     table == nt::STATUS_TABLE
         || table == nt::CODE_TABLE
@@ -1375,6 +1436,7 @@ fn service_written_native_table(table: nt::NativeTable) -> bool {
         || table == nt::SCHEDULED_SNAPSHOT_TABLE
         || table == nt::INDEX_CONFIG_TABLE
         || table == nt::CLAIM_GAS_TABLE
+        || table == nt::CODE_ENTRY_TABLE
 }
 
 /// `verifyRemoveConstrained`: the removal of a row of `native` (of a key

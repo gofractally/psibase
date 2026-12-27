@@ -1,5 +1,7 @@
 //! An app's site, kept in the Files app (the `ipfs` service) as the folder
-//! `site` of the app account's files (gofractally/psibase#2443).
+//! `site` of the app account's files (gofractally/psibase#2443), and
+//! published as the folder the account's code entry names
+//! (gofractally/psibase#3374).
 //!
 //! A package whose service says `site-store = "files"` carries its pages
 //! under `site/<account>/` in its archive. Installing it:
@@ -16,8 +18,15 @@
 //!    the name without `.br`, and served with `Content-Encoding: br`.
 //!    Nothing is compressed here, so the ids of a package's site are the
 //!    same wherever and however often it is installed;
-//! 3. one action, `setPath("/site", <the site's id>)` from the app's
-//!    account, makes it the site. That action is in the same transaction
+//! 3. THE SWITCH makes it the site: three actions from the app's account,
+//!    in one transaction ([`SitePlan::switch_actions`]). `ipfs.setPath(
+//!    "/site", <the site's id>)` keeps the folder in the account's files;
+//!    `setcode.setEntry(account, SITE_KIND, <the digest of that id>)`
+//!    names it in the account's code entries, which the node keeps and
+//!    commits to in every block header; `ipfs.followEntry(account)` makes
+//!    the file store hold the folder the entry names. The store serves an
+//!    account's pages only while what it holds is what the entry names, so
+//!    none of the three publishes alone. They are in the same transaction
 //!    as the package's `setCode` and postinstall actions, so the pages and
 //!    the code they talk to change in one block or not at all.
 
@@ -25,7 +34,8 @@ use crate::files_format::{
     self as ipfs_core, Cid, Digest, FolderSpec, NodeSpec, CHUNK, MAX_CHUNKS_PER_ACTION,
 };
 use crate::services::ipfs::{self, ChunkIn, EntryIn};
-use crate::{AccountNumber, Action, ServiceWrapper};
+use crate::services::setcode;
+use crate::{AccountNumber, Action, ServiceWrapper, SITE_KIND};
 use std::collections::{HashMap, HashSet};
 
 /// The folder of an app account's files that is its site.
@@ -247,16 +257,29 @@ impl SitePlan {
         out
     }
 
-    /// The switch: the app's `site` becomes this folder, in one action. A
-    /// reader of any block sees the site as it was or as it is. Where the
-    /// uploader is another account than the app, it lets go of the folder
-    /// it uploaded, which the app's files now hold.
+    /// THE SWITCH: this folder becomes the app's site. ONE GROUP, which a
+    /// transaction must not split: a reader of any block sees the site as
+    /// it was or as it is.
+    ///
+    /// - `ipfs.setPath("/site", id)`: the folder is kept in the app's
+    ///   files. Where the uploader is another account than the app, it
+    ///   then lets go of the folder it uploaded (`unhold`), which the
+    ///   app's files now hold.
+    /// - `setcode.setEntry(account, SITE_KIND, digest of id)`, the app's
+    ///   own action: the account's code entry names the folder.
+    /// - `ipfs.followEntry(account)`, LAST: the file store holds the
+    ///   folder the entry names, and from here on serves it.
+    ///
+    /// Sent apart they publish nothing: the store serves an account's
+    /// pages only while what it holds as published is what the entry
+    /// names.
     pub fn switch_actions(&self, uploader: AccountNumber) -> Vec<Action> {
         let mut out = vec![ipfs::Wrapper::pack_from(self.account)
             .setPath(SITE_PATH.to_string(), self.id.to_string())];
         if uploader != self.account {
             out.push(ipfs::Wrapper::pack_from(uploader).unhold(vec![self.id.to_string()]));
         }
+        out.extend(publish_actions(self.account, &self.id));
         out
     }
 
@@ -284,10 +307,30 @@ impl SitePlan {
     }
 }
 
-/// The action that takes an app's site out of its files (a package that
-/// kept its site in Files is removed, or no longer has one).
-pub fn remove_site_action(account: AccountNumber) -> Action {
-    ipfs::Wrapper::pack_from(account).unpin(SITE_PATH.to_string())
+/// What PUBLISHES the folder `id` as `account`'s pages, once the file store
+/// has it whole (a path of the account's files names it, or anything else
+/// holds it): the account's own `setcode.setEntry` with the digest of the
+/// folder's id, and `ipfs.followEntry`, in this order and in one
+/// transaction. Every road that publishes ends with these two.
+pub fn publish_actions(account: AccountNumber, id: &Cid) -> [Action; 2] {
+    [
+        setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, id.digest),
+        ipfs::Wrapper::pack_from(account).followEntry(account),
+    ]
+}
+
+/// What takes an app's site down and out of its files (a package that kept
+/// its site in Files is removed, or no longer has one). ONE GROUP, which a
+/// transaction must not split: the account's code entry of its pages is
+/// removed (`setcode.setEntry` with the hash of zeros), the folder is
+/// taken out of its files (`ipfs.unpin`), and the file store lets go of
+/// what it held as published (`ipfs.followEntry`, last).
+pub fn remove_site_actions(account: AccountNumber) -> Vec<Action> {
+    vec![
+        setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, [0u8; 32]),
+        ipfs::Wrapper::pack_from(account).unpin(SITE_PATH.to_string()),
+        ipfs::Wrapper::pack_from(account).followEntry(account),
+    ]
 }
 
 /// Which of `handles` the chain's file store has.
@@ -528,22 +571,84 @@ mod tests {
                 ..Default::default()
             }
         );
+        // THE SWITCH: the path, the uploader's hold let go, the app's own
+        // code entry, and the store's follow last.
+        let app = account!("app");
         let switch = again.switch_actions(uploader);
-        assert_eq!(switch.len(), 2);
+        let sent: Vec<_> = switch
+            .iter()
+            .map(|action| (action.sender, action.service, action.method))
+            .collect();
         assert_eq!(
-            (switch[0].sender, switch[0].service, switch[0].method),
-            (account!("app"), ipfs::SERVICE, method("setPath"))
+            sent,
+            [
+                (app, ipfs::SERVICE, method("setPath")),
+                (uploader, ipfs::SERVICE, method("unhold")),
+                (app, setcode::SERVICE, method("setEntry")),
+                (app, ipfs::SERVICE, method("followEntry")),
+            ]
         );
         assert_eq!(
             psio::from_pssz::<(String, String)>(&switch[0].rawData).unwrap(),
             ("/site".to_string(), plan.id.to_string())
         );
+        // The entry's hash is the digest of the folder's id: read as a
+        // content id it is the id the path was given.
+        let (of, kind, hash) =
+            psio::from_pssz::<(AccountNumber, u8, [u8; 32])>(&switch[2].rawData).unwrap();
+        assert_eq!((of, kind), (app, SITE_KIND));
+        assert_eq!(Cid::node(hash).to_string(), plan.id.to_string());
         assert_eq!(
-            (switch[1].sender, switch[1].method),
-            (uploader, method("unhold"))
+            psio::from_pssz::<(AccountNumber,)>(&switch[3].rawData).unwrap(),
+            (app,)
         );
         // The app as its own uploader holds nothing afterwards: no unhold.
-        assert_eq!(again.switch_actions(account!("app")).len(), 1);
+        let own: Vec<_> = again
+            .switch_actions(app)
+            .iter()
+            .map(|action| (action.sender, action.method))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                (app, method("setPath")),
+                (app, method("setEntry")),
+                (app, method("followEntry"))
+            ]
+        );
+    }
+
+    /// Taking a site down: the entry removed (the hash of zeros), the
+    /// folder out of the files, and the store's follow last, all from the
+    /// app's account.
+    #[test]
+    fn a_site_is_taken_down_by_its_entry_its_path_and_the_stores_follow() {
+        let app = account!("app");
+        let down = remove_site_actions(app);
+        let sent: Vec<_> = down
+            .iter()
+            .map(|action| (action.sender, action.service, action.method))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (app, setcode::SERVICE, method("setEntry")),
+                (app, ipfs::SERVICE, method("unpin")),
+                (app, ipfs::SERVICE, method("followEntry")),
+            ]
+        );
+        assert_eq!(
+            psio::from_pssz::<(AccountNumber, u8, [u8; 32])>(&down[0].rawData).unwrap(),
+            (app, SITE_KIND, [0u8; 32])
+        );
+        assert_eq!(
+            psio::from_pssz::<(String,)>(&down[1].rawData).unwrap(),
+            ("/site".to_string(),)
+        );
+        assert_eq!(
+            psio::from_pssz::<(AccountNumber,)>(&down[2].rawData).unwrap(),
+            (app,)
+        );
     }
 
     #[test]

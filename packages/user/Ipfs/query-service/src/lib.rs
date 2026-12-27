@@ -255,6 +255,30 @@ pub mod read {
         Some((at, version))
     }
 
+    /// What `path` names in the account's SITE: the folder its code entry
+    /// names, where the store holds that folder as published
+    /// (`ipfs::store::site_of`: two reads), and one read for each name.
+    /// None: the account has no pages, nothing is published (the entry and
+    /// the store differ), or the path names nothing. No path of the
+    /// account's files is looked at.
+    pub fn resolve_site(account: AccountNumber, path: &str) -> Option<Resolved> {
+        let store::Site::Folder(top) = store::site_of(IPFS, account) else {
+            return None;
+        };
+        let names = core::split_path(path).ok()?;
+        let (found, version) = walk(folder_entry(&top)?, &names, 0)?;
+        let mut answer = resolved(&found);
+        if let Some(name) = names.last() {
+            answer.content_type = if found.kind == FILE {
+                core::content_type_of(name).to_string()
+            } else {
+                String::new()
+            };
+        }
+        answer.version = version.to_string();
+        Some(answer)
+    }
+
     /// What `path` names under `folder` of the account's files: one read
     /// for the account's top row and one for each name. The top folder
     /// itself (no names) is a folder.
@@ -1080,7 +1104,9 @@ mod service {
     /// app's site, in one request. The body is what `sites` takes at its
     /// `/plugin-hashes` (`{"files":[{"site":"tokens","path":"/plugin.wasm"}]}`);
     /// the answer is `{"ids":[...]}`, in the same order, null for a file
-    /// that is not in the folder `site` of that account's files. It says
+    /// that is not in that account's site: the folder its code entry
+    /// names, where the store holds it as published (`read::resolve_site`;
+    /// null too where nothing is published). It says
     /// about each file what a GET of it at the app's own address says (its
     /// ETag is this id), for names ending in ".wasm" only, and lists
     /// nothing: a path must be named to be answered. The supervisor asks
@@ -1112,7 +1138,7 @@ mod service {
                             return None;
                         }
                         let account = AccountNumber::from_exact(site).ok()?;
-                        read::resolve(account, crate::site::SITE_FOLDER, path)
+                        read::resolve_site(account, path)
                             .filter(|found| found.kind == "file")
                             .map(|found| found.handle)
                     })
@@ -1334,14 +1360,18 @@ mod service {
             .map(|(_, size)| size)
     }
 
-    /// `request` answered from `folder` of `account`'s files, as that
-    /// account's website: for the http service (`<account>.<host>` of an
-    /// account with no server of its own: the folder `site`) and, through
-    /// the SDK's `serve_site`, for an app's query service with a folder it
-    /// names. The reply is for the account's own origin: not sandboxed,
-    /// with the policy `sites` gives a site. None: no such folder, or
-    /// nothing at that path in a folder that has no `index.html`. See
-    /// `site.rs` and SITES.md.
+    /// `request` answered as `account`'s website from the folder `folder`
+    /// names. The name `site` is no path: it is the folder the account's
+    /// code entry names, served only while the store holds it as the
+    /// account's published one, and a 404 that says nothing is published
+    /// where the two differ. Any other name is a path of the account's
+    /// files. For the http service (`<account>.<host>` of an account with
+    /// no server of its own: `site`) and, through the SDK's `serve_site`,
+    /// for an app's query service with the name it gives. The reply is for
+    /// the account's own origin: not sandboxed, with the policy `sites`
+    /// gives a site. None: no such folder (for `site`: no entry and
+    /// nothing held as published), or nothing at that path in a folder
+    /// that has no `index.html`. See `site.rs` and SITES.md.
     #[action]
     fn serveSite(
         account: AccountNumber,

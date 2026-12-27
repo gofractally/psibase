@@ -59,16 +59,21 @@ pub fn account_status(s: types::Status, checkers: &Checkers) -> AccountStatus {
             freeze_seconds: p.freezeSeconds,
             requested: p.requested,
         }),
-        recovery_requests: s
-            .recoveryRequests
-            .into_iter()
-            .map(|r| RecoveryRequest {
-                id: r.id,
-                owner: key_info(r.owner, checkers),
-                active: key_info(r.active, checkers),
-                time: r.time,
-            })
-            .collect(),
+        // AS IT WAS READ, OR NOT READ: none where the requests were not
+        // asked (one account's record), the list where they were (an entry
+        // of a partner's lists), empty or not and in its order. "Not read"
+        // is never handed on as "there are none".
+        recovery_requests: s.recoveryRequests.map(|requests| {
+            requests
+                .into_iter()
+                .map(|r| RecoveryRequest {
+                    id: r.id,
+                    owner: key_info(r.owner, checkers),
+                    active: key_info(r.active, checkers),
+                    time: r.time,
+                })
+                .collect()
+        }),
     }
 }
 
@@ -172,12 +177,12 @@ mod tests {
                 freezeSeconds: None,
                 requested: "2026-12-14T02:15:00Z".to_string(),
             }),
-            recoveryRequests: vec![StatusRecovery {
+            recoveryRequests: Some(vec![StatusRecovery {
                 id: 9,
                 owner: key("RECOVERY OWNER", HELD_BY_NOBODY, 1),
                 active: key("RECOVERY ACTIVE", K1_NOW, 2),
                 time: "2026-12-15T00:00:00Z".to_string(),
-            }],
+            }]),
         };
         let told = account_status(record, &checkers());
 
@@ -206,7 +211,8 @@ mod tests {
             said(pending.owner.as_ref().unwrap()),
             ("NEXT OWNER".to_string(), R1_NOW.to_vec(), r1, 4)
         );
-        let recovery = &told.recovery_requests[0];
+        let requests = told.recovery_requests.expect("the requests were read");
+        let recovery = &requests[0];
         assert_eq!(
             said(&recovery.owner),
             (
@@ -229,5 +235,83 @@ mod tests {
         assert_eq!(pending.partner, None);
         assert_eq!((told.pause_seconds, told.freeze_seconds), (86400, 604800));
         assert_eq!(recovery.id, 9);
+    }
+
+    /// A record with nothing pending, and its recovery requests as given.
+    fn frozen(requests: Option<Vec<StatusRecovery>>) -> Status {
+        Status {
+            account: "frank".to_string(),
+            owner: key("OWNER", K1_NOW, 1),
+            active: key("ACTIVE", K1_NOW, 2),
+            partner: Some("pat".to_string()),
+            pauseSeconds: 86400,
+            freezeSeconds: 604800,
+            state: "frozen".to_string(),
+            stateSince: Some("2099-12-30T00:00:00Z".to_string()),
+            stateUntil: None,
+            pending: None,
+            recoveryRequests: requests,
+        }
+    }
+
+    fn asks(id: u32, time: &str) -> StatusRecovery {
+        StatusRecovery {
+            id,
+            owner: key("NEW OWNER", R1_NOW, 6),
+            active: key("NEW ACTIVE", R1_NOW, 7),
+            time: time.to_string(),
+        }
+    }
+
+    /// THE FAULT THIS CATCHES: a page told "no set of new keys waits" of an
+    /// account whose requests were not read. The read of one account's
+    /// record does not ask for them (`helpers::Asked::Account` hands on
+    /// none), and none is what the page is handed: not an empty list.
+    #[test]
+    fn requests_that_were_not_read_are_handed_on_as_not_read() {
+        let told = account_status(frozen(None), &checkers());
+        assert!(
+            told.recovery_requests.is_none(),
+            "requests that were not read were handed on as {} read",
+            told.recovery_requests.map_or(0, |requests| requests.len())
+        );
+    }
+
+    /// THE FAULT THIS CATCHES: an entry of a partner's lists, whose
+    /// requests were read and are none, handed on as if they had not been
+    /// read: the page could not say "nothing waits" of an answer that says
+    /// so.
+    #[test]
+    fn requests_that_were_read_and_are_none_are_handed_on_as_an_empty_list() {
+        let told = account_status(frozen(Some(Vec::new())), &checkers());
+        assert_eq!(
+            told.recovery_requests.map(|requests| requests.len()),
+            Some(0)
+        );
+    }
+
+    /// THE FAULT THIS CATCHES: a request of a partner's entry lost, doubled
+    /// or out of its order on the way to the page. The partner picks one by
+    /// its id; ids need not be in a row (one that was turned down is gone).
+    #[test]
+    fn the_requests_of_a_partners_entry_are_handed_on_each_in_its_order() {
+        let read = Some(vec![
+            asks(1, "2099-12-30T01:00:00Z"),
+            asks(3, "2099-12-30T03:00:00Z"),
+        ]);
+        let told = account_status(frozen(read), &checkers());
+        let said: Option<Vec<(u32, String)>> = told.recovery_requests.map(|requests| {
+            requests
+                .into_iter()
+                .map(|request| (request.id, request.time))
+                .collect()
+        });
+        assert_eq!(
+            said,
+            Some(vec![
+                (1, "2099-12-30T01:00:00Z".to_string()),
+                (3, "2099-12-30T03:00:00Z".to_string()),
+            ])
+        );
     }
 }

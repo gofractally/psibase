@@ -480,6 +480,10 @@ if(DEFINED WASI_SDK_PREFIX)
     ExternalProject_Add(wasm-catch2
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/Catch2
         BINARY_DIR catch2
+        # Its source is a submodule: without this an existing build tree keeps
+        # the library of the commit it was first built at when the pin moves.
+        # (Where nothing changed, its own build does nothing.)
+        BUILD_ALWAYS 1
         TEST_EXCLUDE_FROM_MAIN 1
         EXCLUDE_FROM_ALL 1
         DEPENDS ${wasm-deps}

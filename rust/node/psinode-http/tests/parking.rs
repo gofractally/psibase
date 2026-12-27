@@ -51,8 +51,11 @@ fn publish(node: &TestNode, n: u32, booted: bool) {
         let revision = if booted {
             let db = Database::new(shared.clone(), shared.get_head());
             let session = db.start_write(node.writer.clone()).unwrap();
+            // (A head a node starts a block on has the root of its
+            // state's deployment tree; this state has no leaf.)
             let header = psibase::BlockHeader {
                 blockNum: n,
+                deploymentRoot: Some(psibase::deployments::empty()),
                 ..Default::default()
             };
             let status = psibase::StatusRow {

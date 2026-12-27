@@ -1,4 +1,5 @@
 import { finishedByThePage, grantText } from "./enter";
+import { atNodeOwn, forNodeOwn } from "./node-own";
 // The last step of a sign-in round, made so that it leaves no entry in the
 // tab's history.
 //
@@ -27,7 +28,12 @@ interface Kept {
     at: number;
 }
 
-const submit = (kept: Kept) => {
+/**
+ * Posts the form. NOT TO ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): a session is posted to
+ * an app's host and to no other, whatever a record says. Then nothing is posted, and the answer is no.
+ */
+const submit = (kept: Kept): boolean => {
+    if (atNodeOwn(kept.action)) return false;
     const form = document.createElement("form");
     form.method = "POST";
     form.action = kept.action;
@@ -41,6 +47,7 @@ const submit = (kept: Kept) => {
     }
     (document.body ?? document.documentElement).append(form);
     form.submit();
+    return true;
 };
 
 // BACK FROM THE VAULT'S OWN PAGE (`vg=1`), in a browser where the round goes
@@ -94,6 +101,9 @@ const fromVaultPage = (): boolean => {
     const kept = raw ? (JSON.parse(raw) as HandOver) : undefined;
     if (!kept || typeof kept.action !== "string" || typeof kept.back !== "string" || typeof kept.token !== "string") return false;
     if (!(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    // (A record of a round into one of the node's own services is finished by nobody: left where it is for main.ts,
+    // which refuses it too. enter.ts `returnsTo`.)
+    if (forNodeOwn(kept)) return false;
     // (The page has something to do first: left to main.ts, with the record where it is.)
     if (finishedByThePage(kept)) return false;
     const sealed = grantText(new URLSearchParams(here.hash.slice(1)).get("vg"));
@@ -101,7 +111,7 @@ const fromVaultPage = (): boolean => {
     here.hash = "";
     if (here.href !== kept.back) return false;
     window.sessionStorage.removeItem(RETURN_KEY);
-    submit({
+    return submit({
         action: kept.action + (kept.entering && sealed ? `#grant=${sealed}` : ""),
         fields: {
             token: kept.token,
@@ -112,7 +122,6 @@ const fromVaultPage = (): boolean => {
         },
         at: Date.now(),
     });
-    return true;
 };
 
 /** True when this page load is the last step and has left for the app: nothing else of the page is to run. */
@@ -124,8 +133,7 @@ export const submitting: boolean = (() => {
         window.sessionStorage.removeItem(KEY);
         const kept = raw ? (JSON.parse(raw) as Kept) : undefined;
         if (!kept || typeof kept.action !== "string" || !(Date.now() - kept.at < 15_000)) return false;
-        submit(kept);
-        return true;
+        return submit(kept);
     } catch {
         return false;
     }

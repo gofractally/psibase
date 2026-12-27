@@ -854,17 +854,24 @@ owner key as it is stored (checked by the code that is held for it). `getRecord`
 the id. The service's queries are C++ (`RAuthSig`): as written, they answer every key
 with `checker`, the 8 bytes of the id stored with it, to a compiled query (`POST /pql`,
 in bytes) and to GraphQL text, and the member `verifier` is gone from them (a reader
-that asks it is refused). Written and NOT built or run yet. The `auth-sig` plugin and
-client plugin take a key's checker as those 8 bytes and nothing else; their one read of a
-record is NOT built: it waits for the schema file and the request and answer bytes the
-compiled query is held to (`packages/system/AuthSig/schema.bin`, and
-`test/vectors/record-pql.json` beside it). Until then THAT READ asks nothing and fails in
-words, in both, and with it everything that needs a key's checker from the record (the
-claim of an account's own key, what a screen says of an account). What is still asked of
-the service asks nothing of a checker, and only the plugin built as a component asks it,
-in GraphQL text (`packages/system/AuthSig/plugin/src/helpers.rs`): an account's sign-in
-key ALONE (`account(name) { active { key } }`, `find_pubkey`) and the accounts that have a
-key (`accWithKey`, `get_accounts_with_key`). The client plugin asks the service nothing.
+that asks it is refused). Built and run: the service's own test
+(`packages/system/AuthSig/test/src/AuthSig-pql-test.cpp`) holds it to the schema file
+(`packages/system/AuthSig/schema.bin`) and to the request and answer bytes of
+`test/vectors/record-pql.json` beside it, and writes both from the running service. The
+`auth-sig` plugin and client plugin take a key's checker as those 8 bytes and nothing
+else. Their one read of ONE ACCOUNT'S RECORD is built: both ask the compiled query at
+`POST /pql` and read the answer through one crate (`packages/system/AuthSig/record`: the
+one maker of the request and the one reader of the answer, held to that file byte for
+byte), and from it comes everything that needs a key's checker from the record (the claim
+of an account's own key, what a screen says of an account). A RECOVERY PARTNER'S TWO LISTS
+are NOT read yet: their cases are in the file (`recovery`), their bytes are not, and until
+the service's test has written them both plugins refuse the two lists in words. How many
+sets of new keys wait for a frozen account is not read with one account's record, and
+neither plugin states it as a number until it is (it is handed on as not read). What is
+still asked of the service in GraphQL text asks nothing of a checker, and only the plugin
+built as a component asks it (`packages/system/AuthSig/plugin/src/helpers.rs`): an
+account's sign-in key ALONE (`account(name) { active { key } }`, `find_pubkey`) and the
+accounts that have a key (`accWithKey`, `get_accounts_with_key`).
 
 **A claim holds every role stored for it** (the Rust service; gofractally/psibase#3322).
 One pair (id, key) can be in a record more than once: as the active key and as a replaced
@@ -1170,7 +1177,14 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     THE ACCOUNT'S OWN WORD REJECTS: `isRejectSys` answers yes where the account itself
     is among the rejecters, whatever the method. A refusal needs no control rule; the
     account rejects by a transaction of its own with enough keys or by a proposal of its
-    own. (Settled by the session that coordinates this work, after the reading of this
+    own, and, where it needs one, by one member's `transact::runAs`. That last way lets
+    one member of an account that needs one close ANY staged transaction of the account,
+    a staged change of control among them, which before only a member of an account
+    that needs every seat could. Nothing that could have run is lost by it: where
+    control is two or more no acceptance through the staged-transaction service runs a
+    change of control (the rule above), and where control is one, one member acts for
+    the account in everything already.
+    (Settled by the session that coordinates this work, after the reading of this
     rule on the main line FOUND that there was no answer for the account itself: where
     not every approving seat is needed NOTHING closed what was asked for the account,
     not its members, whose rejections are one seat, and not the account. RUN, test 30 on
@@ -1185,7 +1199,12 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     that may still approve. (For a STORED record they are the seats `validate` counts
     toward `needed`. A DEFINER'S ANSWER is never seen by `validate`: an account or a key
     it names twice is one seat here, while the direct path, `claims_meet`, takes every
-    entry of the answer that may approve, and pairs a key that is there twice once.)
+    entry of the answer that may approve, and pairs a key that is there twice once.
+    THE MAIN LINE'S MEND of gofractally/psibase#3339 DIFFERS IN THIS ONE COUNT: it does
+    not pair keys, so a key a definer names twice is two seats there. Where the two
+    lines join, the count of this line stands: it is what the direct path can do. With
+    two seats for one key, an answer of one account and the same key twice that needs
+    two would stay open after the account's rejection though nothing can approve it.)
     (Settled by the session that coordinates this work, after the second reading of this
     rule FOUND that the rejecters were weighed against the approvers that are accounts.
     RUN, test 29 on the
@@ -1204,7 +1223,16 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     two for a change of control, stood behind "all actions". RUN, test 30, log 132: yes
     for one member behind such an account, and for the account behind itself.) Only
     `transact::isAuth` asks so, for a target with no action, and nothing in the tree but
-    tests calls that.
+    tests calls that. Where the target is itself among the accounts given,
+    `transact::isAuth` answers yes by itself and asks no auth service, with an action or
+    without (`packages/system/Transact/service-rs/src/auth.rs`, `Transact.cpp`): through
+    that caller only the number is seen, never the half about the account's own word.
+    ONE INPUT WHERE THE LETTER OF THIS IS NOT MET, by reading: a definer's answer is
+    taken as it is and may name the account itself as a member that may approve (a
+    stored record cannot). Asked outright about the account behind itself, with no
+    method named or with a control method, the answer is then yes through the count of
+    members where the number asked is 1. Nothing is gained by it: one approval is all
+    that is asked there, and the account's own word is one.
 
     So, BY THIS SERVICE'S ANSWERS, AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED FOR ONLY
     BY ITS OWN TRANSACTION WITH ENOUGH KEYS (S1) OR BY ITS OWN PROPOSAL, BY SEAT (S2),

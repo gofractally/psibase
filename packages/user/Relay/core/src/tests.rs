@@ -27,6 +27,7 @@ fn the_header_is_read_where_the_node_puts_it() {
         authCode: None,
         previousDelta: None,
         deltaSet: None,
+        deploymentRoot: None,
     };
     let with_consensus = BlockHeader {
         newConsensus: Some(Default::default()),
@@ -809,6 +810,7 @@ mod line {
                     authCode: None,
                     previousDelta: None,
                     deltaSet: None,
+                    deploymentRoot: None,
                 };
                 previous = psibase::block_id(&header);
                 chain.headers.insert(number, header);
@@ -1595,6 +1597,15 @@ fn the_header_vectors_are_read_as_carried() {
         "../../../../../doc/consensus/vectors/block-header-v2.json"
     ))
     .unwrap();
+    for case in vectors["deploymentCases"].as_array().unwrap() {
+        let hashed = unhex(case["hashed"].as_str().unwrap()).unwrap();
+        let read = read_header(&hashed).unwrap();
+        assert_eq!(hex(&read.id), case["id"].as_str().unwrap());
+        assert_eq!(
+            hex(&read.deploymentRoot.unwrap()),
+            case["deploymentRoot"].as_str().unwrap()
+        );
+    }
     let cases = vectors["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 7);
     for case in cases {

@@ -37,6 +37,7 @@ import { siblingUrl } from "@psibase/common-lib";
 
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { type GuestProof, keepArrival, redeem } from "./arrived-list";
+import { nodeOwn } from "./sign-in/node-own";
 import { markSigned, vaultSaid } from "./signed-mark";
 import { lifeOf } from "./token-life";
 import { vaultRequest } from "./vault-client";
@@ -93,9 +94,12 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     // session that names no account. The network-wide visitor identity is set from IT and never from an account's
     // session (`visitorOnly`: the step every sign-in ends with, made as a request, sets that one cookie and leaves
     // the host's session alone); the supervisor's own requests go under it.
-    const said = arrived as { guest?: GuestProof; credentialId?: unknown };
+    const said = arrived as { guest?: GuestProof; credentialId?: unknown; byKey?: unknown };
     const proof = said.guest && typeof said.guest.key === "string" && typeof said.guest.sig === "string" && typeof said.guest.exp === "number" ? said.guest : undefined;
     const credentialId = typeof said.credentialId === "string" ? said.credentialId : "";
+    // WHICH KIND OF ID THAT IS, as the vault's frame says it with the id (`byKey`: the account was made with its secret
+    // key typed, and the id stands in for a passkey's): it goes into the account's record with the id (opened-by.ts).
+    const byKey = credentialId !== "" && said.byKey === true;
     const guest = proof ? await redeem(siblingUrl(null, "transact", "/guest-login"), proof) : undefined;
     if (guest) {
         await fetch(`${appOrigin}/common/accept-session`, {
@@ -119,7 +123,7 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         // app's partition): for the sign-in pages the guest login goes on UNEXCHANGED in the note (no token is put
         // where it travels), and under the dock's page the account is recorded here too (arrived-list.ts
         // `keepArrival`); this frame keeps the guest's session for its own requests, as a frame of this origin does.
-        keepArrival({ app, account, credentialId, ...(apart && proof ? { proof } : {}) }, apart, app === DOCK_APP, guest);
+        keepArrival({ app, account, credentialId, byKey, ...(apart && proof ? { proof } : {}) }, apart, app === DOCK_APP, guest);
         if (apart && guest) window.localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ ...guest, credentialId }));
         markSigned(true);
         // (`keyless`.) The page is told `nothing`, and sends the visitor round by the sign-in page with a request of the
@@ -136,13 +140,20 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     return "done";
 };
 
+/**
+ * WHETHER AN ACCOUNT ARRIVES AT `app`, the app of the page that holds this frame: an app's name, and not this host's,
+ * the vault's, or ONE OF THE NODE'S OWN SERVICES (sign-in/node-own.ts; gofractally/psibase#3386). At such a host no
+ * session is set, the plugins are not told that it is entered as anybody, and no arrival is noted.
+ */
+export const arrivesAt = (app: string | null | undefined): app is string => !!app && APP.test(app) && app !== "supervisor" && app !== "vault" && !nodeOwn(app);
+
 const answered = new Set<string>();
 
 window.addEventListener("message", (event: MessageEvent) => {
     if (window.parent === window || event.source !== window.parent || window.parent !== window.top) return;
     if (!ofThisNetwork(event.origin)) return;
     const app = serviceFromOrigin(event.origin);
-    if (!app || !APP.test(app) || app === "supervisor" || app === "vault") return;
+    if (!arrivesAt(app)) return;
     const above = window.location.ancestorOrigins;
     if (above && (above.length !== 1 || above[0] !== event.origin)) return;
     const message = event.data as { v?: unknown; id?: unknown; type?: unknown } | null;
