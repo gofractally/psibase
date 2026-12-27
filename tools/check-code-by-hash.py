@@ -485,6 +485,7 @@ LISTED = together(
         doc/consensus/storage-billing.md
         doc/consensus/tail-calls.md
         doc/consensus/vectors/README.md
+        doc/consensus/vectors/claim-code-run.json
         doc/consensus/vectors/claim-code.json
         doc/src/development/front-ends/reference/external.md
         doc/src/run-infrastructure/cli/psibase.md
@@ -527,6 +528,7 @@ LISTED = together(
         rust/node/psinode/tests/consensus_sim/named_block.rs
         rust/node/psizam/src/admission/mod.rs
         rust/node/psizam/tests/claim_code.rs
+        rust/node/psizam/tests/sections_the_engine_reads.rs
         rust/psibase-load/src/bin/psibase-bank.rs
         rust/psibase/tests/wif.rs
         rust/psibase_client_plugin/src/host.rs
