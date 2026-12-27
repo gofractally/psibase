@@ -3,7 +3,26 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { endLeft, endOwn, forgetKeyStands, forgetLeft, forgetSignedOut, namesIn, noteKeyStands, noteLeft, noteSignedOut, notedSignedOut, takeKeyStands, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
+import {
+    askerLeft,
+    endLeft,
+    endOwn,
+    forgetAskerLeft,
+    forgetKeyStands,
+    forgetLeft,
+    forgetSignedOut,
+    namesIn,
+    noteAskerLeft,
+    noteKeyStands,
+    noteLeft,
+    noteLeftByPress,
+    noteSignedOut,
+    notedSignedOut,
+    takeKeyStands,
+    takeLeft,
+    takeSignedOut,
+    takeUpLeft,
+} from "./left-list";
 
 /** A name that is stored hashed (its code does not fit the number), and the other way it is written: the text of its number. */
 const HASHED = "zzyzx-quartz-vortex-9917";
@@ -222,6 +241,107 @@ describe("the note of accounts whose key the vault did not say it forgot", () =>
     });
 });
 
+// gofractally/psibase#3405: THE STANDING NOTE that an asker of the sign-in probe (the dock) was left. A fourth note of
+// this host, by the family's rule, with one difference: NOTHING TAKES IT ONCE. It stands until it is dropped by name.
+describe("the standing note of an asker of the sign-in probe that was left", () => {
+    beforeEach(() => {
+        takeLeft();
+        takeSignedOut();
+        takeKeyStands();
+        // (Nothing takes this note: it is removed here as a browser removes a cookie.)
+        document.cookie = "ASKERLEFT=; Path=/; Max-Age=0";
+    });
+
+    it("says nothing of a name that was not noted", () => {
+        expect(askerLeft("home")).toBe(false);
+    });
+
+    it("SAYS IT OF THE NAME THAT WAS NOTED, however often it is asked", () => {
+        noteAskerLeft("home");
+        expect([askerLeft("home"), askerLeft("home")]).toEqual([true, true]);
+    });
+
+    it("BY THE ASKER'S NAME: one that is noted says nothing of another", () => {
+        noteAskerLeft("home");
+        expect(askerLeft("second")).toBe(false);
+    });
+
+    it("IT STANDS WHERE THE APPS' NOTE IS TAKEN", () => {
+        noteAskerLeft("home");
+        noteLeft("home");
+        takeLeft();
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IT STANDS WHERE THE NOTE OF THE ACCOUNTS THAT SIGNED OUT IS TAKEN", () => {
+        noteAskerLeft("home");
+        noteSignedOut("alice");
+        takeSignedOut();
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IT STANDS WHERE THE NOTE OF THE ACCOUNTS WHOSE KEY STANDS IS TAKEN", () => {
+        noteAskerLeft("home");
+        noteKeyStands("alice");
+        takeKeyStands();
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IT STANDS THROUGH A SIGN-IN PAGE'S TAKING UP of what was noted for it", () => {
+        noteAskerLeft("home");
+        takeUpLeft({ entered: () => [], leave: () => undefined, mark: () => undefined });
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IS DROPPED BY NAME", () => {
+        noteAskerLeft("home");
+        forgetAskerLeft("home");
+        expect(askerLeft("home")).toBe(false);
+    });
+
+    it("a drop by another name leaves it, and a drop that names nobody leaves it", () => {
+        noteAskerLeft("home");
+        noteAskerLeft("second");
+        forgetAskerLeft("second");
+        expect(askerLeft("home")).toBe(true);
+        forgetAskerLeft(undefined);
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("HOLDS ONLY NAMES OF AN APP'S FORM: an account's name that is no app's is not noted", () => {
+        noteAskerLeft(DIGIT);
+        expect(askerLeft(DIGIT)).toBe(false);
+    });
+
+    it("WHATEVER THE COOKIE HOLDS, it is read as the other notes are: of forty names the last sixteen", () => {
+        document.cookie = `ASKERLEFT=${Array.from({ length: 40 }, (_, i) => `app${i}`).join(".")}; Path=/`;
+        expect([askerLeft("app0"), askerLeft("app39")]).toEqual([false, true]);
+    });
+
+    it("IT IS NONE OF THE OTHER NOTES: noting it adds nothing to them", () => {
+        noteAskerLeft("home");
+        expect([takeLeft(), takeSignedOut(), takeKeyStands()]).toEqual([[], [], []]);
+    });
+
+    it("and dropping it drops nothing of them", () => {
+        noteLeft("home");
+        noteAskerLeft("home");
+        forgetAskerLeft("home");
+        expect(takeLeft()).toEqual(["home"]);
+    });
+
+    // THE SIGN-IN PAGE'S OWN "Log out" OF AN APP (sign-in/main.ts, the `intent=guest` road: the person pressed there).
+    it("AT THE PERSON'S PRESS ON THE SIGN-IN PAGE: the dock is noted as left", () => {
+        noteLeftByPress("home");
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("and another app is not: it is no asker", () => {
+        noteLeftByPress("chat");
+        expect(askerLeft("chat")).toBe(false);
+    });
+});
+
 describe("what a sign-in page takes up of it into its own record", () => {
     beforeEach(() => {
         takeLeft();
@@ -414,7 +534,7 @@ describe("this host's own session, where it is a signed-out account's (`endOwn`)
     });
 });
 
-// WHO CAN WRITE THE NOTES. All three are cookies of the supervisor's host ALONE: the `__Host-` name, which a browser takes
+// WHO CAN WRITE THE NOTES. All four are cookies of the supervisor's host ALONE: the `__Host-` name, which a browser takes
 // only with `Secure`, `Path=/` and NO `Domain` (so no other host of the network, an app's among them, can set one
 // that this host is sent), and `SameSite=Strict`. What a browser does with those is the browser's; what is held
 // here is that this is exactly what is written, on an origin that is served securely. (The cookies are kept by a jar
@@ -485,5 +605,17 @@ describe("the notes as they are written on a secure origin", () => {
         expect(written).toEqual(["__Host-KEYSTANDS=bob; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
         list.takeKeyStands();
         expect(written.at(-1)).toBe("__Host-KEYSTANDS=; Path=/; SameSite=Strict; Secure; Max-Age=0");
+    });
+
+    // gofractally/psibase#3405.
+    it("THE STANDING NOTE OF AN ASKER THAT WAS LEFT: `__Host-ASKERLEFT`, the same", () => {
+        list.noteAskerLeft("home");
+        expect(written).toEqual(["__Host-ASKERLEFT=home; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+    });
+
+    it("dropped by name, it is removed as the others are", () => {
+        list.noteAskerLeft("home");
+        list.forgetAskerLeft("home");
+        expect(written.at(-1)).toBe("__Host-ASKERLEFT=; Path=/; SameSite=Strict; Secure; Max-Age=0");
     });
 });

@@ -54,10 +54,11 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
+import { forgetAskerLeft } from "../left-list";
 import { accountFor, signedOutHere } from "../sign-in/device";
 import { takenUp } from "../signed-mark";
 import type { ConsentStores, HostTransaction } from "./consent";
-import { enteredAs, takeUpFor } from "./entered-as";
+import { askerEntered, enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
@@ -541,6 +542,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     // The token is read only if the host asks for it.
     const enter = async (page: Page, user?: string) => {
         const as = user ?? (await who(page));
+        // THE DOCK'S OWN PAGE, ENTERED AS AN ACCOUNT: the standing note that the dock was left is dropped (./entered-as.ts
+        // `askerEntered`; gofractally/psibase#3405). DIRECTLY AFTER THE READ, with nothing awaited between: a sign-out
+        // that runs whole while this page's host starts, below, says the note AFTER this, and it stands.
+        forgetAskerLeft(askerEntered(page.sessionApp, page.channel.shell, as));
         // WHILE A ROLE IS IN USE the plugin of an app the dock shows is told the role account (./acting.ts).
         const told = toldAs(acting, as, page.channel);
         if (page.closed) return;

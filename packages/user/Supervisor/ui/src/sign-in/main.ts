@@ -17,7 +17,7 @@ import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arri
 import { signInOrRefuse } from "../host/one-host";
 import { SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
-import { endLeft, endOwn, takeUpLeft } from "../left-list";
+import { endLeft, endOwn, noteLeftByPress, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -2500,6 +2500,9 @@ const begin = async () => {
             // this page hearing of it, by a sign-up that arrived at the app, has a session all the same.)
             await dropHostSession(appOrigin).catch((e) => console.warn(e));
             rememberChoice(destination.app, undefined);
+            // (The dock, left at the person's press here, is noted as left for the sign-in probe too, as the frame's
+            // own sign-out notes it: ../left-list.ts `noteLeftByPress`; gofractally/psibase#3405. No other app is.)
+            noteLeftByPress(destination.app);
             window.location.replace(`${appOrigin}${destination.path}`);
         };
         $("leave-stay").onclick = () => window.location.replace(`${appOrigin}${destination.path}`);

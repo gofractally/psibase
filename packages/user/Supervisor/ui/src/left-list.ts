@@ -1,5 +1,7 @@
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+
+import { DOCK_APP } from "./host/origin";
 // APPS THE VISITOR LOGGED OUT OF WHERE THE SIGN-IN PAGES' RECORDS COULD NOT
 // BE WRITTEN (gofractally/psibase#2390). An app's own "Log out" is done by
 // the supervisor's frame under the app's page (host/sign-out.ts), with no
@@ -192,6 +194,71 @@ export const takeKeyStands = (): string[] => {
     const accounts = readStands();
     if (accounts.length) writeStands([]);
     return accounts;
+};
+
+// AN ASKER OF THE SIGN-IN PROBE THAT WAS LEFT (gofractally/psibase#3405). The signed-in page (sign-in/probe.ts) tells
+// the dock whether this browser is signed in, and that somebody who logged out of the dock is not brought back in to
+// it was read from the record kept in the storage that page sees (sign-in/probe-answer.ts). Under the dock, in a
+// browser that keeps a framed origin's storage apart, that record is the frame's own copy, and IT IS GONE WHEN THAT
+// STORAGE IS: the installed app, ended and started again after "Sign out", was told yes and went through the sign-in
+// page by itself. A cookie of this host outlives the storage. So a FOURTH note of this host, BY THE SAME RULE AS THE
+// THREE ABOVE (the same `attributes`, the same `namesIn` with an app's form; the last sixteen; kept thirty days;
+// written by a script of this origin and by nothing else): the names of the probe's askers that were left. It says
+// "this browser left the dock": no account, nothing secret.
+// THE ONE DIFFERENCE: NOTHING TAKES IT ONCE. The other three are for the sign-in pages, and the first of those to
+// start takes them away. This one is for the probe, which is asked at every start: IT STANDS UNTIL IT IS DROPPED BY
+// NAME, and it is dropped in one place, the frame under the asker's own page where it finds the asker entered as an
+// account again (host/frame.ts `enter`, by host/entered-as.ts `askerEntered`).
+// WHO SAYS IT: the dock's sign-out that the frame does (host/sign-out.ts `signOutOf`, wired in
+// host/sign-out-frame.ts), and the sign-in page where it ends the dock's session at the person's press
+// (`noteLeftByPress`).
+// THE LIMIT: A NOTE THAT IS LOST (thirty days; sooner in a browser that shortens what a script writes) is a yes of
+// the probe again, once a tab: the tab goes through the sign-in page and comes back, as before this note was kept.
+const ASKER = secure ? "__Host-ASKERLEFT" : "ASKERLEFT";
+
+const readAskers = (): string[] => {
+    try {
+        return namesIn(
+            document.cookie
+                .split(/;\s*/)
+                .find((part) => part.startsWith(`${ASKER}=`))
+                ?.slice(ASKER.length + 1),
+        );
+    } catch {
+        return [];
+    }
+};
+
+const writeAskers = (askers: string[]) => {
+    try {
+        document.cookie = `${ASKER}=${askers.join(".")}; ${attributes}; Max-Age=${askers.length ? KEPT_SECONDS : 0}`;
+    } catch {
+        // No cookies here: the probe does not hear of it.
+    }
+};
+
+/** `asker` (an app that asks the sign-in probe: the dock) was left in this browser. */
+export const noteAskerLeft = (asker: string): void => {
+    // (`namesIn` keeps only names: anything else given here is not written.)
+    writeAskers(namesIn([...readAskers().filter((each) => each !== asker), asker].join(".")));
+};
+
+/** For the signed-in page: whether `asker` is noted as left. Asking takes nothing away. */
+export const askerLeft = (asker: string): boolean => readAskers().includes(asker);
+
+/** For the frame under an asker's own page: `asker` is entered as an account again, and its note is dropped. None named: nothing is done. */
+export const forgetAskerLeft = (asker: string | undefined): void => {
+    const askers = readAskers();
+    if (asker !== undefined && askers.includes(asker)) writeAskers(askers.filter((each) => each !== asker));
+};
+
+/**
+ * For the sign-in page, where it ends `app`'s session at the person's press (sign-in/main.ts, the `intent=guest`
+ * road: an app's sign-out that the frame under its page did not do). The dock is noted as left; any other app is no
+ * asker of the probe, and nothing is noted for it.
+ */
+export const noteLeftByPress = (app: string): void => {
+    if (app === DOCK_APP) noteAskerLeft(app);
 };
 
 // WHAT A SIGN-IN PAGE DOES WITH ITS OWN RECORDS FOR WHAT WAS NOTED, as it starts and before it decides anything for

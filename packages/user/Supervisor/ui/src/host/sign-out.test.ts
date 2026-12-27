@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import { leftIn, signOutOf, vaultLeft } from "./sign-out";
 
 const NET = "https://tokens.net.test";
+const HOME = "https://home.net.test";
 const MINE = "https://supervisor.net.test";
 
+/** `seq`: what was done from the record's write on, in the order it was (the write, a note, the probe's note, the key's, an arrival's, a session's end). */
 const doors = (record: string | null, logout: (origin: string) => Promise<void> = async () => undefined, left: (app: string) => Promise<void> = async () => undefined) => {
-    const done = { logout: [] as string[], ended: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[], arrived: [] as string[], key: [] as string[] };
+    const done = { logout: [] as string[], ended: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[], arrived: [] as string[], key: [] as string[], asker: [] as string[], seq: [] as string[] };
     return {
         done,
         doors: {
@@ -17,7 +19,7 @@ const doors = (record: string | null, logout: (origin: string) => Promise<void> 
                 done.order.push("logout");
                 await logout(origin);
             },
-            end: async (app: string, account: string) => void done.ended.push(`${app}:${account}`),
+            end: async (app: string, account: string) => void (done.seq.push("end"), done.ended.push(`${app}:${account}`)),
             settled: (app: string) => void done.ended.push(`settled ${app}`),
             left: async (app: string) => {
                 done.left.push(app);
@@ -25,10 +27,11 @@ const doors = (record: string | null, logout: (origin: string) => Promise<void> 
                 await left(app);
             },
             record: () => record,
-            write: (r: string) => void done.written.push(r),
-            note: (app: string) => void done.noted.push(app),
-            arrived: (app: string, account?: string) => void done.arrived.push(`${app}:${account ?? ""}@${done.order.join(">")}`),
-            keyStands: (account: string, stands: boolean) => void done.key.push(`${account}:${stands}`),
+            write: (r: string) => void (done.seq.push("write"), done.written.push(r)),
+            note: (app: string) => void (done.seq.push("note"), done.noted.push(app)),
+            arrived: (app: string, account?: string) => void (done.seq.push("arrived"), done.arrived.push(`${app}:${account ?? ""}@${done.order.join(">")}`)),
+            keyStands: (account: string, stands: boolean) => void (done.seq.push("key"), done.key.push(`${account}:${stands}`)),
+            asker: (app: string) => void (done.seq.push("asker"), done.asker.push(app)),
         },
     };
 };
@@ -123,6 +126,51 @@ describe("the frame's sign-out", () => {
         });
         expect(await signOutOf(NET, refused.doors, MINE)).toBe(false);
         expect(refused.done.left).toEqual([]);
+    });
+
+    // gofractally/psibase#3405: THE DOCK'S SIGN-OUT SAYS, FOR THE SIGN-IN PROBE, THAT THE DOCK WAS LEFT (`SignOutDoors.asker`;
+    // ../left-list.ts `noteAskerLeft`). The record that says so here is gone with the frame's storage; the note stands.
+    const DOCK = JSON.stringify({ accounts: [{ name: "alice" }], apps: { home: "alice", chat: "alice" } });
+
+    it("THE DOCK'S SIGN-OUT SAYS THAT THE DOCK WAS LEFT, by the dock's name", async () => {
+        const { done, doors: d } = doors(DOCK);
+        await signOutOf(HOME, d, MINE);
+        expect(done.asker).toEqual(["home"]);
+    });
+
+    it("IT IS SAID DIRECTLY AFTER THE RECORD IS WRITTEN: before anything else is noted, and before any other app's session is ended", async () => {
+        const { done, doors: d } = doors(DOCK);
+        await signOutOf(HOME, d, MINE);
+        const at = done.seq.indexOf("write");
+        expect(done.seq.slice(at, at + 2)).toEqual(["write", "asker"]);
+    });
+
+    it("WITH NO RECORD IN THE FRAME AND NOBODY NAMED (kept apart, or a storage that is new) IT IS SAID ALL THE SAME", async () => {
+        const { done, doors: d } = doors(null);
+        await signOutOf(HOME, d, MINE);
+        expect(done.asker).toEqual(["home"]);
+    });
+
+    it("WHERE THE VAULT'S STEP FAILED IT IS SAID ALL THE SAME: the dock's session is over by then", async () => {
+        const { done, doors: d } = doors(DOCK, undefined, async () => {
+            throw new Error("no");
+        });
+        await signOutOf(HOME, d, MINE);
+        expect(done.asker).toEqual(["home"]);
+    });
+
+    it("another app's own \"Log out\" says nothing of the kind: only the dock asks the probe", async () => {
+        const { done, doors: d } = doors(JSON.stringify({ accounts: [{ name: "alice" }], apps: { tokens: "alice" } }));
+        await signOutOf(NET, d, MINE);
+        expect(done.asker).toEqual([]);
+    });
+
+    it("WHERE THE KEY STORE'S PART FAILED NOTHING IS SAID: the dock's session stands, and the person is still entered", async () => {
+        const { done, doors: d } = doors(DOCK, async () => {
+            throw new Error("no");
+        });
+        await signOutOf(HOME, d, MINE);
+        expect(done.asker).toEqual([]);
     });
     it("the vault is asked `ks/left` for the app, and only its own word that it was done counts", async () => {
         const asked: unknown[] = [];

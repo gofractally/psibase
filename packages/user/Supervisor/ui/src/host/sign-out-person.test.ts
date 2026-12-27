@@ -45,6 +45,8 @@ const doors = (record: string | null, said?: string, refused: string[] = [], han
             ),
             arrived: (app: string, account?: string) => void done.arrived.push([app, account]),
             keyStands: (account: string, stands: boolean) => void (stands && done.order.push(`key ${account}`), done.key.push([account, stands])),
+            // (What is said for the sign-in probe, and where among the rest: sign-out.test.ts.)
+            asker: () => undefined,
         },
     };
 };
