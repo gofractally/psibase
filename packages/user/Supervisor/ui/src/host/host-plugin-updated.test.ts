@@ -19,7 +19,7 @@ import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, rel
 import { SHELL_APP } from "./shell";
 import { memorySubscribed } from "./subscribed";
 
-const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u16, u32, u64, i64 } = psio;
+const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
 /** Until `check` holds: the turns in between are the host's own (a module is compiled off this thread). */
 const until = async (check: () => boolean, what: string) => {
@@ -82,6 +82,18 @@ const sitesFile = (account: string, path: string, hash = 7): Body => ({
     service: accountNumber("sites"),
     type: UI | 1n,
     data: SiteFileChanged.encodeChecked({ site: accountNumber(account), path, contentHash: new Uint8Array(32).fill(hash) }) as Uint8Array,
+});
+/**
+ * `setcode`'s EntryChanged (packages/system/SetCode/service-rs/src/lib.rs), its UI event of index 1: the account's
+ * entry of the kind `kind` (1: the one its pages and its plugin are served from) is `hash` from here on; all zeros:
+ * it has none any more. A record that may gain members, made with psio's record (site-changed.test.ts holds what
+ * that makes to the bytes the service makes).
+ */
+const EntryChanged = record("EntryChanged", { account: u64, kind: u8, hash: fixedBytes(32) });
+const codeEntry = (account: string, kind = 1, hash = 7): Body => ({
+    service: accountNumber("setcode"),
+    type: UI | (1n << 1n),
+    data: EntryChanged.encodeChecked({ account: accountNumber(account), kind, hash: new Uint8Array(32).fill(hash) }) as Uint8Array,
 });
 
 type Fake = { sent: SocketRequest[]; closed: boolean; onopen: any; onmessage: any; onclose: any; onerror: any; binaryType: string; send(d: unknown): void; close(): void };
@@ -426,7 +438,7 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
         expect(said.map((line) => JSON.parse(line.slice("41 next ".length)).block)).toEqual([12]);
     });
 
-    it("A GUEST'S HOST asks the node for no such events (the node tells a guest of blocks only, and closes the socket of one that asks more); a user's asks for these two and no other", async () => {
+    it("A GUEST'S HOST asks the node for no such events (the node tells a guest of blocks only, and closes the socket of one that asks more); a user's asks for these three and no other", async () => {
         const guest = made("");
         guest.socket.open(10);
         expect(guest.sent()[0].subscribe).toEqual([{ service: accountNumber("transact"), mask: 1n << 55n, kinds: 1 }]);
@@ -436,7 +448,93 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
             { service: accountNumber("transact"), mask: 1n << 55n, kinds: 1 },
             { service: accountNumber("ipfs"), mask: 2n, kinds: 1 },
             { service: accountNumber("sites"), mask: 1n, kinds: 1 },
+            { service: accountNumber("setcode"), mask: 2n, kinds: 1 },
         ]);
+    });
+});
+
+describe("`setcode` tells that an account's entry changed: what its address answers may be another, whether or not a store was told to follow (gofractally/psibase#3446)", () => {
+    it("THE APP IT RUNS, a lone change of its entry of the pages' kind (nothing followed: its address answers `not there` now): the block is noted, the app's open pages are told ONCE, nothing is asked of the node for the event; then a page of the app connects, its file is asked for conditionally at the event's block, and `not there` is the end of the plugin that ran", async () => {
+        const { h, open } = await running();
+        h.node.serves.delete("shop");
+        h.node.head = 12;
+        h.socket.events(12, [codeEntry("shop")]);
+        await idle();
+        expect(open.updated()).toEqual([12]);
+        expect(h.node.asked).toEqual([]);
+        expect(h.starts).toEqual(["shop v1"]);
+        // The page that was open goes on being answered by what runs: the event replaced nothing.
+        expect(await open.call()).toBe('1 ok "v1"');
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        expect(open.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
+    });
+
+    it("THE ENTRY IS SET BACK, a lone change again (to the folder the store still has published: the address answers again): the page that was told `no client plugin` is told that the app was updated, and the page that connects has the file asked for plainly at that block and is answered by the plugin", async () => {
+        const { h } = await running();
+        h.node.serves.delete("shop");
+        h.node.head = 12;
+        h.socket.events(12, [codeEntry("shop", 1, 0)]);
+        const none = h.page("shop");
+        await none.connect();
+        expect(none.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        h.node.asked.length = 0;
+        h.node.serves.set("shop", 1);
+        h.node.head = 14;
+        h.socket.events(14, [codeEntry("shop")]);
+        expect(none.updated()).toEqual([14]);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(["shop if not - at 14"]);
+        expect(await next.call()).toBe('1 ok "v1"');
+        expect(h.starts).toEqual(["shop v1", "shop v1"]);
+    });
+
+    it("AN APP THIS HOST DOES NOT RUN: nothing is asked of the node, no page is told anything, and nothing is kept of it (anybody can make every host hear one by changing their own entry)", async () => {
+        const { h, open } = await running();
+        const before = open.said.length;
+        for (let block = 11; block < 40; ++block) h.socket.events(block, [codeEntry("mallory"), codeEntry("eve", 1, 0)]);
+        await idle();
+        expect(h.node.asked).toEqual([]);
+        expect(open.said.length).toBe(before);
+        expect((h.host as unknown as { changed: Map<string, number> }).changed.size).toBe(0);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual([]);
+    });
+
+    it("an entry of ANOTHER KIND of the app it runs (2, 255), `setcode`'s other event (a change of code, index 0) and another service's event of that bit mark nothing", async () => {
+        const { h, open } = await running();
+        const entry = codeEntry("shop");
+        h.socket.events(12, [codeEntry("shop", 2), codeEntry("shop", 255), { ...entry, type: UI | 1n }, { ...entry, service: accountNumber("mallory") }, { ...entry, data: Uint8Array.of(1, 2, 3) }]);
+        expect(open.updated()).toEqual([]);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual([]);
+    });
+
+    it("A PUBLISH THAT IS FOLLOWED tells twice in one block (`setcode` at the entry, `ipfs` at the follow): one note, the open pages told once, and ONE asking when a page connects", async () => {
+        const { h, open } = await running();
+        h.node.serves.set("shop", 2);
+        h.node.head = 12;
+        h.socket.events(12, [codeEntry("shop"), filesSite("shop")]);
+        expect(open.updated()).toEqual([12]);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(await next.call()).toBe('1 ok "v2"');
+        expect(h.starts).toEqual(["shop v1", "shop v2"]);
+    });
+
+    it("a lone change, and another in a LATER block while the file is still of before the first: each block is noted (the file is asked for at the later one) and the open pages are told once", async () => {
+        const { h, open } = await running();
+        h.socket.events(12, [codeEntry("shop")]);
+        h.socket.events(14, [codeEntry("shop", 1, 0)]);
+        expect(open.updated()).toEqual([12]);
+        expect((h.host as unknown as { changed: Map<string, number> }).changed.get("shop")).toBe(14);
+        h.node.head = 14;
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 14']);
     });
 });
 
@@ -880,8 +978,8 @@ describe("what the host could not hear it does not assume", () => {
     });
 });
 
-describe("the two stores are heard apart", () => {
-    it("ONE OF THEM IS NOT HEARD (the node no longer keeps the blocks for the `sites` app's own subscription, which was the socket's filter for `sites`): the host hears of changed sites only while BOTH are heard, also after a fork switch from which the other is heard again: every page that connects asks", async () => {
+describe("the services that tell of a changed site are heard apart", () => {
+    it("ONE OF THEM IS NOT HEARD (the node no longer keeps the blocks for the `sites` app's own subscription, which was the socket's filter for `sites`): the host hears of changed sites only while EVERY ONE OF THE THREE is heard, also after a fork switch from which the other two are heard again: every page that connects asks", async () => {
         const { h } = await running();
         h.socket.head(10);
         h.node.serves.set("sites", 1);
@@ -892,7 +990,7 @@ describe("the two stores are heard apart", () => {
         h.node.asked.length = 0;
         await h.page("shop").connect();
         expect(h.node.asked).toEqual(['shop if not "file-1" at 0']);
-        // The chain switches forks: `ipfs` is heard from block 11 on; `sites` is still not heard on this connection.
+        // The chain switches forks: `ipfs` and `setcode` are heard from block 11 on; `sites` is still not heard on this connection.
         h.socket.reset(11);
         h.node.head = 12;
         h.socket.head(12);
