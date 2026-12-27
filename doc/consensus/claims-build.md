@@ -8208,9 +8208,9 @@ text; each place read):
 | `8 zero bytes, which name no code` (the constant `ZERO_ID`) | `32 zero bytes, which name no code` (`ZERO_HASH`) | `packages/system/MultiAuth/plugin/src/logic.rs` and `client-plugin/src/lib.rs` | `plugin/tests/logic.rs` (five places) and `client-plugin/tests/new_keys.rs` |
 | `the claim's checker is not the 8 bytes of its code's id (its length is N)` (the function `not_an_id`) | `the claim's checker is not the 32 bytes of its code's hash (its length is N)` (`not_a_hash`) | `packages/system/Transact/plugin/shared/packed_claim.rs` | that file's own test, and a test in `plugin/transact/src/lib.rs` |
 | `the id of the code that checks the producer's key is N bytes: an id is 8 bytes`; `... is 8 zero bytes, which name no code`; and a third, `... is the number of the account X: a claim names the code, never the account` | `the hash of the code that checks the producer's key is N bytes: a code's hash is 32 bytes`; `... is 32 zero bytes, which name no code`. THE THIRD GOES: 32 bytes are no account's number, and nothing is left to tell apart | `packages/local/XAdmin/ui/wasm/src/lib.rs` (`checker_of`) | the tests of the same file, the third among them |
-| `a checker whose id names no code` | `a checker whose hash names no code` | `packages/user/CommonApi/common/packages/common-lib/src/checkers.ts`: the browser's library, another keeper's | not looked for |
+| `a checker whose id names no code` | `a checker whose hash names no code` | `packages/user/CommonApi/common/packages/common-lib/src/checkers.ts`: the pages' library, THIS SET'S, changed in Hc (H.10) | `common-lib/test/checkers.test.mjs`, which asks for the words in two places |
 | "to run it by its id", "code named by its id" in what a vector file says of itself (its member `what`) | "by its hash" | `doc/consensus/vectors/claim-code.json`, written by its maker `claim_code_vectors.py` (three lines of it) | the file is its maker's output: the maker changes and writes it again |
-| `a code id is 8 bytes`; `a code id is 16 hex digits` | GONE with the two functions that say them (`codeIdHex`, `codeIdOfHex`): a hash is written as every 32 bytes are | `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts`: the browser's library, another keeper's (H.10) | `common-lib/test/transaction-bytes.test.mjs` |
+| `a code id is 8 bytes`; `a code id is 16 hex digits` | GONE with the two functions that say them (`codeIdHex`, `codeIdOfHex`): a hash is written as every 32 bytes are | `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts`: the pages' library, THIS SET'S, changed in Hc (H.10) | `common-lib/test/transaction-bytes.test.mjs` |
 | `a code id is 8 bytes that are not all zero` | `a code's hash is 32 bytes that are not all zero` | `programs/psinode/tests/psibase.py` | nowhere found by the search |
 | four texts of the terminal's signer | by its keeper | `rust/clpsi/src/checkers.rs` (second reading): its keeper's, changed by its keeper's commit in the landing of Hc (H.10) | not read |
 
@@ -8458,8 +8458,8 @@ of code where no name does. It is about 14,200, and can be off by a third either
 | the texts | 1,500 | 1,600 | the WIT and GraphQL texts of H.10 |
 | the words that say "id" of code where no name does: comments, the names of tests, texts | not counted | 400 | by a search (H.10): about 370 lines of four phrases and about 230 of three wider ones beside a word for code, in about 240 files, 115 of which the 17 names do not find. A line each, and a part of them in other keepers' files |
 | THIS SET'S | 9,800 | 12,900 | the check of H.10 is Hb's and is not in this figure |
-| the browser's hosts and pages: their keeper's, listed in H.10 and edited in no step of this set | 700 | 1,000 | `inclusion-proof.ts`, `consent.ts`, `transaction.ts` and their tests; `world.wit` of `Host`; `record.graphql`; the words above in its files |
-| `rust/clpsi`: its keeper's, compiled with the tool, changed by its keeper's commit in Hc's landing | not counted | 300 | its `Claim` formed with `service` and read by it; `code_id` of 8 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it |
+| the browser's hosts and pages: their keeper's, listed in H.10 and edited in no step of this set | 700 | 1,000 | `inclusion-proof.ts`, `consent.ts`, `transaction.ts` and their tests; `world.wit` of `Host`; `record.graphql`; the words above in its files. ITS KEEPER READS THIS FIGURE AS TOO SMALL (H.10: 35 files more by its own search, the pages that show a key's checker among them) and gives none in its place |
+| `rust/clpsi`: its keeper's, compiled with the tool, changed by its keeper's commit in Hc's landing | not counted | 300 | its `Claim` formed with `service` and read by it; `code_id` of 8 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
 | TOGETHER | 10,500 | 14,200 | |
 
 Beside the lines: 18 stored modules are made again (`tools/check-stored-modules.py
@@ -8707,8 +8707,8 @@ looked at).
   `common/packages/common-lib/src/transaction-bytes.ts`,
   `common/packages/common-lib/test/checkers.test.mjs`,
   `common/packages/common-lib/test/transaction-bytes.test.mjs`, `test/CommonApi-test.cpp`
-- `packages/user/Invite/` (3): `ui/src/create.test.ts`, `ui/src/create.ts`,
-  `ui/src/new-form.testkit.ts`
+- `packages/user/Invite/`: this list had three files of it. THEY ARE NOT IN THE TREE: the
+  package has left, and nothing under that folder is tracked at next's 7ec7621ec5
 - `packages/user/Ipfs/` (1): `service/src/tests/deploy.rs`
 - `packages/user/Supervisor/` (7): `ui/e2e/client-host.mjs`, `ui/src/host/consent.ts`,
   `ui/src/host/evidence.test.ts`, `ui/src/host/key-ids.test.ts`, `ui/src/host/key-ids.ts`,
@@ -8868,9 +8868,54 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `evidence.test.ts` and `transaction.ts` beside it;
   `packages/user/Supervisor/ui/src/queries/record.graphql`;
   `packages/user/Host/plugin/types/wit/world.wit`, whose claim has a `checker` of
-  "EXACTLY 8 BYTES" (read). With them the files of `Supervisor`, `CommonApi`'s
-  `common-lib`, `Vault` and `Invite` in the first list above. Their keeper changes them,
-  in the landing of Hc (H.9, "Which pages are red").
+  "EXACTLY 8 BYTES" (read): what that text says of `checker` after the width is its
+  keeper's to write. With them the files of `Supervisor` (7) and `Vault` (6) in the first
+  list above. `CommonApi`'s `common-lib` IS NOT AMONG THEM, as this text had it: its four
+  files of the first list (`src/checkers.ts`, `src/transaction-bytes.ts` and their two
+  tests) are THIS SET'S and change in Hc (H.7). Their keeper changes the others, in the
+  landing of Hc (H.9, "Which pages are red").
+- THE BROWSER SIDE IS WIDER THAN THE LISTS ABOVE, BY ITS KEEPER'S OWN SEARCH (taken from
+  the keeper's reading of H.7 and of this section; every path below is tracked at next's
+  7ec7621ec5, each asked of that commit). What it keeps, by folder: under
+  `packages/user/`, `Supervisor`, `Vault`, `Home`, `Host`, `Profiles`, `Hosts` and
+  `KeyRoots`; `packages/system/Accounts`; the `ui` folders of `MultiAuth`, `AuthSig` and
+  `AuthDelegate`; `packages/shared-ui`; `rust/clpsi`, `rust/psibase_broker` and
+  `rust/psibase_vault`. (Its keeper names two folders more under `packages/user/`:
+  nothing under either is tracked at that commit.) For the 17 names and the old names of
+  H.7 the first list is complete for those folders. Beyond it the search finds 35 files
+  that say "8 bytes", "8-byte" or "16 hex" beside "checker" or "code" (the number after
+  each is the search's count of lines; the keeper did not read them one by one):
+    - `packages/shared-ui/lib/fingerprint.ts` 1;
+    - `packages/system/Accounts/`: `cli-view/tests/screen.rs` 1, `ui/src/page.test.ts` 1;
+    - `packages/system/AuthSig/ui/`: `e2e/account-page.mjs` 1, `e2e/security-mock.mjs` 1,
+      `site/hooks.js` 2, `site/security-data.js` 2;
+    - `packages/system/MultiAuth/ui/`: `e2e/shared-account.mjs` 1,
+      `new/account-page/key-member.test.ts` 3, `new/account-page/security.test.ts` 2,
+      `new/src/account-hooks.js` 1;
+    - `packages/user/Home/ui/`: `e2e/roles.mjs` 1, `src/intro-wire.ts` 1,
+      `src/roles-core.test.ts` 2, `src/roles-core.ts` 2, `src/roles-hooks.test.ts` 1;
+    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2,
+      `host-submit.test.ts` 4, `host/publish-roots.ts` 1, `host/publish-roots.test.ts` 2,
+      `host/publish-roots-doors.ts` 1, `host/publish-roots-doors.test.ts` 2,
+      `host/roles-wire.ts` 2, `host/roles-wire.test.ts` 1, `sign-in/device.ts` 3,
+      `sign-in/device-record.test.ts` 1, `sign-in/owner-tx.test.ts` 4,
+      `stored-checker.ts` 1 (and 11 such lines in `e2e/client-host.mjs`, which the first
+      list has);
+    - `rust/clpsi/`: `README.md` 2, `src/brokerd.rs` 1, `src/main.rs` 1,
+      `tests/checkers_on_node.mjs` 1, `tests/new_form_walk.py` 4, `tests/pty_test.py` 1.
+
+  The pages that SHOW a key's checker (`Accounts`, `AuthSig`, `MultiAuth`, `Home`'s
+  roles) are in it. ITS SIZE: 35 files and about 60 lines beyond the lists above, by the
+  search; and by its keeper's word the two figures of H.9, about 1,000 lines of the hosts
+  and pages and about 300 of `rust/clpsi`, are too small to hold its side. The keeper
+  gives no figure in their place. THE CHECK HAS THESE FILES FROM Hb, AS THE BROWSER
+  SIDE'S: it asks those three texts of every file, on a line that says `code` or
+  `checker`, and its list as built has 62 files under that keeper: 38 that form or sign a
+  claim, 8 that show a key's checker, 12 texts and 4 that may stay. Four of the 35 are on
+  no list, because nothing on their lines is of a code's name (read): the two of
+  `Accounts` give the size of a file in bytes, and `src/brokerd.rs` and
+  `tests/pty_test.py` give the hex digits of a socket's name. `src/intro-wire.ts` gives
+  those of a label, and is listed as what may stay.
 - ANOTHER KEEPER'S, AND READ BY A COMPILER: `rust/clpsi`, as said above. Its keeper's
   commit, in the landing of Hc.
 
