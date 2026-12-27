@@ -11,11 +11,11 @@ const { NO_CHECKER, NO_CHECKERS_HERE, cannotCheckHere, checkerOf, fetchCheckers,
 const file = JSON.parse(readFileSync(new URL("../../../../../../../doc/consensus/vectors/checkers.json", import.meta.url), "utf8"));
 const bytesOf = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const hexOf = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-/** A list as the file writes one: each account's number in decimal, each id in hex. */
-const written = (checkers) => checkers.map((checker) => ({ account: checker.account.toString(), codeId: hexOf(checker.codeId) }));
+/** A list as the file writes one: each account's number in decimal, each hash in hex. */
+const written = (checkers) => checkers.map((checker) => ({ account: checker.account.toString(), codeHash: hexOf(checker.codeHash) }));
 
-// (Of a case this reads its name, its packed bytes, its outcome and, of an accepted one, each entry's account and id: nothing else.)
-const ACCEPTED = file.cases.filter((c) => c.outcome === "accepted").map((c) => ({ name: c.name, packed: c.packed, entries: c.entries.map(({ account, codeId }) => ({ account, codeId })) }));
+// (Of a case this reads its name, its packed bytes, its outcome and, of an accepted one, each entry's account and hash: nothing else.)
+const ACCEPTED = file.cases.filter((c) => c.outcome === "accepted").map((c) => ({ name: c.name, packed: c.packed, entries: c.entries.map(({ account, codeHash }) => ({ account, codeHash })) }));
 const REFUSED = file.cases.filter((c) => c.outcome === "refused");
 // (A file that lacks either kind, or has a case of neither, is an error here: not a test that holds nothing.)
 if (!ACCEPTED.length || !REFUSED.length || ACCEPTED.length + REFUSED.length !== file.cases.length) throw new Error("doc/consensus/vectors/checkers.json: every case is accepted or refused, and there are both");
@@ -34,11 +34,11 @@ const listOf = (...entries) => Uint8Array.from(entries.flatMap((entry) => [...en
 /** The bytes of the one entry of the file's list of one, and of the entries of its list of several. */
 const ENTRY = bodyOf(bytesOf(ONE.packed));
 const OTHERS = bodyOf(bytesOf(SOME.packed));
-const NOT_ONE = /^Error: not a packed list of checkers: the length is no multiple of 16$/;
+const NOT_ONE = /^Error: not a packed list of checkers: the length is no multiple of 40$/;
 
-test("what the cases here are made of is the file's own packing: an entry is 16 bytes, and the file's lists packed again are the file's bytes", () => {
-    assert.equal(ENTRY.length, 16);
-    assert.equal(OTHERS.length, 16 * SOME.entries.length);
+test("what the cases here are made of is the file's own packing: an entry is 40 bytes, and the file's lists packed again are the file's bytes", () => {
+    assert.equal(ENTRY.length, 40);
+    assert.equal(OTHERS.length, 40 * SOME.entries.length);
     assert.equal(hexOf(listOf(ENTRY)), ONE.packed);
     assert.equal(hexOf(listOf(OTHERS)), SOME.packed);
     assert.equal(hexOf(listOf()), EMPTY.packed);
@@ -51,35 +51,47 @@ for (const c of ACCEPTED)
 
 for (const c of REFUSED)
     test(`refused as a whole: ${c.name}`, () => {
-        // (In which words: the length's where the bytes are no multiple of 16, whatever else they hold; otherwise one of the two for an entry. The file's `why` is not compared.)
-        const words = bytesOf(c.packed).length % 16 ? NOT_ONE : /^Error: (a checker whose id names no code|a checker account listed twice)$/;
+        // (In which words: the length's where the bytes are no multiple of 40, whatever else they hold; otherwise one of the two for an entry. The file's `why` is not compared.)
+        const words = bytesOf(c.packed).length % 40 ? NOT_ONE : /^Error: (a checker whose hash is 32 zero bytes, which name no code|a checker account listed twice)$/;
         assert.throws(() => readCheckers(bytesOf(c.packed)), words);
     });
 
-test("bytes whose length is no multiple of 16 are refused: a byte short, a byte more, half an entry more, of one entry and of several", () => {
+test("bytes whose length is no multiple of 40 are refused: a byte short, a byte more, an account and no hash more, an entry of the width that left, of one entry and of several", () => {
     for (const packed of [bytesOf(ONE.packed), bytesOf(SOME.packed)]) {
         assert.throws(() => readCheckers(packed.subarray(0, packed.length - 1)), NOT_ONE, "a byte short");
         assert.throws(() => readCheckers(Uint8Array.of(...packed, 0)), NOT_ONE, "a byte more");
-        assert.throws(() => readCheckers(Uint8Array.of(...packed, ...ENTRY.subarray(0, 8))), NOT_ONE, "half an entry more");
-        assert.throws(() => readCheckers(packed.subarray(0, packed.length - 8)), NOT_ONE, "half an entry short");
+        assert.throws(() => readCheckers(Uint8Array.of(...packed, ...ENTRY.subarray(0, 8))), NOT_ONE, "an account and no hash more");
+        assert.throws(() => readCheckers(Uint8Array.of(...packed, ...ENTRY.subarray(0, 16))), NOT_ONE, "an entry of the width that left more");
+        assert.throws(() => readCheckers(packed.subarray(0, packed.length - 32)), NOT_ONE, "a hash short");
     }
 });
 
-test("an id of 8 zero bytes names no code: the whole list is refused, wherever the entry stands", () => {
-    const zero = Uint8Array.of(...ENTRY.subarray(0, 8), 0, 0, 0, 0, 0, 0, 0, 0);
-    for (const packed of [listOf(zero), listOf(zero, OTHERS), listOf(OTHERS, zero)]) assert.throws(() => readCheckers(packed), /^Error: a checker whose id names no code$/);
-    // (An id with one byte that is not zero is an id.)
-    assert.equal(readCheckers(listOf(Uint8Array.of(...ENTRY.subarray(0, 8), 0, 0, 0, 0, 0, 0, 0, 1))).length, 1);
+test("a hash of 32 zero bytes names no code: the whole list is refused, wherever the entry stands; a hash with any byte that is not zero names code", () => {
+    const zero = Uint8Array.of(...ENTRY.subarray(0, 8), ...new Uint8Array(32));
+    for (const packed of [listOf(zero), listOf(zero, OTHERS), listOf(OTHERS, zero)])
+        assert.throws(() => readCheckers(packed), /^Error: a checker whose hash is 32 zero bytes, which name no code$/);
+    // (One byte that is not zero, wherever it stands: the first, the ninth, the last. A reader that looked at a part of the 32 calls two of these no code.)
+    for (const at of [0, 8, 31]) {
+        const hash = new Uint8Array(32);
+        hash[at] = 1;
+        assert.deepEqual(written(readCheckers(listOf(Uint8Array.of(...ENTRY.subarray(0, 8), ...hash)))), [{ account: ONE.entries[0].account, codeHash: hexOf(hash) }], `byte ${at}`);
+    }
 });
 
-test("the same account twice is refused as a whole, with the same id or another; the same ID under two accounts is not", () => {
-    const otherId = Uint8Array.of(...ENTRY.subarray(0, 8), ...ENTRY.subarray(8).map((byte) => byte ^ 0x55));
-    for (const packed of [listOf(ENTRY, ENTRY), listOf(ENTRY, otherId), listOf(ENTRY, OTHERS, ENTRY)]) assert.throws(() => readCheckers(packed), /^Error: a checker account listed twice$/);
-    // Another account (the first account's number with one bit turned) holding the first's id.
+test("the file's hash whose first eight bytes are zero is read whole, as the hash of code", () => {
+    const made = ACCEPTED.filter((c) => c.entries.some((entry) => /^0{16}/.test(entry.codeHash) && !/^0{64}$/.test(entry.codeHash)));
+    assert.ok(made.length > 0, "doc/consensus/vectors/checkers.json has no accepted case with such a hash");
+    for (const c of made) assert.deepEqual(written(readCheckers(bytesOf(c.packed))), c.entries, c.name);
+});
+
+test("the same account twice is refused as a whole, with the same hash or another; the same HASH under two accounts is not", () => {
+    const otherHash = Uint8Array.of(...ENTRY.subarray(0, 8), ...ENTRY.subarray(8).map((byte) => byte ^ 0x55));
+    for (const packed of [listOf(ENTRY, ENTRY), listOf(ENTRY, otherHash), listOf(ENTRY, OTHERS, ENTRY)]) assert.throws(() => readCheckers(packed), /^Error: a checker account listed twice$/);
+    // Another account (the first account's number with one bit turned) holding the first's code.
     const otherAccount = Uint8Array.of(ENTRY[0] ^ 1, ...ENTRY.subarray(1));
     assert.deepEqual(
-        readCheckers(listOf(ENTRY, otherAccount)).map((checker) => hexOf(checker.codeId)),
-        [ONE.entries[0].codeId, ONE.entries[0].codeId],
+        readCheckers(listOf(ENTRY, otherAccount)).map((checker) => hexOf(checker.codeHash)),
+        [ONE.entries[0].codeHash, ONE.entries[0].codeHash],
     );
 });
 
@@ -163,7 +175,7 @@ test("a 200 that is not answered as bytes is no answer, whatever its body: a lis
 
 test("bytes that are no packed list, or a list that is refused, are no answer: the reader's words are given", async () => {
     host(200, bytesOf(ONE.packed).subarray(0, 15));
-    await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 16$/);
+    await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 40$/);
     host(200, listOf(ENTRY, ENTRY));
     await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: a checker account listed twice$/);
 });

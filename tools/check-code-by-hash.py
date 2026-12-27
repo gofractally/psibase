@@ -346,7 +346,6 @@ LISTED = together(
         packages/local/XAdmin/ui/src/lib/producer-send.ts
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
-        packages/local/XAdmin/ui/test/producer-send.test.mjs
         packages/local/XAdmin/ui/wasm/src/lib.rs
         packages/local/XKeys/include/services/local/VaultSign.hpp
         packages/local/XKeys/src/XKeys.cpp
@@ -407,8 +406,6 @@ LISTED = together(
         packages/user/Bridge/live/two-chains.sh
         packages/user/CommonApi/common/packages/common-lib/src/checkers.ts
         packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts
-        packages/user/CommonApi/common/packages/common-lib/test/checkers.test.mjs
-        packages/user/CommonApi/common/packages/common-lib/test/transaction-bytes.test.mjs
         packages/user/CommonApi/test/CommonApi-test.cpp
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
