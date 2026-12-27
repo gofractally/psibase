@@ -1,13 +1,93 @@
-//! The `producers` service: the candidates, the changes of the producers
-//! and of the form of finality, and the auth service of the producers'
-//! accounts. The Rust form of `../../src/Producers.cpp`: the same tables,
-//! rows, order of checks and texts, with one difference until that build
-//! has moved: a checker's yes is the `true` it returns, for a candidate's
-//! key and for a finality key alike (doc/consensus/claims-build.md, 3.3).
+//! The `producers` service: the candidates, what the producers decide
+//! about themselves, and the auth service of the producers' accounts.
 //! Privileged: it writes the status row.
+//!
+//! THE PRODUCERS DECIDE BY THE VOTES OF THEIR ACCOUNTS
+//! (gofractally/psibase#2484). A producer in force opens a decision for
+//! one change (`propose`), producers vote on it (`vote`), and the vote
+//! that reaches the number needed makes the change in the same
+//! transaction. The votes are counted against the producers IN FORCE
+//! each time they are counted: a set that is decided and has not taken
+//! over changes nothing, and the vote of an account that is a producer
+//! no more counts for nothing. A decision that ended is erased; how it
+//! ended is said (`producers_core::ProducersUi`) and the last of the
+//! results are kept.
+//!
+//! The doors of before, which take this service's own account as sender
+//! (`setConsensus`, `addProducer`, `removeProducer`, `setFinality`,
+//! `setMaxProds`, and `setProducers` after a chain's first block), are
+//! still here: they go when what calls them has moved.
+//!
+//! `../../src/Producers.cpp` is the C++ form of the tables 0 to 2 and of
+//! those doors, with one difference until that build has moved: a
+//! checker's yes is the `true` it returns, for a candidate's key and for
+//! a finality key alike (doc/consensus/claims-build.md, 3.3).
+
+use psibase::AccountNumber;
+
+/// HOW MANY YES A CHANGE NEEDS of `count` producers: a majority under
+/// CFT, two thirds and one under BFT. The same number the producers'
+/// joint account needs of them to authorize a transaction.
+pub fn needed(count: usize, bft: bool) -> usize {
+    if bft {
+        count * 2 / 3 + 1
+    } else {
+        count / 2 + 1
+    }
+}
+
+/// The votes of a decision as they count now.
+pub struct Tally {
+    /// The producers in force that said yes
+    pub yes: Vec<AccountNumber>,
+    /// The producers in force that said no
+    pub no: Vec<AccountNumber>,
+    /// How many yes the change needs
+    pub needed: usize,
+    /// How many producers are in force
+    pub of: usize,
+}
+
+impl Tally {
+    /// Enough said yes: the change is made.
+    pub fn carried(&self) -> bool {
+        self.yes.len() >= self.needed
+    }
+
+    /// So many said no that those left cannot carry it.
+    pub fn cannot_carry(&self) -> bool {
+        self.no.len() > self.of.saturating_sub(self.needed)
+    }
+}
+
+/// COUNTS the stored votes `yes` and `no` of a decision against `set`,
+/// the producers in force, under BFT or else CFT. A stored vote of an
+/// account that is not in the set is not counted. The one function the
+/// service decides by; whoever shows a count to a person uses it too.
+pub fn tally(
+    set: &[AccountNumber],
+    bft: bool,
+    yes: &[AccountNumber],
+    no: &[AccountNumber],
+) -> Tally {
+    let in_force = |votes: &[AccountNumber]| -> Vec<AccountNumber> {
+        votes
+            .iter()
+            .copied()
+            .filter(|account| set.contains(account))
+            .collect()
+    };
+    Tally {
+        yes: in_force(yes),
+        no: in_force(no),
+        needed: needed(set.len(), bft),
+        of: set.len(),
+    }
+}
 
 #[psibase::service_tables]
 pub mod tables {
+    use producers_core::Change;
     use psibase::*;
 
     #[table(name = "CandidateInfoTable", index = 0)]
@@ -77,17 +157,149 @@ pub mod tables {
             self.key
         }
     }
+
+    /// AN OPEN DECISION: one change, and the votes on it. Erased when it
+    /// ends, however it ends (`ResultTable` keeps how).
+    ///
+    /// `yes` and `no` are ACCOUNTS, each list in the order of the
+    /// accounts' numbers, an account in one of them at most. They are
+    /// what was voted, not what counts: a vote counts while its account
+    /// is a producer in force, and the votes of accounts that are not
+    /// are dropped whenever the decision is counted and stays open.
+    /// Times are block times, in seconds: it is open while the block's
+    /// time is before `expires`.
+    ///
+    /// `kind` and `subject` are the two parts of `change.key()`, written
+    /// once when the decision is opened: a table's key is made of the
+    /// record's own members, and by this one a change is open once.
+    #[table(name = "DecisionTable", index = 3)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Decision {
+        pub id: u32,
+        pub change: Change,
+        pub proposer: AccountNumber,
+        pub proposed: u32,
+        pub expires: u32,
+        pub yes: Vec<AccountNumber>,
+        pub no: Vec<AccountNumber>,
+        pub kind: u8,
+        pub subject: u64,
+    }
+    impl Decision {
+        #[primary_key]
+        fn pk(&self) -> u32 {
+            self.id
+        }
+        /// One open decision for one change (`Change::key`).
+        #[secondary_key(1)]
+        fn by_change(&self) -> (u8, u64) {
+            (self.kind, self.subject)
+        }
+        /// The first to pass its time first.
+        #[secondary_key(2)]
+        fn by_expiry(&self) -> (u32, u32) {
+            (self.expires, self.id)
+        }
+    }
+
+    /// The number the next decision gets. No record: 1.
+    #[table(name = "NextIdTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct NextId {
+        pub id: u32,
+    }
+    impl NextId {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// HOW A DECISION ENDED: the last few are kept, the one with the
+    /// lowest number erased when one more is added. `outcome`:
+    /// `producers_core::APPLIED` ... `VOID`. `yes`, `no`: the votes of
+    /// the producers in force when it ended, as counts; no account is
+    /// kept. `block`, `at`: the block it ended in and that block's time.
+    ///
+    /// Kept in state for now so that a page can show what was decided;
+    /// written and erased in one place (`retire`), to move to an index
+    /// outside the chain's state when there is one.
+    #[table(name = "ResultTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DecisionResult {
+        pub id: u32,
+        pub change: Change,
+        pub outcome: u8,
+        pub yes: u8,
+        pub no: u8,
+        pub block: u32,
+        pub at: u32,
+    }
+    impl DecisionResult {
+        #[primary_key]
+        fn pk(&self) -> u32 {
+            self.id
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
-#[psibase::service(name = "producers", tables = "tables")]
+#[psibase::service(
+    name = "producers",
+    tables = "tables",
+    ui_events = "producers_core::ProducersUi"
+)]
 pub mod service {
     use crate::tables::*;
+    use crate::tally;
+    use producers_core::{
+        Change, ProducersUi, APPLIED, EXPIRED, MAX_ENDPOINT, MAX_SET, NO, NONE, REFUSED, VOID,
+        WITHDRAWN, YES,
+    };
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{verify_bls, verify_k1};
     use psibase::*;
+    use psio::pssz::BoundedString;
+
+    /// The most decisions open at a time.
+    const MAX_OPEN: usize = 32;
+    /// A decision is open this many seconds.
+    const LIFETIME: u32 = 604_800;
+    /// The results kept.
+    const MAX_RESULTS: usize = 32;
+    /// The most decisions past their time that one action retires.
+    const MAX_RETIRED_PER_ACTION: usize = 2;
+    const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
+    const NO_SUCH_DECISION: &str = "no such decision";
+    const NOT_DECIDED_HERE_YET: &str = "the snapshot interval is not decided here yet";
 
     const DEFAULT_MAX_PRODS: u8 = 13;
     // Nothing proves or checks finality by one aggregated signature yet
@@ -161,14 +373,14 @@ pub mod service {
                 if account == WEAK {
                     1
                 } else {
-                    c.producers.len() / 2 + 1
+                    crate::needed(c.producers.len(), false)
                 }
             }
             ConsensusData::BftConsensus(c) => {
                 if account == WEAK {
                     (c.producers.len() + 2) / 3
                 } else {
-                    c.producers.len() * 2 / 3 + 1
+                    crate::needed(c.producers.len(), true)
                 }
             }
         }
@@ -395,6 +607,11 @@ pub mod service {
     #[action]
     fn setConsensus(consensus: ConsensusData) {
         check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
+        set_consensus(consensus);
+    }
+
+    // Asks for the consensus `consensus`: its producers and its form.
+    fn set_consensus(consensus: ConsensusData) {
         let native = native(KvMode::ReadWrite);
         let status = status_row(&native);
 
@@ -455,23 +672,37 @@ pub mod service {
         producers_of(&pending_or_current(status).data).clone()
     }
 
+    // The seat a candidate takes among the producers: its name and the
+    // keys it has registered. `Err`, with the reason: it is no candidate,
+    // or it has a key it has not proven.
+    fn seat_of_candidate(name: AccountNumber) -> Result<Producer, String> {
+        let Some(candidate) = CandidateInfoTable::read().get_index_pk().get(&name) else {
+            return Err(format!("{} is not a registered candidate", name));
+        };
+        // (A candidate's key is stored only with its proof checked.)
+        if !(candidate.proven || no_claim(&candidate.claim)) {
+            return Err(format!("{} has not proven its key", name));
+        }
+        Ok(Producer {
+            name,
+            auth: candidate.claim,
+            finality: candidate.finality,
+        })
+    }
+
+    fn seat_or_abort(name: AccountNumber) -> Producer {
+        match seat_of_candidate(name) {
+            Ok(seat) => seat,
+            Err(why) => abort_message(&why),
+        }
+    }
+
     #[action]
     fn addProducer(name: AccountNumber) {
         check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
         let status = status_to_change();
         let mut prods = producers_to_change(&status);
-        let Some(candidate) = CandidateInfoTable::read().get_index_pk().get(&name) else {
-            abort_message(&format!("{} is not a registered candidate", name))
-        };
-        // (A candidate's key is stored only with its proof checked.)
-        if !(candidate.proven || no_claim(&candidate.claim)) {
-            abort_message(&format!("{} has not proven its key", name));
-        }
-        let prod = Producer {
-            name,
-            auth: candidate.claim,
-            finality: candidate.finality,
-        };
+        let prod = seat_or_abort(name);
         match prods.iter_mut().find(|p| p.name == name) {
             Some(existing) => {
                 if *existing == prod {
@@ -491,6 +722,11 @@ pub mod service {
     #[action]
     fn removeProducer(name: AccountNumber) {
         check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
+        remove_producer(name);
+    }
+
+    // Asks for the producers without `name`.
+    fn remove_producer(name: AccountNumber) {
         let status = status_to_change();
         let mut prods = producers_to_change(&status);
         let before = prods.len();
@@ -546,8 +782,26 @@ pub mod service {
         }
     }
 
+    // Says the registration of a candidate, whole, to anybody. The key is
+    // not said but its id: a key may be larger than an event.
+    fn say_candidate(candidate: &CandidateInfo) {
+        ProducersUi::CandidateSet {
+            account: candidate.account,
+            endpoint: BoundedString(candidate.endpoint.clone()),
+            keyService: candidate.claim.service,
+            keyId: key_id(&candidate.claim),
+            proven: candidate.proven,
+            finality: candidate.finality.is_some(),
+        }
+        .emit_public();
+    }
+
     #[action]
     fn regCandidate(endpoint: String, claim: Claim, proof: Vec<u8>) {
+        check(
+            endpoint.len() <= MAX_ENDPOINT,
+            "the node address is at most 256 bytes",
+        );
         let sender = get_sender();
         let table = CandidateInfoTable::read_write();
         let existing = table.get_index_pk().get(&sender);
@@ -585,19 +839,28 @@ pub mod service {
             );
             proven = true;
         }
-        table
-            .put(&CandidateInfo {
-                account: sender,
-                endpoint,
-                claim,
-                finality,
-                proven,
-            })
-            .unwrap();
+        let candidate = CandidateInfo {
+            account: sender,
+            endpoint,
+            claim,
+            finality,
+            proven,
+        };
+        // The registration it has already: nothing is written or said.
+        if existing.as_ref() == Some(&candidate) {
+            return;
+        }
+        table.put(&candidate).unwrap();
+        say_candidate(&candidate);
+    }
+
+    // The id of a key: the hash of its packed claim.
+    fn key_id(claim: &Claim) -> Checksum256 {
+        sha256(&psio::to_pssz(claim))
     }
 
     fn finality_key_id(claim: &Claim) -> Checksum256 {
-        sha256(&psio::to_pssz(claim))
+        key_id(claim)
     }
 
     #[action]
@@ -655,6 +918,7 @@ pub mod service {
         }
         candidate.finality = finality;
         table.put(&candidate).unwrap();
+        say_candidate(&candidate);
     }
 
     #[action]
@@ -671,15 +935,387 @@ pub mod service {
         );
 
         let table = CandidateInfoTable::read_write();
+        let Some(candidate) = table.get_index_pk().get(&sender) else {
+            return;
+        };
         // Its finality key is free for another account
-        if let Some(finality) = table
-            .get_index_pk()
-            .get(&sender)
-            .and_then(|candidate| candidate.finality)
-        {
-            FinalityKeyTable::read_write().erase(&finality_key_id(&finality));
+        if let Some(finality) = &candidate.finality {
+            FinalityKeyTable::read_write().erase(&finality_key_id(finality));
         }
         table.erase(&sender);
+        ProducersUi::CandidateGone { account: sender }.emit_public();
+        // A decision to admit it, if one is open, has nothing to decide.
+        if let Some(decision) = DecisionTable::read()
+            .get_index_by_change()
+            .get(&Change::Admit(sender).key())
+        {
+            retire(&decision, true, VOID, &in_force());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The producers' decisions.
+
+    // What an action reads of the chain's status, once: the block it runs
+    // in, and the producers IN FORCE with their form. A set that is
+    // decided and has not taken over (`status.consensus.next`) is not
+    // looked at: it changes nothing here until it is the one in force.
+    struct InForce {
+        block: u32,
+        at: u32,
+        names: Vec<AccountNumber>,
+        bft: bool,
+        aggregate_finality: bool,
+    }
+
+    fn in_force() -> InForce {
+        let status = get_status();
+        let current = &status.consensus.current;
+        InForce {
+            block: status.current.blockNum,
+            at: status.current.time.ticks(),
+            names: producers_of(&current.data).iter().map(|p| p.name).collect(),
+            bft: matches!(current.data, ConsensusData::BftConsensus(_)),
+            aggregate_finality: current.aggregateFinality.is_some(),
+        }
+    }
+
+    // Whether `change` can be decided at all as things stand; `Err` with
+    // the reason. Asked when it is proposed and each time its votes are
+    // counted. (Whether it can be MADE now is found when it is made:
+    // `make` aborts where it cannot.)
+    fn applicable(change: &Change, now: &InForce) -> Result<(), String> {
+        match change {
+            Change::Admit(name) => {
+                if now.names.contains(name) {
+                    return Err(format!("{} is already a producer", name));
+                }
+                seat_of_candidate(*name).map(|_| ())
+            }
+            Change::Remove(name) => {
+                if !now.names.contains(name) {
+                    return Err(format!("{} is not a producer", name));
+                }
+                if now.names.len() == 1 {
+                    return Err("The last producer cannot be removed".into());
+                }
+                Ok(())
+            }
+            Change::Set { bft, producers } => {
+                let names = &producers.0;
+                if names.is_empty() {
+                    return Err("There must be at least one producer".into());
+                }
+                let max = max_prods();
+                if names.len() > max as usize {
+                    return Err(format!("Maximum producers ({}) exceeded", max));
+                }
+                for (i, name) in names.iter().enumerate() {
+                    if names[..i].contains(name) {
+                        return Err(format!("{} is named twice", name));
+                    }
+                    // (a producer in force keeps its seat)
+                    if !now.names.contains(name) {
+                        seat_of_candidate(*name)?;
+                    }
+                }
+                if now.aggregate_finality && !*bft {
+                    return Err("Finality by one aggregated signature needs BFT consensus".into());
+                }
+                Ok(())
+            }
+            Change::MaxProducers(most) => {
+                if (*most as usize) < now.names.len() {
+                    return Err("the maximum is below the number of producers in force".into());
+                }
+                if *most as usize > MAX_SET {
+                    return Err(format!("the maximum is at most {}", MAX_SET));
+                }
+                Ok(())
+            }
+            Change::SnapshotInterval(_) => Err(NOT_DECIDED_HERE_YET.into()),
+        }
+    }
+
+    // MAKES a decided change. Where it cannot be made now (a decided set
+    // has not taken over yet; the set would be larger than the maximum; a
+    // key is not what was registered) it aborts with the reason, and with
+    // it the vote that would have decided it: nothing is recorded, and
+    // the same vote decides it when it can be made.
+    fn make(change: &Change) {
+        match change {
+            Change::Admit(name) => {
+                let status = status_to_change();
+                let mut prods = producers_to_change(&status);
+                // (in a set this same block decided)
+                if prods.iter().any(|p| p.name == *name) {
+                    abort_message(&format!("{} is already a producer", name));
+                }
+                prods.push(seat_or_abort(*name));
+                let from = pending_or_current(&status).data.clone();
+                put_producers(status, from, prods, max_prods());
+            }
+            Change::Remove(name) => remove_producer(*name),
+            Change::Set { bft, producers } => {
+                let seats = current_producers();
+                let producers: Vec<Producer> = producers
+                    .0
+                    .iter()
+                    .map(|name| match seats.iter().find(|p| p.name == *name) {
+                        Some(seat) => seat.clone(),
+                        None => seat_or_abort(*name),
+                    })
+                    .collect();
+                set_consensus(if *bft {
+                    ConsensusData::BftConsensus(BftConsensus { producers })
+                } else {
+                    ConsensusData::CftConsensus(CftConsensus { producers })
+                });
+            }
+            Change::MaxProducers(most) => ProdsConfigTable::read_write()
+                .put(&ProdsConfig { maxProds: *most })
+                .unwrap(),
+            Change::SnapshotInterval(_) => abort_message(NOT_DECIDED_HERE_YET),
+        }
+    }
+
+    // Who is sent an open decision and its votes: the producers in force,
+    // and the candidate it would admit.
+    fn readers(change: &Change, now: &InForce) -> Vec<AccountNumber> {
+        let mut readers = now.names.clone();
+        if let Change::Admit(candidate) = change {
+            if !readers.contains(candidate) {
+                readers.push(*candidate);
+            }
+        }
+        readers
+    }
+
+    // ENDS a decision as `outcome`: its record is erased (`stored`: it
+    // has one), the result is written and said. The one place a finished
+    // decision goes through. The counts are of the producers in force.
+    fn retire(decision: &Decision, stored: bool, outcome: u8, now: &InForce) {
+        if stored {
+            DecisionTable::read_write().remove(decision);
+        }
+        let votes = tally(&now.names, now.bft, &decision.yes, &decision.no);
+        let result = DecisionResult {
+            id: decision.id,
+            change: decision.change.clone(),
+            outcome,
+            yes: votes.yes.len() as u8,
+            no: votes.no.len() as u8,
+            block: now.block,
+            at: now.at,
+        };
+        let results = ResultTable::read_write();
+        results.put(&result).unwrap();
+        // One was added, so one too many at most: the lowest number goes.
+        let kept: Vec<u32> = results
+            .get_index_pk()
+            .iter()
+            .take(MAX_RESULTS + 1)
+            .map(|result| result.id)
+            .collect();
+        if kept.len() > MAX_RESULTS {
+            results.erase(&kept[0]);
+        }
+        ProducersUi::Decided {
+            id: result.id,
+            change: result.change,
+            outcome,
+            yes: result.yes,
+            no: result.no,
+            block: result.block,
+            at: result.at,
+        }
+        .emit_public();
+    }
+
+    // Retires decisions whose time has passed, the first to pass first,
+    // `most` at most: the work one action does for those before it.
+    fn retire_expired(most: usize, now: &InForce) {
+        for _ in 0..most {
+            let Some(decision) = DecisionTable::read()
+                .get_index_by_expiry()
+                .range(..=(now.at, u32::MAX))
+                .next()
+            else {
+                break;
+            };
+            retire(&decision, true, EXPIRED, now);
+        }
+    }
+
+    // COUNTS a decision's votes against the producers in force and does
+    // what follows: the change is made, or the decision is closed because
+    // it can no longer carry or its change is no longer possible, or it
+    // stays open (and its record loses the votes of accounts that are
+    // producers no more). `stored`: it has a record.
+    fn count(mut decision: Decision, stored: bool, now: &InForce) {
+        if applicable(&decision.change, now).is_err() {
+            return retire(&decision, stored, VOID, now);
+        }
+        let votes = tally(&now.names, now.bft, &decision.yes, &decision.no);
+        if votes.carried() {
+            make(&decision.change);
+            retire(&decision, stored, APPLIED, now);
+        } else if votes.cannot_carry() {
+            retire(&decision, stored, REFUSED, now);
+        } else {
+            decision.yes = votes.yes;
+            decision.no = votes.no;
+            DecisionTable::read_write().put(&decision).unwrap();
+        }
+    }
+
+    // `voter`'s vote on a decision that is open: recorded, said and
+    // counted, unless it is the vote the account already has there.
+    fn cast(mut decision: Decision, voter: AccountNumber, vote: u8, now: &InForce) {
+        let held = if decision.yes.contains(&voter) {
+            YES
+        } else if decision.no.contains(&voter) {
+            NO
+        } else {
+            NONE
+        };
+        if held == vote {
+            return;
+        }
+        decision.yes.retain(|account| *account != voter);
+        decision.no.retain(|account| *account != voter);
+        let list = match vote {
+            YES => Some(&mut decision.yes),
+            NO => Some(&mut decision.no),
+            _ => None,
+        };
+        if let Some(list) = list {
+            let at = list.partition_point(|account| account.value < voter.value);
+            list.insert(at, voter);
+        }
+        ProducersUi::Voted {
+            id: decision.id,
+            voter,
+            vote,
+        }
+        .emit(&readers(&decision.change, now));
+        count(decision, true, now);
+    }
+
+    /// Opens a decision for `change`, with the sender's yes, and returns
+    /// its number. Where a decision for the same change is open, this is
+    /// the sender's yes there, and that decision's number is returned.
+    /// The votes are counted at once: a producer that is enough alone has
+    /// made the change when this returns.
+    ///
+    /// The sender is a producer in force. Refused, with the reason, where
+    /// the change cannot be decided as things stand, where 32 decisions
+    /// are open, and where the sender's yes decides it and it cannot be
+    /// made now.
+    #[action]
+    fn propose(change: Change) -> u32 {
+        let sender = get_sender();
+        let now = in_force();
+        check(now.names.contains(&sender), NOT_A_PRODUCER);
+        if let Err(why) = applicable(&change, &now) {
+            abort_message(&why);
+        }
+
+        let table = DecisionTable::read_write();
+        let mut budget = MAX_RETIRED_PER_ACTION;
+        let mut open = table.get_index_by_change().get(&change.key());
+        // One that is past its time is not open: it is retired here.
+        if open.as_ref().is_some_and(|old| old.expires <= now.at) {
+            retire(&open.take().unwrap(), true, EXPIRED, &now);
+            budget -= 1;
+        }
+        retire_expired(budget, &now);
+        if let Some(open) = open {
+            check(
+                open.change == change,
+                "another open decision has the key of this change",
+            );
+            let id = open.id;
+            cast(open, sender, YES, &now);
+            return id;
+        }
+
+        check(
+            table.get_index_pk().iter().take(MAX_OPEN).count() < MAX_OPEN,
+            "32 decisions are open",
+        );
+        let ids = NextIdTable::read_write();
+        let id = ids.get_index_pk().get(&()).map_or(1, |next| next.id);
+        let Some(next) = id.checked_add(1) else {
+            abort_message("no number is left for a decision")
+        };
+        ids.put(&NextId { id: next }).unwrap();
+        let (kind, subject) = change.key();
+        let decision = Decision {
+            id,
+            change,
+            proposer: sender,
+            proposed: now.at,
+            expires: now.at.saturating_add(LIFETIME),
+            yes: vec![sender],
+            no: vec![],
+            kind,
+            subject,
+        };
+        ProducersUi::Proposed {
+            id,
+            change: decision.change.clone(),
+            proposer: sender,
+            proposed: decision.proposed,
+            expires: decision.expires,
+        }
+        .emit(&readers(&decision.change, &now));
+        count(decision, false, &now);
+        id
+    }
+
+    /// The sender's vote on decision `id`: `producers_core::YES`, `NO`,
+    /// or `NONE` to take its vote back. The vote it already has there
+    /// changes nothing. The votes are then counted: the yes that reaches
+    /// the number needed makes the change in this transaction, and is
+    /// refused whole, with the reason, where the change cannot be made
+    /// now.
+    ///
+    /// The sender is a producer in force. A decision past its time is
+    /// retired as expired by this, and the vote counts for nothing.
+    #[action]
+    fn vote(id: u32, vote: u8) {
+        let sender = get_sender();
+        let now = in_force();
+        check(now.names.contains(&sender), NOT_A_PRODUCER);
+        check(
+            vote == NONE || vote == YES || vote == NO,
+            "a vote is 0 (none), 1 (yes) or 2 (no)",
+        );
+        let Some(decision) = DecisionTable::read().get_index_pk().get(&id) else {
+            abort_message(NO_SUCH_DECISION)
+        };
+        if decision.expires <= now.at {
+            retire(&decision, true, EXPIRED, &now);
+            retire_expired(MAX_RETIRED_PER_ACTION - 1, &now);
+            return;
+        }
+        retire_expired(MAX_RETIRED_PER_ACTION, &now);
+        cast(decision, sender, vote, &now);
+    }
+
+    /// Takes decision `id` back: it ends as withdrawn. By its proposer,
+    /// whether or not it is still a producer.
+    #[action]
+    fn withdraw(id: u32) {
+        let Some(decision) = DecisionTable::read().get_index_pk().get(&id) else {
+            abort_message(NO_SUCH_DECISION)
+        };
+        check(
+            get_sender() == decision.proposer,
+            "only its proposer takes a decision back",
+        );
+        retire(&decision, true, WITHDRAWN, &in_force());
     }
 
     #[action]
