@@ -289,6 +289,16 @@ impl App {
         Ok(())
     }
 
+    /// The home screen's list ended before its last candidate, in the
+    /// sign-in ([`Driver::with_a_view`]): its sentence, said on the frame
+    /// once. (After [`App::first`]: an app that comes to the front takes
+    /// what the frame said before it.)
+    pub fn list_ended(&mut self, sentence: Option<String>) {
+        if let Some(sentence) = sentence {
+            self.notice = format!("not every app is listed: {sentence}");
+        }
+    }
+
     /// Brings an app to the front, starting its client plugin and its view
     /// if this is the first time. What was in front stays live behind it.
     pub fn open(&mut self, driver: &mut Driver, service: &str) -> Result<()> {
@@ -296,9 +306,9 @@ impl App {
             let modules = (|| -> Result<_> {
                 let plugin = match driver.broker.has(service) {
                     true => None,
-                    false => Some(driver.apps.plugin(service)?.start()?),
+                    false => Some(driver.plugin(service)?.start()?),
                 };
-                Ok((plugin, driver.apps.view(service)?.start()?))
+                Ok((plugin, driver.view(service)?.start()?))
             })();
             let (plugin, view) = match modules {
                 Ok(modules) => modules,
@@ -689,7 +699,7 @@ impl App {
             if !self.open.iter().any(|open| *open == app) {
                 continue;
             }
-            match driver.apps.view(&app).and_then(|code| code.start()) {
+            match driver.view(&app).and_then(|code| code.start()) {
                 Ok(view) => {
                     driver.open_view(self.seat, &app, Box::new(view));
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
@@ -1881,6 +1891,25 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// THE HOME SCREEN'S LIST ENDED IN THE SIGN-IN: the person reads on the
+    /// frame that not every app is listed, and why, in the sentence the
+    /// list ended with. A list that reached its last candidate says
+    /// nothing. THE FAULT: a list that is short with no word of it.
+    #[test]
+    fn a_list_of_apps_that_ended_in_the_sign_in_says_so_on_the_frame() {
+        let (mut driver, _plugin, _home) = a_driver("tui-list-ended", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (160, 20));
+        app.first(&mut driver, None).unwrap();
+        let says =
+            |app: &App, driver: &Driver, words: &str| app.grid(driver).to_text().contains(words);
+        app.list_ended(None);
+        let whole = says(&app, &driver, "not every app is listed");
+        app.list_ended(Some("the network no longer takes this sign-in".to_string()));
+        let ended = "not every app is listed: the network no longer takes this sign-in";
+        assert_eq!((whole, says(&app, &driver, ended)), (false, true));
     }
 
     /// What clpsi tells of a transaction an app sent in the background is

@@ -1192,10 +1192,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Apps => {
             let mut context = context(&cli.node)?;
-            let driver = driver(&mut context).await?;
+            let mut driver = driver(&mut context).await?;
             println!("{:<14} {:<14} {}", "APP", "CLIENT PLUGIN", "TERMINAL VIEW");
             for app in driver.apps.candidates() {
-                let (plugin, view) = (driver.apps.has_plugin(&app), driver.apps.has_view(&app));
+                // (A file that ends in the sign-in ends the list: what was
+                // printed stays, and the command ends with its sentence.)
+                let plugin = driver.has(&app, apps::PLUGIN_FILE)?;
+                let view = driver.has(&app, apps::VIEW_FILE)?;
                 if plugin || view {
                     println!(
                         "{app:<14} {:<14} {}",
@@ -1712,21 +1715,23 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 driver.attend();
                 driver.terminal(0).kept = own_kept(&context.home);
                 // The apps the home screen lists: those with a terminal view.
-                let available: Vec<String> = match &args.app {
-                    Some(_) => Vec::new(),
-                    None => driver
-                        .apps
-                        .candidates()
-                        .into_iter()
-                        .filter(|app| driver.apps.has_view(app))
-                        .collect(),
+                let (available, ended) = match &args.app {
+                    Some(_) => (Vec::new(), None),
+                    None => {
+                        let candidates = driver.apps.candidates();
+                        driver.with_a_view(candidates)
+                    }
                 };
                 let mut seat =
                     tui::Seat::local(driver, first.as_deref(), available, &network, size)?;
-                if let (true, tui::Seat::Local(app, _)) = (args.headless, &mut seat) {
-                    // Nobody is at this screen: no browser is opened for a
-                    // sign-in. The terminal's own, as in a broker process.
-                    app.headless = Some(true);
+                if let tui::Seat::Local(app, _) = &mut seat {
+                    app.list_ended(ended);
+                    if args.headless {
+                        // Nobody is at this screen: no browser is opened for
+                        // a sign-in. The terminal's own, as in a broker
+                        // process.
+                        app.headless = Some(true);
+                    }
                 }
                 seat
             }

@@ -428,14 +428,51 @@ impl QueryRefused {
     }
 
     /// Whether the node refused BECAUSE OF THE SIGN-IN the query went
-    /// with: status 401 or 403, the two the browser's host reads so (the
-    /// Supervisor's `send`), and no other. The one place that names them:
-    /// what the plugin is told ([`QueryRefused::told_plugin`]) and whether
-    /// the host renews the sign-in (`driver/renewal.rs`) both go by it.
+    /// with ([`of_the_sign_in`]). What the plugin is told
+    /// ([`QueryRefused::told_plugin`]) and whether the host renews the
+    /// sign-in (`driver/renewal.rs`) both go by it.
     pub fn of_the_sign_in(&self) -> bool {
-        matches!(self.status.as_u16(), 401 | 403)
+        of_the_sign_in(self.status)
     }
 }
+
+/// Whether a status says that the node refused BECAUSE OF THE SIGN-IN the
+/// request went with: 401 or 403, the two the browser's host reads so (the
+/// Supervisor's `send`), and no other. THE ONE PLACE THAT NAMES THEM, for a
+/// query ([`QueryRefused::of_the_sign_in`]) and for an app's file
+/// ([`FileRefused::of_the_sign_in`]).
+fn of_the_sign_in(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 401 | 403)
+}
+
+/// AN APP'S FILE ITS SITE ANSWERED WITH A STATUS THAT IS NO SUCCESS: which
+/// file (the service and the path), and the status. As an error it reads
+/// as it always did: "shop/cli/cli.wasm: 404 Not Found". Whether the site
+/// refused because of the sign-in is told from the status carried here,
+/// never read back out of that sentence.
+#[derive(Debug)]
+pub struct FileRefused {
+    file: String,
+    status: reqwest::StatusCode,
+}
+
+impl FileRefused {
+    /// Whether the site refused BECAUSE OF THE SIGN-IN the request went
+    /// with, as a query is told from its status ([`of_the_sign_in`]): the
+    /// host then goes the road of a refused read where it can
+    /// (`driver/renewal.rs`).
+    pub fn of_the_sign_in(&self) -> bool {
+        of_the_sign_in(self.status)
+    }
+}
+
+impl std::fmt::Display for FileRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.file, self.status)
+    }
+}
+
+impl std::error::Error for FileRefused {}
 
 impl std::fmt::Display for QueryRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -900,7 +937,7 @@ impl Node {
 
     /// An app's file with the tag its site gives it, unless it is still
     /// what `etag` names (the node's 304): then `None`, and nothing was
-    /// sent but headers.
+    /// sent but headers. A status that is no success: [`FileRefused`].
     pub async fn fetch_if_changed(
         &self,
         service: &str,
@@ -919,7 +956,11 @@ impl Node {
             return Ok(None);
         }
         if !reply.status().is_success() {
-            bail!("{service}{path}: {}", reply.status());
+            return Err(FileRefused {
+                file: format!("{service}{path}"),
+                status: reply.status(),
+            }
+            .into());
         }
         let etag = reply
             .headers()

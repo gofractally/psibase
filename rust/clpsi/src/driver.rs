@@ -4286,7 +4286,7 @@ impl Driver {
         }
         // Another module: what the chain says of the app's package is read again.
         self.broker.forget_allowed_verifiers(app);
-        let started = self.apps.plugin(app).and_then(|code| code.start());
+        let started = self.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
                 crate::dev_log(&format!(
