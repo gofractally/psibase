@@ -1,5 +1,6 @@
-//! The real toolchain: what tests/cpp.rs reads as commands is run here,
-//! by the compiler itself, on the smallest real C++ service.
+//! The real toolchain: what tests/cpp.rs and tests/library.rs read as
+//! commands is run here, by the toolchain itself, on the real tree and
+//! the smallest real C++ service.
 //!
 //! EVERY TEST HERE IS LEFT OUT OF A PLAIN `cargo test`, because it needs
 //! what a machine may not have, and each place is named, never looked
@@ -8,6 +9,7 @@
 //! ```text
 //! WASI_SDK_PREFIX   the toolchain's folder (the one that holds bin/clang++)
 //! APP_BUILD_BOOST   the folder of an unpacked Boost 1.81 that holds `boost`
+//! APP_BUILD_JOBS    how many compilers may run at one time (unsaid: 1)
 //! ```
 //!
 //! The psibase source tree is the tree this crate is in, with PSIO in
@@ -19,12 +21,12 @@
 //!
 //! A place that is not named, a PSIO that is not at its pin or a Boost of
 //! another version fails the test with the sentence the build says. No
-//! two of these tests run a compiler at one time. What they make is in a
-//! folder of their own under the build's scratch folder and is removed
-//! when the test ends.
+//! two of these tests run a compiler at one time. What they make, the
+//! cache of the compiled library with it, is in a folder of their own
+//! under the build's scratch folder and is removed when the test ends.
 
 use app_build::cpp::{self, asks_for_the_base_only, commands, run, Does, Kit, Library};
-use app_build::{kit, read};
+use app_build::{kit, library, read};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -101,6 +103,65 @@ fn named(variable: &str, what: &str) -> PathBuf {
     }
 }
 
+/// How many compilers may run at one time.
+fn jobs() -> usize {
+    match std::env::var("APP_BUILD_JOBS") {
+        Ok(jobs) => jobs
+            .parse()
+            .unwrap_or_else(|_| panic!("APP_BUILD_JOBS is a number, not `{jobs}`")),
+        Err(_) => 1,
+    }
+}
+
+/// The names of what a module asks of a node (`module.name`) and of what
+/// it gives, each list in the order of the names.
+fn asks_and_gives(module: &[u8]) -> (Vec<String>, Vec<String>) {
+    fn number(bytes: &[u8], at: &mut usize) -> usize {
+        let (mut value, mut shift) = (0usize, 0);
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= ((byte & 0x7f) as usize) << shift;
+            shift += 7;
+            if byte < 0x80 {
+                return value;
+            }
+        }
+    }
+    fn name(bytes: &[u8], at: &mut usize) -> String {
+        let length = number(bytes, at);
+        *at += length;
+        String::from_utf8(bytes[*at - length..*at].to_vec()).unwrap()
+    }
+    let (mut asks, mut gives) = (Vec::new(), Vec::new());
+    let mut at = 8;
+    while at < module.len() {
+        let section = module[at];
+        at += 1;
+        let size = number(module, &mut at);
+        let end = at + size;
+        // 2: what is imported; 7: what is exported
+        if section == 2 || section == 7 {
+            for _ in 0..number(module, &mut at) {
+                if section == 2 {
+                    let from = name(module, &mut at);
+                    asks.push(format!("{from}.{}", name(module, &mut at)));
+                    // (a function: the one kind of thing a service asks for)
+                    assert_eq!(module[at], 0);
+                } else {
+                    gives.push(name(module, &mut at));
+                }
+                at += 1;
+                number(module, &mut at);
+            }
+        }
+        at = end;
+    }
+    asks.sort();
+    gives.sort();
+    (asks, gives)
+}
+
 /// THE SMALLEST REAL C++ SERVICE IS REALLY COMPILED, by the command that
 /// tests/cpp.rs reads and this machine's toolchain: auth-any's one
 /// source, to one object, with the flags as they are held to the tree's
@@ -130,9 +191,8 @@ fn auth_any_in_cpp_is_really_compiled() {
         toolchain,
         library: Library {
             headers: kit.header_folders(&psibase, &boost),
-            // (the link is not run here: the library is not compiled yet)
-            compiled: scratch.0.join("no-library-yet"),
-            scripts: scratch.0.join("no-scripts"),
+            // (the link is not run here)
+            compiled: scratch.0.join("no-library"),
         },
     };
     let all = commands(&project, &app, &built, &with).unwrap();
@@ -158,4 +218,101 @@ fn auth_any_in_cpp_is_really_compiled() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("linking") && text.contains("reloc.CODE"));
     println!("{compile}\n{}  {} bytes", object.display(), bytes.len());
+}
+
+/// THE LIBRARY IS REALLY COMPILED, AND AUTH-ANY IS REALLY LINKED WITH IT:
+/// every source the tree's kit names, by this machine's toolchain, into
+/// a cache this test makes; the two changed copies of the toolchain's
+/// libraries; then the service's own compile and its link.
+///
+/// The module asks a node for what the tree's own build of auth-any asks
+/// for and gives what that gives, by name. The linker's map says which
+/// allocator and which abort message it holds: psibase's, out of the two
+/// changed libraries, and nothing of the toolchain's that they replace.
+#[test]
+#[ignore = "runs the real compiler: name WASI_SDK_PREFIX and APP_BUILD_BOOST, pass --ignored"]
+fn auth_any_in_cpp_is_linked_with_the_library_this_build_compiled() {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|held| held.into_inner());
+    let psibase = tree();
+    let toolchain = cpp::toolchain(None, std::env::var_os(cpp::TOOLCHAIN_VARIABLE).as_deref())
+        .unwrap_or_else(|said| panic!("{said}"));
+    let boost = named("APP_BUILD_BOOST", "the folder of an unpacked Boost 1.81");
+
+    let kit = kit::read(&psibase).unwrap_or_else(|said| panic!("{said}"));
+    kit::psio_is_at_its_pin(&psibase, &kit).unwrap_or_else(|said| panic!("{said}"));
+    kit::boost_is(&boost, &kit).unwrap_or_else(|said| panic!("{said}"));
+
+    let scratch = Scratch::new("link");
+    let project = auth_any_in_cpp(&scratch);
+    let app = read(&project).unwrap_or_else(|fault| panic!("{fault}"));
+
+    // the library, into this test's own cache
+    let cache = scratch.0.join("cache");
+    let version = library::version_of(&toolchain).unwrap_or_else(|said| panic!("{said}"));
+    let planned = || {
+        library::plan(&psibase, &kit, &boost, &toolchain, &version, &cache)
+            .unwrap_or_else(|said| panic!("{said}"))
+    };
+    let plan = planned();
+    assert_eq!(plan.objects.len(), 49);
+    let began = std::time::Instant::now();
+    let done = library::make(&plan, jobs(), &mut |_| ()).unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(
+        (done.compiled.len(), done.kept, done.archived),
+        (49, 0, true)
+    );
+    println!(
+        "the library: 49 sources compiled and 6 libraries made in {} s, at most {} at a time",
+        began.elapsed().as_secs(),
+        jobs()
+    );
+    // asked for again: all of it is in the cache, and no program is run
+    let again = library::make(&planned(), jobs(), &mut |line| panic!("run again: {line}"))
+        .unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(
+        (again.compiled.len(), again.kept, again.archived),
+        (0, 49, false)
+    );
+
+    // the service: its compile, and its link with that library
+    let built = scratch.0.join("built");
+    let with = Kit {
+        toolchain,
+        library: Library {
+            headers: kit.header_folders(&psibase, &boost),
+            compiled: plan.folder.clone(),
+        },
+    };
+    let all = commands(&project, &app, &built, &with).unwrap();
+    for command in &all {
+        let said = run(command).unwrap_or_else(|said| panic!("{said}"));
+        assert_eq!(said, "", "{command}");
+    }
+    let link = &all[1];
+    assert_eq!(link.does, Does::Link);
+    let module = built.join("service.not-optimised.wasm");
+    assert_eq!(link.makes, module);
+    let bytes = fs::read(&module).unwrap();
+    assert_eq!(bytes[..8], *b"\0asm\x01\0\0\0");
+
+    let (asks, gives) = asks_and_gives(&bytes);
+    assert_eq!(asks, ["env.abortMessage", "env.kvClose", "env.setRetval"]);
+    assert_eq!(gives, ["called", "memory", "psibase_alloc", "start"]);
+
+    let map = fs::read_to_string(built.join("objects/service/link.map")).unwrap();
+    for member in [
+        "libpsibase-service-base.a(Service.cpp.o)",
+        "libpsibase.a(codecAbort.cpp.o)",
+        "libc-simple-malloc.a(simple_malloc.cpp.o)",
+        "libc++abi-replacements.a(abort_message.cpp.o)",
+    ] {
+        assert!(
+            map.contains(&format!("{}/{member}", plan.folder.display())),
+            "the map names no {member}"
+        );
+    }
+    assert!(!map.contains("dlmalloc"));
+    println!("{link}\n{}  {} bytes", module.display(), bytes.len());
 }

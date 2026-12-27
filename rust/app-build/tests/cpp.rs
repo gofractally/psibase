@@ -149,8 +149,8 @@ fn in_cpp(name: &str, description: &str, real: &str) -> Project {
     project
 }
 
-/// The three things a part is built with, each in a place of its own.
-/// The library's are named as the tree's own build installs them
+/// The things a part is built with, each in a place of its own. The
+/// library's are named as the tree's own build installs them
 /// (libraries/psibase/sdk/psibase-config.cmake: `${root}/include`,
 /// `${root}/include/wasm32-psibase`, `${root}/include/psio/external`,
 /// `${root}/lib`).
@@ -164,7 +164,6 @@ fn kit() -> Kit {
                 "/psibase/include/psio/external".into(),
             ],
             compiled: "/psibase/lib".into(),
-            scripts: "/psibase/cmake".into(),
         },
     }
 }
@@ -192,15 +191,15 @@ const COMPILE_ENDS: &str = "
     -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
     -fno-exceptions -DCOMPILING_WASM -mthread-model single -O3";
 
-/// What every link begins with, the stack's size apart, and what a
-/// service is linked with after its own objects.
+/// What every link begins with, the stack's size apart, what follows up
+/// to the map, and what a service is linked with after its own objects.
 const LINK_BEGINS: &str = "
     --target=wasm32-wasip1 --sysroot=/toolchain/share/wasi-sysroot
     -Wl,--stack-first -Wl,--entry,start -Wl,--export=called -Wl,--export=psibase_alloc";
 const LINK_GOES_ON: &str = "
     -Wl,--no-merge-data-segments -nostdlib
     -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
-    -B/psibase/cmake/psibase- -Wl,--strip-all -O3";
+    -Wl,--strip-all -Wl,--keep-section=target_features";
 const LINKED_WITH: &str = "
     /psibase/lib/libpsibase-service-base.a
     /psibase/lib/libpsibase.a
@@ -215,6 +214,9 @@ const LINKED_WITH: &str = "
 /// one compile of its one source, given the project's own headers and
 /// then the library's, and one link of the object with what a service is
 /// linked with. As data, and as the text that is printed.
+///
+/// The link writes its map beside the objects. What it makes is named
+/// as what it is: not optimised, and so not `service.wasm`.
 #[test]
 fn auth_any_in_cpp_is_one_compile_and_one_link() {
     let project = auth_any_in_cpp();
@@ -239,7 +241,9 @@ fn auth_any_in_cpp_is_one_compile_and_one_link() {
     let link = words(
         &format!(
             "{LINK_BEGINS} -Wl,-z,stack-size=8192 {LINK_GOES_ON}
-             /built/objects/service/src/AuthAny.cpp.o -o /built/service.wasm {LINKED_WITH}"
+             -Wl,-Map=/built/objects/service/link.map
+             /built/objects/service/src/AuthAny.cpp.o
+             -o /built/service.not-optimised.wasm {LINKED_WITH}"
         ),
         &project.0,
     );
@@ -260,7 +264,7 @@ fn auth_any_in_cpp_is_one_compile_and_one_link() {
                 does: Does::Link,
                 program: COMPILER.into(),
                 args: link.clone(),
-                makes: "/built/service.wasm".into(),
+                makes: "/built/service.not-optimised.wasm".into(),
             },
         ]
     );
@@ -336,12 +340,22 @@ fn the_flags_are_a_copy_of_the_trees_own() {
         ),
         cpp::LINK_SERVICE
     );
+    // Two words of the tree's line are not the link's here. With `-O3`
+    // the linking compiler looks for a program `wasm-opt`, first where
+    // `-B` says and then on PATH, and runs it on the module; here nothing
+    // is taken from PATH, and the link is given neither word.
+    assert_eq!(cpp::LINK, ["-Wl,--strip-all"]);
     assert!(wasm.contains(&format!(
         "target_link_options(wasm-base INTERFACE ${{WASM_FEATURES}} \
-         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/{} {} -L${{ROOT_BINARY_DIR}}/wasm/deps/lib)",
-        cpp::OPTIMISER,
+         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/psibase- {} -O3 \
+         -L${{ROOT_BINARY_DIR}}/wasm/deps/lib)",
         cpp::LINK.join(" ")
     )));
+    // (what the compiler tells the linker besides when it has found one,
+    // which the tree's modules therefore have; the map is this build's)
+    assert_eq!(cpp::KEEPS, "-Wl,--keep-section=target_features");
+    assert_eq!((cpp::MAP, cpp::MAP_FILE), ("-Wl,-Map=", "link.map"));
+    assert_eq!(cpp::NOT_OPTIMISED, ".not-optimised.wasm");
 
     // what a service is linked with, in the tree's order: auth-any is a
     // service with the tree's small allocator
@@ -442,14 +456,18 @@ fn every_source_of_a_part_and_a_stack_of_its_own() {
             (
                 Role::Service,
                 &Does::Link,
-                "/built/service.wasm".to_string()
+                "/built/service.not-optimised.wasm".to_string()
             ),
             (
                 Role::Query,
                 &compile("asks.cpp"),
                 "/built/objects/query/asks.cpp.o".to_string()
             ),
-            (Role::Query, &Does::Link, "/built/query.wasm".to_string()),
+            (
+                Role::Query,
+                &Does::Link,
+                "/built/query.not-optimised.wasm".to_string()
+            ),
         ]
     );
     // no include/ in the project: the library's headers alone
@@ -469,15 +487,20 @@ fn every_source_of_a_part_and_a_stack_of_its_own() {
         words(
             &format!(
                 "{LINK_BEGINS} -Wl,-z,stack-size=32768 {LINK_GOES_ON}
+                 -Wl,-Map=/built/objects/service/link.map
                  /built/objects/service/service/a.cpp.o
                  /built/objects/service/service/b.cpp.o
                  /built/objects/service/service/deep/c.cpp.o
-                 -o /built/service.wasm {LINKED_WITH}"
+                 -o /built/service.not-optimised.wasm {LINKED_WITH}"
             ),
             &project.0
         )
     );
     assert!(all[5].args.contains(&"-Wl,-z,stack-size=8192".to_string()));
+    // each part's map is with its own objects
+    assert!(all[5]
+        .args
+        .contains(&"-Wl,-Map=/built/objects/query/link.map".to_string()));
 }
 
 /// An app of several languages: the commands are those of its C++ parts.
@@ -510,7 +533,11 @@ fn auth_delegate_has_one_cpp_part_among_rust_ones() {
     );
     assert_eq!(
         (all[1].role, &all[1].does, all[1].makes.as_path()),
-        (Role::Query, &Does::Link, Path::new("/built/query.wasm"))
+        (
+            Role::Query,
+            &Does::Link,
+            Path::new("/built/query.not-optimised.wasm")
+        )
     );
     // and none for an app with no C++ part
     let rust = tree().join("packages/system/AuthAny");
