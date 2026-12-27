@@ -1,0 +1,917 @@
+//! One app build (gofractally/psibase#3422): an app's source project is
+//! described in ONE small hand-written file, `app.toml`, and the build
+//! makes from it the folder that is deployed
+//! (`packages/user/Ipfs/APP.md`).
+//!
+//! ```toml
+//! account = "todo"
+//!
+//! [service]
+//! [query]
+//! [plugin]
+//! [cli]
+//!
+//! [pages]
+//! build = "npm run --silent build"
+//! output = "dist"
+//!
+//! [dependencies]
+//! transact = "runs the actions"
+//! ```
+//!
+//! THE FORM. A table's name is the part's kind. A part's language follows
+//! from what is in its place: a folder with a `Cargo.toml` is a Rust
+//! crate, `.cpp` files are C++. Each kind has a usual folder, so a table
+//! is empty unless the part departs from the usual:
+//!
+//! | table | usual place | becomes |
+//! |---|---|---|
+//! | `[service]` | `service/` | `server/service.wasm`, the account's code |
+//! | `[query]` | `query/` | `server/query.wasm`, the code of `+1` |
+//! | `[index.N]` | `index<N>/` | `server/index<N>.wasm`, the code of `+<N+1>` |
+//! | `[validate]` | `validate/` | `server/validate.wasm`, the code of `+255` |
+//! | `[nodelocal]` | `nodelocal/` | `server/nodelocal.wasm`, never deployed |
+//! | `[plugin]` | `client-plugin/` | `client/client-plugin.wasm.br` |
+//! | `[cli]` | `cli/` | `cli/cli.wasm.br` |
+//! | `[pages]` | `site/` | `site/` |
+//!
+//! A part's keys: `source` (its place, when not the usual one: a crate's
+//! folder, a folder of `.cpp` files, or one `.cpp` file) and, for C++
+//! only, `uses` (its libraries, by name) and `stack-size` (bytes). A Rust
+//! part says both in its own `Cargo.toml`, so they are refused here.
+//!
+//! A library named in `uses` is a folder `libraries/<name>/` of the
+//! project, which needs no entry, or an outside one, which gets one table
+//! `[lib.<name>]`: `git`, `commit`, `sha256`, and only where it departs
+//! from the usual layout `include`, `include-as`, `sources`, `defines`.
+//!
+//! `[pages]`: `source`, the pages' own `build` command and its `output`
+//! folder (both or neither), `single-page`, and `[pages.policy]`, the
+//! lines in which the site's policy is not [`DEFAULT_POLICY`].
+//!
+//! `[dependencies]`: the services the app needs on the chain, `account =
+//! "why"`. The ones every app needs are written by the build
+//! ([`App::dependencies`]).
+//!
+//! [`read`] reads a project's `app.toml` and holds it to the project's
+//! files; [`plan`] says what it found, in words; [`manifest`] is the
+//! `psibase.json` the build writes. A key or table that is not known is
+//! refused, never passed over.
+
+mod manifest;
+mod plan;
+
+pub use manifest::manifest;
+pub use plan::plan;
+
+use std::fmt;
+use std::ops::Range;
+use std::path::Path;
+use toml_edit::{ImDocument, Item, TableLike};
+
+/// The description's file name, in the project's folder.
+pub const DESCRIPTION: &str = "app.toml";
+
+/// Where a project keeps libraries of its own: `libraries/<name>/`.
+pub const LIBRARIES: &str = "libraries";
+
+/// A project's own headers, which every C++ part of it is given unasked.
+pub const OWN_HEADERS: &str = "include";
+
+/// The files of a project that go into the folder as they are.
+pub const CARRIED: &[&str] = &["profile.json", "terms-of-service.md", "appstore"];
+
+/// The content policy of every app's pages, one part a line. An app
+/// changes it a part at a time under `[pages.policy]`.
+pub const DEFAULT_POLICY: &[(&str, &str)] = &[
+    ("default-src", "'self'"),
+    ("script-src", "'self'"),
+    ("style-src", "'self' 'unsafe-inline'"),
+    ("img-src", "'self' data:"),
+    ("font-src", "'self'"),
+    ("connect-src", "'self'"),
+    ("frame-src", "supervisor.{{root}} vault.{{root}}"),
+    ("frame-ancestors", "'self' home.{{root}}"),
+    ("base-uri", "'none'"),
+    ("form-action", "'self'"),
+    ("object-src", "'none'"),
+];
+
+/// What is wrong with a description: the line, and in words what is
+/// there and what to write instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fault {
+    /// The line of `app.toml` (from 1). None: the fault is of the whole file.
+    pub line: Option<usize>,
+    pub text: String,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "{DESCRIPTION} line {line}: {}", self.text),
+            None => write!(f, "{DESCRIPTION}: {}", self.text),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+fn fault<T>(line: Option<usize>, text: impl Into<String>) -> Result<T, Fault> {
+    Err(Fault {
+        line,
+        text: text.into(),
+    })
+}
+
+/// A part's kind. The order is the order of a plan and of `psibase.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Service,
+    Query,
+    /// An index service, numbered from 1 to 252.
+    Index(u8),
+    Validate,
+    NodeLocal,
+    Plugin,
+    Cli,
+}
+
+impl Role {
+    /// The table's name in `app.toml`.
+    pub fn table(&self) -> String {
+        match self {
+            Role::Service => "service".into(),
+            Role::Query => "query".into(),
+            Role::Index(n) => format!("index.{n}"),
+            Role::Validate => "validate".into(),
+            Role::NodeLocal => "nodelocal".into(),
+            Role::Plugin => "plugin".into(),
+            Role::Cli => "cli".into(),
+        }
+    }
+
+    /// Where the part is when its table does not say.
+    pub fn usual_source(&self) -> String {
+        match self {
+            Role::Index(n) => format!("index{n}"),
+            Role::Plugin => "client-plugin".into(),
+            other => other.table(),
+        }
+    }
+
+    /// The file of the folder to deploy that the part becomes.
+    pub fn file(&self) -> String {
+        match self {
+            Role::Service => "server/service.wasm".into(),
+            Role::Query => "server/query.wasm".into(),
+            Role::Index(n) => format!("server/index{n}.wasm"),
+            Role::Validate => "server/validate.wasm".into(),
+            Role::NodeLocal => "server/nodelocal.wasm".into(),
+            Role::Plugin => "client/client-plugin.wasm.br".into(),
+            Role::Cli => "cli/cli.wasm.br".into(),
+        }
+    }
+
+    /// The account the file is the code of, as `psibase.json` says it:
+    /// `""` the app's own, `"+1"` its query service, and so on. None: a
+    /// deploy sets no code from this part.
+    pub fn code_of(&self) -> Option<String> {
+        match self {
+            Role::Service => Some(String::new()),
+            Role::Query => Some("+1".into()),
+            Role::Index(n) => Some(format!("+{}", u16::from(*n) + 1)),
+            Role::Validate => Some("+255".into()),
+            Role::NodeLocal | Role::Plugin | Role::Cli => None,
+        }
+    }
+}
+
+/// What a part is written in, which its files say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Language {
+    /// An ordinary crate: its `Cargo.toml` names it and holds its crates.
+    Rust { package: String },
+    /// The `.cpp` files that are built, by their path in the project.
+    Cpp { sources: Vec<String> },
+}
+
+/// One part of the app: one wasm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub role: Role,
+    /// Its place in the project: a folder, or one `.cpp` file.
+    pub source: String,
+    pub language: Language,
+    /// The libraries it names (C++ only), in the order written.
+    pub uses: Vec<String>,
+    /// Its stack, in bytes (C++ only). None: the usual one.
+    pub stack_size: Option<u32>,
+    /// The project's own headers, given unasked to a C++ part where the
+    /// project has the folder [`OWN_HEADERS`].
+    pub own_headers: Option<String>,
+}
+
+/// A library a C++ part uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Library {
+    pub name: String,
+    pub origin: Origin,
+    /// The parts that use it.
+    pub used_by: Vec<Role>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// A folder of the project: `libraries/<name>/`.
+    Project { folder: String },
+    /// One commit of a repository, and the hash of that commit's archive.
+    Outside {
+        git: String,
+        commit: String,
+        sha256: String,
+        /// Its headers, in its own tree (`include` unless it says).
+        include: String,
+        /// The name its headers are asked for under (`<name/...>`).
+        /// None: they are asked for as they lie in `include`.
+        include_as: Option<String>,
+        /// Its sources, in its own tree. None: every `.c` and `.cpp` file
+        /// under `src/`.
+        sources: Option<Vec<String>>,
+        defines: Vec<String>,
+    },
+}
+
+/// The app's pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pages {
+    pub source: String,
+    /// The pages' own build command, run in `source`. None: the folder
+    /// is plain files, taken as they are.
+    pub build: Option<String>,
+    /// Where that command leaves the pages, within `source`.
+    pub output: Option<String>,
+    pub single_page: bool,
+    /// The site's content policy, on one line.
+    pub policy: String,
+}
+
+impl Pages {
+    /// The folder of the project whose files are the site.
+    pub fn built(&self) -> String {
+        match &self.output {
+            Some(output) => format!("{}/{output}", self.source),
+            None => self.source.clone(),
+        }
+    }
+}
+
+/// A service the app needs on the chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    pub account: String,
+    pub reason: String,
+    /// The build wrote it: `app.toml` does not name it.
+    pub by_build: bool,
+}
+
+/// An app as its description and its project's files say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App {
+    /// The account it runs as. None only for an app with no code.
+    pub account: Option<String>,
+    /// Its parts, in the order of [`Role`].
+    pub units: Vec<Unit>,
+    /// The libraries its C++ parts use, in the order first named.
+    pub libraries: Vec<Library>,
+    pub pages: Option<Pages>,
+    /// What it needs on the chain: first what the build writes for every
+    /// app (`http` where there is a query service, `ipfs`, `setcode`
+    /// where there is code), then what `app.toml` names, in its order.
+    pub dependencies: Vec<Dependency>,
+    /// Which of [`CARRIED`] the project has.
+    pub carried: Vec<String>,
+}
+
+impl App {
+    /// The files that are set as code, and the account each is the code
+    /// of (`psibase.json`'s `code`).
+    pub fn code(&self) -> Vec<(String, String)> {
+        self.units
+            .iter()
+            .filter_map(|unit| Some((unit.role.file(), unit.role.code_of()?)))
+            .collect()
+    }
+}
+
+/// Reads the description of the project in `dir` and holds it to the
+/// project's files.
+pub fn read(dir: &Path) -> Result<App, Fault> {
+    let text = std::fs::read_to_string(dir.join(DESCRIPTION)).map_err(|e| Fault {
+        line: None,
+        text: format!("there is none to read in {} ({e})", dir.display()),
+    })?;
+    Reader {
+        dir,
+        text: &text,
+        used: Vec::new(),
+    }
+    .read()
+}
+
+/// A `[lib.<name>]` table as written, before any part is held to it.
+struct Table {
+    name: String,
+    line: Option<usize>,
+    origin: Origin,
+}
+
+struct Reader<'a> {
+    dir: &'a Path,
+    text: &'a str,
+    /// A part's `uses`: the part, the line, the names.
+    used: Vec<(Role, Option<usize>, Vec<String>)>,
+}
+
+/// The tables and keys of a description, as a fault names them.
+const SAYS: &str = "account, [service], [query], [index.N], [validate], [nodelocal], [plugin], \
+                    [cli], [pages], [lib.NAME], [dependencies]";
+
+impl Reader<'_> {
+    fn read(mut self) -> Result<App, Fault> {
+        let doc = ImDocument::parse(self.text).map_err(|e| self.not_toml(&e))?;
+        let root = doc.as_table();
+
+        let mut account = None;
+        let mut units: Vec<(Unit, Option<usize>)> = Vec::new();
+        let mut tables = Vec::new();
+        let mut pages = None;
+        let mut written = Vec::new();
+        for (name, item) in root.iter() {
+            let line = self.line_of(root, name);
+            match name {
+                "account" => match item.as_str() {
+                    Some(text) if !text.is_empty() => account = Some(text.to_string()),
+                    _ => {
+                        return fault(
+                            line,
+                            "`account` is the account's name in quotes: account = \"todo\"",
+                        )
+                    }
+                },
+                "service" => units.push((self.unit(Role::Service, item, line)?, line)),
+                "query" => units.push((self.unit(Role::Query, item, line)?, line)),
+                "validate" => units.push((self.unit(Role::Validate, item, line)?, line)),
+                "nodelocal" => units.push((self.unit(Role::NodeLocal, item, line)?, line)),
+                "plugin" => units.push((self.unit(Role::Plugin, item, line)?, line)),
+                "cli" => units.push((self.unit(Role::Cli, item, line)?, line)),
+                "index" => {
+                    let Some(table) = item.as_table_like() else {
+                        return fault(
+                            line,
+                            "an index service is a table with its number: [index.1]",
+                        );
+                    };
+                    for (number, item) in table.iter() {
+                        let line = self.line_of(table, number).or(line);
+                        let n = number
+                            .parse::<u8>()
+                            .ok()
+                            .filter(|n| (1..=252).contains(n) && number == n.to_string());
+                        let Some(n) = n else {
+                            return fault(line, format!("[index.{number}] is not an index service: they are numbered from 1 to 252 ([index.1], [index.2] ...)"));
+                        };
+                        units.push((self.unit(Role::Index(n), item, line)?, line));
+                    }
+                }
+                "pages" => pages = Some(self.pages(item, line)?),
+                "lib" => {
+                    let Some(table) = item.as_table_like() else {
+                        return fault(
+                            line,
+                            "an outside library is a table with its name: [lib.NAME]",
+                        );
+                    };
+                    for (name, item) in table.iter() {
+                        let line = self.line_of(table, name).or(line);
+                        tables.push(self.library(name, item, line)?);
+                    }
+                }
+                "dependencies" => written = self.dependencies(item, line)?,
+                other => {
+                    return fault(
+                        line,
+                        format!(
+                        "`{other}` is not something an {DESCRIPTION} says. What it can say: {SAYS}"
+                    ),
+                    )
+                }
+            }
+        }
+
+        units.sort_by_key(|(unit, _)| unit.role);
+        self.one_source_each(&units)?;
+        let units: Vec<Unit> = units.into_iter().map(|(unit, _)| unit).collect();
+        if units.is_empty() && pages.is_none() {
+            return fault(None, "the app has no part: write at least one of [service], [query], [plugin], [cli], [pages]");
+        }
+        let libraries = self.libraries(tables)?;
+
+        let mut app = App {
+            account,
+            units,
+            libraries,
+            pages,
+            dependencies: Vec::new(),
+            carried: CARRIED
+                .iter()
+                .filter(|name| self.dir.join(name).exists())
+                .map(|name| name.to_string())
+                .collect(),
+        };
+        if app.account.is_none() && !app.code().is_empty() {
+            return fault(None, "an app with code says which account it runs as: write account = \"...\" at the top");
+        }
+        app.dependencies = by_build(&app);
+        for (account, reason, line) in written {
+            if app
+                .dependencies
+                .iter()
+                .any(|d| d.by_build && d.account == account)
+            {
+                return fault(line, format!("[dependencies] names `{account}`, which the build writes itself for this app. Take the line out"));
+            }
+            app.dependencies.push(Dependency {
+                account,
+                reason,
+                by_build: false,
+            });
+        }
+        Ok(app)
+    }
+
+    // ---- where a thing is in the file ------------------------------------
+
+    fn line(&self, span: Option<Range<usize>>) -> Option<usize> {
+        span.map(|span| self.text[..span.start].matches('\n').count() + 1)
+    }
+
+    /// The line `key` of `table` is written on.
+    fn line_of(&self, table: &dyn TableLike, key: &str) -> Option<usize> {
+        let (key, item) = table.get_key_value(key)?;
+        self.line(key.span()).or_else(|| self.line(item.span()))
+    }
+
+    fn not_toml(&self, error: &toml_edit::TomlError) -> Fault {
+        let line = self.line(error.span());
+        let message = error.message();
+        // The parser's words for a table or a key that is there twice.
+        if let Some(name) = message
+            .split("duplicate key `")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .map(|name| name.trim_matches('"'))
+        {
+            return Fault {
+                line,
+                text: format!("`{name}` is written twice: an app has one of each part, and a table has each key once. Put everything of it in one place"),
+            };
+        }
+        Fault {
+            line,
+            text: format!(
+                "this is not TOML ({})",
+                message.lines().collect::<Vec<_>>().join("; ")
+            ),
+        }
+    }
+
+    // ---- a part ----------------------------------------------------------
+
+    fn unit(&mut self, role: Role, item: &Item, line: Option<usize>) -> Result<Unit, Fault> {
+        let name = role.table();
+        let Some(table) = item.as_table_like() else {
+            return fault(line, format!("`{name}` is a table: write [{name}] on a line of its own, and its keys under it"));
+        };
+        let mut source = None;
+        let mut uses = None;
+        let mut stack_size = None;
+        for (key, value) in table.iter() {
+            let line = self.line_of(table, key).or(line);
+            match key {
+                "source" => source = Some((self.place(value, line, &format!("[{name}] source"))?, line)),
+                "uses" => uses = Some((strings(value, line, &format!("[{name}] uses"))?, line)),
+                "stack-size" => match value.as_integer().and_then(|n| u32::try_from(n).ok()) {
+                    Some(bytes) if bytes > 0 => stack_size = Some((bytes, line)),
+                    _ => return fault(line, format!("[{name}] stack-size is a number of bytes: stack-size = 32768")),
+                },
+                "sources" => return fault(line, format!("[{name}] cannot list `sources`: every .cpp file in a part's place is built, and a Rust crate's sources are Cargo's to find. Take the line out; `source` names the place")),
+                other => return fault(line, format!("[{name}] has no key `{other}`. A part's keys are: source, uses, stack-size")),
+            }
+        }
+
+        let (source, language) = match source {
+            Some((source, line)) => {
+                if !self.dir.join(&source).exists() {
+                    return fault(line, format!("[{name}] names `{source}`, which does not exist. The usual place is `{}/`", role.usual_source()));
+                }
+                let language = self.language(&name, &source, line)?;
+                (source, language)
+            }
+            None => {
+                let source = role.usual_source();
+                if !self.dir.join(&source).is_dir() {
+                    return fault(line, format!("[{name}] has no `source`, and its usual place `{source}/` does not exist. Make the folder, name another with source = \"...\", or take [{name}] out"));
+                }
+                let language = self.language(&name, &source, line)?;
+                (source, language)
+            }
+        };
+
+        let rust = matches!(language, Language::Rust { .. });
+        if let (true, Some((_, line))) = (rust, &uses) {
+            return fault(*line, format!("[{name}] is a Rust crate ({source}/Cargo.toml), so `uses` is not written here: its libraries are the crates in its Cargo.toml"));
+        }
+        if let (true, Some((_, line))) = (rust, &stack_size) {
+            return fault(*line, format!("[{name}] is a Rust crate, so `stack-size` is not written here: it is said once, in {source}/Cargo.toml, under [package.metadata.psibase]"));
+        }
+        let uses = match uses {
+            Some((names, line)) => {
+                self.used.push((role, line, names.clone()));
+                names
+            }
+            None => Vec::new(),
+        };
+        Ok(Unit {
+            role,
+            own_headers: (!rust && self.dir.join(OWN_HEADERS).is_dir())
+                .then(|| OWN_HEADERS.to_string()),
+            source,
+            language,
+            uses,
+            stack_size: stack_size.map(|(bytes, _)| bytes),
+        })
+    }
+
+    /// A place of the project, as written: a path within it.
+    fn place(&self, item: &Item, line: Option<usize>, what: &str) -> Result<String, Fault> {
+        let Some(text) = item.as_str() else {
+            return fault(line, format!("{what} is a place in quotes: \"src\""));
+        };
+        let path = text.trim_end_matches('/');
+        let inside = !path.is_empty()
+            && !path.starts_with('/')
+            && path.split('/').all(|name| !name.is_empty() && name != "..");
+        if !inside {
+            return fault(line, format!("{what} is a place inside the app's own folder, written from that folder; `{text}` is not"));
+        }
+        Ok(path.to_string())
+    }
+
+    /// What the files at `source` say the part is written in.
+    fn language(&self, name: &str, source: &str, line: Option<usize>) -> Result<Language, Fault> {
+        let path = self.dir.join(source);
+        if path.is_dir() {
+            if path.join("Cargo.toml").is_file() {
+                return Ok(Language::Rust {
+                    package: self.crate_name(source, line)?,
+                });
+            }
+            let mut sources = Vec::new();
+            cpp_files(&path, source, &mut sources);
+            sources.sort();
+            if sources.is_empty() {
+                return fault(line, format!("[{name}] is `{source}/`, which holds neither a Cargo.toml (a Rust crate) nor a .cpp file (C++)"));
+            }
+            return Ok(Language::Cpp { sources });
+        }
+        if !source.ends_with(".cpp") {
+            return fault(line, format!("[{name}] names the file `{source}`: a part is a crate's folder, a folder of .cpp files, or one .cpp file"));
+        }
+        Ok(Language::Cpp {
+            sources: vec![source.to_string()],
+        })
+    }
+
+    fn crate_name(&self, source: &str, line: Option<usize>) -> Result<String, Fault> {
+        let file = format!("{source}/Cargo.toml");
+        let text = std::fs::read_to_string(self.dir.join(&file)).unwrap_or_default();
+        let name = ImDocument::parse(text.as_str()).ok().and_then(|doc| {
+            doc.as_table()
+                .get("package")?
+                .as_table_like()?
+                .get("name")?
+                .as_str()
+                .map(str::to_string)
+        });
+        match name {
+            Some(name) => Ok(name),
+            None => fault(line, format!("{file} names no crate (it has no [package] name): a part is one crate, not a workspace of several")),
+        }
+    }
+
+    /// No file is built into two parts, and no crate is two parts.
+    fn one_source_each(&self, units: &[(Unit, Option<usize>)]) -> Result<(), Fault> {
+        for (at, (unit, line)) in units.iter().enumerate() {
+            for (earlier, _) in &units[..at] {
+                let (a, b) = (earlier.role.table(), unit.role.table());
+                match (&earlier.language, &unit.language) {
+                    (Language::Cpp { sources: one }, Language::Cpp { sources: other }) => {
+                        if let Some(file) = one.iter().find(|file| other.contains(file)) {
+                            return fault(*line, format!("[{b}] would build `{file}`, which [{a}] builds too. Name one .cpp file for each part, or give each a folder of its own"));
+                        }
+                    }
+                    _ if earlier.source == unit.source => {
+                        return fault(
+                            *line,
+                            format!(
+                                "[{b}] names `{}`, which is [{a}] already: one crate is one part",
+                                unit.source
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---- libraries -------------------------------------------------------
+
+    fn library(&self, name: &str, item: &Item, line: Option<usize>) -> Result<Table, Fault> {
+        let Some(table) = item.as_table_like() else {
+            return fault(line, format!("an outside library is a table: write [lib.{name}] on a line of its own, and its keys under it"));
+        };
+        let what = |key: &str| format!("[lib.{name}] {key}");
+        let (mut git, mut commit, mut sha256) = (None, None, None);
+        let (mut include, mut include_as, mut sources, mut defines) = (None, None, None, None);
+        for (key, value) in table.iter() {
+            let line = self.line_of(table, key).or(line);
+            match key {
+                "git" => git = Some(string(value, line, &what(key))?),
+                "commit" => {
+                    let text = string(value, line, &what(key))?;
+                    if !hex(&text, 40) {
+                        return fault(line, format!("[lib.{name}] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `{text}` is not one"));
+                    }
+                    commit = Some(text);
+                }
+                "sha256" => {
+                    let text = string(value, line, &what(key))?;
+                    if !hex(&text, 64) {
+                        return fault(line, format!("[lib.{name}] sha256 is 64 characters of 0-9 and a-f; `{text}` is not"));
+                    }
+                    sha256 = Some(text);
+                }
+                "include" => include = Some(self.place(value, line, &what(key))?),
+                "include-as" => include_as = Some(string(value, line, &what(key))?),
+                "sources" => sources = Some(strings(value, line, &what(key))?),
+                "defines" => defines = Some(strings(value, line, &what(key))?),
+                other => return fault(line, format!("[lib.{name}] has no key `{other}`. A library's keys are: git, commit, sha256, and where it departs from the usual layout include, include-as, sources, defines")),
+            }
+        }
+        for (key, value) in [("git", &git), ("commit", &commit), ("sha256", &sha256)] {
+            if value.is_none() {
+                return fault(line, format!("[lib.{name}] has no `{key}`. An outside library says where it is (git), the exact commit, and the hash of that commit's archive (sha256)"));
+            }
+        }
+        Ok(Table {
+            name: name.to_string(),
+            line,
+            origin: Origin::Outside {
+                git: git.unwrap_or_default(),
+                commit: commit.unwrap_or_default(),
+                sha256: sha256.unwrap_or_default(),
+                include: include.unwrap_or_else(|| "include".to_string()),
+                include_as,
+                sources,
+                defines: defines.unwrap_or_default(),
+            },
+        })
+    }
+
+    /// Holds every name a part uses to a folder of the project or to a
+    /// table, and every table to a part that uses it.
+    fn libraries(&self, tables: Vec<Table>) -> Result<Vec<Library>, Fault> {
+        let mut libraries: Vec<Library> = Vec::new();
+        for (role, line, names) in &self.used {
+            for name in names {
+                if let Some(library) = libraries.iter_mut().find(|l| &l.name == name) {
+                    library.used_by.push(*role);
+                    continue;
+                }
+                let one_name =
+                    !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..";
+                if !one_name {
+                    return fault(*line, format!("[{}] uses `{name}`: a library is named by one word, the name of its folder in {LIBRARIES}/ or of its table [lib.NAME]", role.table()));
+                }
+                let folder = format!("{LIBRARIES}/{name}");
+                let table = tables.iter().find(|t| &t.name == name);
+                let origin = match (table, self.dir.join(&folder).is_dir()) {
+                    (Some(table), true) => return fault(table.line, format!("`{name}` is both a folder ({folder}/) and a table [lib.{name}]: a library is one or the other")),
+                    (Some(table), false) => table.origin.clone(),
+                    (None, true) => Origin::Project { folder },
+                    (None, false) => return fault(*line, format!("[{}] uses `{name}`, and there is no folder `{folder}/` and no table [lib.{name}]. A library of your own goes in that folder; an outside one gets the table, with git, commit and sha256", role.table())),
+                };
+                libraries.push(Library {
+                    name: name.clone(),
+                    origin,
+                    used_by: vec![*role],
+                });
+            }
+        }
+        if let Some(table) = tables
+            .iter()
+            .find(|t| libraries.iter().all(|l| l.name != t.name))
+        {
+            return fault(table.line, format!("no part uses [lib.{0}]: write \"{0}\" in a part's `uses`, or take the table out", table.name));
+        }
+        Ok(libraries)
+    }
+
+    // ---- pages -----------------------------------------------------------
+
+    fn pages(&self, item: &Item, line: Option<usize>) -> Result<Pages, Fault> {
+        let Some(table) = item.as_table_like() else {
+            return fault(
+                line,
+                "`pages` is a table: write [pages] on a line of its own, and its keys under it",
+            );
+        };
+        let (mut source, mut build, mut output) = (None, None, None);
+        let mut single_page = false;
+        let mut policy: Vec<(String, String)> = DEFAULT_POLICY
+            .iter()
+            .map(|(part, value)| (part.to_string(), value.to_string()))
+            .collect();
+        for (key, value) in table.iter() {
+            let line = self.line_of(table, key).or(line);
+            match key {
+                "source" => source = Some((self.place(value, line, "[pages] source")?, line)),
+                "build" => build = Some((string(value, line, "[pages] build")?, line)),
+                "output" => output = Some((self.place(value, line, "[pages] output")?, line)),
+                "single-page" => match value.as_bool() {
+                    Some(yes) => single_page = yes,
+                    None => return fault(line, "[pages] single-page is true or false, without quotes"),
+                },
+                "policy" => {
+                    let Some(parts) = value.as_table_like() else {
+                        return fault(line, "the policy is a table: write [pages.policy], and under it the parts that differ");
+                    };
+                    for (part, value) in parts.iter() {
+                        let line = self.line_of(parts, part).or(line);
+                        let text = string(value, line, &format!("[pages.policy] {part}"))?;
+                        if text.contains([';', '\n']) {
+                            return fault(line, format!("[pages.policy] {part} holds a `;` or a line break: one line here is one part of the policy"));
+                        }
+                        match policy.iter_mut().find(|(name, _)| name == part) {
+                            Some((_, value)) => *value = text,
+                            None => policy.push((part.to_string(), text)),
+                        }
+                    }
+                }
+                other => return fault(line, format!("[pages] has no key `{other}`. Its keys are: source, build, output, single-page, and the table [pages.policy]")),
+            }
+        }
+        match (&build, &output) {
+            (Some((_, line)), None) => return fault(*line, "[pages] has `build` and no `output`: say where the command leaves the pages (output = \"dist\"). Pages that need no build have neither"),
+            (None, Some((_, line))) => return fault(*line, "[pages] has `output` and no `build`: say the command that makes it (build = \"npm run build\"). Pages that need no build have neither"),
+            _ => {}
+        }
+        let source = match source {
+            Some((source, line)) => {
+                if !self.dir.join(&source).is_dir() {
+                    return fault(line, format!("[pages] names `{source}`, which is not a folder of the app. The usual place is `site/`"));
+                }
+                source
+            }
+            None => {
+                if !self.dir.join("site").is_dir() {
+                    return fault(line, "[pages] has no `source`, and its usual place `site/` does not exist. Make the folder, name another with source = \"...\", or take [pages] out");
+                }
+                "site".to_string()
+            }
+        };
+        Ok(Pages {
+            source,
+            build: build.map(|(command, _)| command),
+            output: output.map(|(folder, _)| folder),
+            single_page,
+            policy: policy
+                .iter()
+                .map(|(part, value)| format!("{part} {value};"))
+                .collect(),
+        })
+    }
+
+    // ---- what the chain must hold ------------------------------------------
+
+    fn dependencies(
+        &self,
+        item: &Item,
+        line: Option<usize>,
+    ) -> Result<Vec<(String, String, Option<usize>)>, Fault> {
+        let Some(table) = item.as_table_like() else {
+            return fault(line, "`dependencies` is a table: write [dependencies], and under it a line for each service: account = \"why\"");
+        };
+        let mut out = Vec::new();
+        for (account, value) in table.iter() {
+            let line = self.line_of(table, account).or(line);
+            match value.as_str() {
+                Some(reason) if !reason.trim().is_empty() => {
+                    out.push((account.to_string(), reason.to_string(), line))
+                }
+                _ => return fault(line, format!("[dependencies] {account} says in words why the app needs it: {account} = \"why\"")),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What the build writes for every app, so that no app repeats it: the
+/// service that passes requests to a query service, the one that keeps
+/// the folder, the one that sets code.
+fn by_build(app: &App) -> Vec<Dependency> {
+    let mut out = Vec::new();
+    let mut add = |account: &str, reason: &str| {
+        out.push(Dependency {
+            account: account.to_string(),
+            reason: reason.to_string(),
+            by_build: true,
+        })
+    };
+    if app.units.iter().any(|unit| unit.role == Role::Query) {
+        add(
+            "http",
+            "passes HTTP requests to the query service, and says who is asking",
+        );
+    }
+    if app.pages.is_some() {
+        add(
+            "ipfs",
+            "keeps the app's folder, and serves the site from it",
+        );
+    } else {
+        add("ipfs", "keeps the app's folder");
+    }
+    if !app.code().is_empty() {
+        add(
+            "setcode",
+            "sets the account's code when the folder is deployed",
+        );
+    }
+    out
+}
+
+/// Every `.cpp` file in `folder` and below it, by its path in the
+/// project. Hidden names are passed over.
+fn cpp_files(folder: &Path, within: &str, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = format!("{within}/{name}");
+        if entry.path().is_dir() {
+            cpp_files(&entry.path(), &path, out);
+        } else if name.ends_with(".cpp") {
+            out.push(path);
+        }
+    }
+}
+
+fn hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn string(item: &Item, line: Option<usize>, what: &str) -> Result<String, Fault> {
+    match item.as_str() {
+        Some(text) if !text.is_empty() => Ok(text.to_string()),
+        _ => fault(line, format!("{what} is a text in quotes")),
+    }
+}
+
+fn strings(item: &Item, line: Option<usize>, what: &str) -> Result<Vec<String>, Fault> {
+    let list = item.as_array().and_then(|array| {
+        array
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            })
+            .collect::<Option<Vec<String>>>()
+    });
+    match list {
+        Some(list) => Ok(list),
+        None => fault(
+            line,
+            format!("{what} is a list of texts in quotes: [\"one\", \"two\"]"),
+        ),
+    }
+}

@@ -1,0 +1,16 @@
+# Reads an app's description (app.toml) and makes the folder to deploy
+# (gofractally/psibase#3422).
+#
+# A workspace of its own, with its own lock, until it is joined to the
+# workspace in ../Cargo.toml: no other build reads this crate.
+[package]
+name = "app-build"
+description = "One app build: a hand-written app.toml in, the folder to deploy out"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+toml_edit = { version = "0.22.27", default-features = false, features = ["parse"] }
