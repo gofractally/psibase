@@ -117,7 +117,10 @@ namespace SystemService
 {
    /// This service facilitates the creation of new accounts
    ///
-   /// Only the Accounts service itself and the `inviteService` may create new accounts.
+   /// Any account may create a new account, within the naming restrictions: a subaccount
+   /// is created by its primary account, and a primary name created by an account other
+   /// than the Accounts service itself has at least 8 characters and no "x-" prefix.
+   /// `preapproveAcc` waives the restrictions for one name within a transaction.
    /// Other services may also use this service to check if an account exists.
    // TODO: account deletion, with an index to prevent reusing IDs
    class Accounts : public psibase::Service

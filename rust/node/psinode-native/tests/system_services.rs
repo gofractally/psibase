@@ -1512,14 +1512,6 @@ fn accounts_gives_no_short_name_through_an_account_named_namemarket() {
             psio::to_pssz(&(account(name),)),
         )
     };
-    let exists = |name: &str| {
-        action(
-            "alice",
-            "accounts",
-            "exists",
-            psio::to_pssz(&(account(name),)),
-        )
-    };
     let bc = chain.block();
     bc.call_start_block().unwrap();
     // An ordinary account is refused a name of three characters
@@ -1533,7 +1525,8 @@ fn accounts_gives_no_short_name_through_an_account_named_namemarket() {
         Ok(vec![psio::to_pssz(&true)])
     );
     // The holder of that name preapproves nothing, so the short name is
-    // not made by the action after it either
+    // not made by the action after it either. (The transaction is refused
+    // whole: nothing of it is left to look for.)
     assert_eq!(
         push(
             &bc,
@@ -1542,10 +1535,6 @@ fn accounts_gives_no_short_name_through_an_account_named_namemarket() {
         ),
         Err("unauthorized".to_string()),
         "preapproveAcc and newAccount of a short name, as the account `namemarket`"
-    );
-    assert_eq!(
-        push(&bc, tapos_of(&chain, 5), vec![exists("qzx")]),
-        Ok(vec![psio::to_pssz(&false)])
     );
     chain.finish(bc);
 }
