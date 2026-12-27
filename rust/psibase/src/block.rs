@@ -672,6 +672,40 @@ pub struct Consensus {
     pub aggregateFinality: Option<AccountNumber>,
 }
 
+impl Consensus {
+    /// LISTED CODE, BY ITS HASH (doc/consensus/claims-build.md, 5.2): the
+    /// entry of `services` of `vmType` 0 whose `codeHash` is `hash`, if
+    /// the record has one. All 32 bytes are compared, and nothing of an
+    /// entry's account.
+    ///
+    /// 32 zero bytes name no code, and nothing is listed under them. An
+    /// entry of another `vmType` is not listed code. Where two entries
+    /// have the hash (two accounts that hold one code), the first in the
+    /// record's order.
+    pub fn listed(&self, hash: &Checksum256) -> Option<&BlockHeaderAuthAccount> {
+        Self::listed_in(&self.services, hash)
+    }
+
+    /// [`Consensus::listed`], asked of a record's `services` where they
+    /// are kept apart from the record.
+    ///
+    /// THE ONE PLACE THAT SAYS WHAT A LIST HOLDS UNDER A HASH: whoever
+    /// reads a consensus record, or its list, for the code a claim names
+    /// asks one of the two, a node for its own chain's record and a
+    /// service for another chain's.
+    pub fn listed_in<'a>(
+        services: &'a [BlockHeaderAuthAccount],
+        hash: &Checksum256,
+    ) -> Option<&'a BlockHeaderAuthAccount> {
+        if *hash == [0; 32] {
+            return None;
+        }
+        services
+            .iter()
+            .find(|entry| entry.vmType == 0 && entry.codeHash == *hash)
+    }
+}
+
 #[derive(
     Debug,
     Clone,
@@ -1096,6 +1130,81 @@ pub struct BlockInfo {
 pub struct ClaimKey {
     pub service: AccountNumber,
     pub rawData: Vec<u8>,
+}
+
+#[cfg(test)]
+mod listed_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn entry(name: &str, code_hash: Checksum256, vm_type: u8) -> BlockHeaderAuthAccount {
+        BlockHeaderAuthAccount {
+            codeNum: AccountNumber::from_str(name).unwrap(),
+            codeHash: code_hash,
+            vmType: vm_type,
+            vmVersion: 0,
+        }
+    }
+
+    /// The first `same` bytes of `hash`, and after them bytes that each
+    /// differ from its own.
+    fn sharing(hash: &Checksum256, same: usize) -> Checksum256 {
+        let mut other = *hash;
+        for byte in &mut other[same..] {
+            *byte = !*byte;
+        }
+        other
+    }
+
+    /// doc/consensus/claims-build.md, 5.10, test 1.
+    #[test]
+    fn listed_finds_an_entry_by_its_hash() {
+        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
+        let r1: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
+        let other_vm: Checksum256 = [5; 32];
+        let both_vms: Checksum256 = [6; 32];
+        let services = vec![
+            entry("verify-k1", k1, 0),
+            entry("verify-r1", r1, 0),
+            // Code of another kind of machine is not listed code
+            entry("verify-vm1", other_vm, 1),
+            // One hash under both kinds, the other kind first: the entry
+            // of vmType 0 is the listed one
+            entry("verify-two", both_vms, 1),
+            entry("verify-two", both_vms, 0),
+            // 32 zero bytes name no code, though an entry has them
+            entry("verify-zero", [0; 32], 0),
+        ];
+        let first_8 = sharing(&k1, 8);
+        let first_31 = sharing(&k1, 31);
+        let cases: [(&str, Checksum256, Option<usize>); 8] = [
+            ("the first entry's hash", k1, Some(0)),
+            ("the second entry's hash", r1, Some(1)),
+            ("a hash no entry has", [9; 32], None),
+            ("an entry's first 8 bytes, then others", first_8, None),
+            ("an entry's first 31 bytes, then another", first_31, None),
+            ("32 zero bytes", [0; 32], None),
+            ("the hash of an entry of another vmType", other_vm, None),
+            ("a hash under both kinds of machine", both_vms, Some(4)),
+        ];
+        let record = Consensus {
+            services: services.clone(),
+            ..Consensus::default()
+        };
+        for (what, hash, index) in cases {
+            let entry = index.map(|index| &services[index]);
+            assert_eq!(record.listed(&hash), entry, "of a record: {what}");
+            assert_eq!(
+                Consensus::listed_in(&services, &hash),
+                entry,
+                "of a bare list: {what}"
+            );
+        }
+
+        // A record and a list with no entry list nothing
+        assert_eq!(Consensus::default().listed(&k1), None);
+        assert_eq!(Consensus::listed_in(&[], &k1), None);
+    }
 }
 
 #[cfg(test)]

@@ -3520,6 +3520,10 @@ mod tests {
         to_send: Vec<Envelope>,
         /// Answers every request with its own body.
         echo: bool,
+        /// Has no method at all, as a module built on the library has
+        /// none it does not declare: a request is answered that there is
+        /// no such method, a notification with nothing.
+        knows_none: bool,
         trap: bool,
         /// The contract it declares (0: it names none).
         contract: u32,
@@ -3552,6 +3556,17 @@ mod tests {
                     ..Envelope::default()
                 });
             }
+            if script.knows_none && envelope.request != 0 && envelope.in_reply_to.is_none() {
+                let why = psibase_client_plugin::Error::unknown_method(&envelope.method);
+                out.push(Envelope {
+                    instance: envelope.instance,
+                    in_reply_to: Some(envelope.request),
+                    to: envelope.from.clone(),
+                    method: "error".to_string(),
+                    body: psio::to_pssz(&why.to_string()),
+                    ..Envelope::default()
+                });
+            }
             Ok(out)
         }
         fn contract(&self) -> u32 {
@@ -3581,6 +3596,12 @@ mod tests {
         fn echo() -> Fake {
             let fake = Fake::default();
             fake.0.borrow_mut().echo = true;
+            fake
+        }
+        /// A module that has no method ([`Script::knows_none`]).
+        fn knows_no_method() -> Fake {
+            let fake = Fake::default();
+            fake.0.borrow_mut().knows_none = true;
             fake
         }
     }
@@ -3863,12 +3884,19 @@ mod tests {
         assert_eq!(broker.counters.stale_replies, 1);
     }
 
+    /// THE LANDING PAGE'S APP IS `home`, written out here as a name: the
+    /// broker goes by the library's constant, and this test turns red
+    /// when that constant moves. An app called `www` (the name that had
+    /// the standing before) runs beside from the start and is told
+    /// nothing, with a landing page or without one.
     #[test]
     fn a_plugins_changed_state_is_told_to_the_landing_pages_plugin_and_to_nobody_else() {
         let mut broker = Broker::new("alice", "c");
-        let (tokens, www, shop) = (Fake::default(), Fake::default(), Fake::default());
+        let (tokens, home, shop) = (Fake::default(), Fake::default(), Fake::default());
+        let www = Fake::default();
         broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("www", Box::new(www.clone()));
         let changed = || Envelope {
             to: "host".into(),
             method: "card_changed".into(),
@@ -3877,13 +3905,13 @@ mod tests {
         // No landing page runs: it goes nowhere, and is no host call.
         tokens.send_next(changed());
         assert!(poke(&mut broker, "tokens").is_empty());
-        broker.add_plugin("www", Box::new(www.clone()));
+        broker.add_plugin("home", Box::new(home.clone()));
         tokens.send_next(changed());
         assert!(
             poke(&mut broker, "tokens").is_empty(),
             "the driver is not asked anything"
         );
-        let told = www.last();
+        let told = home.last();
         assert_eq!(
             (told.from.as_str(), told.method.as_str(), told.request),
             ("tokens", "card_changed", 0)
@@ -3894,18 +3922,71 @@ mod tests {
             "which app: the broker's word"
         );
         assert!(shop.seen().iter().all(|e| e.method != "card_changed"));
+        assert!(
+            www.seen().iter().all(|e| e.method != "card_changed"),
+            "the app called www has no standing by its name"
+        );
         // The landing page's own changes are not told to itself.
-        let before = www.seen().len();
-        www.send_next(changed());
-        poke(&mut broker, "www");
+        let before = home.seen().len();
+        home.send_next(changed());
+        poke(&mut broker, "home");
         assert_eq!(
-            www.seen()
+            home.seen()
                 .iter()
                 .filter(|e| e.method == "card_changed")
                 .count(),
             1
         );
-        assert!(www.seen().len() > before);
+        assert!(home.seen().len() > before);
+    }
+
+    /// THE LANDING PAGE'S PLUGIN NEED NOT KNOW `card_changed`. It is told
+    /// as a notification: under no number, and with nothing kept open for
+    /// an answer. A module built on the library answers a REQUEST it has
+    /// no method for by saying so, and a notification it has no method
+    /// for with nothing (`psibase_client_plugin::rt`); the landing plugin
+    /// of this test does the same. So after two changes: the app whose
+    /// state changed was told nothing back, the driver was asked nothing,
+    /// neither count of the broker's moved, and the second change was
+    /// told as the first was. THE FAULT: the change told as a request of
+    /// the sender's: the landing plugin's "no such method" is carried
+    /// back to an app that asked nothing.
+    #[test]
+    fn a_landing_plugin_that_knows_no_card_changed_is_told_and_nobody_hears_of_it() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, home) = (Fake::default(), Fake::knows_no_method());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("home", Box::new(home.clone()));
+        let changed = || Envelope {
+            to: "host".into(),
+            method: "card_changed".into(),
+            ..Envelope::default()
+        };
+        tokens.send_next(changed());
+        let first = poke(&mut broker, "tokens").len();
+        tokens.send_next(changed());
+        let second = poke(&mut broker, "tokens").len();
+        let back: Vec<String> = tokens
+            .seen()
+            .iter()
+            .filter(|e| e.method != "login" && e.method != "poke")
+            .map(|e| format!("{} from {}", e.method, e.from))
+            .collect();
+        let told: Vec<u64> = home
+            .seen()
+            .iter()
+            .filter(|e| e.method == "card_changed")
+            .map(|e| e.request)
+            .collect();
+        assert_eq!(
+            (
+                back,
+                (first, second),
+                (broker.counters.stale_replies, broker.counters.refused),
+                told
+            ),
+            (vec![], (0, 0), (0, 0), vec![0, 0])
+        );
     }
 
     #[test]

@@ -109,8 +109,8 @@
 //    ONLY WHERE ALL OF THIS HOLDS; anything else goes back as it did:
 //    - nobody pressed for the round, and this page's record had the app entered as the account. (A sign-out the
 //      person pressed leaves no such record, and no quiet round is started for it: probe-answer.ts.)
-//    - the app is THE DOCK and the path is AN APP'S PLACE in it (`appPlaceInDock`). The dock's own page and the
-//      network's front page are a visitor's pages too: they stay as they are.
+//    - the app is THE DOCK and the path is AN APP'S PLACE in it (`appPlaceInDock`). The dock's own page is a
+//      visitor's page too, and a round into any other app is none of this rule's: both stay as they are.
 //    - the login failed FOR WANT OF THE KEY.
 //    - a key of the account is kept here (the vault's frame says so; where it is kept apart, see the end of this
 //      rule) AND THAT KEY WAS REPLACED (device.ts `keptKeyReplaced`). Asked last, and only where the rest holds. No

@@ -5,6 +5,12 @@ set), #3274 (the block id). This text is the bytes. Section 9 says which of it i
 which may still move; `NEXT.md` at the top of the branch says how much of it a node already
 runs.
 
+DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its checker by the WHOLE 32-byte
+hash of its code, where this text says 8 bytes, and the binding of an id (check 7a of
+section 5; native table 31) leaves. It is written out, with its bytes, its tests and the
+order of its build, in `claims-build.md`, "The whole hash". Until it is built this text
+describes what a node runs: every byte below is of the claim by id.
+
 Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
 says otherwise. "PSSZ" is the packed form every record of the chain uses.
 
@@ -1235,10 +1241,16 @@ removed (section 5, "Counted once" and "Code that is already stored"). Built: co
 to the upload that wrote the row; nothing counted at removal.
 
 **Not in this set:** a call by which verify code reads the transaction its claim is of
-(nothing needs it). The producers' own signatures change only in that a producer's claim
-names its checker by `codeId`, which must be code of an account that carries the flag
-`isVerify`; that list stays in the consensus record, and it is the only verify code a header
-ever carries. Checks of producers' signatures are not metered.
+(nothing needs it).
+
+**The producers' own signatures** change in three things, written out as step 5 of
+`claims-build.md` and not built. A producer's claim names its checker by the whole hash of
+its code, which must be code the consensus record lists: the code of an account that
+carries the flag `isVerify`. That code accepts only by returning `true` and is run by the
+rules of code named by its hash, as the code of a transaction's claim is. And it calls
+listed code only. The list stays in the consensus record, and it is the only verify code a
+header ever carries. A check of a producer's signature is counted, under one ceiling that
+is the same on every node; it states no budget, draws on none and is billed to nobody.
 
 ## 10. Vector files
 
@@ -1255,11 +1267,14 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
-node's code: a third reading of the rules. The script is held to its five files by its own
-check, `python3 -I vectors/claim_vectors.py --check`: it writes nothing, makes the five in
-memory, compares each byte for byte with the file beside it, names every one that differs
-and ends with status 1 where there is one. It is run by hand, with the checks of a commit:
-no test and no build runs it. Both nodes' tests and the browser library read the
+node's code: a third reading of the rules. It writes `vectors/checkers.json` too
+(`claims-build.md`, 3.4), its sixth file. The script is held to its six files by
+its own check, `python3 -I vectors/claim_vectors.py --check`: it writes nothing, makes the
+six in memory, compares each byte for byte with the file beside it, names every one that
+differs and ends with status 1 where there is one. It is run by hand, with the checks of a
+commit. And the tree's check of makers runs the script itself, into a folder of its own,
+and compares what it wrote with the six (`tools/check-vector-makers.py`, the test entry
+`vector-files-are-their-makers`). Both nodes' tests and the browser library read the
 files (the last, which states no rule, is read by the tests of the tools' compressor only:
 `rust/psibase_code_c/tests/c_interface.rs`). `claim-gas-unit.json` alone is written by the
 Rust node's engine crate, from counts made by hand: it is the engine's count, which no third

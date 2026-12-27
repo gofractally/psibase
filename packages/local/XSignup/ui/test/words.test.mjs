@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { api, beginErrorWords, createsAccounts, failedWords, hostLine, inviteErrorWords, noAccountsWords, providerErrorWords } from "../src/common.js";
 // The library's reader of the same answers, which these pages cannot import: held to the same words below.
 import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
+// The sign-in page's sentence where no account is made, which these pages cannot import either: held word for word below.
+import { closedWords as signInPageSays } from "../../../../user/Supervisor/ui/src/sign-in/new-here.ts";
 
 test("each way the provider can send the visitor back has its words; an unknown one a plain line", () => {
     assert.equal(providerErrorWords("other-browser"), "This sign-up was started in another browser; start again here.");
@@ -17,7 +19,10 @@ test("each way the provider can send the visitor back has its words; an unknown 
 });
 
 test("a sign-up that could not be begun: closed, an unknown provider, and anything else", () => {
-    assert.match(beginErrorWords(403, "x", "net.example"), /^net\.example isn't giving invitations here right now\. Ask someone/);
+    // Closed between the page's question and the press: the sentence that says whom to ask, the sign-in page's own.
+    // (The fault: "Ask someone who has an account to invite you", where nobody who has one can.)
+    assert.equal(beginErrorWords(403, "x", "net.example"), "To get an account on net.example, ask its administrator.");
+    assert.equal(beginErrorWords(403, "x", "net.example"), signInPageSays("net.example"));
     assert.match(beginErrorWords(404, "x", "n"), /no longer offered/);
     assert.equal(beginErrorWords(500, "The service's own words", "n"), "The service's own words");
     assert.equal(beginErrorWords(500, undefined, "n"), "Something went wrong. Try again.");
@@ -80,7 +85,7 @@ test("the service's own errors are read as before: its words, its code and its s
     // The refusal's form under another status is not a refusal.
     assert.equal((await asked(400, ABORT)).message, "Something went wrong. Try again.");
     // What the pages then show for it (how.js, name.js) is theirs: the status decides before the words.
-    assert.equal(beginErrorWords(403, "This sign-up was started in another browser.", "net.example"), "net.example isn't giving invitations here right now. Ask someone who has an account to invite you.");
+    assert.equal(beginErrorWords(403, "This sign-up was started in another browser.", "net.example"), "To get an account on net.example, ask its administrator.");
     assert.equal(beginErrorWords(500, (await asked(500, ABORT)).message, "n"), "the ticket is not known here");
     // An answer that is fine is the JSON it holds; one that is not JSON is nothing.
     assert.deepEqual(await asked(200, `{"ticket":"t"}`), { said: { ticket: "t" } });
@@ -104,13 +109,15 @@ test("the page offers an account only where the host says it is inviting and has
         assert.equal(createsAccounts(not), false, JSON.stringify(not));
 });
 
-test("where no account is created the page says so in its heading, and names the node's host as a person knows it", () => {
-    // The host is the node's (what the visitor typed, what the operator calls it), never this service's address on it.
-    const words = noAccountsWords("b.example", "The B Network");
+test("where no account is created the page says so in its heading, and under it whom to ask: the sign-in page's sentence, word for word", () => {
+    const words = noAccountsWords("The B Network");
     assert.equal(words.title, "This host does not create accounts");
-    assert.match(words.lede, /^New accounts on The B Network are made by invitation, and b\.example is not giving invitations\./);
-    // Where the page has no name for the network but the host's, the host is not said twice
-    assert.match(noAccountsWords("b.example", "b.example").lede, /^New accounts on b\.example are made by invitation, and this host is not giving invitations\./);
+    // One sentence, with the network's name in it, and nothing of how accounts are made.
+    assert.equal(words.lede, "To get an account on The B Network, ask its administrator.");
+    // The sign-in page's own (packages/user/Supervisor/ui/src/sign-in/new-here.ts, `closedWords`), whatever the name.
+    for (const network of ["The B Network", "b.example", "net"]) assert.equal(noAccountsWords(network).lede, signInPageSays(network), network);
+    // (The fault: an invitation spoken of where none can be had, "ask someone who has one to invite you".)
+    assert.doesNotMatch(`${words.title} ${words.lede}`, /invit/i);
     // (The fault: the words of a host that does create them.)
     assert.doesNotMatch(`${words.title} ${words.lede}`, /Create an account/);
 });

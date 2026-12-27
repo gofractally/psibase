@@ -33,7 +33,7 @@ namespace SystemService
    /// - A signature or a proof of possession: 96 bytes, the compressed point
    ///   of G2. Not the point at infinity; in the subgroup.
    ///
-   /// A method returns if what it was given is valid, and aborts if not.
+   /// A method returns `true` if what it was given is valid, and aborts if not.
    struct VerifyBls : psibase::Service
    {
       static constexpr auto     service      = psibase::verifier::bls;
@@ -66,7 +66,10 @@ namespace SystemService
       /// `keys` has at least one key. Each is checked as `verifySys` checks
       /// its key. A key listed twice counts twice: the caller lists each
       /// signer once.
-      void verifyAgg(psibase::Checksum256           hash,
+      ///
+      /// Answers `true` where the proof is that sum, and aborts with its
+      /// reason otherwise, as `verifySys` does.
+      bool verifyAgg(psibase::Checksum256           hash,
                      std::vector<std::vector<char>> keys,
                      std::vector<char>              proof);
 

@@ -383,9 +383,10 @@ pub fn hashing(wrong: bool, requests: &[(u64, u32, &str)]) -> Vec<u8> {
     hashing_module(wrong, requests, false)
 }
 
-/// [`hashing`] as the code a transaction's claim names by its id
-/// (doc/consensus/claims-build.md, 3.2): `called` makes the same checks
-/// and then accepts, by returning the one byte 01.
+/// [`hashing`] as the code a claim names: a transaction's
+/// (doc/consensus/claims-build.md, 3.2), or a producer's, which is a
+/// listed verify service (5.3). `called` makes the same checks and then
+/// accepts, by returning the one byte 01.
 pub fn hashing_checker(wrong: bool) -> Vec<u8> {
     hashing_module(wrong, &[], true)
 }

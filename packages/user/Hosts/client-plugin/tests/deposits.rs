@@ -181,7 +181,9 @@ const CAP_ANSWER: &str = r#"{"data":{"deposit":{"account":"alice","host":"hostb"
 
 /// THE PERSON'S CAP AND WHAT A HOST DREW ARE TOLD TO THE HOSTS PAGE AND THE DOCK, and to no other app (S2 of
 /// the landing review: any app's plugin could ask, signed in). A gate that lets any signed-in caller through,
-/// or one that asks the chain before it looks who asks, fails here.
+/// or one that asks the chain before it looks who asks, fails here. THE DOCK IS THE PLUGIN OF `home`: the app of
+/// the name the landing page had before (`www`, which no package makes) is any other app, and so is a page of
+/// the dock's (a view is not its plugin).
 #[test]
 fn the_cap_is_told_to_the_own_page_and_the_dock_only() {
     broker::reset();
@@ -197,18 +199,19 @@ fn the_cap_is_told_to_the_own_page_and_the_dock_only() {
         ("ipfs/view", "ipfs"),
         ("ipfs", "ipfs"),
         ("ipfs", "hosts"),
-        ("chat", "www"),
+        ("chat", "home"),
+        ("www", "www"),
+        ("home/view", "home"),
         ("hosts", "hosts"),
     ] {
+        let said = call(from, origin, 5, "my_cap", host.clone(), &mut asked);
         assert!(
-            call(from, origin, 5, "my_cap", host.clone(), &mut asked)
-                .unwrap_err()
-                .contains("own page only"),
-            "{from} from {origin}"
+            matches!(&said, Err(words) if words.contains("own page only")),
+            "{from} from {origin} was not refused: {said:?}"
         );
     }
     assert!(asked.is_empty(), "and the chain was not asked for them");
-    for (n, (from, origin)) in [("hosts/view", "hosts"), ("www", "www")]
+    for (n, (from, origin)) in [("hosts/view", "hosts"), ("home", "home")]
         .into_iter()
         .enumerate()
     {

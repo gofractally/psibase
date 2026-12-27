@@ -167,6 +167,24 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# A claim names its code by the whole hash, and no file names code by a
+# shorter name unseen (gofractally/psibase#3275). The script holds the
+# patterns and the list of the files that still hold one, each with its
+# keeper, the step that mends it and its kind: a file that is not listed
+# fails, and so does a listed file that holds none any more. Reads the
+# tracked files, so it needs no build. -unit is the patterns' and the
+# list's own cases.
+add_test(
+    NAME code-is-named-by-its-hash
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-code-by-hash.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME code-is-named-by-its-hash-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-code-by-hash.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(code-is-named-by-its-hash code-is-named-by-its-hash-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
 # No service takes a request's session as it comes: every read of one
 # (RTransact getSession, getUser, lookupSession) in a service's source is
 # passed through sessionUser or asks sessionSpeaks (or their two twins for a

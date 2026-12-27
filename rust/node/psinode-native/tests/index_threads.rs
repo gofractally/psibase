@@ -1202,17 +1202,30 @@ fn genesis(load: Load) -> SignedTransaction {
     };
     let mut data = data;
     if load == Load::Sha {
-        // (the flag of a verify service: proof verification runs no other)
-        data.services
-            .push(service("idxsha", CodeRow::IS_VERIFY, hashing(false, &[])));
-        data.services
-            .push(service("idxshabad", CodeRow::IS_VERIFY, hashing(true, &[])));
+        // (the flag of a verify service: proof verification runs no other.
+        // And the accepting return: a run in the listed mode that ends
+        // without it is a claim not accepted, so the two answer `true`
+        // after their checks, in every kind of run)
+        data.services.push(service(
+            "idxsha",
+            CodeRow::IS_VERIFY,
+            hashing_checker(false),
+        ));
+        data.services.push(service(
+            "idxshabad",
+            CodeRow::IS_VERIFY,
+            hashing_checker(true),
+        ));
         // (code that a transaction's claim names by its id: held by an
         // account, which needs no flag for it)
         data.services
             .push(service("idxshav", 0, hashing_checker(false)));
         data.services
             .push(service("idxshavbad", 0, hashing_checker(true)));
+        // (and the same checks without the accepting return, which a claim
+        // names to no avail)
+        data.services
+            .push(service("idxshamute", 0, hashing(false, &[])));
     }
     if load == Load::Sequence {
         data.services.push(service("idxseq", 0, sequencing()));
