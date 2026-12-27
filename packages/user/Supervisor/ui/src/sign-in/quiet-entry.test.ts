@@ -42,6 +42,28 @@ describe("whether the note is left for the visit to the vault's own page (`leave
     });
 });
 
+// (gofractally/psibase#3413, rule 6. What the vault's own page then does with the note is held in arrival-round-note.test.ts.)
+describe("whether the note is left in the round that takes up an arrival (`leavesNote`, rule 6)", () => {
+    /** What the page knows of the round: it is not the dock's own, it came with the vault's request, and this load took up an arrival of this account at this app. */
+    const arrivalWithRequest = { dock: false, withRequest: true, arrival: true };
+    it("it is: the round is not quiet and not the dock's own, the record has the app entered as the account, the round came with the vault's request, and this load took up an arrival of this account at this app", () => {
+        // FAULT (the note is left as before #3413: in a round nobody pressed for and in the dock's own, and in no other): red here.
+        expect(leavesNote(pressed, arrivalWithRequest)).toBe(true);
+    });
+    it("NOT without the vault's request: no frame under the app's pages asked for keys to be placed", () => {
+        // FAULT (an arrival that was taken up leaves the note whether or not the round came with a request): red here.
+        expect(leavesNote(pressed, { dock: false, withRequest: false, arrival: true })).toBe(false);
+    });
+    it("NOT where this load took up no arrival of this account at this app, with the request all the same: the round is any other a person pressed for", () => {
+        // FAULT (a round with the vault's request leaves the note, arrival or none): red here.
+        expect([leavesNote(pressed, { dock: false, withRequest: true, arrival: false }), leavesNote(pressed, { dock: false, withRequest: true })]).toEqual([false, false]);
+    });
+    it("NOT where the record does not have the app entered as the account: the note would say what the record does not", () => {
+        // FAULT (an arrival that was taken up leaves the note whatever the record says): red here.
+        expect(leavesNote({ quiet: false, entered: false }, arrivalWithRequest)).toBe(false);
+    });
+});
+
 describe("the mark of the vault's note, out of what the vault's frame answered when it was told (`noteMark`)", () => {
     const MARK = "AAECAwQFBgcICQoLDA0ODw";
     it("is the answer's `mark` where that is one: 22 characters of A-Z a-z 0-9 - _", () => {

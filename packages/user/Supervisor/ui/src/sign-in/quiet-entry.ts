@@ -38,7 +38,7 @@
 //    which they never asked for.
 //
 // A round a person pressed for is none of this: everything there is as it
-// was. With ONE exception, and of rule 1 alone:
+// was. With TWO exceptions, both of rule 1 alone (rules 5 and 6):
 //
 // 5. THE DOCK'S OWN ROUND THAT CAME WITH THE VAULT'S REQUEST LEAVES THE NOTE
 //    OF RULE 1 TOO (`leavesNote`; gofractally/psibase#3359). The dock sends
@@ -62,6 +62,36 @@
 //    extended to it (it does not go on without a login, a login is taken
 //    back as in any round a person pressed for, and it is never sent
 //    straight back).
+//
+// 6. THE ROUND THAT TAKES UP AN ARRIVAL LEAVES THE NOTE OF RULE 1 TOO
+//    (`leavesNote`; gofractally/psibase#3413). A sign-up ends on the vault's
+//    own page, which sends the person straight to the app. In a browser
+//    that keeps a framed page's storage apart, the supervisor's frame there
+//    sends them round by this page once, at once (../arrive.ts): this
+//    page's own session is made from the guest's login, which is good for
+//    two minutes, and nothing else brings a new person to a sign-in page
+//    in that time. The round comes from the app's entering page with the
+//    request of the vault's frame under the app's pages (`enter`), is not
+//    quiet, and goes by the vault's own page: the frame here has no key of
+//    an account that was made on the vault's own page. Without the note
+//    that page put its question, "Let <app> use <account>?", at the end of
+//    every sign-up, for the grant it had made itself a moment before. With
+//    it, that page decides as it does for the rounds of rules 1 and 5, BY
+//    ITS OWN TWO CONDITIONS (Vault enter/again.ts): where they do not hold
+//    (the app was never given the account, as where the sign-up began at
+//    another host's page; a sign-out since; a vault locked or a key that
+//    went), the question, as ever.
+//    ONLY THE ROUND IN WHICH THIS LOAD TOOK THE ARRIVAL UP, for the account
+//    and the app of that arrival (../arrived-list.ts `settleArrivals`, which
+//    empties the note before anything else, and `arrivedAt`: a later round
+//    finds no arrival, and one whose app was logged out of since is not
+//    taken up at all); ONLY WITH A REQUEST; and ONLY WHERE THIS PAGE'S
+//    RECORD HAS THE APP ENTERED AS THE ACCOUNT, which is what the note says.
+//    The taking up wrote that into the record on this same load, so it
+//    holds wherever an arrival was taken up; it is asked all the same, so
+//    that the note never says what the record, as read, does not. And only
+//    the note: rules 2 to 4 are not extended to it, as for rule 5. They
+//    take the round alone, and are not told of an arrival.
 
 /** What kind of round it is, for these rules. */
 export interface QuietEntry {
@@ -85,21 +115,25 @@ export const forWantOfKey = (failure: unknown): boolean => /No key for this acco
 /** Whether the vault is told, for its own page, that this page's record has the app entered as the account. */
 export const tellsVault = (round: QuietEntry): boolean => round.quiet && round.entered;
 
-/** What the address says of a round that is not quiet, for rule 5. */
+/** What the page knows of a round that is not quiet, for rules 5 and 6: what its address says, and what this load took up. */
 export interface DockRound {
     /** The round is the dock's own (sign-in/key-again.ts `isDockRound`: `asked=1`, and the app is the dock). */
     dock: boolean;
     /** It came with a request of the vault's frame under the app's pages (`enter`). */
     withRequest: boolean;
+    /** This load took up an arrival of the round's account at the round's app (../arrived-list.ts `arrivedAt`, of what `settleArrivals` answered). Not said: none. */
+    arrival?: boolean;
 }
 
 /**
- * WHETHER THE NOTE IS LEFT for the visit to the vault's own page (rules 1 and 5): in the round of rule 1; and in the
- * dock's own round that came with the vault's request, where this page's record had the dock entered as the account.
- * Asked in ONE place, where the tab is sent to the vault's own page (main.ts `submitSession`). What the round is for
- * the rules 2 to 4 is not asked here and is not changed by it: `tellsVault` and the others take the round alone.
+ * WHETHER THE NOTE IS LEFT for the visit to the vault's own page (rules 1, 5 and 6): in the round of rule 1; in the
+ * dock's own round that came with the vault's request; and in the round with the vault's request in which this load
+ * took up an arrival of the account at the app. In each only where this page's record had the app entered as the
+ * account. Asked in ONE place, where the tab is sent to the vault's own page (main.ts `submitSession`). What the round
+ * is for the rules 2 to 4 is not asked here and is not changed by it: `tellsVault` and the others take the round alone.
  */
-export const leavesNote = (round: QuietEntry, address: DockRound): boolean => round.entered && (round.quiet || (address.dock && address.withRequest));
+export const leavesNote = (round: QuietEntry, address: DockRound): boolean =>
+    round.entered && (round.quiet || (address.withRequest && (address.dock || address.arrival === true)));
 
 /**
  * THE NOTE'S MARK, out of what the vault's frame answered when it was told

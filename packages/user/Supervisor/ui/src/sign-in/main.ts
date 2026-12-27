@@ -791,7 +791,15 @@ const submitSession = async (
         // gofractally/psibase#3359): the keys under the dock's pages are placed again with no question where the
         // vault's own two conditions hold, and with its question where they do not. Nothing else of a quiet round is
         // that round's: `quiet` below is as the address says.
-        const entered = entry && leavesNote(entry.round, { dock: isDockRound(query, destination.app), withRequest: fromEnteringPage() }) ? await tellVaultEntered(destination.app, account) : undefined;
+        // AND IN THE ROUND IN WHICH THIS LOAD TOOK UP AN ARRIVAL of the account at the app, with the vault's request
+        // (quiet-entry.ts rule 6; gofractally/psibase#3413): the round the arriving frame sends a new account on
+        // where its storage is kept apart (../arrive.ts). The vault's own page made that grant a moment ago and gives
+        // it again unasked where its own two conditions hold; without the note every sign-up there ended on its
+        // question.
+        const entered =
+            entry && leavesNote(entry.round, { dock: isDockRound(query, destination.app), withRequest: fromEnteringPage(), arrival: arrivedAt(arrivedNow, destination.app, account) })
+                ? await tellVaultEntered(destination.app, account)
+                : undefined;
         const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
