@@ -131,7 +131,12 @@ export interface DeviceAccounts {
  */
 export const NETWORK_KEY = "psibase.network.v1";
 
-export const loadDevice = (): DeviceAccounts => {
+/**
+ * THE RECORD AS IT IS STORED, FOR WHOEVER WRITES IT: the account in front (`current`) is the one the record stores
+ * where that account is listed, and NOBODY otherwise. Every function here that writes the record back starts from
+ * this one, so that nobody is put in front by a write that was about something else.
+ */
+const storedDevice = (): DeviceAccounts => {
     // (Accounts made on the vault's own page, which came by none of these pages: arrived-list.ts.)
     if (window.top === window) takeUpArrivals();
     try {
@@ -139,15 +144,27 @@ export const loadDevice = (): DeviceAccounts => {
             window.localStorage.getItem(DEVICE_KEY) ?? "{}",
         ) as Partial<DeviceAccounts>;
         const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
-        const current = accounts.some((a) => a.name === parsed.current)
-            ? parsed.current
-            : accounts[0]?.name;
+        const current = accounts.some((a) => a.name === parsed.current) ? parsed.current : undefined;
         return { ...parsed, accounts, current };
     } catch {
         return { accounts: [] };
     }
 };
 
+/**
+ * THE RECORD FOR ITS READERS. Where it stores nobody in front who is listed, `current` is A GUESS here: the first
+ * account, for a page that has to select or name one (the accounts' page, the foot). It says nothing of who is
+ * signed in (`signedInAs` reads what is stored), AND IT IS NEVER WRITTEN BACK: what is read here is not handed to
+ * `saveDevice` (`storedDevice` is). Written back, the guess became the account in front: once the one in front was
+ * removed from this browser, the next write of the record, whatever it was about, put the next account in the list
+ * there, and the wallet, the network's front page and the dock were entered as it with no log-in and no switch.
+ */
+export const loadDevice = (): DeviceAccounts => {
+    const device = storedDevice();
+    return device.current === undefined && device.accounts.length ? { ...device, current: device.accounts[0]?.name } : device;
+};
+
+/** Writes the record. Handed what `storedDevice` answered with the writer's own change, never what `loadDevice` did. */
 const saveDevice = (device: DeviceAccounts) => {
     window.localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
     // What a frame of this origin can see under any app's page (signed-mark.ts).
@@ -175,7 +192,7 @@ export const rememberOnDevice = (
     held = true,
     source?: "imported",
 ) => {
-    const device = loadDevice();
+    const device = storedDevice();
     // The account's passkey is known from when it was last used here; the
     // facts in `entry` come from the chain and say nothing of it. Nor do
     // they say that a terminal was handed the signing key, which stays
@@ -198,7 +215,10 @@ export const rememberOnDevice = (
                 signsInBy(before) === "key",
             ),
         ),
-        current: makeCurrent ? entry.name : (device.current ?? entry.name),
+        // WHO IS IN FRONT: this account where the caller says so (a log-in). Else whoever the record stores; and
+        // with nobody stored, this account ONLY WHERE THE BROWSER LISTED NONE (the first account brought to it, as
+        // ever). A browser that lists accounts and has nobody in front keeps nobody there through this write.
+        current: makeCurrent ? entry.name : (device.current ?? (device.accounts.length === 0 ? entry.name : undefined)),
         // The name chosen with the passkey is spoken for once it is an
         // account, and the passkey made for it is then that account's.
         pendingName: device.pendingName === entry.name ? undefined : device.pendingName,
@@ -208,7 +228,7 @@ export const rememberOnDevice = (
 };
 
 export const setCurrent = (name: string | undefined) =>
-    saveDevice({ ...loadDevice(), current: name });
+    saveDevice({ ...storedDevice(), current: name });
 
 /** The record with `name`'s entry marked as signed out, or with the mark taken away; no other entry is touched. */
 export const withSignedOut = (device: DeviceAccounts, name: string, out: boolean): DeviceAccounts => ({
@@ -239,7 +259,7 @@ export const sameAccount = (a: unknown, b: unknown): boolean => {
  */
 export const markSignedOut = (name: string, out: boolean) => {
     if (!out) forgetSignedOut(name);
-    const device = loadDevice();
+    const device = storedDevice();
     const entry = device.accounts.find((a) => sameAccount(a.name, name));
     if (!entry || !!entry.signedOut === out) return;
     saveDevice(withSignedOut(device, entry.name, out));
@@ -293,7 +313,7 @@ export const accountsAsDrawn = (): DeviceEntry[] => loadDevice().accounts.map((a
  * away.
  */
 export const noteCredential = (name: string, credentialId: string, byKey: boolean) => {
-    const device = loadDevice();
+    const device = storedDevice();
     if (!device.accounts.some((a) => a.name === name)) return;
     saveDevice({
         ...device,
@@ -372,7 +392,7 @@ export const withWayFor = (name: string, params: Record<string, string>): Record
  * browser.
  */
 export const noteTerminal = (name: string, activeSeq: string, at: number) => {
-    const device = loadDevice();
+    const device = storedDevice();
     const before = device.accounts.find((a) => a.name === name);
     if (!before) return;
     if (before.terminal?.at === at && before.terminal.activeSeq === activeSeq) return;
@@ -399,7 +419,7 @@ export const credentialFor = (name: string): Uint8Array | undefined => {
 };
 
 export const dropFromDevice = (name: string) => {
-    const device = loadDevice();
+    const device = storedDevice();
     saveDevice({
         ...device,
         accounts: device.accounts.filter((a) => a.name !== name),
@@ -421,7 +441,7 @@ export const carryPasskey = (name?: string) =>
     saveDevice({ accounts: [], carriedPasskey: true, ...(name ? { pendingName: name } : {}) });
 
 export const dropPendingName = () => {
-    const { pendingName: _dropped, pendingMade: _made, ...rest } = loadDevice();
+    const { pendingName: _dropped, pendingMade: _made, ...rest } = storedDevice();
     saveDevice(rest);
 };
 
@@ -430,7 +450,7 @@ export const dropPendingName = () => {
  * now, which one (see `pendingMade`).
  */
 export const notePending = (name: string, madeCredentialId?: string) =>
-    saveDevice({ ...loadDevice(), pendingName: name, pendingMade: madeCredentialId });
+    saveDevice({ ...storedDevice(), pendingName: name, pendingMade: madeCredentialId });
 
 /**
  * The choice made for `app`: an account this browser can sign in as, "" for
@@ -520,7 +540,7 @@ export const appsEnteredAs = (account: string): string[] => {
  */
 export const rememberChoice = (app: string, account: string | undefined) => {
     if (account && nodeOwn(app)) return;
-    const device = loadDevice();
+    const device = storedDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
 };
 
@@ -536,7 +556,7 @@ export const notePasskey = (details: {
     displayName?: string;
     pendingName?: string;
 }) => {
-    const device = loadDevice();
+    const device = storedDevice();
     saveDevice({
         ...device,
         userId: details.userId ?? device.userId,
@@ -1033,7 +1053,7 @@ export const syncAccounts = async (
     // always come from the chain.
     const noted = notesOnChain(unlocked.notes, unlocked.chainId);
     const carried = noted.names;
-    if (unlocked.notes) saveDevice({ ...loadDevice(), notedElsewhere: noted.elsewhere });
+    if (unlocked.notes) saveDevice({ ...storedDevice(), notedElsewhere: noted.elsewhere });
     const listed = await fetchList(listStore(net, unlocked))
         .then((list) => list.accounts.map((a) => a.name))
         .catch(() => [] as string[]);

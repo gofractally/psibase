@@ -87,6 +87,7 @@ import {
     recheckDevice,
     rememberOnDevice,
     settleWayFor,
+    signedInAs,
     signsInHere,
     syncAccounts,
     wayBackHere,
@@ -395,6 +396,14 @@ describe("THE PASSKEY'S LIST (`syncAccounts`) and an account the dock signed out
             plugins: [`adoptVaultAccountFor supervisor ${SIGNED}`],
             noted: [],
         });
+    });
+
+    it("NOBODY IN FRONT STAYS NOBODY THROUGH IT: what the passkey notes for other networks is written to the record, and no account is put in front by that write", async () => {
+        // (An account listed with its key, and nobody stored as the one in front.)
+        keep([signedIn({ credentialId: PASSKEY })]);
+        await syncAccounts(net, { ...used(PASSKEY, false), notes: { accounts: ["zed@00ff"] } });
+        const stored = JSON.parse(window.localStorage.getItem(DEVICE)!) as { current?: string; notedElsewhere?: string[] };
+        expect({ front: signedInAs(), stored: stored.current, elsewhere: stored.notedElsewhere }).toEqual({ front: undefined, stored: undefined, elsewhere: ["zed@00ff"] });
     });
 });
 
