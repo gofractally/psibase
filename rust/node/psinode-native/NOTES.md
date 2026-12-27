@@ -45,7 +45,7 @@ open. `writeOnly` differs, and has to: see "What differs".
 | `src/fork_db_snapshot.rs` | added by T26: `LightHeaderState`, `SnapshotLoader`, `SnapshotSender`, `apply_snapshot` and the rest of the snapshot side of `ForkDb` (see "Snapshots in the fork database" below) | `ForkDb.hpp:539-812`, `:1306-1493`, `ForkDb.cpp:6-21` |
 | `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
 | `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
-| `tests/native_functions.rs`, `tests/data/conformance-scripts.json` | 157 host-function scripts held to `doc/consensus/host-api-vectors/conformance.json` (written by this node, `PSIBASE_WRITE_VECTORS=1`), and the cases for the modes a chain service cannot reach | |
+| `tests/native_functions.rs`, `tests/data/conformance-scripts.json` | 169 host-function scripts held to `doc/consensus/host-api-vectors/conformance.json` (written by this node, `PSIBASE_WRITE_VECTORS=1`), and the cases for the modes a chain service cannot reach | |
 | `../psinode-replay/` | the replay library and the `psinode-replay` binary; `tests/replay.rs` | plan T13 |
 | `../conformance/` | the conformance service (Rust, `no_std`, 10 KB of wasm; the operations are in the head of its `src/lib.rs`), its build script | plan W2 |
 | `../psinode-difftest/capture/capture_chain.py` | extended: records the node's answer to every pushed transaction; failing transactions; the conformance cases | |

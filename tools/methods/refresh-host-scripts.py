@@ -53,7 +53,7 @@ def refresh(scripts):
     code = {key + old["conformcap"][::-1]: key + new["conformcap"][::-1]}
 
     # A changed script layout needs a review before baselining new answers.
-    for group, expected, kind in [(calls, 21, "calls"), (opens, 29, "opens"), (code, 1, "code row")]:
+    for group, expected, kind in [(calls, 22, "calls"), (opens, 29, "opens"), (code, 1, "code row")]:
         matches = 0
         for script in scripts:
             buf = data[script["name"]]
