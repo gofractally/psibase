@@ -211,9 +211,13 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
  * unread, in the address of the vault's page (enter.ts `signer`). Nothing
  * where the frame shares the vault's storage, keeps a key, or could not be
  * asked: the visit is then as it always was.
+ * `refused`: THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY (main.ts
+ * `enterApp`, and nowhere else). The frame is told so with this request: a
+ * key it keeps is then not the one the network takes, and does not hold its
+ * request back.
  */
-export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
-    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+export const vaultKeyRequest = (account: string, refused = false): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account, ...(refused ? { refused: true } : {}) }).then(
         (answer) => (typeof answer.request === "string" ? answer.request : undefined),
         () => undefined,
     );

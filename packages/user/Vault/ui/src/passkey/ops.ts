@@ -545,7 +545,12 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // the vault's own storage the key store is that one; where it keeps a key that stands, that key signs.
             // (One from before the account last left this browser signs nothing: it does not hold the request back,
             // and what is carried here takes its place, `keepAccountKey`.)
-            if ((await seesOwnPage()) || (await keepsAccountKey(account, epochs()))) return {};
+            // NOR DOES A KEPT KEY HOLD IT BACK WHERE THE SIGN-IN PAGE SAYS THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT
+            // OF THE KEY (`refused`, taken only as `true`): the key kept here stands by its epoch and is not the one
+            // the network takes (it was replaced on another device, where no epoch of this browser moves). Nothing is
+            // forgotten on that word. The vault's own page, which reads the chain, asks what it asks before the
+            // passkey is used, and what it then seals to this request takes the old key's place.
+            if ((await seesOwnPage()) || (request.refused !== true && (await keepsAccountKey(account, epochs())))) return {};
             const made = await newRequestKey();
             await putRecord({ id: KEY_REQUEST, account, ...made, at: Date.now() } satisfies KeyRequest);
             return { request: encodeRequest({ ...made, shared: false }) };

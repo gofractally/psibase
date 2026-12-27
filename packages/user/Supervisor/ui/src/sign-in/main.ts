@@ -1201,16 +1201,20 @@ const enterApp = async (
             // its key. The passkey is not asked for that. THE LOGIN IS OWED (enter.ts `owesLogin`): the visitor
             // goes on to the vault's own page, which asks what it asks, and hands the frame here the account's
             // signing key in the visit in which it gives the app's pages theirs. The login is made when the visitor
-            // is back (`resumeHandOver`). Where the frame gives no request to carry there (it keeps a key, which is
-            // then not the one the network takes), nothing is owed and the failure is the caller's, as before: the
-            // passkey.
+            // is back (`resumeHandOver`).
+            // AND WHERE THE FRAME KEEPS A KEY THAT IS NOT THE ONE THE NETWORK TAKES (the account's signing key was
+            // replaced on another device): THE FRAME IS TOLD THAT THE LOGIN WAS JUST REFUSED FOR WANT OF THE KEY
+            // (passkey.ts `vaultKeyRequest`, `refused`), and gives its request all the same. The login is owed there
+            // too, and the round goes by the vault's own page, which asks what it asks BEFORE the passkey is used.
+            // Where the frame gives no request to carry there (it could not be asked, or says after all that it
+            // shares the vault's storage), nothing is owed and the failure is the caller's, as before: the passkey.
             let signer: string | undefined;
             if (forWantOfKey(e)) {
                 const without = owedWithoutKey(account);
                 const cameBackWithout = Date.now() - Number(window.sessionStorage.getItem(without) ?? 0) < 10 * 60 * 1000;
                 window.sessionStorage.removeItem(without);
                 const keyFile = loadDevice().accounts.find((a) => a.name === account)?.source === "imported";
-                if (owesLogin({ quiet: round.quiet, apart, keyFile, cameBackWithout }, e)) signer = await vaultKeyRequest(account);
+                if (owesLogin({ quiet: round.quiet, apart, keyFile, cameBackWithout }, e)) signer = await vaultKeyRequest(account, true);
             }
             if (!signer) throw e;
             owed = { signer };
