@@ -675,12 +675,24 @@ pub struct Consensus {
 impl Consensus {
     /// LISTED CODE, BY ITS ID (doc/consensus/claims-build.md, 5.2): the
     /// entry of `services` of `vmType` 0 whose `codeHash` begins with
-    /// `id`, if the record has one.
+    /// `id`, if the record has one. The id of an entry is the first 8
+    /// bytes of its hash ([`crate::code_id`]) and nothing of its account.
     ///
-    /// NOT BUILT: this answers none for every id, and the test beside it
-    /// is red until it is built.
-    pub fn listed(&self, _id: crate::CodeId) -> Option<&BlockHeaderAuthAccount> {
-        None
+    /// THE ONE PLACE THAT SAYS WHAT A RECORD LISTS UNDER AN ID: whoever
+    /// reads a consensus record for the code a claim names asks this, a
+    /// node for its own chain's record and a service for another chain's.
+    ///
+    /// 8 zero bytes name no code, and nothing is listed under them though
+    /// an entry's hash begin so. An entry of another `vmType` is not
+    /// listed code. Where two entries have the id (two accounts that hold
+    /// one code have the same hash), the first in the record's order.
+    pub fn listed(&self, id: crate::CodeId) -> Option<&BlockHeaderAuthAccount> {
+        if id == [0; 8] {
+            return None;
+        }
+        self.services
+            .iter()
+            .find(|entry| entry.vmType == 0 && crate::code_id(&entry.codeHash) == id)
     }
 }
 

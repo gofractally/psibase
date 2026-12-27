@@ -7622,10 +7622,11 @@ step, from this text and the vector files:
 
 ## Step 5: the producers' list by id, the relay, what a signer is told
 
-NOT BUILT. This is the text the step is built from, tests first: the rules (5.2 to 5.8),
-what moves in `claims.md` (5.9), the tests that fail first (5.10), the open points (5.11),
-and the order of the build with what the node program written in C++ owes after each step
-(5.12). It is built in Rust and waits for nothing on the other side. What it says of the
+NOT BUILT, but for the steps that 5.12 marks BUILT. This is the text the step is built
+from, tests first: the rules (5.2 to 5.8), what moves in `claims.md` (5.9), the tests that
+fail first (5.10), the open points (5.11), and the order of the build with what the node
+program written in C++ owes after each step (5.12). It is built in Rust and waits for
+nothing on the other side. What it says of the
 code as it stands was read in the tree this set stands on; where a statement rests on a
 search, or on this text, and not on a function's body, it says NOT READ or INFERRED.
 
@@ -8367,7 +8368,7 @@ reading, with no line written.
 
 | Step | What | Tests of 5.10 | Size | Owed after it by the node program written in C++ |
 |---|---|---|---|---|
-| 5a | The library: `Consensus::listed`. No caller yet | 1 | about 100 lines | the same function in its library, used by 5c's twin |
+| 5a | The library: `Consensus::listed`. No caller yet. BUILT (`rust/psibase/src/block.rs`, with test 1 beside it) | 1 | about 100 lines | the same function in its library, used by 5c's twin |
 | 5b | A listed checker accepts by `01` only; the tests' verify services return `true` | 6 | about 200 lines | the same in its listed mode; its builds of the checkers return `true` (3.3, owed already) |
 | 5c | THE FLIP, one landing: the auth state's bindings; P0 to P4; C1 to C3; L5 by id, with the third write and one id one code; `Producers`; `verifyAgg` returns `true`; a prover's answer; everything that forms a producer's claim | 2 to 5, 7 to 16, 18 to 22 | about 2,500 lines, half of them tests and what forms a claim; the largest step | all of it. Until its twin lands the two node programs make no network together: one reads a producer's 8 bytes as an id, the other as an account |
 | 5d | The first block held to the claims rule | 17 | about 150 lines | the same check at its first block |
