@@ -36,8 +36,7 @@
 //   - no passkey is made for a name whose account this browser already
 //     holds: the vault's window, opened for a name the invitation's page
 //     found free before the account was made here, makes none and goes,
-//     and the invitation's page says so and asks for another name (NOT YET
-//     TAKEN: see the step);
+//     and the invitation's page says so and asks for another name;
 //   - a passkey is thrown away only when the chain says it opens nothing: a
 //     name that is "taken" may be the visitor's own account, made from a
 //     page that was cut off, and then the passkey signs them in to it;
@@ -119,8 +118,8 @@ const wrong = [];
 /**
  * THE HOLD LINES A WHOLE WALK MAKES, with PLANTS and without: another number at the walk's end is a line that holds
  * something and was NOT REACHED, or one made twice, and the walk fails there, saying both numbers.
- * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", SET BY COUNTING,
- * NOT YET TAKEN; and the one of the step "brought to a second browser by its key".
+ * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the one of the
+ * step "brought to a second browser by its key".
  */
 const HOLDS_WHOLE = 10;
 let holdsMade = 0;
@@ -778,7 +777,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: in a browse
 // in the first invitation's tab and found free; the second invitation, in a second tab, makes the account under that
 // name, in this browser; the first tab's button is still live, and it is pressed.
 //
-// NOT YET TAKEN. THE STEP HOLDS THE VAULT'S PAGE AS MENDED: `held-here` ends as every other refusal does, by
+// THE STEP HOLDS THE VAULT'S PAGE AS MENDED: `held-here` ends as every other refusal does, by
 // `endInvite`, and the window closes itself. On pages that have `heldHere` without that mend the window rests on a
 // screen of its own ("You already have this account"), and the step's first hold is red and says so; on pages without
 // `heldHere` the window asks the invitation's page, which says the name was taken, and the hold of what it says is red.
