@@ -526,14 +526,17 @@ def top_of(given):
 
 
 # What stands in for cargo-psibase in the self-test: `build --manifest-path M --target-dir T`.
-# It leaves a module named after the crate's package and says where and how it was started.
+# It leaves a module named after the crate's package and says where and how it was started;
+# for the crate MADE_FAILS names it fails and leaves nothing.
 MADE_BUILDER = r'''#!/bin/sh
 [ "$1" = build ] && [ "$2" = --manifest-path ] && [ "$4" = --target-dir ] && [ $# = 5 ] || exit 9
 crate=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$3")
+[ "$MADE_FAILS" = "$crate" ] && exit 1
 mkdir -p "$5/wasm32-wasip1/release"
 printf '\000asm\001\000\000\000' > "$5/wasm32-wasip1/release/$crate.wasm"
 { pwd; echo "$3"; echo "$5"; echo "$RUSTUP_TOOLCHAIN"
   echo "$CC_wasm32_wasip1"; echo "$AR_wasm32_wasip1"; echo "$CFLAGS_wasm32_wasip1"
+  echo "$CARGO_NET_OFFLINE $RUSTUP_AUTO_INSTALL"
 } > "$5/$crate.said"
 '''
 # What stands in for the compiler: it is of the release it is named by, unless MADE_RELEASE
@@ -616,7 +619,7 @@ def self_test_on_a_tree():
             os.chdir(root)
             os.environ['PATH'] = os.path.join(root, 'bin') + os.pathsep + kept.get('PATH', '')
             for unset in ('CC_wasm32_wasip1', 'AR_wasm32_wasip1', 'CFLAGS_wasm32_wasip1',
-                          'MADE_RELEASE'):
+                          'MADE_RELEASE', 'MADE_FAILS'):
                 os.environ.pop(unset, None)
             os.environ['WASI_SDK_PREFIX'] = '/made/sdk'
             os.environ['RUSTUP_TOOLCHAIN'] = 'named-by-the-environment'
@@ -660,11 +663,19 @@ def self_test_on_a_tree():
                 if len(refused) != 1 or refused[0].split(' ', 1)[0] != named:
                     wrong('%s was not refused by its name: %r' % (named, refused))
             os.rmdir(os.path.join(tree, folder, '.cargo'))
+            # A row whose manifest is not there: refused, by the manifest's name.
+            gone = os.path.join(tree, TABLE[0][1])
+            os.rename(gone, gone + '.away')
+            refused = table_errors(tree)
+            os.rename(gone + '.away', gone)
+            if len(refused) != 1 or refused[0].split(' ', 1)[0] != TABLE[0][1]:
+                wrong('a manifest that is not there was not refused by its name: %r' % refused)
 
             # THREE ROWS ARE BUILT, with SOURCE_DIR given three ways from a folder that is not
             # the tree's top. Each build is started in a folder of its own outside the tree
             # (gone afterwards), by the one command, with the compiler its file names and not
-            # the environment's, and the row's own variables set.
+            # the environment's, the row's own variables set, and cargo and rustup told to
+            # fetch and install nothing.
             for way, given in enumerate(('tree', os.path.join('.', 'tree'), tree)):
                 scratch = 'scratch-%d' % way
                 code, lines = told([given, scratch, '--only', 'accounts-service',
@@ -690,7 +701,7 @@ def self_test_on_a_tree():
                             said = file.read().splitlines()
                     except OSError:
                         said = []
-                    if len(said) != 7:
+                    if len(said) != 8:
                         wrong('%s was not built by the one command (SOURCE_DIR "%s")'
                               % (name, given))
                         continue
@@ -702,8 +713,21 @@ def self_test_on_a_tree():
                     if said[3] != channel:
                         wrong('%s was built with the compiler named "%s", not "%s" as its file '
                               'says' % (name, said[3], channel))
-                    if said[4:] != variables:
-                        wrong('%s was built with the variables %r' % (name, said[4:]))
+                    if said[4:7] != variables:
+                        wrong('%s was built with the variables %r' % (name, said[4:7]))
+                    if said[7] != 'true 0':
+                        wrong('%s was built with CARGO_NET_OFFLINE and RUSTUP_AUTO_INSTALL as '
+                              '"%s", not "true 0"' % (name, said[7]))
+
+            # A build that fails leaves no module: the one an earlier build left in the same
+            # target folder is not taken for it.
+            os.environ['MADE_FAILS'] = 'accounts-service'
+            code, lines = told([tree, 'scratch-0', '--only', 'accounts-service'])
+            del os.environ['MADE_FAILS']
+            if code != 1 or not any(line.startswith('accounts-service') and 'NOT BUILT' in line
+                                    for line in lines):
+                wrong('a build that failed was not "not built" where an earlier build had left '
+                      'its module: ended %d' % code)
 
             # A row whose variables name one that is not set is not built.
             del os.environ['WASI_SDK_PREFIX']
@@ -801,7 +825,8 @@ def self_test():
     say('check-stored-modules: self-test passed (%d differences worded; on a tree made here: '
         'the file that names each crate\'s compiler found three ways and its two refusals, a '
         'settings file of cargo refused under two names, three rows built by the one command '
-        'with SOURCE_DIR given three ways, a row left out for a variable not set, nothing '
+        'with SOURCE_DIR given three ways, a failed build not taken for an earlier one, a row '
+        'left out for a variable not set, a manifest that is not there refused, nothing '
         'written without --store, the warning and the refusal where the compiler found is not '
         'the one named, --store)' % len(cases))
     return 0
