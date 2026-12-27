@@ -2874,7 +2874,12 @@ class Live(cc.Capture):
                 break
             most += 1
         applied = most
-        self.check(most == 12 and depth_text % ceiling in (error or ''),
+        # (13: the bottom runs at call depth 14, the limit itself. Opening
+        # its table is no call since the C++ service library opens a
+        # service's own rows from the handle it starts with,
+        # gofractally/psibase#3406; it was 12 while that open was a call
+        # to db one level below the bottom.)
+        self.check(most == 13 and depth_text % ceiling in (error or ''),
                    'nest(%d) is the deepest applied on the Rust producer; nest(%d) fails with %r' % (most, most + 1, (error or '')[:80]))
         trace, error = nest(a, most, console=True)
         applied += error is None
