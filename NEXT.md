@@ -305,8 +305,9 @@ The rows are in `doc/consensus/cpp-follows.md`.
 
 Found beside it, and older than this change: the two node programs do not refuse alike a
 put or a remove under the prefix of the table of failed events in the write-only database.
-The Rust node program refuses it (now with a test); the one written in C++ takes it. Which
-is the rule is not decided (`doc/consensus/cpp-follows.md`, the last row of its table).
+The Rust node program refuses it (now with a test); the one written in C++ takes it. The
+Rust node program has the rule and the other follows (gofractally/psibase#3464;
+`doc/consensus/cpp-follows.md`, the last row of its table).
 
 **The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
 `81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
