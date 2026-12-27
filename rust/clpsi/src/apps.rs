@@ -223,18 +223,14 @@ impl Apps {
 
 /// [`Apps::candidates`], of the names given with `--dev`.
 ///
-/// THE FIXED NAMES ARE ACCOUNTS THAT PACKAGES OF THIS TREE MAKE, and no
-/// other. A name that stands here is asked for its files at every open
-/// with a home screen, with the session's token, and is listed among the
-/// person's apps where its site answers a view: a name no package makes
-/// would give that standing to whoever came to hold it.
+/// THE FIXED NAMES each have a terminal view in this tree, and stand in
+/// the order apps are shown in. The reason the list is kept to these: a
+/// name in this list is told who opens a terminal, each time one opens.
 fn candidates_with<'a>(dev: impl Iterator<Item = &'a String>) -> Vec<String> {
-    let mut names: Vec<String> = [
-        "tokens", "bridge", "profiles", "vserver", "nft", "sites", "ipfs",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let mut names: Vec<String> = ["tokens", "ipfs", "vserver", "accounts", "auth-sig"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     // (By name: `dev` is a map, whose own order is another in every
     // process, and the list is shown and numbered.)
     let mut dev: Vec<&String> = dev.collect();
@@ -266,17 +262,19 @@ mod tests {
         );
     }
 
-    /// NO NAME HAS A STANDING THAT NO PACKAGE OF THIS TREE GIVES IT. The
-    /// names `www`, `contacts` and `invite` are accounts no package here
-    /// makes: none of the three is looked at unasked. Given with `--dev`,
-    /// a name is the person's own word and is listed, after the fixed
-    /// ones. THE FAULT: one of them back among the fixed names.
+    /// SEVEN NAMES THE BASE GIVES NO STANDING ARE NOT LOOKED AT UNASKED:
+    /// `www`, `contacts`, `invite`, `nft`, `sites`, `bridge`, `profiles`.
+    /// None is given where the person names none. Given with `--dev`, a
+    /// name is the person's own word and is listed, after the fixed ones.
+    /// THE FAULT: one of the seven back among the fixed names.
     #[test]
-    fn a_name_no_package_makes_is_looked_at_only_where_the_person_names_it() {
-        let nobodys = ["www", "contacts", "invite"];
+    fn a_name_the_base_gives_no_standing_is_looked_at_only_where_the_person_names_it() {
+        let without_standing = [
+            "www", "contacts", "invite", "nft", "sites", "bridge", "profiles",
+        ];
         let none: [String; 0] = [];
         let unasked = candidates_with(none.iter());
-        let found: Vec<&str> = nobodys
+        let found: Vec<&str> = without_standing
             .into_iter()
             .filter(|name| unasked.iter().any(|listed| listed == name))
             .collect();
@@ -285,6 +283,49 @@ mod tests {
         assert_eq!(
             (found, asked.last().map(String::as_str), asked.len()),
             (vec![], Some("www"), unasked.len() + 1)
+        );
+    }
+
+    /// EVERY NAME GIVEN UNASKED HAS A TERMINAL VIEW IN THIS TREE: one of
+    /// the tree's lock files names a crate `<name>-cli-view`, which is what
+    /// the build calls an app's view. A name with no view would be asked
+    /// for its files at every open, and told who opens, for nothing.
+    ///
+    /// WHAT THIS DOES NOT HOLD: which packages make the account, on which
+    /// chain; and that a name which should stand is in the list. THE
+    /// FAULT: `nft`, which has no view, back among the fixed names.
+    #[test]
+    fn every_name_given_unasked_has_a_terminal_view_in_this_tree() {
+        // (The two workspaces that hold a view's crate: the packages', and
+        // that of vserver's view, which is one of its own.)
+        let locks = [
+            include_str!("../../../packages/user/Cargo.lock"),
+            include_str!("../../../packages/system/VirtualServer/cli-view/Cargo.lock"),
+        ];
+        let none: [String; 0] = [];
+        let without_a_view: Vec<String> = candidates_with(none.iter())
+            .into_iter()
+            .filter(|name| {
+                let crate_line = format!("name = \"{name}-cli-view\"");
+                !locks
+                    .iter()
+                    .any(|lock| lock.lines().any(|line| line == crate_line))
+            })
+            .collect();
+        assert_eq!(without_a_view, Vec::<String>::new());
+    }
+
+    /// THE FIXED NAMES STAND IN THE ORDER APPS ARE SHOWN IN, which one
+    /// function makes (`psibase_client_plugin::apps::in_order`): `clpsi
+    /// apps` prints them as the list has them. THE FAULT: two of them the
+    /// other way round.
+    #[test]
+    fn the_fixed_names_stand_in_the_order_apps_are_shown_in() {
+        let none: [String; 0] = [];
+        let fixed = candidates_with(none.iter());
+        assert_eq!(
+            fixed,
+            psibase_client_plugin::apps::in_order(fixed.clone(), |name| name.as_str())
         );
     }
 }
