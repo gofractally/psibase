@@ -2,10 +2,10 @@
 #
 #   <account> | <name> | <one line>
 #
-# Read by everything that shows an app by name, so that a person reads the same name everywhere and never an
-# account's name where a name exists: the dock (packages/user/Home), the network's landing page and its terminal
-# screen (packages/user/Www), the Terminal page's own list (packages/user/Cli/host) and clpsi (rust/clpsi), through
-# rust/psibase_client_plugin/src/apps.rs; the dock's page reads this file itself. The order is the dock's.
+# Read by everything that shows an app by name, so that a person reads the same name everywhere
+# and never an account's name where a name exists: the dock (packages/user/Home), whose page reads
+# this file itself, and, through rust/psibase_client_plugin/src/apps.rs, the App Store's client
+# plugin (packages/user/AppStore/client-plugin) and clpsi (rust/clpsi). The order is the dock's.
 # An app that is not here is shown by its account's name.
 tokens | Wallet | Your tokens: send, receive, and what is waiting for you.
 bridge | Token Bridge | Send tokens to an account on another network.
