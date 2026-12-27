@@ -2,7 +2,8 @@
 //! `api` (the interface crate) says what it does; this is how.
 //!
 //! What it holds: the open folder's entries (a transient table, read
-//! from the node and read again when the account's files change), the
+//! from the node and read again when the account's files change, and
+//! for a folder of its website when what is published for it does), the
 //! uploads (persistent rows, with each file's chunk hashes, so that an
 //! upload outlives the plugin), and the downloads that are open (in
 //! memory). It never holds a file that is stored as it is: at most one
@@ -292,28 +293,31 @@ async fn reload(at_least: Option<u32>) -> Result<Opened> {
 }
 
 /// Whether an event, as a subscriber is sent it, says that what is shown
-/// changed: it is the file store's "this account's files changed"
-/// (`ipfs::UI_FILES_CHANGED`: the account, 8 bytes little-endian) of the
-/// signed-in user, and the open folder is one of theirs.
+/// changed. It is an event of the file store about the signed-in user's
+/// own account (the account: the first 8 bytes of its data,
+/// little-endian), the open folder is one of theirs, and it is one of two:
 ///
-/// NOTHING ELSE IS A REASON TO READ (gofractally/psibase#2705). "An
-/// account's site changed" (`ipfs::UI_SITE_CHANGED`) is told to everybody,
-/// of every account's site: a read for it would be a read any account
-/// could make every open Files app do. It is none for the user's own site
-/// either, and nothing the page shows comes from the site event (the
-/// open folder's entries and its id, and what the account's address
-/// shows, are read with the folder).
+/// - "this account's files changed" (`ipfs::UI_FILES_CHANGED`), whichever
+///   of their folders is open;
+/// - "an account's site changed" (`ipfs::UI_SITE_CHANGED`), while the open
+///   folder is one of their website (`Opened.site`).
 ///
-/// WHAT THAT LEAVES (gofractally/psibase#3447). A change of what is
-/// published that also changes the account's files (an upload to `/site`
-/// or a deploy, published in the same transaction; a take-down that
-/// unpins `/site`) emits the files event too, and the folder is read
-/// again for that. A PUBLISH BY ENTRY AND A ROLL-BACK change no file: the
-/// site's event is made where the store takes up the account's entry
-/// (gofractally/psibase#3435), and no files event comes with it. Sent
-/// from elsewhere (another device, the command line), such a change
-/// leaves what this page says of the account's website as it was until
-/// the folder is read again.
+/// WHY THE SITE'S EVENT (gofractally/psibase#3447). A publish by entry, a
+/// roll-back and a take-down that keeps the files change which folder the
+/// account's address shows and no file: the store makes the site's event
+/// where it takes up the account's entry (`followEntry`,
+/// gofractally/psibase#3435), and no files event comes with it. Sent from
+/// elsewhere (another device, the command line), such a change reaches
+/// this page by that event alone. What the page says of the website is
+/// `Opened.site_kept` against `Opened.site_shown`, and `reload` reads both
+/// with the folder: one read brings it up to date. A folder that is not
+/// the website's shows neither, and is not read for the site's event.
+///
+/// NOTHING ELSE IS A REASON TO READ (gofractally/psibase#2705). The site's
+/// event is told to everybody, of every account's site: a read for one of
+/// another account would be a read any account could make every open
+/// Files app do. It costs nothing here, whichever folder is open; what is
+/// said of another account's website is as of when its folder was opened.
 fn concerns_open_folder(body: &[u8]) -> bool {
     let Some((service, index, data)) = event_wire::unpack_body(body) else {
         return false;
@@ -325,15 +329,25 @@ fn concerns_open_folder(body: &[u8]) -> bool {
     else {
         return false;
     };
+    let (opened, site) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.opened.account.clone(), s.opened.site)
+    });
+    let shown_changes = match index {
+        ipfs::UI_FILES_CHANGED => true,
+        ipfs::UI_SITE_CHANGED => site,
+        _ => false,
+    };
     Some(service) == number(&host::service())
-        && index == ipfs::UI_FILES_CHANGED
+        && shown_changes
         && Some(account) == number(&host::user())
-        && Some(account) == number(&STATE.with(|s| s.borrow().opened.account.clone()))
+        && Some(account) == number(&opened)
 }
 
-/// Hears the service's events (the signed-in user's files changed, here
-/// or on another device) and reads the open folder again for those that
-/// concern it (`concerns_open_folder`): once for a block, however many.
+/// Hears the service's events (the signed-in user's files changed, or
+/// what is published for them did, here or on another device) and reads
+/// the open folder again for those that concern it
+/// (`concerns_open_folder`): once for a block, however many.
 async fn follow() -> Result<()> {
     loop {
         let mut updates = host::subscribe(node::HEAD_QUERY);

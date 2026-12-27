@@ -112,7 +112,13 @@ namespace LocalService
    ///    or a guest's) makes that the socket's standing identity: the
    ///    socket keeps the token, and what it asks from then on is read as
    ///    the token's account (a guest's: as nobody, by somebody the node
-   ///    knows), until its next `token` message.
+   ///    knows), until its next `token` message. What the socket asked
+   ///    BEFORE goes by what else the message carries, in two forms (7).
+   ///    A token that comes WITH a `query`, a `subscribe` or an
+   ///    `unsubscribe` and makes a socket that was nobody an account
+   ///    leaves what the socket asked as nobody. A token that comes ALONE
+   ///    and makes the socket somebody else leaves nothing of what the
+   ///    socket had, what it asked as nobody included.
    /// 4. A message whose `token` the node DOES NOT TAKE is refused whole.
    ///    Nothing of it is applied: the socket keeps whom it was signed in
    ///    as and what it was subscribed to, an `unsubscribe` or `subscribe`
@@ -217,7 +223,12 @@ namespace LocalService
    ///    event, and no timer runs. A close speaks of the token the socket
    ///    is held to at that moment: a socket that was given a renewed
    ///    token (of the same account: 7) is held to the renewed one from
-   ///    then on.
+   ///    then on. A token that makes the socket ANOTHER account is the
+   ///    one it is held to as well, and what it leaves of the socket's
+   ///    filters has the two forms of 7. With a `query`, a `subscribe` or
+   ///    an `unsubscribe` in the message, only what the socket asked as
+   ///    nobody stays. Alone, nothing stays, not what the socket asked as
+   ///    nobody either.
    ///
    ///    WHERE THE CHAIN GOES ON FROM ANOTHER BRANCH, a socket whose
    ///    token was looked at in a block of the branch that is left (the
@@ -279,18 +290,20 @@ namespace LocalService
       /// filter lives only as long as the socket is the account that made
       /// it: a token after which the socket is not the account it was
       /// drops every filter made as that account, whatever else the
-      /// message carries. Sent WITH a query, a subscribe or an
-      /// unsubscribe, it leaves what the socket asked as nobody, and a
-      /// token of the same account leaves everything: one socket serves
-      /// every app of a page, and each app's query comes with the
-      /// person's token for that app. Sent ALONE, with no other member,
-      /// where it makes the socket somebody else, it drops everything the
-      /// socket had subscribed to: the client's user changed. An empty
-      /// token: nobody (signed out). A token that does
-      /// not check out refuses the whole message: its query is answered
-      /// `tokenNotTakenStatus`, and a message without a query closes the
-      /// socket (`tokenNotTakenCode`). The whole rule is above
-      /// (`tokenNotTakenCode`).
+      /// message carries. What the socket asked as NOBODY goes by what
+      /// else the message carries, in two forms. Sent WITH a query, a
+      /// subscribe or an unsubscribe, a token that makes the socket an
+      /// account leaves what the socket asked as nobody (one socket
+      /// serves every app of a page, and each app's query comes with the
+      /// person's token for that app). Sent ALONE, with no other member,
+      /// a token that makes the socket somebody else drops everything
+      /// the socket had subscribed to, what it asked as nobody too (the
+      /// client's user changed). A token of the same account leaves
+      /// everything, alone or not. An empty token: nobody (signed out). A
+      /// token that does not check out refuses the whole message: its
+      /// query is answered `tokenNotTakenStatus`, and a message without a
+      /// query closes the socket (`tokenNotTakenCode`). The whole rule is
+      /// above (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
