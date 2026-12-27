@@ -1132,10 +1132,11 @@ VERIFY_SYS = bytes.fromhex("0000000000cffd7c")
 
 def verify_args(signed, claim_bytes, proof):
     """What the code a claim names is handed to check one proof: the record of the hash a key
-    signs, the claim as the transaction holds it, and the proof. 40 as a u32 (the size of the
-    fixed part: the hash and two offsets), the hash, the offset of the claim from the start of
-    the fixed part (40), the offset of the proof, the claim's bytes, then the proof's bytes
-    with no length before them."""
+    signs, the claim IN ITS PLAIN FORM, and the proof. 40 as a u32 (the size of the fixed
+    part: the hash and two offsets), the hash, the offset of the claim from the start of the
+    fixed part (40), the offset of the proof, the claim's bytes, then the proof's bytes with
+    no length before them. The claim is packed here from what was read of it: where a
+    transaction carries it with a longer fixed part, these are not the bytes it carries."""
     assert len(signed) == 32
     return u32(40) + signed + u32(40) + u32(40 + len(claim_bytes)) + claim_bytes + proof
 
@@ -1159,6 +1160,32 @@ def entry_cases():
                     "rawData": hx(raw), "proof": hx(proof), "args": hx(args),
                     "action": hx(action(bytes(8), bytes(8), VERIFY_SYS, named + args)),
                     "handed": hx(action(bytes(8), bytes(8), VERIFY_SYS, args))})
+
+    # THE CODE IS HANDED THE PLAIN FORM, WHATEVER THE TRANSACTION CARRIED. One case made
+    # from a transaction whose claim has a longer fixed part (signed-transaction.json,
+    # `takenLonger`): the claim that is read of it is the 32 bytes and `rawData`, and the
+    # arguments hold THAT claim packed, 36 | hash | 36 | rawData. Neither the place more nor
+    # the byte that was dropped reaches the code. A node that handed the code the claim's
+    # bytes as the transaction carries them would run it on other arguments.
+    longer = {case["name"]: case for case in signed_transaction_file()["takenLonger"]}[
+        "a fixed part of 40, places 40 and 41"]
+    named, raw = bytes.fromhex(longer["verifier"]), bytes.fromhex(longer["rawData"])
+    carried, plain = bytes.fromhex(longer["packed"]), bytes.fromhex(longer["plain"])
+    assert plain == claim(named, raw) and carried != plain and len(raw) == 1
+    assert bytes.fromhex(longer["dropped"]) == b"\xd2"
+    assert carried in bytes.fromhex(longer["transaction"])
+    signed = sha256(b"entry vector %d" % len(out))
+    proof = bytes(range(0x20, 0x60))
+    args = verify_args(signed, plain, proof)
+    assert plain in args and carried not in args and b"\xd2" not in args
+    out.append({"name": "a claim the transaction carries with a longer fixed part: the code "
+                        "is handed the plain form",
+                "signedHash": hx(signed), "codeHash": hx(named), "rawData": hx(raw),
+                "proof": hx(proof), "args": hx(args),
+                "action": hx(action(bytes(8), bytes(8), VERIFY_SYS, named + args)),
+                "handed": hx(action(bytes(8), bytes(8), VERIFY_SYS, args)),
+                "takenLonger": longer["name"], "transaction": longer["transaction"],
+                "carried": longer["packed"]})
     return out
 
 
@@ -1207,7 +1234,13 @@ def code_hash_file():
                           "arguments. WHAT THE CODE IS HANDED (`handed`): the same action "
                           "without the 32 bytes, so that its rawData is the arguments alone. "
                           "The arguments (`args`) are the packed record of signedHash (what a "
-                          "key signs), the claim as the transaction holds it, and the proof. "
+                          "key signs), the claim IN ITS PLAIN FORM (36, the 32 bytes, 36, "
+                          "rawData), and the proof. The claim is packed from what was read of "
+                          "it, and is not the bytes a transaction carried where those have a "
+                          "longer fixed part: THE LAST CASE is made from such a transaction "
+                          "(`transaction`, the case `takenLonger` of signed-transaction.json "
+                          "that it names; `carried`, the claim's bytes in it), and its `args` "
+                          "hold neither the place more nor the byte that was dropped. "
                           "The signedHash of case N is made up: SHA-256 of the text `entry "
                           "vector N`.",
                   "method": hx(VERIFY_SYS),
