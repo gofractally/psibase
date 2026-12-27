@@ -433,9 +433,10 @@ pub mod tables {
     /// WHAT AN ACCOUNT RUNS BY A DECISION: what the upgrade last made
     /// for it said of it, whole (the account, its folder and its code:
     /// the members of an `AccountRelease`), and the folder it ran before
-    /// that (`before`). A release folder is kept in the account's own
-    /// files, at the place its id gives it. One for an account at most,
-    /// and it stays.
+    /// that (`before`). Those are the two release folders the account
+    /// keeps in its own files, each at the place its id gives it; an
+    /// older one is taken out by the upgrade that brings a third. One
+    /// for an account at most, and it stays: a going back reads it.
     #[table(name = "RunningTable", index = 10)]
     #[derive(
         Debug,
@@ -460,9 +461,11 @@ pub mod tables {
     }
 
     /// AN UPGRADE THAT WAS MADE, under the number of its decision
-    /// (`Change::Upgrade`): the release with its label, and for each
-    /// account it moved, in their order, what the account ran before.
-    /// Erased with the result of its number (`retire`).
+    /// (`Change::Upgrade`, or `Change::GoBack`): the release with its
+    /// label (none, and no text: a going back), and for each account it
+    /// moved, in their order, what the account ran before. What
+    /// `Change::GoBack` of this number returns to. Erased with the
+    /// result of its number (`retire`).
     #[table(name = "UpgradeTable", index = 11)]
     #[derive(
         Debug,
@@ -533,8 +536,7 @@ pub mod service {
     const PAST_ITS_TIME: &str =
         "this release was named a week ago and not decided: it is named again first";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
-    // (of a kind that is declared and not built yet: gone with the last)
-    const NOT_DECIDED_HERE_YET: &str = "this kind of change is not decided here yet";
+    const NO_SUCH_UPGRADE: &str = "no upgrade of this number is kept";
 
     // The joint account of the producers in force.
     const STRONG: AccountNumber = account!("producers+3");
@@ -1242,7 +1244,7 @@ pub mod service {
                 Some(_) => Err(PAST_ITS_TIME.into()),
                 None => Err(NOT_NAMED.into()),
             },
-            Change::GoBack(_) => Err(NOT_DECIDED_HERE_YET.into()),
+            Change::GoBack(result) => back_from(*result).map(|_| ()),
         }
     }
 
@@ -1428,7 +1430,10 @@ pub mod service {
                     &named.release.accounts.0,
                 );
             }
-            Change::GoBack(_) => abort_message(NOT_DECIDED_HERE_YET),
+            Change::GoBack(result) => match back_from(*result) {
+                Ok(back) => upgrade(id, None, BoundedString(String::new()), &back),
+                Err(why) => abort_message(&why),
+            },
         }
     }
 
@@ -1885,24 +1890,78 @@ pub mod service {
         code_row(account).is_some_and(|row| row.codeHash == *hash)
     }
 
+    // WHAT GOING BACK FROM UPGRADE `result` MAKES: for each account that
+    // upgrade moved, what the account ran before it. `Err`, with the
+    // reason, where that upgrade is not kept (it was none, or its result
+    // has left the last that are kept), where one of its accounts ran
+    // nothing a decision had made (every account returns, or none), and
+    // where an account no longer keeps the folder it ran then (a later
+    // upgrade took it out of its files).
+    fn back_from(result: u32) -> Result<Vec<AccountRelease>, String> {
+        let Some(then) = UpgradeTable::read().get_index_pk().get(&result) else {
+            return Err(NO_SUCH_UPGRADE.into());
+        };
+        let running = RunningTable::read();
+        let mut back = Vec::new();
+        for before in then.before {
+            let account = before.account;
+            let Some(was) = before.was else {
+                return Err(format!("{account} has nothing to go back to"));
+            };
+            let kept = running
+                .get_index_pk()
+                .get(&account)
+                .is_some_and(|now| now.folder == was.folder || now.before == Some(was.folder));
+            if !kept {
+                return Err(format!(
+                    "{account} no longer keeps the folder it ran before"
+                ));
+            }
+            back.push(was);
+        }
+        Ok(back)
+    }
+
     // MAKES AN UPGRADE: every account of `accounts` runs what is said of
     // it, in their order, or (where any call is refused) none does.
     // `result` is the number of the decision; `release` and `label` are
-    // of the release that is made. What each account ran before is kept
-    // under `result`.
+    // of the release that is made (none: a going back). What each
+    // account ran before is kept under `result`.
     //
     // Asked again before any call, since things may have changed since
     // the release was named: that a decision reaches each account
-    // (`takes`).
+    // (`takes`), and that no service that checks signatures gets other
+    // code while a new set of producers waits. SetCode refuses that
+    // itself; it is said here first, in words that name the service.
+    // The vote that would have carried the upgrade is refused with it,
+    // so the decision stays open with the votes it had, and the same
+    // vote carries it once the set is in force. (Not asked each time
+    // the votes are counted: a set that waits a few blocks would end
+    // the decision as void.)
     fn upgrade(
         result: u32,
         release: Option<Checksum256>,
         label: BoundedString<MAX_LABEL>,
         accounts: &[AccountRelease],
     ) {
+        let status = get_status();
+        let waits = status
+            .consensus
+            .next
+            .as_ref()
+            .is_some_and(|next| next.blockNum != status.current.blockNum);
         for of in accounts {
             if let Err(why) = takes(of) {
                 abort_message(&why)
+            }
+            for file in &of.code.0 {
+                let target = app_folder::code_account(of.account, file.sub);
+                let checks = |row: CodeRow| row.flags & CodeRow::IS_VERIFY != 0;
+                if waits && !runs(target, &file.hash) && code_row(target).is_some_and(checks) {
+                    abort_message(&format!(
+                        "a new set of producers is waiting: the upgrade of {target} is made once it is in force"
+                    ));
+                }
             }
         }
         let table = RunningTable::read_write();
@@ -1950,7 +2009,8 @@ pub mod service {
     // nothing was refused.
     //
     // `running`: what the account runs by an earlier decision. Returns
-    // the folder the account ran before this one.
+    // the folder the account ran before this one and still keeps; the
+    // one before that is taken out of its files here.
     fn run(of: &AccountRelease, running: Option<&Running>) -> Option<Checksum256> {
         let account = of.account;
         let path = place(&of.folder);
@@ -1989,6 +2049,21 @@ pub mod service {
         // were.
         if running.folder == of.folder {
             return running.before;
+        }
+        // AN ACCOUNT KEEPS TWO: this one and the one it ran until now.
+        // The one before that goes (unless it is this one, come back).
+        //
+        // Where the account's own act took it out already, the upgrade
+        // is refused until the account has put the same folder at the
+        // same path again. The store says of a path that names nothing
+        // only that; so it is asked first by a deploy of no code file
+        // from that path, which changes nothing where the folder is
+        // there, and is refused where it is not in words that name the
+        // account and the path: what there is to put back.
+        if let Some(older) = running.before.filter(|older| *older != of.folder) {
+            let path = place(&older);
+            as_owned(ipfs::Wrapper::pack_from(account).deploy(path.clone(), vec![], false));
+            as_owned(ipfs::Wrapper::pack_from(account).unpin(path));
         }
         Some(running.folder)
     }
