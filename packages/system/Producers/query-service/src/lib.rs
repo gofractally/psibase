@@ -183,6 +183,58 @@ mod service {
         seconds: u32,
     }
 
+    /// Every account of a named release runs the code and shows the
+    /// pages the release names for it.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Upgrade {
+        /// The release's id: the SHA-256 of what it says.
+        release: Vec<u8>,
+    }
+
+    /// Every account of an applied upgrade goes back to what it ran
+    /// before.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct GoBack {
+        /// The number of the upgrade's result.
+        result: u32,
+    }
+
+    /// The most bytes of a block.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct MaxBlockSize {
+        bytes: u32,
+    }
+
+    /// How deep one service may call into another.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct MaxCallDepth {
+        depth: u32,
+    }
+
+    /// The most services one transaction may call.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct MaxServices {
+        services: u32,
+    }
+
+    /// The most UI events one block may emit.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct MaxUiEvents {
+        events: u32,
+    }
+
+    /// An account is frozen.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Freeze {
+        account: AccountNumber,
+    }
+
+    /// A frozen account is unfrozen.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Unfreeze {
+        account: AccountNumber,
+    }
+
     /// One kind of change the producers decide.
     #[derive(Debug, Clone, psio::GraphqlUnion)]
     #[graphql(name = "Change")]
@@ -192,6 +244,14 @@ mod service {
         Set(Set),
         MaxProducers(MaxProducers),
         SnapshotInterval(SnapshotInterval),
+        Upgrade(Upgrade),
+        GoBack(GoBack),
+        MaxBlockSize(MaxBlockSize),
+        MaxCallDepth(MaxCallDepth),
+        MaxServices(MaxServices),
+        MaxUiEvents(MaxUiEvents),
+        Freeze(Freeze),
+        Unfreeze(Unfreeze),
     }
 
     impl From<Change> for ChangeView {
@@ -209,6 +269,18 @@ mod service {
                 Change::SnapshotInterval(seconds) => {
                     ChangeView::SnapshotInterval(SnapshotInterval { seconds })
                 }
+                Change::Upgrade { release } => ChangeView::Upgrade(Upgrade {
+                    release: release.to_vec(),
+                }),
+                Change::GoBack(result) => ChangeView::GoBack(GoBack { result }),
+                Change::MaxBlockSize(bytes) => ChangeView::MaxBlockSize(MaxBlockSize { bytes }),
+                Change::MaxCallDepth(depth) => ChangeView::MaxCallDepth(MaxCallDepth { depth }),
+                Change::MaxServices(services) => {
+                    ChangeView::MaxServices(MaxServices { services })
+                }
+                Change::MaxUiEvents(events) => ChangeView::MaxUiEvents(MaxUiEvents { events }),
+                Change::Freeze(account) => ChangeView::Freeze(Freeze { account }),
+                Change::Unfreeze(account) => ChangeView::Unfreeze(Unfreeze { account }),
             }
         }
     }

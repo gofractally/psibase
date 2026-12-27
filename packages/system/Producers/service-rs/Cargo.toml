@@ -23,6 +23,7 @@ publish = false
 # Nothing in the tree measures a service's deepest stack, so this is
 # that path's need and 7 KiB over it. It leaves about 15 KiB of the
 # first page to the heap.
+# (The measuring that is missing: gofractally/psibase#3448.)
 stack-size = 24576
 
 [dependencies]

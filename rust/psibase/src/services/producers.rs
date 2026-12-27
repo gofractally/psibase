@@ -50,6 +50,25 @@ pub enum Change {
     MaxProducers(u8),
     /// 4: the time between snapshots, in seconds (0: none).
     SnapshotInterval(u32),
+    /// 5: every account of a release runs the code and shows the pages
+    /// the release names for it. `release`: the id of a release that
+    /// was named first (`nameRelease`), the SHA-256 of what it says.
+    Upgrade { release: [u8; 32] },
+    /// 6: every account of the applied upgrade whose result has this
+    /// number goes back to what it ran before, all together.
+    GoBack(u32),
+    /// 7: the most bytes of a block.
+    MaxBlockSize(u32),
+    /// 8: how deep one service may call into another.
+    MaxCallDepth(u32),
+    /// 9: the most services one transaction may call.
+    MaxServices(u32),
+    /// 10: the most UI events one block may emit.
+    MaxUiEvents(u32),
+    /// 11: an account is frozen: it sends nothing until it is unfrozen.
+    Freeze(AccountNumber),
+    /// 12: a frozen account is unfrozen.
+    Unfreeze(AccountNumber),
 }
 
 impl Change {
@@ -61,22 +80,41 @@ impl Change {
             Change::Set { .. } => 2,
             Change::MaxProducers(_) => 3,
             Change::SnapshotInterval(_) => 4,
+            Change::Upgrade { .. } => 5,
+            Change::GoBack(_) => 6,
+            Change::MaxBlockSize(_) => 7,
+            Change::MaxCallDepth(_) => 8,
+            Change::MaxServices(_) => 9,
+            Change::MaxUiEvents(_) => 10,
+            Change::Freeze(_) => 11,
+            Change::Unfreeze(_) => 12,
         }
     }
 
     /// What makes two changes the same decision: the kind and its
-    /// subject. `Admit`, `Remove`: the account. `MaxProducers`,
-    /// `SnapshotInterval`: the value. `Set`: the first 8 bytes of the
-    /// SHA-256 of its packing, least significant first.
+    /// subject. `Admit`, `Remove`, `Freeze`, `Unfreeze`: the account.
+    /// `MaxProducers`, `SnapshotInterval` and the limits: the value.
+    /// `GoBack`: the result's number. `Set`: the first 8 bytes of the
+    /// SHA-256 of its packing, least significant first. `Upgrade`: the
+    /// first 8 bytes of the release's id, least significant first.
     pub fn key(&self) -> (u8, u64) {
         let subject = match self {
-            Change::Admit(account) | Change::Remove(account) => account.value,
+            Change::Admit(account)
+            | Change::Remove(account)
+            | Change::Freeze(account)
+            | Change::Unfreeze(account) => account.value,
             Change::Set { .. } => {
                 let hash = crate::sha256(&psio::to_pssz(self));
                 u64::from_le_bytes(hash[..8].try_into().unwrap())
             }
             Change::MaxProducers(most) => u64::from(*most),
-            Change::SnapshotInterval(seconds) => u64::from(*seconds),
+            Change::SnapshotInterval(value)
+            | Change::GoBack(value)
+            | Change::MaxBlockSize(value)
+            | Change::MaxCallDepth(value)
+            | Change::MaxServices(value)
+            | Change::MaxUiEvents(value) => u64::from(*value),
+            Change::Upgrade { release } => u64::from_le_bytes(release[..8].try_into().unwrap()),
         };
         (self.kind(), subject)
     }

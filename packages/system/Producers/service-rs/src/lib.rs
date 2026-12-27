@@ -354,6 +354,8 @@ pub mod service {
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
+    // (of a kind that is declared and not built yet: gone with the last)
+    const NOT_DECIDED_HERE_YET: &str = "this kind of change is not decided here yet";
 
     // The joint account of the producers in force.
     const STRONG: AccountNumber = account!("producers+3");
@@ -1020,6 +1022,14 @@ pub mod service {
             }
             // (Transact takes any number of seconds; 0 is no snapshots.)
             Change::SnapshotInterval(_) => Ok(()),
+            Change::Upgrade { .. }
+            | Change::GoBack(_)
+            | Change::MaxBlockSize(_)
+            | Change::MaxCallDepth(_)
+            | Change::MaxServices(_)
+            | Change::MaxUiEvents(_)
+            | Change::Freeze(_)
+            | Change::Unfreeze(_) => Err(NOT_DECIDED_HERE_YET.into()),
         }
     }
 
@@ -1088,6 +1098,14 @@ pub mod service {
             Change::SnapshotInterval(seconds) => {
                 as_owned(transact::Wrapper::pack_from(transact::SERVICE).setSnapTime(*seconds));
             }
+            Change::Upgrade { .. }
+            | Change::GoBack(_)
+            | Change::MaxBlockSize(_)
+            | Change::MaxCallDepth(_)
+            | Change::MaxServices(_)
+            | Change::MaxUiEvents(_)
+            | Change::Freeze(_)
+            | Change::Unfreeze(_) => abort_message(NOT_DECIDED_HERE_YET),
         }
     }
 
