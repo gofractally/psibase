@@ -674,10 +674,11 @@ fn a_handle_it_granted_is_the_callers_to_use() {
 
 // A HANDLE IT GRANTED IS THE CALLER'S ALONE (gofractally/psibase#2725). What
 // `open` exports is a copy for the caller to take; `db` keeps no handle of
-// its own after the call. A service has 64 handles in a transaction
-// (`WasmConfigRow::MAX_HANDLES`), and `db` is one instance for all its
-// callers there, so a handle it kept for each call would bound the opens of
-// a whole transaction at 64, whoever asked and whatever they closed.
+// its own after the call. A service has 62 handles of its own in a
+// transaction (`WasmConfigRow::MAX_HANDLES`, 64, less the two it starts
+// with), and `db` is one instance for all its callers there, so a handle it
+// kept for each call would bound the opens of a whole transaction at 62,
+// whoever asked and whatever they closed.
 #[test]
 fn db_keeps_no_handle_of_a_table_it_opened_for_a_caller() {
     let mut chain = Chain::new("db-opens");
@@ -4960,8 +4961,8 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
 // (gofractally/psibase#2725). After the boot transact asks `accounts` for
 // the auth service of every action's sender, and each of those calls opens
 // the account table through `db`. The number of actions a transaction may
-// have is not bounded by the 64 handles a service has: the C++ services run
-// 130, and so do these.
+// have is not bounded by the 62 handles of its own a service has: the C++
+// services run 130, and so do these.
 #[test]
 fn a_transaction_of_130_senders_is_applied_in_a_block_after_the_boot() {
     const SENDERS: usize = 130;

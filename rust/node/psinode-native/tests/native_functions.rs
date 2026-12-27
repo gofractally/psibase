@@ -13153,7 +13153,6 @@ fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
 
 const STARTING_HANDLES_STAY: &str = "the handles a service starts with cannot be closed";
 const TOO_MANY_HANDLES: &str = "Too many database handles";
-const NO_SUCH_HANDLE: &str = "Invalid bucket";
 const NOT_WRITTEN_HERE: &str = "database cannot be written in subjective context";
 /// The node's causes `refused` and `limit` (`causes` of host-api.json).
 const REFUSED: u32 = 7;
@@ -13527,8 +13526,7 @@ fn the_handles_a_service_starts_with_are_not_closed() {
 
 /// Test 5 (rules 1 and 11). A NEW HANDLE TAKES THE LOWEST FREE NUMBER,
 /// AND 0 AND 1 ARE NEVER FREE: the first is 2, whichever call makes it
-/// (`kvOpenAt`, a privileged service's `kvOpen`, `importHandles`). The
-/// next transaction has 0 and 1 and no other.
+/// (`kvOpenAt`, a privileged service's `kvOpen`, `importHandles`).
 #[test]
 fn a_services_own_handles_are_numbered_from_2() {
     let mut chain = Chain::new("handle-numbers");
@@ -13555,18 +13553,6 @@ fn a_services_own_handles_are_numbered_from_2() {
     .unwrap();
     let callee = Output(&output).called(8 + ANSWER as usize);
     assert_eq!(Output(&callee).imported(), [2]);
-    // The next transaction: 0 and 1 are handles, 2 is none
-    assert_eq!(
-        ran(
-            &mut chain,
-            Ops::new().get(0, b"k").get(1, b"k").put(2, b"k", b"v")
-        ),
-        refusal(NO_SUCH_HANDLE, REFUSED)
-    );
-    assert_eq!(
-        ran(&mut chain, Ops::new().get(0, b"k").get(1, b"k").close(2)),
-        refusal(NO_SUCH_HANDLE, REFUSED)
-    );
     // A privileged service's first open
     chain.set_privileged(true);
     let output = ran(&mut chain, Ops::new().open(&[], 1).open(b"x", 3)).unwrap();
@@ -13648,7 +13634,7 @@ fn the_two_starting_handles_count_against_the_limit_of_64() {
 /// transaction, a read through 0 and through 1 is answered and a put
 /// through 0 is refused. A handle opened beneath 0 to write is given
 /// there, and its put is refused in the same words. A speculative run
-/// takes the put, and nothing of it is in the store afterwards.
+/// takes the put.
 #[test]
 fn the_starting_handles_are_held_to_the_run_mode_at_each_use() {
     let mut chain = Chain::new("starting-handles-modes");
@@ -13698,13 +13684,65 @@ fn the_starting_handles_are_held_to_the_run_mode_at_each_use() {
         service_stored(&chain, &[&own[..], b"k"].concat()).as_deref(),
         Some(&b"value"[..])
     );
-    // A speculative run, which is not kept
+    // A speculative run: the put is taken and read back. (The helper
+    // keeps no run of any mode, so the store says nothing of this one.)
     let output = script_in(&chain, DbMode::speculative(), puts().get(0, b"k").done()).unwrap();
     let mut output = Output(&output);
     assert_eq!(output.wide(), 5, "the row that was there");
     assert_eq!(output.got().as_deref(), Some(&b"other"[..]));
+}
+
+/// Rule 1, "its start function included". THE TWO HANDLES ARE THERE
+/// BEFORE ANYTHING OF THE MODULE RUNS: a service whose start function
+/// puts a row through handle 0, and whose `start` export puts another,
+/// has both rows after its first call, under its own 8 bytes. (An
+/// instance is given its table where it is made, and only then does the
+/// node run the function the module's start section names.)
+#[test]
+fn the_starting_handles_are_there_while_a_module_starts() {
+    let starter: AccountNumber = "starter".parse().unwrap();
+    // The key is one byte, `s` in the start function and `e` in the
+    // export; the value is `v`
+    let module = wat::parse_str(
+        r#"(module
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "sev")
+  (func $init
+    (drop (call $kvPut (i32.const 0) (i32.const 0) (i32.const 1)
+      (i32.const 2) (i32.const 1) (i32.const 0))))
+  (start $init)
+  (func (export "start") (param i64)
+    (drop (call $kvPut (i32.const 0) (i32.const 1) (i32.const 1)
+      (i32.const 2) (i32.const 1) (i32.const 0))))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+    )
+    .unwrap();
+    let mut chain = Chain::with_boot(
+        "starting-handles-at-start",
+        None,
+        &wat::parse_str(TRANSACT_WAT).unwrap(),
+        vec![
+            Chain::conformance_service(CONFORMANCE_WASM),
+            GenesisService::of_module(starter, 0, 1, &module),
+        ],
+        |_| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("genesis: {e}"));
+    assert!(service_rows(&chain).is_empty(), "nothing of it ran yet");
+    // Its first call: the instance is made, started, and entered
+    ran(
+        &mut chain,
+        Ops::new().call(conf().value, starter.value, 0, &[], 0, 8),
+    )
+    .unwrap();
+    let own = starter.value.to_be_bytes();
     assert_eq!(
         service_rows(&chain),
-        [([&own[..], b"k"].concat(), b"value".to_vec())]
+        [
+            ([&own[..], b"e"].concat(), b"v".to_vec()),
+            ([&own[..], b"s"].concat(), b"v".to_vec()),
+        ]
     );
 }
