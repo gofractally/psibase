@@ -33,7 +33,7 @@
 //      a row with the node's id. One that a page of another origin sent by itself has none, and is SAID. A sign-up has
 //      two such: the invite's own page sends the transaction that makes the account (signed with the invite's key)
 //      and THE NEW ACCOUNT'S FIRST TRANSACTION, which takes the invite's gift and which the vault signed with the
-//      account's own key (packages/user/Invite/ui/src/accept.ts). That second one is the person's and is not in the
+//      account's own key (the invite service's own page, its accept.ts). That second one is the person's and is not in the
 //      log: ../../SIGNED-LOG.md, "Not built".
 //   7. A push the node refuses is a row too: its state is "not-in" and it keeps the node's words. (Asked of the node
 //      with a transfer of more than the account holds. If the wallet's plugin refuses before anything is sent, the

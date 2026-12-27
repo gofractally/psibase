@@ -107,8 +107,8 @@ import { pwa } from "./pwa";
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
 
 /**
- * What each of the network's own apps is called: the one list every client reads (the landing page, the Terminal
- * and clpsi read the same file), so a person reads the same name everywhere. IT PUTS NOTHING IN A DOCK: the app
+ * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
+ * same file), so a person reads the same name everywhere. IT PUTS NOTHING IN A DOCK: the app
  * store alone says which apps are an account's. It names a pre-added app that has no listing yet (`dockOf`).
  */
 const CANDIDATES: readonly Named[] = appsOf(names);

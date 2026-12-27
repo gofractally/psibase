@@ -1110,7 +1110,7 @@ export class Supervisor implements AppInterface {
      * UNDER THE DOCK THE APP IS ENTERED AS THE DOCK'S ACCOUNT, BY THIS FRAME, WITH NO ROUND (2026-12-10; the owner:
      * "I shouldn't have to sign in to every app with a redirect").
      *
-     * An app's page that uses this legacy frame (Favor; any page that asks `getSupervisor()`) is served here as
+     * An app's page that uses this legacy frame (any page that asks `getSupervisor()`) is served here as
      * whoever THE APP is entered as on this device: a record the sign-in page writes when the visitor chooses an
      * account for the app ("Continue as"). In the dock that was one round per app, per account. The dock's rule is
      * ONE ACCOUNT FOR EVERY APP IN IT, THE DOCK'S, and a page that uses `clientPlugin()` there already acts as it

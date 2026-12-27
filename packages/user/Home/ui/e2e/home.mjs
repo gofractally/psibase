@@ -32,7 +32,7 @@
 //
 // ALL OF THESE ARE NEEDED, and the walk says so and does not start without
 // them. VERIFY_WASM and VERIFY_SCHEMA are a service that takes any action
-// (services/psibase_tests VerifyMirror), put at the asking app's account so
+// (packages/psibase_tests VerifyMirror), put at the asking app's account so
 // that its own action in the one transaction is applied: the walk claims
 // "paid", in the dock and at the app's own host, and without a service
 // there the chain refuses the transaction ("unknown service account").

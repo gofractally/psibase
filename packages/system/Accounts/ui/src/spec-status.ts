@@ -160,7 +160,7 @@ export const SPEC: SpecRow[] = [
         where: "inviter of an account, readable by others",
         needs: "invite service: a query of the inviter by account. Today `consumed(inviteId, inviter, account)` is told to the inviter's own session only.",
         hooks: ["watchProfile"],
-        evidence: ["packages/user/Invite/include/services/user/Invite.hpp:221-225 (consumed: to the inviter's session and nobody else)", "packages/user/Invite/client-plugin/api/src/lib.rs:154 (made_me: only about the signed-in account, for an id it knows)"],
+        evidence: ["the invite service's `consumed` (the invite service is not in this tree): to the inviter's session and nobody else", "the invite service's client plugin, `made_me` (the same): only about the signed-in account, for an id it knows"],
     },
     {
         id: "profile.kind",
