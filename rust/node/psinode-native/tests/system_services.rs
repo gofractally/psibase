@@ -35,7 +35,7 @@ const DB_WASM: &[u8] = include_bytes!("data/db-service.wasm");
 const ACCOUNTS_WASM: &[u8] = include_bytes!("data/accounts-service.wasm");
 const AUTH_ANY_WASM: &[u8] = include_bytes!("data/auth-any-service.wasm");
 const AUTH_NONE_WASM: &[u8] = include_bytes!("data/auth-none-service.wasm");
-const CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
+const STORED_CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
 const SETCODE_WASM: &[u8] = include_bytes!("data/setcode-service.wasm");
 const PRODUCERS_WASM: &[u8] = include_bytes!("data/producers-service.wasm");
 const AUTH_DELEGATE_WASM: &[u8] = include_bytes!("data/auth-delg-service.wasm");
@@ -72,6 +72,19 @@ fn transact_wasm() -> Vec<u8> {
     match std::env::var_os("TRANSACT_SERVICE_WASM") {
         Some(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
         None => STORED_TRANSACT_WASM.to_vec(),
+    }
+}
+
+/// THE `cpu-limit` THE CHAINS OF THIS FILE RUN: the stored module of its
+/// Rust build (`tests/data/cpu-limit-service.wasm`), or the module the
+/// environment names, `CPU_LIMIT_SERVICE_WASM=<path>`, as
+/// [`transact_wasm`] does for `Transact` and for the same use
+/// (`--only cpu-limit-service` leaves it at
+/// `SCRATCH_DIR/cpu-limit-service.wasm`).
+fn cpu_limit_wasm() -> Vec<u8> {
+    match std::env::var_os("CPU_LIMIT_SERVICE_WASM") {
+        Some(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
+        None => STORED_CPU_LIMIT_WASM.to_vec(),
     }
 }
 
@@ -165,7 +178,7 @@ impl Chain {
                 service(
                     account("cpu-limit"),
                     CodeRow::IS_PRIVILEGED | CodeRow::ALLOW_SUBJECTIVE_MODE,
-                    CPU_LIMIT_WASM.to_vec(),
+                    cpu_limit_wasm(),
                 ),
                 service(account("conformcap"), 0, CONFORMANCE_WASM.to_vec()),
                 // (an account with the privilege, to open as)
@@ -1757,19 +1770,27 @@ fn the_small_services_answer() {
             Ok(psio::to_pssz(&Vec::<AccountNumber>::new()))
         );
     }
-    refused_by(
-        "cpu-limit",
-        chain.call(
-            "alice",
+    // A limit is taken from `transact`, and from nobody else on a chain
+    // whose `transact` names no billing service (this one's keeps no
+    // rows): not from the name `vserver` either, which was the one name
+    // it was taken from (gofractally/psibase#3471;
+    // `cpu_limit_takes_a_limit_from_transact_and_from_the_billing_service_alone`
+    // for a chain that names one).
+    for sender in ["alice", "vserver"] {
+        refused_by(
             "cpu-limit",
-            "setCpuLimit",
-            psio::to_pssz(&(Some(1_000_000_000u64),)),
-        ),
-        "Unauthorized call to setCpuLimit",
-    );
+            chain.call(
+                sender,
+                "cpu-limit",
+                "setCpuLimit",
+                psio::to_pssz(&(Some(1_000_000_000u64),)),
+            ),
+            "Unauthorized call to setCpuLimit",
+        );
+    }
     assert_eq!(
         chain.call(
-            "vserver",
+            "transact",
             "cpu-limit",
             "setCpuLimit",
             psio::to_pssz(&(None::<u64>,))
@@ -1778,7 +1799,7 @@ fn the_small_services_answer() {
     );
     assert_eq!(
         chain.call(
-            "vserver",
+            "transact",
             "cpu-limit",
             "setCpuLimit",
             psio::to_pssz(&(Some(10_000_000_000u64),))
@@ -5035,16 +5056,20 @@ fn a_block_and_a_transaction(
 
 // NO ROW, NO CALL: a chain that set no billing service calls none, though
 // a service stands at `vserver` and another at `biller`, and its
-// transactions run. The clock is not read either (`cpu-limit`).
+// transactions run. The clock is not read either: of `cpu-limit` nothing
+// is asked at the start of a block, and in a transaction the one thing
+// Transact asks of it for every transaction, the default run limit
+// (gofractally/psibase#3471; the tests of it are further down).
 // FAULTS this fails from: a call made to the account `vserver` because it
 // is there; a transaction refused for want of a billing service; no
-// action that tells which service bills.
+// action that tells which service bills; the clock read with nobody to
+// bill.
 #[test]
 fn a_chain_that_set_no_billing_service_calls_none() {
     let mut chain = chain_with_two_billers("billing-none-set", None);
     assert_eq!(billing_service(&mut chain), None);
     let (start, trace) = a_block_and_a_transaction(&mut chain);
-    for service in ["vserver", "biller", "cpu-limit"] {
+    for service in ["vserver", "biller"] {
         assert_eq!(
             calls_of(&start, service),
             Vec::new(),
@@ -5052,6 +5077,8 @@ fn a_chain_that_set_no_billing_service_calls_none() {
         );
         assert_eq!(calls_of(&trace, service), Vec::new(), "{service}");
     }
+    assert_eq!(calls_of(&start, "cpu-limit"), Vec::new(), "at the start");
+    assert_eq!(calls_of(&trace, "cpu-limit"), methods(&["setCpuLimit"]));
 }
 
 // ONLY THE ACCOUNT `transact` SETS THE BILLING SERVICE: every other sender
@@ -16575,23 +16602,41 @@ fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_
 // The chain is the one above, with the built `transact` and `cpu-limit`,
 // and the node has a watchdog as a running node has.
 //
-// THE RULE AS THE CODE HAS IT. A producer gives the run of a pushed
-// transaction no limit of its own (`BlockContext::push_transaction`,
+// THE RULE (gofractally/psibase#3471). A producer gives the run of a
+// pushed transaction no limit of its own (`BlockContext::push_transaction`,
 // `ForkDb::push_transaction`: the time limit there is for the proofs).
 // The one limit is the one a service arms with the host call
-// `setMaxCpuTime`. `transact`, where a billing service is set, names the
-// payer to it (`setBillableAcc`; `vserver` on these chains); that calls
-// `cpu-limit::setCpuLimit` with a limit where billing is enabled
-// and with none where it is not; and `cpu-limit` makes the host call only
-// for a limit. The run of a transaction counts no gas, and the end of the
-// block's time ends no run.
+// `setMaxCpuTime`, and `cpu-limit` is the service that makes that call.
 //
-// WHAT THE RUNS SHOW. Where a limit is armed, a transaction whose action
-// never ends is cut at it, and the block goes on (the control, the first
-// test). Where none is armed, nothing ends it: on a chain with no billing
-// service, and with the billing service there and billing not enabled
-// (the two tests after it, which fail, and are put aside until the node
-// is mended: gofractally/psibase#3401).
+// `transact` ARMS A DEFAULT RUN LIMIT for every transaction whose
+// authority it checks, before that check, with or without a billing
+// service: it calls `cpu-limit::setCpuLimit` with the value of a row of
+// its own, 200 ms where the row is absent. A BILLING SERVICE that
+// `transact`'s row names may then set another limit for that transaction:
+// `transact` names the payer to it (`setBillableAcc`), it calls
+// `cpu-limit::setCpuLimit` itself, with a limit where billing is enabled
+// and with none where it is not, and `cpu-limit` makes the host call only
+// for a limit. The limit set last holds. `cpu-limit` takes a limit from
+// `transact` and from the billing service `transact`'s row names, and
+// from nobody else.
+//
+// NOT ARMED: the transactions of a chain's first block (its boot, where an
+// install may be long) and the node's own transaction at the start of a
+// block. The run of a transaction counts no gas, and the end of the
+// block's time ends no run. The limit acts only where a block is being
+// produced and is no rule of blocks: a node that applies a block applies
+// none.
+//
+// BEFORE THIS the one limit was the billing service's. On a chain with no
+// billing service, and with the billing service there and billing not
+// enabled, nothing ended a run that never ends
+// (gofractally/psibase#3401, which was seen on these chains).
+//
+// WHAT THE RUNS SHOW. A transaction whose action never ends is cut, and
+// the block goes on: at the default where no billing service is set and
+// where billing is not enabled, and at the billing service's limit where
+// it sets one. A long run in a chain's first block is not cut, and the
+// same run after it is.
 //
 // THE BILLING SERVICE is not among the built services of these tests.
 // What stands for it does the one thing of it that reaches a run's limit,
@@ -16611,7 +16656,13 @@ fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_
 // failed assertion with words, a few seconds on, and never a test that
 // hangs.
 
-/// The limit that is armed, where one is.
+/// The limit `transact` arms where its row is absent: the starting value
+/// in its code.
+const DEFAULT_RUN_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
+/// The least the row may be set to.
+const LEAST_RUN_LIMIT: std::time::Duration = std::time::Duration::from_millis(50);
+/// The limit what stands for the billing service sets, where it sets one:
+/// another than the default, and longer.
 const ARMED: std::time::Duration = std::time::Duration::from_millis(500);
 /// THE HARD LIMIT, from outside the run: a run that nothing of the node
 /// has ended this long after its transaction was pushed is ended with its
@@ -16658,9 +16709,7 @@ fn loops_for_ever(body: &str) -> Vec<u8> {
 /// billing service can. The account `transact` names it, see
 /// `setBillingService`.)
 ///
-/// It stands at the account `vserver`, and has to: the built `cpu-limit`
-/// takes `setCpuLimit` from that name alone (not changed with
-/// gofractally/psibase#3467).
+/// It stands at any account, and calls as the account it stands at.
 fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
     let data =
         |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("\\{byte:02x}")).collect() };
@@ -16674,18 +16723,17 @@ fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 0) "{limit_bytes}")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called") (param i64 i64) (param $method i64) (param i32 i32)
+  (func (export "called") (param i64) (param $me i64) (param $method i64) (param i32 i32)
     (if (i64.eq (local.get $method) (i64.const {set_billable_acc}))
       (then
         (if (i64.lt_s
-              (call $call (i64.const {me}) (i64.const {cpu_limit}) (i64.const {set_cpu_limit})
+              (call $call (local.get $me) (i64.const {cpu_limit}) (i64.const {set_cpu_limit})
                 (i32.const 0) (i32.const {limit_size}) (i64.const 1)
                 (i32.const 512) (i32.const 256))
               (i64.const 0))
           (then (unreachable)))))))"#,
         limit_bytes = data(&limit),
         limit_size = limit.len(),
-        me = account("vserver").value as i64,
         set_billable_acc = number("setBillableAcc"),
         cpu_limit = account("cpu-limit").value as i64,
         set_cpu_limit = number("setCpuLimit"),
@@ -16696,20 +16744,37 @@ fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
 /// How often a transaction's run called `cpu-limit::setCpuLimit`, by its
 /// trace.
 fn asked_for_a_limit(trace: &psibase::TransactionTrace) -> usize {
-    fn within(trace: &psibase::ActionTrace) -> usize {
-        let here = trace.action.service == account("cpu-limit")
-            && trace.action.method == MethodNumber::from("setCpuLimit");
-        let below: usize = trace
-            .inner_traces
-            .iter()
-            .map(|inner| match &inner.inner {
-                psibase::InnerTraceEnum::ActionTrace(trace) => within(trace),
-                _ => 0,
-            })
-            .sum();
-        usize::from(here) + below
+    limits_asked(trace).len()
+}
+
+/// Every call of `cpu-limit::setCpuLimit` a transaction's trace holds, in
+/// the order they were made: who made it, and the limit it asked for
+/// (nanoseconds), or none.
+fn limits_asked(trace: &psibase::TransactionTrace) -> Vec<(AccountNumber, Option<u64>)> {
+    fn within(trace: &psibase::ActionTrace, out: &mut Vec<(AccountNumber, Option<u64>)>) {
+        if trace.action.service == account("cpu-limit")
+            && trace.action.method == MethodNumber::from("setCpuLimit")
+        {
+            let (limit,): (Option<u64>,) =
+                psio::from_pssz(&trace.action.rawData[..]).expect("the limit of setCpuLimit");
+            out.push((trace.action.sender, limit));
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                within(inner, out);
+            }
+        }
     }
-    trace.action_traces.iter().map(within).sum()
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        within(trace, &mut out);
+    }
+    out
+}
+
+/// The limit as `setCpuLimit` takes it.
+fn nanoseconds(limit: std::time::Duration) -> u64 {
+    limit.as_nanos() as u64
 }
 
 /// THE PROCESS OF ONE RUN. Started by [`pushed_on_a_producing_node`], which
@@ -16733,10 +16798,11 @@ fn the_process_of_one_run_under_the_hard_limit() {
     let (billing, body) = which.split_once('/').expect("the billing, and the loop");
     let (_, body) = LOOPS[body.parse::<usize>().unwrap()];
     let mut more = vec![("loops", 0, loops_for_ever(body))];
+    // (at `biller`: no name makes a billing service, the row does)
     match billing {
         "none" => {}
-        "not-enabled" => more.push(("vserver", 0, stands_for_billing(None))),
-        "enabled" => more.push(("vserver", 0, stands_for_billing(Some(ARMED)))),
+        "not-enabled" => more.push(("biller", 0, stands_for_billing(None))),
+        "enabled" => more.push(("biller", 0, stands_for_billing(Some(ARMED)))),
         other => panic!("no such billing: {other}"),
     }
     let mut chain = entries_chain("never-ends", more);
@@ -16760,14 +16826,14 @@ fn the_process_of_one_run_under_the_hard_limit() {
                 "transact",
                 "transact",
                 "setBillingService",
-                billing_of(Some("vserver"))
+                billing_of(Some("biller"))
             ),
             Ok(Vec::new())
         );
     }
     assert_eq!(
         billing_service(&mut chain),
-        (billing != "none").then(|| account("vserver"))
+        (billing != "none").then(|| account("biller"))
     );
 
     let bc = chain.block();
@@ -17010,56 +17076,465 @@ fn cut_and_the_block_goes_on(became: &Became, named: &str) -> std::time::Duratio
     *after
 }
 
-/// THE CONTROL: WHERE BILLING ARMS A LIMIT, A RUN THAT NEVER ENDS IS CUT
-/// AT IT. The billing is there, `transact` is told that it bills, and
-/// the run of every transaction asks for a limit once and is given one.
-/// The transaction whose action never ends is ended by the
-/// watchdog when the limit has passed and not before, with the node's
-/// words and cause; it is not in the block, and the block goes on. With
-/// either loop. This is what the two tests after it would see.
+/// A BILLING SERVICE SETS ANOTHER LIMIT, AND THAT ONE HOLDS. The billing
+/// is there, `transact` is told that it bills, and the run of every
+/// transaction asks for a limit twice: `transact` for the default, and
+/// then the billing service for its own, which is longer here. The
+/// transaction whose action never ends is ended by the watchdog when the
+/// billing service's limit has passed and not before (so not at the
+/// default), with the node's words and cause; it is not in the block, and
+/// the block goes on. With either loop.
+/// FAULTS this fails from: the default armed after the billing service's
+/// limit, or in its place; a limit of the billing service refused.
 #[test]
 fn a_pushed_transaction_that_never_ends_is_cut_at_the_limit_billing_armed() {
     for (named, became, asked) in each_loop_pushed("enabled") {
-        assert_eq!(asked, 1, "{named}");
+        assert_eq!(asked, 2, "{named}");
         let after = cut_and_the_block_goes_on(&became, named);
         assert!(after >= ARMED, "{named}: cut before the limit, {became:?}");
     }
 }
 
 /// A CHAIN WITH NO BILLING SERVICE: `transact` has no row that names
-/// one, names no payer to anybody, and no run asks for a limit.
-/// The run of a transaction whose action never ends must be ended by the
-/// node all the same.
+/// one and names no payer to anybody, and the run of every transaction
+/// asks for a limit once: `transact`, for the default. The run of a
+/// transaction whose action never ends is ended by the node at it, and
+/// not before; the transaction is not in the block, and the block goes
+/// on. With either loop.
 ///
-/// IT IS NOT. As run: with either loop the transaction was still running
-/// when the hard limit passed, three seconds after it was pushed, and its
-/// process was ended from outside.
+/// THIS IS THE TEST OF gofractally/psibase#3471. Before the default,
+/// with either loop, the transaction was still running when the hard
+/// limit passed, three seconds after it was pushed, and its process was
+/// ended from outside (gofractally/psibase#3401).
 #[test]
-#[ignore = "gofractally/psibase#3401: on a chain with no billing service nothing bounds the \
-            run of a pushed transaction on a node that produces, and one that never ends is \
-            never cut"]
 fn a_pushed_transaction_that_never_ends_is_cut_on_a_chain_with_no_billing_service() {
     for (named, became, asked) in each_loop_pushed("none") {
-        assert_eq!(asked, 0, "{named}");
-        cut_and_the_block_goes_on(&became, named);
+        assert_eq!(asked, 1, "{named}");
+        let after = cut_and_the_block_goes_on(&became, named);
+        assert!(
+            after >= DEFAULT_RUN_LIMIT,
+            "{named}: cut before the limit, {became:?}"
+        );
     }
 }
 
 /// THE BILLING SERVICE IS THERE AND BILLING IS NOT ENABLED: `transact`
-/// is told that it bills, the run of every transaction asks for a limit
-/// once, and is given none. The run of a transaction whose action
-/// never ends must be ended by the node all the same.
+/// is told that it bills, and the run of every transaction asks for a
+/// limit twice: `transact` for the default, and the billing service,
+/// which gives none. The default holds: the run of a transaction whose
+/// action never ends is ended by the node at it, and not before. With
+/// either loop.
 ///
-/// IT IS NOT. As run: with either loop the transaction was still running
-/// when the hard limit passed, three seconds after it was pushed, and its
-/// process was ended from outside.
+/// Before the default, with either loop, the transaction was still
+/// running when the hard limit passed (gofractally/psibase#3401).
 #[test]
-#[ignore = "gofractally/psibase#3401: where billing is not enabled nothing bounds the run \
-            of a pushed transaction on a node that produces, and one that never ends is never \
-            cut"]
 fn a_pushed_transaction_that_never_ends_is_cut_where_billing_is_not_enabled() {
     for (named, became, asked) in each_loop_pushed("not-enabled") {
-        assert_eq!(asked, 1, "{named}");
-        cut_and_the_block_goes_on(&became, named);
+        assert_eq!(asked, 2, "{named}");
+        let after = cut_and_the_block_goes_on(&became, named);
+        assert!(
+            after >= DEFAULT_RUN_LIMIT,
+            "{named}: cut before the limit, {became:?}"
+        );
     }
+}
+
+/// A chain as [`chain_with_billers`] makes it, and what its boot's own
+/// transaction (the one of its first block that ends the boot) asked
+/// `cpu-limit` for.
+fn chain_and_what_its_boot_asked(
+    name: &str,
+    more: Vec<(&str, u64, Vec<u8>)>,
+    billing: Option<&str>,
+) -> (Chain, Vec<(AccountNumber, Option<u64>)>) {
+    let asked = std::cell::RefCell::new(None);
+    let chain = Chain::with_services(name, transact_wasm(), true, more, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let mut actions = vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account("alice"),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            ),
+        ];
+        if billing.is_some() {
+            actions.push(action(
+                "transact",
+                "transact",
+                "setBillingService",
+                billing_of(billing),
+            ));
+        }
+        actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+        let (trace, result) = bc.push_transaction(signed(boot, actions), true, true);
+        result.map_err(|e| e.what()).expect("the boot");
+        *asked.borrow_mut() = Some(limits_asked(&trace));
+    });
+    let asked = asked.into_inner().expect("the boot ran");
+    (chain, asked)
+}
+
+// WHAT IS ARMED, BY WHOM AND IN WHAT ORDER, read from the traces: for an
+// ordinary transaction `transact` asks `cpu-limit` for the default first,
+// 200 ms where it has no row, and a billing service that is set asks after
+// it, for its own limit or for none. Nothing is asked for a transaction of
+// the first block, nor for the node's own transaction at a block's start.
+// FAULTS this fails from: no default without a billing service (the fault
+// of gofractally/psibase#3471); the default asked for after the billing
+// service's limit, which it would then replace; a limit armed for the
+// boot or for the block's start; another starting value than 200 ms.
+#[test]
+fn transact_arms_the_default_run_limit_and_a_billing_service_sets_another_after_it() {
+    let transact = psibase::TRANSACTION_SERVICE;
+    let default = Some(nanoseconds(DEFAULT_RUN_LIMIT));
+
+    // No billing service
+    let (mut chain, boot) = chain_and_what_its_boot_asked("run-limit-none", Vec::new(), None);
+    assert_eq!(boot, Vec::new(), "the first block");
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(limits_asked(&start), Vec::new(), "the start of a block");
+    assert_eq!(limits_asked(&trace), vec![(transact, default)]);
+
+    // A billing service that sets a limit, and one that gives none
+    for (name, limit) in [("run-limit-set", Some(ARMED)), ("run-limit-not-set", None)] {
+        let more = vec![("biller", 0, stands_for_billing(limit))];
+        let (mut chain, boot) = chain_and_what_its_boot_asked(name, more, Some("biller"));
+        assert_eq!(boot, Vec::new(), "{name}: the first block");
+        let (start, trace) = a_block_and_a_transaction(&mut chain);
+        assert_eq!(limits_asked(&start), Vec::new(), "{name}: the start");
+        assert_eq!(
+            limits_asked(&trace),
+            vec![
+                (transact, default),
+                (account("biller"), limit.map(nanoseconds))
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// The arguments of `setRunLimit`.
+fn run_limit_of(limit: std::time::Duration) -> Vec<u8> {
+    psio::to_pssz(&(nanoseconds(limit),))
+}
+
+/// What `getRunLimit` answers, in a block of its own.
+fn run_limit(chain: &mut Chain) -> u64 {
+    let answer = chain
+        .call_started("alice", "transact", "getRunLimit", Vec::new())
+        .expect("getRunLimit answers");
+    psio::from_pssz(&answer).unwrap()
+}
+
+/// What stands at the place of Transact's row of the default run limit
+/// (the one row of its table 7), if anything does.
+fn run_limit_row(chain: &Chain) -> Option<Vec<u8>> {
+    let bc = chain.block();
+    bc.db
+        .kv_get_raw(
+            DbId::Service,
+            &psio::to_key(&(psibase::TRANSACTION_SERVICE, 7u16, 0u8)),
+        )
+        .unwrap()
+        .map(|row| row.to_vec())
+}
+
+// THE DEFAULT IS A ROW OF TRANSACT'S OWN, WHICH THE ACCOUNT `transact`
+// ALONE SETS. With no row the reading action answers the starting value
+// of the code, 200 ms. `setRunLimit` is taken from `transact` and refused
+// every other sender, the billing service among them; a limit under the
+// least, 50 ms, is refused whoever sends it (a chain whose default cuts
+// every transaction could not set it again). What is set is what the
+// reading action answers and what the next transaction is armed with.
+// FAULTS this fails from: no row and no action; the action taken from the
+// billing service or from anybody; a limit of 0 taken; the row written and
+// the starting value still armed.
+#[test]
+fn the_default_run_limit_is_a_row_that_the_account_transact_alone_sets() {
+    let transact = psibase::TRANSACTION_SERVICE;
+    let more = vec![("biller", 0, answers(None))];
+    let mut chain = chain_with_billers("run-limit-row", more, Some("biller"));
+    assert_eq!(run_limit_row(&chain), None);
+    assert_eq!(run_limit(&mut chain), nanoseconds(DEFAULT_RUN_LIMIT));
+
+    let longer = std::time::Duration::from_millis(350);
+    for sender in ["alice", "biller", "accounts", "cpu-limit"] {
+        refused_by(
+            "transact",
+            chain.call_started(sender, "transact", "setRunLimit", run_limit_of(longer)),
+            "Wrong sender",
+        );
+        assert_eq!(run_limit_row(&chain), None, "{sender}");
+    }
+    for under in [
+        std::time::Duration::ZERO,
+        std::time::Duration::from_nanos(1),
+        LEAST_RUN_LIMIT - std::time::Duration::from_nanos(1),
+    ] {
+        refused_by(
+            "transact",
+            chain.call_started("transact", "transact", "setRunLimit", run_limit_of(under)),
+            "the default run limit is at least 50 ms",
+        );
+    }
+    assert_eq!(run_limit(&mut chain), nanoseconds(DEFAULT_RUN_LIMIT));
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(
+        limits_asked(&trace),
+        vec![(transact, Some(nanoseconds(DEFAULT_RUN_LIMIT)))]
+    );
+
+    for set in [longer, LEAST_RUN_LIMIT] {
+        assert_eq!(
+            chain.call_started("transact", "transact", "setRunLimit", run_limit_of(set)),
+            Ok(Vec::new())
+        );
+        assert_eq!(run_limit(&mut chain), nanoseconds(set));
+        // THE ROW'S FORM, which both builds of the service write: a record
+        // of one member, the limit in nanoseconds (one byte that says 8,
+        // then its 8 bytes).
+        assert_eq!(
+            run_limit_row(&chain),
+            Some([&[8u8][..], &nanoseconds(set).to_le_bytes()].concat())
+        );
+        let (start, trace) = a_block_and_a_transaction(&mut chain);
+        assert_eq!(limits_asked(&start), Vec::new());
+        assert_eq!(
+            limits_asked(&trace),
+            vec![(transact, Some(nanoseconds(set)))]
+        );
+    }
+}
+
+// `cpu-limit` TAKES A LIMIT FROM `transact` AND FROM THE BILLING SERVICE
+// THAT `transact`'S ROW NAMES, AND FROM NOBODY ELSE. No name is in its
+// code: before this it took `setCpuLimit` from the account `vserver`,
+// whoever held it, and from no other billing service. It reads the row
+// itself (the node opens it: the service is privileged), so who may ask
+// costs no call.
+//
+// Asked two ways: sent as each account by itself, and, as a billing
+// service asks it, from inside a transaction in the run mode `rpc` by
+// what stands for one ([`stands_for_billing`]), at `biller` and at
+// `vserver`.
+// FAULTS this fails from: a limit taken from the name `vserver` where the
+// row names another service, or none; a limit refused the service the row
+// names because its name is not `vserver`; a limit refused `transact`; a
+// limit taken from anybody.
+#[test]
+fn cpu_limit_takes_a_limit_from_transact_and_from_the_billing_service_alone() {
+    const REFUSED: &str = "Unauthorized call to setCpuLimit";
+    let limit = || psio::to_pssz(&(Some(1_000_000_000u64),));
+    let sets = |chain: &mut Chain, sender: &str| {
+        chain.call_started(sender, "cpu-limit", "setCpuLimit", limit())
+    };
+    // What stands for a billing service is told a payer by alice, in a
+    // transaction: it asks `cpu-limit` for a limit in the run mode `rpc`.
+    let asks = |chain: &mut Chain, service: &str| -> Result<Vec<Vec<u8>>, String> {
+        let bc = chain.block();
+        bc.call_start_block().unwrap();
+        let told = action(
+            "alice",
+            service,
+            "setBillableAcc",
+            psio::to_pssz(&(account("alice"),)),
+        );
+        let result = push(&bc, tapos_of(chain, 5), vec![told]);
+        chain.finish(bc);
+        result
+    };
+    let more = vec![
+        ("vserver", 0, stands_for_billing(Some(ARMED))),
+        ("biller", 0, stands_for_billing(Some(ARMED))),
+    ];
+    let mut chain = chain_with_billers("cpu-limit-who", more, None);
+
+    // NO BILLING SERVICE: `transact`, and nobody else
+    assert_eq!(billing_service(&mut chain), None);
+    assert_eq!(sets(&mut chain, "transact"), Ok(Vec::new()));
+    for sender in ["alice", "vserver", "biller", "accounts"] {
+        refused_by("cpu-limit", sets(&mut chain, sender), REFUSED);
+    }
+    for service in ["vserver", "biller"] {
+        assert_eq!(asks(&mut chain, service), Err(REFUSED.to_string()));
+    }
+
+    // `biller` IS NAMED: `transact` and `biller`. The name `vserver` is
+    // nothing.
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller"))
+        ),
+        Ok(Vec::new())
+    );
+    for sender in ["transact", "biller"] {
+        assert_eq!(sets(&mut chain, sender), Ok(Vec::new()), "{sender}");
+    }
+    for sender in ["alice", "vserver", "accounts"] {
+        refused_by("cpu-limit", sets(&mut chain, sender), REFUSED);
+    }
+    assert_eq!(asks(&mut chain, "biller"), Ok(Vec::new()));
+    assert_eq!(asks(&mut chain, "vserver"), Err(REFUSED.to_string()));
+
+    // `vserver` IS NAMED in its place: `transact` and `vserver`, and
+    // `biller` no more.
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("vserver"))
+        ),
+        Ok(Vec::new())
+    );
+    for sender in ["transact", "vserver"] {
+        assert_eq!(sets(&mut chain, sender), Ok(Vec::new()), "{sender}");
+    }
+    for sender in ["alice", "biller"] {
+        refused_by("cpu-limit", sets(&mut chain, sender), REFUSED);
+    }
+    assert_eq!(asks(&mut chain, "vserver"), Ok(Vec::new()));
+    assert_eq!(asks(&mut chain, "biller"), Err(REFUSED.to_string()));
+}
+
+/// A service whose action runs a loop as many times round as its
+/// arguments say (8 bytes, the count), and ends.
+fn counts_down() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param i32)
+    (local $left i64)
+    (local.set $left (i64.load (local.get $args)))
+    (loop $again
+      (local.set $left (i64.sub (local.get $left) (i64.const 1)))
+      (br_if $again (i64.ne (local.get $left) (i64.const 0))))))"#,
+    )
+    .unwrap()
+}
+
+// A LONG RUN IN A CHAIN'S FIRST BLOCK IS NOT CUT, AND THE SAME RUN AFTER IT
+// IS. The node has a watchdog from before the first transaction of its
+// boot, and a block is being produced: a limit that was armed would cut.
+// In the first block a loop is run with twice the count each time until
+// one run has taken more than twice the default limit (the service's code
+// was made ready by a run before them); each of them ends by itself and
+// is applied, the last one too. Then the boot is ended, and
+// in a later block the same action with that last count is pushed as an
+// ordinary transaction: it is cut, with the node's words, and the block
+// goes on.
+// (The count is found by the run and not written here: how long a turn
+// of a loop takes is the engine's and the machine's.)
+// FAULTS this fails from: a limit armed for the transactions of a boot
+// (an install that is long could then not be made); no limit armed for
+// an ordinary transaction with no billing service.
+#[test]
+fn a_long_run_in_the_first_block_is_not_cut_and_the_same_run_after_it_is() {
+    use std::time::{Duration, Instant};
+    let long = 2 * DEFAULT_RUN_LIMIT;
+    let runs = |count: u64| action("accounts", "counts", "run", count.to_le_bytes().to_vec());
+    let found = std::cell::Cell::new((0u64, Duration::ZERO));
+    let more = vec![("counts", 0, counts_down())];
+    let mut chain = Chain::with_services("run-limit-boot", transact_wasm(), true, more, |bc| {
+        // As a running node has it: a run of this node can be cut.
+        *bc.system_context.watchdog_manager.borrow_mut() = Some(std::sync::Arc::new(
+            psinode_native::watchdog::WatchdogManager::new(),
+        ));
+        let boot = |ticks: i64| Tapos {
+            expiration: TimePointSec::from_ticks(ticks),
+            ..Default::default()
+        };
+        // (one turn first: making the service's code ready is not part of
+        // a run's time, and is done once)
+        push(bc, boot(3), vec![runs(1)]).unwrap();
+        let mut count = 1u64 << 16;
+        loop {
+            let begun = Instant::now();
+            push(bc, boot(3), vec![runs(count)]).expect("a run of the first block is not cut");
+            let took = begun.elapsed();
+            if took > long {
+                found.set((count, took));
+                break;
+            }
+            assert!(count < 1 << 40, "{count} turns took {took:?}");
+            count *= 2;
+        }
+        let actions = vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account("alice"),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            ),
+            action("transact", "transact", "finishBoot", Vec::new()),
+        ];
+        push(bc, boot(4), actions).unwrap();
+    });
+    let (count, took) = found.get();
+    println!("{count} turns of the loop took {took:?} in the first block");
+    assert!(took > long);
+
+    // The same run, as an ordinary transaction of a later block
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let asks = || {
+        action(
+            "alice",
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account("alice"),)),
+        )
+    };
+    push(&bc, tapos_of(&chain, 5), vec![asks()]).unwrap();
+    let before = bc.current.borrow().transactions.len();
+    let begun = Instant::now();
+    let (trace, result) = bc.push_transaction(
+        signed(
+            tapos_of(&chain, 6),
+            vec![action(
+                "alice",
+                "counts",
+                "run",
+                count.to_le_bytes().to_vec(),
+            )],
+        ),
+        true,
+        true,
+    );
+    let after = begun.elapsed();
+    let error = result
+        .err()
+        .map(|e| e.what())
+        .unwrap_or_else(|| panic!("THE RUN WAS NOT CUT: it ended by itself after {after:?}"));
+    assert_eq!(
+        (error.as_str(), trace.cause),
+        ("transaction timed out", Some(1))
+    );
+    assert!(
+        after >= DEFAULT_RUN_LIMIT,
+        "cut before the limit: {after:?}"
+    );
+    assert_eq!(bc.current.borrow().transactions.len(), before);
+    // and the block goes on
+    push(&bc, tapos_of(&chain, 7), vec![asks()]).unwrap();
+    assert_eq!(bc.current.borrow().transactions.len(), before + 1);
+    chain.finish(bc);
 }
