@@ -99,7 +99,10 @@ UniqueKvHandle psibase::proxyKvOpen(DbId db, std::span<const char> prefix, KvMod
    // The service's account is the one an entry of the instance stored
    // (dispatch, or a service's own entry). Before the first of them it is
    // not known and reads as account 0, which is no service's: the db
-   // service is asked then, as for every open the two do not answer.
+   // service is asked then, as for every open the two do not answer. That
+   // call names sender 0, and the node refuses a call as another sender
+   // to a service that is not privileged: so the open fails there, as it
+   // did before this rule.
    if (auto own = getReceiver(); own.value != 0)
    {
       if (auto starting = startingHandle(own, db, mode, prefix))

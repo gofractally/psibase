@@ -529,7 +529,8 @@ namespace psibase
    /// which the service shares with the accounts beside it, to read only.
    /// (On an index thread the two are of the thread's events database,
    /// which is the service's standard database there. A verify run has
-   /// neither.)
+   /// neither: the library asks handle 0 there all the same, and the open
+   /// ends in "Invalid bucket".)
    ///
    /// The node refuses a close of either, and the refusal ends the
    /// transaction: so neither is ever put into a [UniqueKvHandle], which
@@ -603,12 +604,16 @@ namespace psibase
    /// with answers ([startingHandle]) is not asked of another service: it
    /// is answered with a handle derived from that one (`kvOpenAt`, the
    /// rest of the prefix, the mode of the open), inside a dispatch and
-   /// outside one. That is the handle the `db` service would have granted
-   /// for the whole prefix: the same database, prefix and mode. The node
-   /// asks no run mode where a handle is derived: it holds every use of
-   /// the handle to the handle's mode and to the run mode of the call in
-   /// hand, so a table opened for writing where nothing may be written (a
-   /// query) is opened, and a write through it is refused there.
+   /// outside one. In a transaction that is the handle the `db` service
+   /// would have granted for the whole prefix: the same database, prefix
+   /// and mode. Not so in two places. In a query `db` would have refused
+   /// an open for writing, and this one is opened (below). On an index
+   /// thread the handle is of the thread's events database, as the two it
+   /// is derived from are. The node asks no run mode where a handle is
+   /// derived: it holds every use of the handle to the handle's mode and
+   /// to the run mode of the call in hand, so a table opened for writing
+   /// where nothing may be written (a query) is opened, and a write
+   /// through it is refused there.
    ///
    /// Every other open goes through the `db` / `x-db` service, which checks
    /// that the calling service may open `prefix` in `mode`. While an action
