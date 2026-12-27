@@ -33,7 +33,7 @@ namespace SystemService
    /// - A signature or a proof of possession: 96 bytes, the compressed point
    ///   of G2. Not the point at infinity; in the subgroup.
    ///
-   /// A method returns if what it was given is valid, and aborts if not.
+   /// A method returns `true` if what it was given is valid, and aborts if not.
    struct VerifyBls : psibase::Service
    {
       static constexpr auto     service      = psibase::verifier::bls;
