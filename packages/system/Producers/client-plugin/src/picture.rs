@@ -872,6 +872,26 @@ pub struct Answered {
     pub block: u32,
 }
 
+/// The mark that what depends on the set is being read, for as long as
+/// this is held. Dropped (the read came, or whoever made it was let go of
+/// where it waited for the node: a live query withdrawn), the mark is
+/// off and whoever waited for the read goes on.
+struct ReadingSet;
+
+impl Drop for ReadingSet {
+    fn drop(&mut self) {
+        // (`try_with`: a task dropped when the thread itself ends.)
+        let waiting = STATE.try_with(|s| {
+            let mut s = s.borrow_mut();
+            s.reading_set = false;
+            s.set_read.clone()
+        });
+        if let Ok(waiting) = waiting {
+            waiting.notify_all();
+        }
+    }
+}
+
 /// What depends on the producers in force, asked of the service again:
 /// by whoever was asked for it while it is not sure. One read at a time;
 /// whoever comes while it is made waits for it.
@@ -887,11 +907,11 @@ async fn read_set(user: u64) {
     }) else {
         return;
     };
+    let reading = ReadingSet;
     let got = host::proxy()
         .read_at(host::Query::pql(fill::set_request()), from)
         .await;
     let changed = with(|s| {
-        s.reading_set = false;
         let (Ok(got), Some(held)) = (got, s.of_mut(user)) else {
             return false;
         };
@@ -907,7 +927,8 @@ async fn read_set(user: u64) {
         // nothing is answered from memory until they have: `caught_up`.)
         held.take_set(set, at.number)
     });
-    with(|s| s.set_read.clone()).notify_all();
+    // (The mark off, and whoever waited for this read goes on.)
+    drop(reading);
     if changed {
         announce();
     }
