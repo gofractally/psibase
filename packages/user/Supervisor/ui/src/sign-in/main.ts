@@ -82,7 +82,7 @@ import {
     enteredHereAs,
     fetchRecord,
     heldAccounts,
-    keptKeyReplaced,
+    keptKeyOf,
     logoutFor,
     markSignedOut,
     openedHereBy,
@@ -1094,18 +1094,22 @@ const showNotAnApp = (name: string) => {
 /**
  * What this page can say of the key the vault's frame keeps for `account` (once-more.ts, gofractally/psibase#3369):
  * whether one is kept (`vault`), and whether it is one the account no longer has (`replaced`: device.ts
- * `keptKeyReplaced`). The account's key record is read only where the vault keeps a key and this browser's record has
- * the account; where it cannot be read, nothing is said of "replaced".
+ * `keptKeyReplaced`). The account's key record is read only where a key is kept and this browser's record has the
+ * account; where it cannot be read, nothing is said of "replaced". THE RULE IS AWAY FROM THE PAGE, held by a test
+ * (device.ts `keptKeyOf`); this hands it the page's two doors.
+ * `apart`: the vault's frame here does not see the vault's own storage, so its "no" is not the device's and this
+ * page's own record speaks in its place (device.ts `keyKeptOnDevice`; gofractally/psibase#3411). SAID ONLY BY THE
+ * DOCK'S QUIET ROUND (quiet-entry.ts rule 6: `enterApp`, `keptKeyOnDevice`). The roads of once-more.ts do not say
+ * it: there the frame's answer alone decides, as it did.
  */
-const keptKey = async (account: string): Promise<{ vault: boolean | undefined; replaced: boolean }> => {
-    const vault = await vaultKeepsKey(account);
-    const accounts = loadDevice().accounts;
-    const now =
-        vault === true && accounts.some((a) => a.name === account)
-            ? await fetchRecord(siblingOrigin("auth-sig"), account, loadGuestSession()?.token).catch(() => undefined)
-            : undefined;
-    return { vault, replaced: keptKeyReplaced(vault, accounts, account, now) };
-};
+const keptKey = (account: string, apart = false): Promise<{ vault: boolean | undefined; replaced: boolean }> =>
+    keptKeyOf(account, apart, {
+        frameKeeps: vaultKeepsKey,
+        keysNow: (name) => fetchRecord(siblingOrigin("auth-sig"), name, loadGuestSession()?.token),
+    });
+
+/** `keptKey` for the dock's quiet round that failed (quiet-entry.ts rule 6, `afterFailedEntry`): told whether the vault's frame here is kept apart, as `enterApp` asks it. */
+const keptKeyOnDevice = async (account: string) => keptKey(account, window.top === window && !(await vaultSharesStorage()));
 
 /** The account the first screen says, IN THIS DOCUMENT, that its keys were replaced (`showReplaced`). */
 let replacedShown: string | undefined;
@@ -1158,7 +1162,9 @@ const enterApp = async (
         // takes no sign-in made before the key was replaced, so there is no kept login to go on with: the failure is
         // the caller's below, as in a browser with no vault's own page to go by, and `goToDestination` ends on this
         // page's screen for that state. (`keptKey` is asked only for such a round, and once more by the caller's rule.)
-        if (!(await goesOnUnlessReplaced(round, { app: destination.app, path: destination.path }, apart, e, () => keptKey(account)))) {
+        // (AND IT IS TOLD `apart`: once the browser ended the frame here keeps nothing, on any device and every day.
+        // Its "no" is then not the device's, and this page's own record speaks for it. device.ts `keyKeptOnDevice`.)
+        if (!(await goesOnUnlessReplaced(round, { app: destination.app, path: destination.path }, apart, e, () => keptKey(account, apart)))) {
             // NO KEY HERE, IN A ROUND A PERSON PRESSED FOR (gofractally/psibase#3252): the account was made on the
             // vault's own page, which no sign-up reaches by this one, so the vault's frame in this page never had
             // its key. The passkey is not asked for that. THE LOGIN IS OWED (enter.ts `owesLogin`): the visitor
@@ -1385,11 +1391,12 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // - EXCEPT, in the dock's quiet round at an app's place, where the key kept here was replaced on another
         //   device (gofractally/psibase#3411): the page sends itself to its screen for that state (`showReplaced`,
         //   by the line its accounts send a visitor by: account.ts `enter`). Still nothing is asked by itself.
+        //   (What is kept is asked of the DEVICE, as `enterApp` asked it: `keptKeyOnDevice`.)
         await afterFailedEntry(e, {
             round: { quiet: isQuiet(), entered },
             going: { app: destination.app, path: destination.path },
             account,
-            keptKey,
+            keptKey: keptKeyOnDevice,
             tab: window.sessionStorage,
             pathname: window.location.pathname,
             enter: enterParams,

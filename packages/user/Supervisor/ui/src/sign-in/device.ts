@@ -588,6 +588,56 @@ export const keptKeyReplaced = (
 };
 
 /**
+ * WHETHER A KEY OF THE ACCOUNT IS KEPT ON THIS DEVICE (gofractally/psibase#3411), out of what the vault's frame under
+ * the sign-in page says it keeps (`frame`: yes, no, or nothing said).
+ *
+ * THE FRAME'S YES IS A YES ANYWHERE. ITS NO IS THE DEVICE'S NO ONLY WHERE IT SEES THE VAULT'S OWN STORAGE. In a
+ * browser that keeps a framed page's storage apart (`apart`; Safari) the frame speaks for itself alone, and once the
+ * browser ended it keeps nothing: its "no" is then every return's, and by it a device signed out from another one was
+ * never told so. There this page's own record speaks in the frame's place (`held`: `recordSaysHeld`): an account it
+ * has with a key held is kept on the device. Where the record does not hold it, the frame's answer stands.
+ *
+ * WHAT THIS LOOSENS: there, "kept" can be said of a device whose vault in truth keeps no key of the account any more
+ * (its storage was cleared). `keptKeyReplaced` then still says "replaced" only where the record's numbers are no
+ * longer the network's, and the sentence it leads to stays true: the keys were replaced, and this browser cannot
+ * sign as the account.
+ */
+export const keyKeptOnDevice = (frame: boolean | undefined, apart: boolean, held: boolean): boolean | undefined => (frame === true || (apart && held) ? true : frame);
+
+/**
+ * WHETHER THIS PAGE'S RECORD HOLDS A KEY OF `account`, for `keyKeptOnDevice`: it has the account, not marked as not
+ * held, AND NOT AS SIGNED OUT OF. An account the person signed out of the dock as stays listed and still says held
+ * (`signedOut`: nothing of the account changed), and the vault has forgotten its key: no kept key.
+ */
+export const recordSaysHeld = (accounts: readonly Pick<DeviceEntry, "name" | "held" | "signedOut">[], account: string): boolean =>
+    accounts.some((a) => a.name === account && a.held !== false && a.signedOut !== true);
+
+/** What `keptKeyOf` is handed of the page. */
+export interface KeptKeyDoors {
+    /** What the vault's frame under this page says it keeps of the account (passkey.ts `vaultKeepsKey`): yes, no, or nothing said. */
+    frameKeeps(account: string): Promise<boolean | undefined>;
+    /** The account's key record as the network names it now (`fetchRecord`). */
+    keysNow(account: string): Promise<KeysNow | undefined>;
+}
+
+/**
+ * WHAT IS KEPT HERE FOR `account`, AND WHETHER IT IS A KEY THE ACCOUNT NO LONGER HAS (main.ts `keptKey`).
+ * `vault`: the frame's own answer, as it gave it. `replaced`: `keptKeyReplaced`, of what is kept ON THE DEVICE
+ * (`keyKeptOnDevice`). `apart`: the frame does not see the vault's own storage; the caller says so only for the rule
+ * that asks it of the device (quiet-entry.ts rule 6), and false leaves everything by the frame's answer alone.
+ * The account's key record is read only where a key is kept on the device and this browser's record has the
+ * account; where it cannot be read, nothing is said of "replaced". A frame that cannot be asked at all is the
+ * caller's failure.
+ */
+export const keptKeyOf = async (account: string, apart: boolean, does: KeptKeyDoors): Promise<{ vault: boolean | undefined; replaced: boolean }> => {
+    const vault = await does.frameKeeps(account);
+    const accounts = loadDevice().accounts;
+    const kept = keyKeptOnDevice(vault, apart, recordSaysHeld(accounts, account));
+    const now = kept === true && accounts.some((a) => a.name === account) ? await does.keysNow(account).catch(() => undefined) : undefined;
+    return { vault, replaced: keptKeyReplaced(kept, accounts, account, now) };
+};
+
+/**
  * Checks the accounts this browser lists against the chain without the
  * passkey: one that is gone is dropped, and one whose keys were replaced
  * since is marked as not held, so it is not offered as a way in.

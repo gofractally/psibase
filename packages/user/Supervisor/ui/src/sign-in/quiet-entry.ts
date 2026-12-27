@@ -82,10 +82,10 @@
 //    - the app is THE DOCK and the path is AN APP'S PLACE in it (`appPlaceInDock`). The dock's own page and the
 //      network's front page are a visitor's pages too: they stay as they are.
 //    - the login failed FOR WANT OF THE KEY.
-//    - the vault's frame keeps a key of the account AND THAT KEY WAS REPLACED (device.ts `keptKeyReplaced`). Asked
-//      last, and only where the rest holds. No key kept, a vault that does not answer, a key that was brought in,
-//      a network that does not say: back, as it was. A device that keeps nothing of the account is not shown a
-//      log-in nobody asked for.
+//    - a key of the account is kept here (the vault's frame says so; where it is kept apart, see the end of this
+//      rule) AND THAT KEY WAS REPLACED (device.ts `keptKeyReplaced`). Asked last, and only where the rest holds. No
+//      key kept, a vault that does not answer, a key that was brought in, a network that does not say: back, as it
+//      was. A device that keeps nothing of the account is not shown a log-in nobody asked for.
 //    THE QUIET ROUND IS OVER where the screen is shown: its note for the tab goes (quiet.ts), so the log-in pressed
 //    on that screen is a round a person pressed for.
 //    IT IS ASKED BEFORE RULE 2 (`goesOnUnlessReplaced`). In a browser that keeps the vault's storage apart rule 2
@@ -96,7 +96,11 @@
 //    it ends on the screen as anywhere. Every other quiet round there goes on as rule 2 says.
 //    WHAT THE VAULT'S FRAME UNDER THIS PAGE SAYS THERE is said of itself alone, not of the vault. While the browser
 //    has not ended it still keeps the key from before, says so, and the rule holds. Once the browser ended it keeps
-//    nothing and says so: that round goes on by rule 2 and comes back as nobody, as it did.
+//    nothing and says so, on every device and every day: its "no" is then not the device's. THERE THIS PAGE'S OWN
+//    RECORD SPEAKS IN ITS PLACE (device.ts `keyKeptOnDevice`, `recordSaysHeld`): an account the record has with a key
+//    held, and not signed out of, is kept on the device, and "replaced" is said of it by the same two numbers. A
+//    device that never held the account has no such record and goes on as it did; so does the ordinary return of
+//    rule 2, whose numbers are the network's still. Where the frame sees the vault's own storage its no stays a no.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { DOCK_APP } from "../host/origin";
 import { QUIET_KEY } from "./quiet";
@@ -237,7 +241,7 @@ export interface EntryPage {
     going: Going;
     /** The account the login was for. */
     account: string;
-    /** What the vault's frame keeps for `account` (main.ts `keptKey`). */
+    /** What is kept for `account` on the device (main.ts `keptKeyOnDevice`; device.ts `keptKeyOf`). */
     keptKey(account: string): Promise<{ replaced: boolean }>;
     /** The tab's own storage. */
     tab: Pick<Storage, "removeItem">;
