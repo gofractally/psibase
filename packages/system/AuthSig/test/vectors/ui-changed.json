@@ -10,11 +10,13 @@
  "cases": [
   {
    "name": "an account with a short name",
-   "account": "keyholder"
+   "account": "keyholder",
+   "body": "1200000080831a843c0b010000000000000112000800001815f409cf65"
   },
   {
    "name": "an account whose number is a hash of its spelling",
-   "account": "abcdefghijklmnopqrstuvwx"
+   "account": "abcdefghijklmnopqrstuvwx",
+   "body": "1200000080831a843c0b0100000000000001120008003b986946e395ec"
   }
  ]
 }

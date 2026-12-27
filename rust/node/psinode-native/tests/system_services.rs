@@ -7267,8 +7267,8 @@ fn auth_sig_keys_and_the_states_of_an_account() {
 // first step fails with no event where one is due.
 //
 // The story is a function of its own, for the two tests after this one
-// hold what it leaves to the two files of vectors, which have no bytes
-// until the C++ build's test writes them on the Linux build machine.
+// hold what it leaves to the two files of vectors, which the C++ build's
+// test writes from the running service.
 #[test]
 fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
     let (bodies, actions) = auth_sig_changed_story();
@@ -7797,12 +7797,10 @@ fn auth_sig_changed_story() -> (Vec<(AccountNumber, Vec<u8>)>, Vec<(MethodNumber
 // different bytes for one change, and a page that reads one build's event
 // reads nothing of the other's.
 //
-// NOT RUN UNTIL THE FILE HAS ITS BYTES: the C++ build's test writes them on
-// the Linux build machine (AuthSig-events-test, run with
-// PSIO_WRITE_FIXTURES=1). Until then the story holds each body to its
-// layout.
+// The file's bytes are written by the C++ build's test and by nothing else
+// (AuthSig-events-test, run with PSIO_WRITE_FIXTURES=1); a case without
+// them fails here, saying so.
 #[test]
-#[ignore = "needs the cases' bytes from the Linux run"]
 fn auth_sig_sends_the_event_its_vector_has() {
     const USER: &str = "keyholder";
     const HASHED: &str = "abcdefghijklmnopqrstuvwx";
@@ -7848,9 +7846,9 @@ fn auth_sig_sends_the_event_its_vector_has() {
 // file. A fault: the two builds of the service take different bytes for
 // one action, and a client that builds it for one is refused by the other.
 //
-// NOT RUN UNTIL THE FILE HAS ITS BYTES, which the same run writes.
+// The file's bytes are written by the same run of the C++ build's test; a
+// case without them fails here, saying so.
 #[test]
-#[ignore = "needs the cases' bytes from the Linux run"]
 fn auth_sig_takes_a_partners_actions_as_their_vector_has_them() {
     const USER: &str = "keyholder";
     let (_, applied) = auth_sig_changed_story();
