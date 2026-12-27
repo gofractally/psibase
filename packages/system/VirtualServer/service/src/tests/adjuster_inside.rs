@@ -30,7 +30,8 @@ use psibase::services::virtual_server::{DiskParams, SURGE_FLOOR};
 use psibase::services::{nft, transact};
 use psibase::{
     account, code_key, status_key, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain,
-    CodeRow, InnerTraceEnum, MethodNumber, RunMode, ServiceWrapper, StatusRow, TransactionTrace,
+    CodeRow, DbId, InnerTraceEnum, MethodNumber, Push, RunMode, ServiceWrapper, StatusRow,
+    TransactionTrace,
 };
 use serde_json::Value;
 
@@ -384,6 +385,29 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     assert!(
         rows_under(&chain, &psio::to_key(&OLD)).is_empty(),
         "{OLD} has rows on this chain"
+    );
+
+    // AND THIS SERVICE KEEPS NOTHING WITH THE NFT SERVICE. Each adjuster
+    // of the old service was owned by an NFT, and this service had set
+    // itself, there, to take NFTs by hand, for those three. It holds no
+    // NFT now, and sets nothing: the NFT service's table of such
+    // settings (its table 2, keyed by the account) has no row of this
+    // service. (The same reading finds the row of an account that does
+    // set one.)
+    let setting_with_nft = |account: AccountNumber| {
+        let mut key = psio::to_key(&(nft::SERVICE, 2u16));
+        key.push(0);
+        key.extend(psio::to_key(&account));
+        chain.kv_get_bytes(DbId::Service, &key)
+    };
+    nft::Wrapper::push_from(&chain, ALICE)
+        .setAutoDebit(Some(false))
+        .get()?;
+    assert!(setting_with_nft(ALICE).is_some());
+    assert!(
+        setting_with_nft(Wrapper::SERVICE).is_none(),
+        "{} keeps a setting with the NFT service",
+        Wrapper::SERVICE
     );
     Ok(())
 }

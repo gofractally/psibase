@@ -15,7 +15,6 @@ services = ["virtual-server"]
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
 Host = "0.29.0"
-Nft = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
 Producers = "0.29.0"

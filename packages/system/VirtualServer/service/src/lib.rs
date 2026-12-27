@@ -306,7 +306,6 @@ mod service {
     use psibase::services::{
         accounts::Wrapper as Accounts,
         cpu_limit::Wrapper as CpuLimit,
-        nft::Wrapper as Nft,
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
@@ -376,8 +375,6 @@ mod service {
         if InitRow::is_init() {
             return;
         }
-
-        Nft::call().setAutoDebit(Some(false));
 
         // Initialize network resource consumption tracking
         // (The last figure is the rate stated proof gas is billed at, which
