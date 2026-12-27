@@ -673,24 +673,36 @@ pub struct Consensus {
 }
 
 impl Consensus {
-    /// NOT BUILT BY HASH YET: the beginning of `hash` is compared, its
-    /// first 8 bytes, as [`crate::code_id`] has them.
+    /// LISTED CODE, BY ITS HASH (doc/consensus/claims-build.md, 5.2): the
+    /// entry of `services` of `vmType` 0 whose `codeHash` is `hash`, if
+    /// the record has one. All 32 bytes are compared, and nothing of an
+    /// entry's account.
+    ///
+    /// 32 zero bytes name no code, and nothing is listed under them. An
+    /// entry of another `vmType` is not listed code. Where two entries
+    /// have the hash (two accounts that hold one code), the first in the
+    /// record's order.
     pub fn listed(&self, hash: &Checksum256) -> Option<&BlockHeaderAuthAccount> {
         Self::listed_in(&self.services, hash)
     }
 
-    /// NOT BUILT BY HASH YET, as [`Consensus::listed`].
+    /// [`Consensus::listed`], asked of a record's `services` where they
+    /// are kept apart from the record.
+    ///
+    /// THE ONE PLACE THAT SAYS WHAT A LIST HOLDS UNDER A HASH: whoever
+    /// reads a consensus record, or its list, for the code a claim names
+    /// asks one of the two, a node for its own chain's record and a
+    /// service for another chain's.
     pub fn listed_in<'a>(
         services: &'a [BlockHeaderAuthAccount],
         hash: &Checksum256,
     ) -> Option<&'a BlockHeaderAuthAccount> {
-        let id = crate::code_id(hash);
-        if id == [0; 8] {
+        if *hash == [0; 32] {
             return None;
         }
         services
             .iter()
-            .find(|entry| entry.vmType == 0 && crate::code_id(&entry.codeHash) == id)
+            .find(|entry| entry.vmType == 0 && entry.codeHash == *hash)
     }
 }
 
