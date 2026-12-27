@@ -616,8 +616,9 @@ await step("5.1", "A sets an escrow up for B before funding it: it is listed, em
     await send.click();
     await toast(page, "The escrow is set up");
     const row = rowOf(page, "beneficiary", B, KIND);
-    // The row is listed by the number that was typed.
-    await row.locator('[data-testid="row-name"]').getByText(`Holding ${DEMO_TAG} · type ${KIND}`, { exact: true }).waitFor({ timeout: T });
+    // The row is listed by the number that was typed (the user registered no name for accounts of this kind; the
+    // kind's number is in no name).
+    await row.locator('[data-testid="row-name"]').getByText(`Holding ${DEMO_TAG}`, { exact: true }).waitFor({ timeout: T });
     await rowFigureIs(row, "0.0000");
     await hasMark(row, `You and @${B} may withdraw`);
     await hasMark(row, "Your standing order");

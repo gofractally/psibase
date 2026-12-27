@@ -10,7 +10,7 @@ use crate::refusal::*;
 use crate::tables::*;
 use crate::Wrapper;
 use psi_core::ui::PsiUi;
-use psi_core::{Calendar, DAY_POOL, HELD, PERIOD, TERMS, UNIT};
+use psi_core::{coins, words, Calendar, DAY_POOL, HELD, PERIOD, TERMS, UNIT};
 use psibase::services::token_types::{Precision, TokenName};
 use psibase::services::tokens::{self, Address, Proxies, Terms, TokenSettings, TransferFlags};
 use psibase::*;
@@ -191,6 +191,63 @@ impl T<'_> {
         let answer: Value = self.chain.graphql(PSI, text).unwrap();
         assert!(answer.get("errors").is_none(), "{text}: {answer}");
         answer["data"].clone()
+    }
+    /// The picture the token service has for a token: its content id as
+    /// text, or none.
+    fn icon(&self, token: u32) -> Option<String> {
+        let answer: Value = self
+            .chain
+            .graphql(
+                tokens::Wrapper::SERVICE,
+                &format!("query {{ token(tokenId: {token}) {{ icon }} }}"),
+            )
+            .unwrap();
+        assert!(answer.get("errors").is_none(), "{answer}");
+        answer["data"]["token"]["icon"].as_str().map(str::to_string)
+    }
+    /// What the token service answers of a token, a mark or a trustee's
+    /// kinds (`tokensDisplay`, `marks`, `kindNames`).
+    fn display(&self, field: &str) -> Value {
+        let answer: Value = self
+            .chain
+            .graphql(tokens::Wrapper::SERVICE, &format!("query {{ {field} }}"))
+            .unwrap();
+        assert!(answer.get("errors").is_none(), "{answer}");
+        answer["data"].clone()
+    }
+    /// The words the token service has for a token: its display name,
+    /// its description and its rim; null where nothing is said of it.
+    fn words_of(&self, token: u32) -> Value {
+        self.display(&format!(
+            "tokensDisplay(ids: [{token}]) {{ displayName description rim }}"
+        ))["tokensDisplay"][0]
+            .clone()
+    }
+    /// psi's mark: its content id as text, or none.
+    fn mark(&self) -> Option<String> {
+        self.display(r#"marks(issuers: ["psi"])"#)["marks"][0]
+            .as_str()
+            .map(str::to_string)
+    }
+    /// What psi calls the kinds of account it keeps.
+    fn kinds(&self) -> Value {
+        self.display(r#"kindNames(trustees: ["psi"]) { kind name }"#)["kindNames"].clone()
+    }
+    /// The content id of the file at `path` of psi's files, or none.
+    fn file(&self, path: &str) -> Option<String> {
+        let answer: Value = self
+            .chain
+            .graphql(
+                account!("ipfs"),
+                &format!(
+                    r#"query {{ resolve(account: "psi", folder: "", path: "{path}") {{ kind handle }} }}"#
+                ),
+            )
+            .unwrap();
+        assert!(answer.get("errors").is_none(), "{answer}");
+        answer["data"]["resolve"]["handle"]
+            .as_str()
+            .map(str::to_string)
     }
     fn query_as(&self, user: AccountNumber, text: &str) -> Value {
         let token = self.chain.login(user, PSI).unwrap();
@@ -2034,6 +2091,201 @@ fn the_package_brings_its_site_and_lists_itself_in_the_store(
 }
 
 /// A bond's name is a token name for any date a closing can fall on.
+/// PSI'S TOKENS HAVE THEIR PICTURES (gofractally/psibase#2848): psi from
+/// its start, a bond from its making, both as files of psi's own that the
+/// token service was told by their content ids. The faults this catches:
+/// a start that registers nothing, or a picture the store does not have
+/// (the token service refuses it, and with it the start); a bond made
+/// without its picture, or with psi's; `register` for psi alone, or
+/// changing something when sent again, or naming a bond that is not one,
+/// or not registering the pictures this code holds for tokens that name
+/// none or another.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain)?;
+    let (alice, carol) = (account!("alice"), account!("carol"));
+    let (psi_id, bond_id) = (
+        psibase::package_handle_text(&coins::PSI),
+        psibase::package_handle_text(&coins::BOND),
+    );
+    // Before psi is started: no picture, no file, and nothing to dress.
+    assert_eq!(t.icon(t.token), None);
+    assert_eq!(t.file(&coins::path(&coins::PSI)), None);
+    assert_eq!(err0(t.psi(carol).register(vec![])), NOT_STARTED);
+
+    t.psi(PSI)
+        .start(
+            t.token,
+            t.cal.anchor,
+            t.cal.period,
+            t.cal.day,
+            FOR_SALE,
+            BTC_RATE,
+        )
+        .get()?;
+    // FROM ITS START: the two files are psi's own, and psi's token has
+    // psi's coin.
+    assert_eq!(t.file(&coins::path(&coins::PSI)), Some(psi_id.clone()));
+    assert_eq!(t.file(&coins::path(&coins::BOND)), Some(bond_id.clone()));
+    assert_eq!(t.icon(t.token), Some(psi_id.clone()));
+
+    // A BOND, FROM ITS MAKING: the bonds' face, not psi's coin.
+    t.deposit(t.token, alice, 300 * UNIT);
+    t.psi(alice).bid(1, 300 * UNIT).get()?;
+    t.at(t.cal.time_of(0) + 1);
+    t.psi(alice).claim(0, 1).get()?;
+    let bond = t
+        .chain
+        .open::<_, BondTable>()
+        .get_index_pk()
+        .get(&1)
+        .expect("the bond's token")
+        .token;
+    assert_eq!(t.icon(bond), Some(bond_id.clone()));
+
+    // `register`: ANYBODY, and sent again it changes nothing.
+    t.psi(carol).register(vec![]).get()?;
+    t.psi(carol).register(vec![1]).get()?;
+    assert_eq!(t.icon(t.token), Some(psi_id.clone()));
+    assert_eq!(t.icon(bond), Some(bond_id.clone()));
+    // Refused: a closing no bond matures at; more than 16 at once.
+    assert_eq!(err0(t.psi(carol).register(vec![1, 2])), NO_BOND);
+    assert_eq!(err0(t.psi(carol).register(vec![1; 17])), TOO_MANY_BONDS);
+    t.psi(carol).register(vec![1; 16]).get()?;
+
+    // REGISTERED AGAIN: tokens that do not name the pictures this code
+    // holds (here the issuer took them away; after an upgrade that
+    // changes a picture they name the earlier one).
+    t.tok(PSI).removeIcon(t.token).get()?;
+    t.tok(PSI).removeIcon(bond).get()?;
+    assert_eq!((t.icon(t.token), t.icon(bond)), (None, None));
+    t.psi(carol).register(vec![]).get()?;
+    assert_eq!(
+        (t.icon(t.token), t.icon(bond)),
+        (Some(psi_id.clone()), None)
+    );
+    t.psi(carol).register(vec![1]).get()?;
+    assert_eq!(t.icon(bond), Some(bond_id));
+    Ok(())
+}
+
+/// PSI'S TOKENS HAVE THEIR WORDS (gofractally/psibase#2848, #2987): psi's
+/// description, psi's mark and the name of the account psi keeps for a
+/// person from its start; what a bond is worth and from when, and the
+/// date for its rim, from its making. All of it is
+/// registered with the token service, where a wallet reads it. The
+/// faults this catches: a start that says nothing of psi's token, sets
+/// no mark or names no kind, or a mark the store does not have (the
+/// token service refuses it, and with it the start); a bond made without
+/// its words, or with the date of another closing; `register` that
+/// leaves words that are not this code's, or says a bond's words of a
+/// bond that was not named.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn psis_tokens_have_their_words_psi_from_its_start_and_a_bond_from_its_making(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain)?;
+    // A closing every ten minutes, as a test chain has them: a bond's
+    // words then say the hour and minute too, the longest they get.
+    let cal = Calendar {
+        period: 600,
+        ..t.cal
+    };
+    let (alice, carol) = (account!("alice"), account!("carol"));
+    let mark_id = psibase::package_handle_text(&coins::MARK);
+    let of_psi = json!({ "displayName": "", "description": "The network's token", "rim": "" });
+    let held = json!([{ "kind": 16, "name": "Auction account" }]);
+    // Before psi is started nothing is said.
+    assert_eq!(t.words_of(t.token), Value::Null);
+    assert_eq!((t.mark(), t.kinds()), (None, json!([])));
+    assert_eq!(t.file(&coins::path(&coins::MARK)), None);
+
+    t.psi(PSI)
+        .start(t.token, cal.anchor, cal.period, cal.day, FOR_SALE, BTC_RATE)
+        .get()?;
+    // FROM ITS START: psi's token is described (it has no display name:
+    // `psi` is its name), the mark is a file of psi's own and psi's
+    // mark, and the kind psi keeps for a person has its name.
+    assert_eq!(t.words_of(t.token), of_psi);
+    assert_eq!(t.file(&coins::path(&coins::MARK)), Some(mark_id.clone()));
+    assert_eq!(t.mark(), Some(mark_id.clone()));
+    assert_eq!(t.kinds(), held);
+    assert_eq!((HELD, words::HELD), (16, "Auction account"));
+
+    // A BOND, FROM ITS MAKING: two bonds of two closings, each with the
+    // date of its own.
+    t.deposit(t.token, alice, 600 * UNIT);
+    t.psi(alice).bid(1, 300 * UNIT).get()?;
+    t.psi(alice).bid(3, 300 * UNIT).get()?;
+    t.at(cal.time_of(0) + 1);
+    t.psi(alice).claim(0, 1).get()?;
+    t.psi(alice).claim(0, 3).get()?;
+    let bond = |maturity: u32| {
+        t.chain
+            .open::<_, BondTable>()
+            .get_index_pk()
+            .get(&maturity)
+            .expect("the bond's token")
+            .token
+    };
+    let of_bond = |maturity: u32| {
+        let time = cal.time_of(maturity);
+        json!({
+            "displayName": "",
+            "description": psi_core::bond_description(time, 600),
+            "rim": psi_core::bond_rim(time, 600),
+        })
+    };
+    assert_ne!(of_bond(1)["rim"], of_bond(3)["rim"]);
+    assert_ne!(
+        of_bond(1)["rim"],
+        json!(psi_core::bond_rim(cal.time_of(1), PERIOD))
+    );
+    assert_eq!(t.words_of(bond(1)), of_bond(1));
+    assert_eq!(t.words_of(bond(3)), of_bond(3));
+
+    // `register`, sent again, changes nothing.
+    t.psi(carol).register(vec![1, 3]).get()?;
+    assert_eq!(
+        (t.words_of(t.token), t.mark()),
+        (of_psi.clone(), Some(mark_id.clone()))
+    );
+    assert_eq!(
+        (t.words_of(bond(1)), t.words_of(bond(3))),
+        (of_bond(1), of_bond(3))
+    );
+    assert_eq!(t.kinds(), held);
+
+    // REGISTERED AGAIN: words that are not this code's (here the issuer
+    // said others or took them away; after an upgrade that changes a
+    // word the token service has the earlier one). A bond that is not
+    // named keeps what it has.
+    let other = || ("Other".to_string(), "other".to_string(), "O".to_string());
+    let (name, description, rim) = other();
+    t.tok(PSI).describe(t.token, name, description, rim).get()?;
+    for maturity in [1, 3] {
+        let (name, description, rim) = other();
+        t.tok(PSI)
+            .describe(bond(maturity), name, description, rim)
+            .get()?;
+    }
+    t.tok(PSI).removeMark().get()?;
+    t.tok(PSI).nameKind(HELD, String::new()).get()?;
+    let others = json!({ "displayName": "Other", "description": "other", "rim": "O" });
+    assert_eq!(t.words_of(t.token), others);
+    assert_eq!((t.mark(), t.kinds()), (None, json!([])));
+    t.psi(carol).register(vec![3]).get()?;
+    assert_eq!(t.words_of(t.token), of_psi);
+    assert_eq!((t.mark(), t.kinds()), (Some(mark_id), held));
+    assert_eq!(
+        (t.words_of(bond(1)), t.words_of(bond(3))),
+        (others, of_bond(3))
+    );
+    Ok(())
+}
+
 #[test]
 fn a_bonds_name_is_a_token_name() {
     for index in [0, 1, 120, 600, 1_200] {

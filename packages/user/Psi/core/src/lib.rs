@@ -235,6 +235,91 @@ pub fn bond_date(name: &str) -> Option<String> {
     Some(date)
 }
 
+/// The months, as a bond's words say them.
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn push_two(out: &mut String, n: u32) {
+    out.push((b'0' + (n / 10 % 10) as u8) as char);
+    out.push((b'0' + (n % 10) as u8) as char);
+}
+
+/// A day of the month and the month, `13 Dec`.
+fn push_day(out: &mut String, day: u32, month: u32) {
+    if day >= 10 {
+        out.push((b'0' + (day / 10 % 10) as u8) as char);
+    }
+    out.push((b'0' + (day % 10) as u8) as char);
+    out.push(' ');
+    out.push_str(MONTHS[month as usize - 1]);
+}
+
+/// The hour and minute of a time, `15:30`.
+fn push_minute(out: &mut String, time: u64) {
+    let of_day = (time % 86_400) as u32;
+    push_two(out, of_day / 3_600);
+    out.push(':');
+    push_two(out, of_day % 3_600 / 60);
+}
+
+/// THE WORDS ON THE RIM OF THE COIN OF THE BOND THAT MATURES AT `time`,
+/// as psi registers them with the token service (`describe`): the date,
+/// `13 DEC 2027`. Where the calendar's closings are less than a day
+/// apart (a test chain) the year is its last two digits and the hour and
+/// minute follow, `19 DEC 26 15:30`, so that two bonds of one day are
+/// two rims. At most 15 bytes: a rim holds 16.
+pub fn bond_rim(time: u64, period: u32) -> String {
+    let (year, month, day) = date_of(time);
+    let mut rim = String::with_capacity(16);
+    push_day(&mut rim, day, month);
+    rim.make_ascii_uppercase();
+    rim.push(' ');
+    if period < DAY {
+        push_two(&mut rim, year);
+        rim.push(' ');
+        push_minute(&mut rim, time);
+    } else {
+        push_two(&mut rim, year / 100);
+        push_two(&mut rim, year);
+    }
+    rim
+}
+
+/// WHAT PSI SAYS OF THE BOND THAT MATURES AT `time`, as it registers it
+/// with the token service (`describe`): `1 psi on or after 13 Dec 2027`,
+/// and on a calendar of less than a day, `1 psi on or after 19 Dec 2026,
+/// 15:30 UTC`. At most 40 characters: a description holds 60.
+pub fn bond_description(time: u64, period: u32) -> String {
+    let (year, month, day) = date_of(time);
+    let mut said = String::with_capacity(40);
+    said.push_str("1 psi on or after ");
+    push_day(&mut said, day, month);
+    said.push(' ');
+    push_two(&mut said, year / 100);
+    push_two(&mut said, year);
+    if period < DAY {
+        said.push_str(", ");
+        push_minute(&mut said, time);
+        said.push_str(" UTC");
+    }
+    said
+}
+
+/// WHAT PSI SAYS OF ITS TOKENS AND OF THE ACCOUNT IT KEEPS FOR A PERSON,
+/// registered with the token service (gofractally/psibase#2987) for a
+/// wallet to show (#2848). Constants of this code, as the pictures are
+/// ([`coins`]). A bond's date is said by [`bond_rim`] and
+/// [`bond_description`].
+pub mod words {
+    /// Of psi's token. Neither it nor a bond has a display name: the
+    /// unique name (`psi`, `psi.b271213`) is the name.
+    pub const PSI: &str = "The network's token";
+    /// What psi calls the account it keeps for a person (the kind
+    /// [`HELD`](super::HELD)).
+    pub const HELD: &str = "Auction account";
+}
+
 /// THE SERVICE'S UI EVENTS. Every one carries NEW VALUES, whole: a reader
 /// that holds the row replaces it, a reader that does not drops the
 /// event, and applying one twice changes nothing. All amounts are in the
@@ -347,6 +432,70 @@ pub mod ui {
     }
 }
 
+/// THE PICTURES OF PSI'S TOKENS (gofractally/psibase#2848): two small SVG
+/// drawings, kept with this code (`../coins`). A token's picture is DATA:
+/// a file of the content store that its issuer registers with the token
+/// service by the file's content id (`setIcon`), and that the wallet
+/// reads, checks and shows; no code of psi's draws a coin in anybody's
+/// browser. The service stores the two files in its own account's files
+/// and registers them: at its `start`, at a bond's making, and by its
+/// action `register` when a later version of this code changes a picture.
+///
+/// - psi: the full moon in psi's night, with Psi cut into it.
+/// - a bond: a smaller moon under seven stars at dusk, the same for every
+///   bond. A ring is left free on it: the date a bond matures is words
+///   the wallet writes there, when the token service has them.
+///
+/// The ids are the files' own (`tests::the_pictures_are_the_files_named`),
+/// and the files are held to the wallet's allow list for a drawing
+/// (`tests::the_pictures_are_drawings_the_wallet_allows`): a drawing
+/// outside it would be registered and shown nowhere.
+pub mod coins {
+    /// psi's coin, and the content id the store gives it.
+    pub const PSI_SVG: &[u8] = include_bytes!("../../coins/psi.svg");
+    pub const PSI: [u8; 36] = [
+        0x01, 0x55, 0x12, 0x20, 0x82, 0x8d, 0xd4, 0x20, 0xe9, 0xfd, 0x1a, 0x71, 0x18, 0xc8, 0xbe,
+        0x66, 0xb7, 0xc1, 0x3d, 0xc4, 0xf0, 0x0f, 0x72, 0x35, 0xac, 0xad, 0xe2, 0xc6, 0x9c, 0x63,
+        0x9c, 0x4d, 0x17, 0x1b, 0x84, 0xc3,
+    ];
+    /// The face of every bond, and its content id.
+    pub const BOND_SVG: &[u8] = include_bytes!("../../coins/bond.svg");
+    pub const BOND: [u8; 36] = [
+        0x01, 0x55, 0x12, 0x20, 0x66, 0x10, 0xd8, 0x8e, 0x53, 0x76, 0xe5, 0xdf, 0x01, 0xd2, 0x4a,
+        0xe9, 0xa4, 0x44, 0x3a, 0x17, 0x3e, 0x8d, 0x01, 0x05, 0x38, 0xfe, 0xe3, 0xe1, 0x7f, 0xc2,
+        0xf9, 0x0e, 0x9e, 0x30, 0xc5, 0x20,
+    ];
+    /// psi's mark, the back of the coin of every token it issues, and
+    /// its content id.
+    pub const MARK_SVG: &[u8] = include_bytes!("../../coins/mark.svg");
+    pub const MARK: [u8; 36] = [
+        0x01, 0x55, 0x12, 0x20, 0xc0, 0xbb, 0x6d, 0x8b, 0x90, 0x41, 0xc1, 0x5f, 0x08, 0x89, 0x2b,
+        0x13, 0x22, 0xbb, 0x4c, 0xbd, 0xc5, 0xc6, 0x61, 0x9a, 0x5d, 0x71, 0x3e, 0xfb, 0x2a, 0xda,
+        0xf9, 0xee, 0xa7, 0x6b, 0xda, 0x8e,
+    ];
+    /// Where a picture is in the account `psi`'s files: at the top,
+    /// beside the folder `site` (which an install replaces whole), under
+    /// a name of its own content: `/coin-` and the first eight hex digits
+    /// of its digest. So a picture a later version of this code replaces
+    /// stays in the store, under its own name, for the tokens that still
+    /// name it: a bond keeps the face it was made with.
+    pub fn path(id: &[u8; 36]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::from("/coin-");
+        for byte in &id[4..8] {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 15) as usize] as char);
+        }
+        out.push_str(".svg");
+        out
+    }
+    /// Where their bytes are kept: the tier every node has and serves,
+    /// and no transaction reads (the file store's `REPLICATED`).
+    pub const TIER: u8 = 1;
+    /// The most bonds one `register` gives their picture and words.
+    pub const MAX_AT_ONCE: usize = 16;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,5 +574,101 @@ mod tests {
             assert!(is_term(term));
         }
         assert!(!is_term(0) && !is_term(2) && !is_term(121));
+    }
+
+    #[test]
+    fn a_bonds_words_say_its_date_and_fit_the_token_services_bounds() {
+        // Faults caught: a rim or a description the token service refuses
+        // (a bond could then not be made at all); two bonds of one day
+        // with one rim on a calendar of minutes; a month off by one.
+        // 2027-12-13, twelve moons after the anchor (2026-12-24 01:28).
+        let moon = Calendar::LUNAR.time_of(12);
+        assert_eq!(bond_rim(moon, PERIOD), "13 DEC 2027");
+        assert_eq!(
+            bond_description(moon, PERIOD),
+            "1 psi on or after 13 Dec 2027"
+        );
+        assert_eq!(bond_rim(ANCHOR as u64, 600), "24 DEC 26 01:28");
+        assert_eq!(
+            bond_description(ANCHOR as u64, 600),
+            "1 psi on or after 24 Dec 2026, 01:28 UTC"
+        );
+        assert_ne!(
+            bond_rim(ANCHOR as u64, 600),
+            bond_rim(ANCHOR as u64 + 600, 600)
+        );
+        // A day of one digit, the first of two, and every month by its
+        // name.
+        assert_eq!(bond_rim(1_798_761_600, DAY), "1 JAN 2027");
+        assert_eq!(
+            bond_description(1_798_761_600, DAY),
+            "1 psi on or after 1 Jan 2027"
+        );
+        assert_eq!(bond_rim(1_798_761_600 + 9 * 86_400, DAY), "10 JAN 2027");
+        let named: Vec<String> = (0..12u64)
+            .map(|m| bond_description(1_798_761_600 + (14 + m * 30) * 86_400, DAY))
+            .map(|said| said.split(' ').nth(6).unwrap().to_string())
+            .collect();
+        assert_eq!(named, MONTHS);
+        // THE TOKEN SERVICE'S BOUNDS (`tokens_core`: a rim 16 bytes, a
+        // description 60 characters, a kind's name 24), over ten years
+        // of closings of either calendar.
+        for n in 0..130 {
+            for (time, period) in [
+                (Calendar::LUNAR.time_of(n), PERIOD),
+                (ANCHOR as u64 + n as u64 * 35 * 86_400 + 600, 600),
+            ] {
+                let rim = bond_rim(time, period);
+                let said = bond_description(time, period);
+                assert!(rim.len() <= 16 && rim.is_ascii(), "{rim}");
+                assert!(said.len() <= 60 && said.is_ascii(), "{said}");
+            }
+        }
+        assert!(words::HELD.len() <= 24);
+        assert!(words::PSI.chars().count() <= 60);
+    }
+
+    #[test]
+    fn the_pictures_are_the_files_named() {
+        // Fault caught: a file changed and its id here was not, so the
+        // service registers a picture the store does not have.
+        assert_eq!(
+            psibase::package_handle(coins::PSI_SVG).to_bytes(),
+            coins::PSI
+        );
+        assert_eq!(
+            psibase::package_handle(coins::BOND_SVG).to_bytes(),
+            coins::BOND
+        );
+        assert_eq!(
+            psibase::package_handle(coins::MARK_SVG).to_bytes(),
+            coins::MARK
+        );
+        assert_ne!(coins::PSI, coins::BOND);
+        assert_ne!(coins::PSI, coins::MARK);
+        assert_ne!(coins::BOND, coins::MARK);
+        // Each under a name of its own content.
+        assert_eq!(coins::path(&coins::PSI), "/coin-828dd420.svg");
+        assert_eq!(coins::path(&coins::BOND), "/coin-6610d88e.svg");
+        assert_eq!(coins::path(&coins::MARK), "/coin-c0bb6d8b.svg");
+    }
+
+    #[test]
+    fn the_pictures_are_drawings_the_wallet_allows() {
+        // Fault caught: a picture the wallet refuses to show (an element
+        // or a value outside its list, or more than a drawing's bytes) is
+        // registered: every psi and every bond would have the plain disc.
+        for svg in [coins::PSI_SVG, coins::BOND_SVG, coins::MARK_SVG] {
+            assert_eq!(
+                tokens_client_api::drawing::read(svg).map(|_| ()),
+                Ok(()),
+                "{}",
+                String::from_utf8_lossy(svg)
+            );
+        }
+        // (The check can fail: the same drawing with a script in it.)
+        let scripted =
+            String::from_utf8_lossy(coins::PSI_SVG).replace("</svg>", "<script>1</script></svg>");
+        assert!(tokens_client_api::drawing::read(scripted.as_bytes()).is_err());
     }
 }

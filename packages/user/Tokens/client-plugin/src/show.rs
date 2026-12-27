@@ -1824,6 +1824,11 @@ pub struct GroupFacts<'a> {
     /// the trustee of, goes on past what was read.
     pub more_mine: bool,
     pub more_held: bool,
+    /// What a trustee (as the row has it) REGISTERED as its name of a
+    /// kind of account it keeps (the token service's `nameKind`), as far
+    /// as the wallet holds it; none: it named none, or it is not read
+    /// yet. Already as it is shown (`api::words`).
+    pub kind_name: &'a dyn Fn(&str, u8) -> Option<String>,
 }
 
 pub const YOURS: &str = "YOURS";
@@ -1866,25 +1871,22 @@ pub fn waiting_name(memo: &str) -> String {
 }
 
 /// What an escrow that is neither fuel nor a waiting payment nor a
-/// sub-account of the user's own is called: "Holding", its tag's number
-/// where it has a tag, and the type its trustee gave it. (The wallet
-/// knows no app's types or tags: what an exchange calls its trading
-/// balance in market 3 is "Holding 3 · type 16" here. The tag is the
-/// app's number, never read as a name: `api::tag_name`.)
-pub fn holding_name(address: &api::Address) -> String {
-    let kind = if address.kind == 0 {
-        String::new()
-    } else {
-        format!("type {}", address.kind)
-    };
-    let tagged = match address.tag {
-        0 => "Holding".to_string(),
-        tag => format!("Holding {tag}"),
-    };
-    if kind.is_empty() {
-        tagged
-    } else {
-        format!("{tagged} · {kind}")
+/// sub-account of the user's own is called: WHAT ITS TRUSTEE REGISTERED
+/// as its name of that kind of account (`kind_name`: an exchange's
+/// "Trading balance"), with the tag's number where it has a tag
+/// ("Trading balance 3"). Where the trustee named none: nothing (a view
+/// shows the trustee's account alone), or "Holding" and the tag's number
+/// where it has a tag. THE TYPE'S NUMBER IS NOT A NAME and is never in
+/// it: it is in the address's own details (`account`). The name is its
+/// trustee's word about its own accounts: text beside the trustee's
+/// account, never an account. (The tag is the app's number, never read
+/// as a name: `api::tag_name`.)
+pub fn holding_name(address: &api::Address, kind_name: Option<&str>) -> String {
+    match (kind_name, address.tag) {
+        (Some(name), 0) => name.to_string(),
+        (Some(name), tag) => format!("{name} {tag}"),
+        (None, 0) => String::new(),
+        (None, tag) => format!("Holding {tag}"),
     }
 }
 
@@ -2392,7 +2394,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             // Any other escrow: an app's holding for the user, or what
             // the user holds for somebody.
             row.what = api::row::HOLDING.to_string();
-            row.name = holding_name(at);
+            row.name = holding_name(at, (f.kind_name)(&at.trustee, at.kind).as_deref());
             let may = if for_me {
                 line.terms.beneficiary_withdraws
             } else {

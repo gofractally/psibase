@@ -92,6 +92,66 @@ Still read by a call, on the Issue page, when the issuer presses for it:
 approval page (`ui/src/approve`) are as they were: calls and the plugin's
 events.
 
+### A token's coin (`coins`)
+
+gofractally/psibase#2848. A token's picture is DATA its issuer registered
+(the token service's `setIcon`: the content id of a file), and no issuer's
+plugin is run or asked to show a token (`src/coins.rs`).
+
+- `coins(tokens)`: for each token asked about (at most 100), in the order
+  asked, what the wallet has to show: `svg`, the text of a drawing that
+  passed the check, or empty; `image`, true where the picture is an image
+  a view asks of the content store by the token's `icon` as before. Both
+  empty: the wallet's own lettered disc. Answered at once and again when a
+  picture was read.
+- WHOSE PICTURE IS READ: a token's the person accepted, or issues. Nothing
+  of a token somebody merely sent, or that a link names, is fetched.
+- HOW: the Files app's plugin reads the file by its content id
+  (`ipfs.apps.app_read_id`, at most 32 KiB, so of a larger file no byte is
+  fetched); the bytes are held to that id here again.
+- A DRAWING (`image/svg+xml`, by how the bytes begin) is held to the allow
+  list (`api/src/drawing.rs`: at most 16 KiB, one whole `svg` document with
+  a `viewBox`, shapes, paths, text, gradients, clip paths and masks, plain
+  attributes, no reference outside itself) WHEN IT IS SHOWN, whoever stored
+  it: an issuer can register any file without `set_icon`. One that fails is
+  not shown and nothing is said. A view shows the text only as an image of
+  a `data:` address made by one function (`ui/src/lib/coins.ts`).
+- KEPT ON THE DEVICE by content id (at most 200 pictures; past that the
+  oldest gives way), so a picture is read once and is never out of date;
+  what is kept is checked again each time it is read from there.
+- `set_icon` takes a drawing too and says the rule it breaks to the issuer.
+
+### What is registered of a token (`tokenWords`, `coins`, `tokenList`)
+
+gofractally/psibase#2848, #3036. What a token's issuer SAID of it (a
+display name, a description, the words on its coin's rim, the two tokens
+it stands for), its issuer's MARK and a trustee's NAMES of its kinds of
+account are rows of the token service (#2987). The wallet reads them
+(`src/display.rs`) and no issuer's or trustee's plugin is asked.
+
+- `tokenWords(tokens)`: each token's `displayName` and `description`, as
+  far as they are held now. `tokenList`'s rows have both, and a search
+  looks in them. `coins` has `rim`, `backSvg` / `backImage` (the issuer's
+  mark, a picture read as a token's own) and `halves` (the two tokens'
+  unique names and own pictures). A holding's `name` in `groups` is its
+  trustee's name of that kind.
+- WHOSE: only of a token the person accepted, or issues. Of a token that
+  was merely put in a person's list nothing registered is shown.
+- THE TEXT RULE (`api/src/words.rs`), when a text is taken in, whoever let
+  it through: what turns the direction of writing and what draws nothing
+  is taken out; a text over the service's bound, or of more than a line,
+  is not shown at all. Halves that are not two other tokens are none, and
+  a half that is no token any more leaves the coin as any other.
+- ASKED ONCE, TOGETHER (`tokensDisplay`, `marks`, `kindNames` in one
+  request, at most 64 keys a field), THEN KEPT CURRENT BY THE SERVICE'S
+  EVENTS, which carry what changed; `Described` names only the token, so
+  that token's words are read once more. A list is answered at once and
+  again when the node has answered; a token's rows wait for the names.
+- An answer that is not of the shape asked for is a failed read. A read
+  that fails is asked again when it is next shown, never because time
+  passed. A subscription that began again lets all of it go.
+- Nothing of it is kept on the device.
+
 ### The person's own list of their tokens (`tokenList`, `ownNames`)
 
 gofractally/psibase#2848, stage A. The list of the user's tokens is the
@@ -478,10 +538,13 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   whose issuer keeps its balances the issuer's answer). A row's NAME is
   what the address is for: `Fuel`; a payment that waits is
   `<what its sender wrote, cut to 18 characters> · waiting`, or
-  `Payment · waiting`; any other escrow is `Holding · type <n>`, or its
-  tag where that is a name (`deal-7 · type 20`); a sub-account is its
-  name. (The wallet knows no app's types: what an exchange calls its
-  trading balance is "Holding · type 16" until an app can say.) A row's
+  `Payment · waiting`; any other escrow is WHAT ITS TRUSTEE REGISTERED
+  for accounts of that kind (the token service's `nameKind`: an
+  exchange's "Trading balance"), with the tag's number where it has one
+  ("Trading balance 3"); where the trustee registered none it has no
+  name (the trustee's account stands alone), or is `Holding 3` with a
+  tag; a sub-account is its name. The kind's number is in no name. A
+  row's
   ACTIONS are drafts, done as any (`form`, `place`): `Claim`, `Accept
   <token>'s terms to claim` (the acceptance and the claim, one
   transaction: its form says whose terms), `Send back`, `Take back`,

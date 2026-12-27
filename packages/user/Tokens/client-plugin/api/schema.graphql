@@ -196,11 +196,15 @@ type Query {
   first hundred of the user's tokens (`more` says there are others).
   `search`: what a person typed to find a token; a list of more
   than 8 tokens is narrowed to those whose own name or unique name
-  has it, or whose issuer is exactly the account typed (held by its
-  number); empty: the whole list. The names, the order and the
-  groups are kept on this device, by the account's number, and are
-  nowhere on chain. Answered again when the person changes one of
-  them, and when a token's row changes. Null and failing as
+  has it, or what its issuer says of it (below), or whose issuer is
+  exactly the account typed (held by its number); empty: the whole
+  list. The names, the order and the groups are kept on this
+  device, by the account's number, and are nowhere on chain. Each
+  token also has what its issuer says of it (`displayName`,
+  `description`: as `tokenWords`, and of the same tokens only), as
+  far as it is held now. Answered again when the person changes
+  one of the former, when a token's row changes, and when the node
+  has answered what an issuer says. Null and failing as
   `balances`.
   """
   tokenList(search: String!): TokenList
@@ -212,6 +216,49 @@ type Query {
   token. It fails with `not-signed-in` if nobody is signed in.
   """
   ownNames(tokens: [Int!]!): [String!]
+  """
+  The coin of each of these tokens (at most 100), in the order
+  given, made of WHAT IS REGISTERED WITH THE TOKEN SERVICE: the
+  picture the token's issuer registered for it (its front), the
+  words it registered for the rim, the issuer's own registered mark
+  (its back), and, of a token its issuer says stands for two others
+  (a pool's share), those two tokens' own pictures. Each picture is
+  a file of the content store, by its content id. Where the file is
+  an SVG drawing that the wallet's allow list passes, the drawing;
+  where it is or may be an image of another kind, the word that a
+  view may show it from the store; else neither, and a view draws
+  the wallet's own plain disc. A VIEW SHOWS A DRAWING ONLY AS AN
+  IMAGE (the `src` of an `img`), never as markup of its own page,
+  in a box whose size is the view's own; and it says what the token
+  is in its own text beside it: a picture and a word are the
+  issuer's, and may look like another token's. NO ISSUER'S CODE IS
+  RUN OR ASKED. WHOSE IS READ: only what is registered of a token
+  the person accepted, or issues (its picture, its issuer's mark,
+  its two halves' pictures); of another token nothing is fetched. A
+  picture is read once and kept on this device by its content id
+  (at most 200), so it is never out of date and never asked for
+  again; the words and the mark's id are asked of the node once and
+  kept current by the service's events. The field is answered at
+  once and again when something of it was read. It fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  coins(tokens: [Int!]!): [ShownCoin!]
+  """
+  What the issuer of each of these tokens (at most 100) says of it,
+  in the order given: a display name and a description, REGISTERED
+  WITH THE TOKEN SERVICE (`describe`). NEITHER IS THE TOKEN'S NAME:
+  a view shows them as text BESIDE the token's unique name, never in
+  its place and never as an account. What is answered is held to
+  the wallet's own rule of what is shown (nothing that turns the
+  direction of writing, nothing that draws nothing, one line,
+  within the service's lengths). WHOSE IS READ: only what is said of
+  a token the person accepted, or issues; both are empty for any
+  other. Asked of the node once and kept current by the service's
+  events. The field is answered at once, with what is held, and
+  again when the node has answered. It fails with `not-signed-in`
+  if nobody is signed in.
+  """
+  tokenWords(tokens: [Int!]!): [TokenWords!]
 }
 
 """
@@ -369,6 +416,9 @@ type TokenInfo {
   `/proxy/ipfs/ipfs/<the content id's text>`; outside a page it is
   at `https://ipfs.<network>/ipfs/<that text>` (the text: `b`, then
   the bytes in base32, lower case; `psibase::package_handle_text`).
+  AN ICON THAT IS AN SVG DRAWING is not drawn from there (the store
+  says no type of a file asked for by its id): a view has it from
+  the live field `coins`, checked, and shows it only as an image.
   """
   icon: [Int!]!
   "The issuer gave up freezing addresses (it may still unfreeze)."
@@ -711,9 +761,16 @@ type GroupRow {
   party: String!
   """
   What the address is for: "Fuel", "Welcome · waiting", "Payment ·
-  waiting", "Holding · type 16", a sub-account's name, "Balance".
-  For a payment that waits it begins with what its sender wrote (cut
-  to a few words): text a person wrote, never searched for names.
+  waiting", a sub-account's name, "Balance". For a payment that
+  waits it begins with what its sender wrote (cut to a few words):
+  text a person wrote, never searched for names. OF A HOLDING: what
+  its trustee REGISTERED as its name of that kind of account
+  ("Trading balance"; with the tag's number where it has a tag:
+  "Trading balance 3"), which is the trustee's word about its own
+  accounts and is shown beside `party`, never as an account; where
+  the trustee named none it is EMPTY (a view shows `party` alone),
+  or "Holding 3" where the address has a tag. The type's number is
+  never in it.
   """
   name: String!
   "A waiting payment's memo, whole and as written; empty otherwise."
@@ -1527,6 +1584,16 @@ type ListedToken {
   (`name_token`); empty: they gave it none.
   """
   ownName: String!
+  """
+  What its issuer calls it ([`TokenWords::display_name`]): text
+  beside the unique name, never in its place. Empty: none.
+  """
+  displayName: String!
+  """
+  What the token is, in its issuer's words
+  ([`TokenWords::description`]). Empty: none.
+  """
+  description: String!
   "The wallet's page of the token: the path `/token/<id>`."
   route: String!
   """
@@ -1543,4 +1610,122 @@ type ListedToken {
   status: String!
   "The accounts written `@name` in `to_claim`."
   names: [String!]!
+}
+
+"""
+ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field `coins`), made of
+WHAT IS REGISTERED WITH THE TOKEN SERVICE and of nothing else. No
+issuer's code is run or asked to show a token.
+
+THE FRONT is the picture the token's issuer registered for it
+(`setIcon`: a file of the content store, by its content id). One of
+three:
+- `svg`: the file is a drawing that [`drawing::allowed`] passes. A
+  VIEW SHOWS IT ONLY AS AN IMAGE (the `src` of an `img`, made of
+  these bytes), never as markup of its own page, in a box whose size
+  is the view's own;
+- `image`: the file is, or may be, an image of another kind (png,
+  jpeg, webp): a view shows it as an image from the content store by
+  the token's `icon`, and its own plain disc if that does not draw;
+- neither: a view draws its own plain disc. So for a token with no
+  picture, for one the person neither accepted nor issues (nothing of
+  such a token is fetched), and for a file that begins as a drawing
+  and is not an allowed one: said to nobody as a failure.
+
+Where the token STANDS FOR TWO OTHERS (`halves`: a pool's share, by
+its issuer's word), a view draws the front as the two halves' own
+pictures, side by side, in place of the above.
+
+ROUND THE FRONT a view writes `rim`, in its own lettering.
+
+THE BACK is the mark its issuer registered for itself (`setMark`),
+shown as the front is (`back_svg`, or `back_image`); where there is
+none, the view's own lettered disc of the issuer.
+
+A picture and a word here are the issuer's, and may look like
+another token's: a view says what the token is in its own text
+beside the coin, always.
+"""
+type ShownCoin {
+  "The token's number."
+  token: Int!
+  """
+  The registered picture where it is an allowed drawing: one whole
+  SVG document, at most 16,384 bytes; empty otherwise.
+  """
+  svg: String!
+  """
+  The registered picture may be shown as an image from the content
+  store, by the token's `icon`. Never with `svg`.
+  """
+  image: Boolean!
+  """
+  The words its issuer registered for the coin's rim (a bond's
+  date), as [`words::rim`] lets them be shown: at most 16 bytes, one
+  line. Empty: none.
+  """
+  rim: String!
+  """
+  The issuer's registered mark where it is an allowed drawing: one
+  whole SVG document; empty otherwise.
+  """
+  backSvg: String!
+  """
+  Where the issuer's registered mark may be shown as an image from
+  the content store: the 36 bytes of the file's content id. Empty
+  otherwise. Never with `back_svg`.
+  """
+  backImage: [Int!]!
+  """
+  None, or the TWO tokens the token stands for, in its issuer's
+  order. None too where either of them is no token (any more): the
+  coin is then drawn as any other.
+  """
+  halves: [CoinHalf!]!
+}
+
+"""
+ONE HALF OF THE FRONT OF A COIN THAT STANDS FOR TWO TOKENS (a pool's
+share: [`ShownCoin::halves`]): one of the two tokens, and its own
+registered picture as [`ShownCoin`] says a front's.
+"""
+type CoinHalf {
+  "The half's token."
+  token: Int!
+  """
+  The half's token as it is called: its unique name
+  ([`TokenInfo::label`]).
+  """
+  name: String!
+  """
+  Its registered picture where it is an allowed drawing: one whole
+  SVG document; empty otherwise.
+  """
+  svg: String!
+  """
+  Where its registered picture may be shown as an image from the
+  content store: the 36 bytes of the file's content id. Empty
+  otherwise. Never with `svg`.
+  """
+  image: [Int!]!
+}
+
+"""
+WHAT A TOKEN'S ISSUER SAYS OF IT, AS A VIEW SHOWS IT (the live field
+`tokenWords`; the token service's `describe`). NEITHER IS THE TOKEN'S
+NAME: a view shows them as text BESIDE the token's unique name, never
+in its place, and never as an account. Both are as [`words`] lets
+them be shown, and both are empty for a token the person neither
+accepted nor issues: nothing of such a token is read.
+"""
+type TokenWords {
+  "The token's number."
+  token: Int!
+  "What its issuer calls it: at most 32 bytes, one line. Empty: none."
+  displayName: String!
+  """
+  What the token is, in its issuer's words: at most 60 characters,
+  one line. Empty: none.
+  """
+  description: String!
 }

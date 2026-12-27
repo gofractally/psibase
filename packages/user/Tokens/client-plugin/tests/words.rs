@@ -674,7 +674,21 @@ fn an_account_has_one_fixed_route() {
         ..api::Address::held("escrow", "alice", 20)
     };
     assert_eq!(show::route("alice", 3, &ticket), "/token/3/escrow/20/8");
-    assert_eq!(show::holding_name(&market), "Holding 3 · type 16");
+    // A HOLDING IS CALLED WHAT ITS TRUSTEE REGISTERED for that kind of
+    // account, with the tag's number; where it registered none, nothing
+    // (a view shows the trustee alone) or "Holding" and the tag's
+    // number. The type's number is in no name.
+    assert_eq!(show::holding_name(&market, None), "Holding 3");
+    assert_eq!(
+        show::holding_name(&market, Some("Trading balance")),
+        "Trading balance 3"
+    );
+    let untagged = api::Address::held("exchange", "alice", 16);
+    assert_eq!(show::holding_name(&untagged, None), "");
+    assert_eq!(
+        show::holding_name(&untagged, Some("Trading balance")),
+        "Trading balance"
+    );
     let named = api::Address {
         tag: api::tag_of_name("rainy-day").unwrap(),
         kind: 16,

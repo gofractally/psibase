@@ -8,10 +8,11 @@ import { Link } from "react-router-dom";
 import { AmountDialog } from "@/components/amount-dialog";
 import { TokenName } from "@/components/info";
 import { TokenFacts } from "@/components/token-facts";
-import { TokenIcon } from "@/components/token-icon";
+import { CoinFront } from "@/components/coin";
 import { TokenNameField } from "@/components/token-name-field";
 
 import { useAddressState } from "@/hooks/use-address-state";
+import { useCoin } from "@/hooks/use-coins";
 import { useCommand } from "@/hooks/use-command";
 import { historyFrom, tokenHistoryOf } from "@/hooks/use-history";
 import { useIssuedTokens } from "@/hooks/use-tokens";
@@ -72,7 +73,11 @@ import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 import { Switch } from "@shared/shadcn/ui/switch";
 
-const ICON_TYPES = ["image/png", "image/jpeg", "image/webp"];
+// (An SVG drawing is held to the wallet's allow list by the plugin, which
+// says the rule a drawing breaks: the page checks its type and size only.)
+const ICON_TYPES = ["image/png", "image/jpeg", "image/webp", "image/svg+xml"];
+/** The most bytes of an icon that is an SVG drawing (the plugin's `drawing::MAX_BYTES`). */
+const MAX_DRAWING_BYTES = 16 * 1024;
 
 const CreateToken = ({ user }: { user: string }) => {
     const [nameText, setNameText] = useState("");
@@ -1243,9 +1248,11 @@ const IconUpload = ({ token }: { token: TokenInfo }) => {
     const problem = !file
         ? null
         : !ICON_TYPES.includes(file.type)
-          ? "Choose a PNG, JPEG or WebP image."
+          ? "Choose a PNG, JPEG or WebP image, or an SVG drawing."
           : file.size > MAX_ICON_BYTES
             ? `That is too large: an icon is at most ${formatBytes(MAX_ICON_BYTES)}.`
+            : file.type === "image/svg+xml" && file.size > MAX_DRAWING_BYTES
+              ? `That is too large: an SVG drawing is at most ${formatBytes(MAX_DRAWING_BYTES)}.`
             : file.size === 0
               ? "That file is empty."
               : null;
@@ -1317,13 +1324,16 @@ const IconUpload = ({ token }: { token: TokenInfo }) => {
                     ? `${problem} (${formatBytes(file!.size)})`
                     : file
                       ? `${file.name}, ${formatBytes(file.size)}`
-                      : `PNG, JPEG or WebP, at most ${formatBytes(MAX_ICON_BYTES)}. It is kept in your own files, where anyone can see it; the first time, Files asks you to let the wallet keep it there.`}
+                      : `PNG, JPEG or WebP, at most ${formatBytes(MAX_ICON_BYTES)}, or an SVG drawing of shapes and text, at most ${formatBytes(MAX_DRAWING_BYTES)}. It is kept in your own files, where anyone can see it; the first time, Files asks you to let the wallet keep it there.`}
             </p>
         </div>
     );
 };
 
 const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
+    // The token's coin as the wallet's plugin has it: the picture its
+    // issuer registered (a drawing included), read and checked there.
+    const front = useCoin(user, token.id);
     const [dialog, setDialog] = useState<
         "mint" | "take-back" | "destroy" | null
     >(null);
@@ -1368,7 +1378,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     return (
         <Card data-testid="owned-token" data-token={token.id}>
             <CardHeader className="flex flex-row items-center gap-3">
-                <TokenIcon tokenId={token.id} icon={token.icon} accepted />
+                <CoinFront token={token} front={front} size="row" />
                 <CardTitle className="flex-1">
                     <Link to={`/token/${token.id}`} className="hover:underline">
                         <TokenName tokenId={token.id} />
