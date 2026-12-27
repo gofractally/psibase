@@ -196,8 +196,25 @@ pub fn billing_service() -> Option<AccountNumber> {
     }
 }
 
-/// The billing service to call, where one is set
+// THE TRANSACTION BEING RUN CALLS NO BILLING SERVICE
+// (gofractally/psibase#3478). Two transactions are so, each known by its
+// form alone:
+//
+// * the node's own transaction at a block's start (`is_start_block`): a
+//   call that fails there gives the block up;
+// * the one transaction that names the billing service
+//   (`is_set_billing_service`): a billing service that fails in a call
+//   every transaction makes could otherwise never be taken away.
+//
+// Set when a transaction begins and cleared when it has ended.
+static mut UNBILLED: bool = false;
+
+/// The billing service to call for the transaction being run: the one that
+/// is set, and none for a transaction that calls no billing service.
 pub fn billing() -> Option<virtual_server::Actions<ServiceCaller>> {
+    if unsafe { UNBILLED } {
+        return None;
+    }
     billing_service().map(virtual_server::Wrapper::call_to)
 }
 
@@ -345,13 +362,15 @@ static mut WINDOW: StorageWindow = CLOSED;
 // What each root action of the running transaction stored, in order
 static mut STORED_BY_ACTION: Vec<StorageUsage> = Vec::new();
 
-fn open_storage_window() {
+// (returns the reading it opened at)
+fn open_storage_window() -> StorageUsage {
     unsafe {
         WINDOW = CLOSED;
         WINDOW.open = true;
         WINDOW.start = kv_get_storage_usage();
         WINDOW.action_start = WINDOW.start;
         STORED_BY_ACTION.clear();
+        WINDOW.start
     }
 }
 
@@ -428,6 +447,69 @@ fn close_storage_window() -> (StorageUsage, StorageUsage) {
         WINDOW = CLOSED;
         (system, now)
     }
+}
+
+// ---------------------------------------------------------------------
+// THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478; see
+// `StartBytesTable`). No billing service is called in the node's own
+// transaction at a block's start, so what that transaction stored is kept
+// in a row and handed on with the settlement of the next transaction that
+// is settled.
+
+/// KEEPS what the node's own transaction stored, at its very end:
+/// `opened` is the reading the transaction began at. Only where a billing
+/// service is named, and only where something was stored net.
+///
+/// THE ROW'S OWN BYTES ARE IN WHAT IT HOLDS. Where this makes the row, the
+/// row is counted like any other, and that is read and written into it
+/// (the second write is of a row that is there and keeps its size, so
+/// nothing follows it). The settlement that takes the row away counts its
+/// removal, so the two meet and the service is told what the starts
+/// stored, to the byte.
+fn keep_start_bytes(opened: StorageUsage) {
+    if billing_service().is_none() {
+        return;
+    }
+    let stored = since(kv_get_storage_usage(), opened);
+    if stored.objectiveAdded == stored.objectiveRemoved {
+        return;
+    }
+    let table = StartBytesTable::read_write();
+    let mut row = table.get_index_pk().get(&()).unwrap_or(StartBytes {
+        added: 0,
+        removed: 0,
+    });
+    row.added = row.added.wrapping_add(stored.objectiveAdded);
+    row.removed = row.removed.wrapping_add(stored.objectiveRemoved);
+    let before = kv_get_storage_usage();
+    table.put(&row).unwrap();
+    let own = since(kv_get_storage_usage(), before);
+    if own.objectiveAdded != own.objectiveRemoved {
+        row.added = row.added.wrapping_add(own.objectiveAdded);
+        row.removed = row.removed.wrapping_add(own.objectiveRemoved);
+        table.put(&row).unwrap();
+    }
+}
+
+/// HANDS ON what the row holds, and takes the row away: for the
+/// settlement of the transaction being run, before the reading that
+/// settlement is given (the removal of the row is in that reading).
+/// Nothing where no row is.
+fn take_start_bytes() -> StorageUsage {
+    let table = StartBytesTable::read_write();
+    let mut held = ZERO;
+    if let Some(row) = table.get_index_pk().get(&()) {
+        held.objectiveAdded = row.added;
+        held.objectiveRemoved = row.removed;
+        table.erase(&());
+    }
+    held
+}
+
+/// What `setBillingService` does with the row where the service that
+/// bills changes: nobody is told of it.
+pub fn drop_start_bytes() {
+    StartBytesTable::read_write().erase(&());
 }
 
 // ---------------------------------------------------------------------
@@ -516,6 +598,23 @@ fn is_start_block(trx: &Transaction) -> bool {
         && trx.actions[0].sender.value == 0
         && trx.actions[0].service == TRANSACT
         && trx.actions[0].method == MethodNumber::from("startBlock")
+}
+
+/// THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
+/// (gofractally/psibase#3478): exactly one action, `setBillingService` of
+/// this service, sent by this service's account. It makes none of a
+/// transaction's calls to a billing service, to the one that is named or
+/// to the one it names, so a billing service that fails in those calls can
+/// be taken away. In everything else it is a transaction like any other:
+/// its authority is checked, the default run limit is armed for it, it is
+/// recorded as applied, and the service it names is started. Whoever sends
+/// it must pass as `transact`; the same action from another sender, or
+/// beside another action, is an ordinary transaction.
+fn is_set_billing_service(trx: &Transaction) -> bool {
+    trx.actions.len() == 1
+        && trx.actions[0].sender == TRANSACT
+        && trx.actions[0].service == TRANSACT
+        && trx.actions[0].method == MethodNumber::from("setBillingService")
 }
 
 fn id_text(id: &Checksum256) -> String {
@@ -814,7 +913,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     }
     // FIRST READING of what the execution has stored: before anything of
     // this transaction has run or written.
-    open_storage_window();
+    let opened = open_storage_window();
     let id = sha256(bytes);
 
     check(!trx.actions.is_empty(), "transaction has no actions");
@@ -823,6 +922,9 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     let claims = &trx.claims;
 
     let start_block = is_start_block(&trx);
+    // (from here to the end of the transaction `billing()` answers none
+    // for these two)
+    unsafe { UNBILLED = start_block || is_set_billing_service(&trx) }
     let enforce_auth = check_tapos(&id, tapos, speculative, start_block);
 
     // NO TRANSACTION IS APPLIED TWICE, and that is settled HERE, check and
@@ -914,10 +1016,16 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     // (read here and not before: an action of the transaction may have
     // set the service, or another, or none)
     if let Some(billing) = billing() {
+        // What blocks' starts stored since a transaction was last settled
+        // (`StartBytesTable`): handed on here, with the system's bytes.
+        // The row is taken away before the reading, which so holds its
+        // removal.
+        let of_starts = take_start_bytes();
         // What the system stored after the window, up to here: on the
         // capacity curve, and nobody's charge.
         window_end = kv_get_storage_usage();
         add(&mut system_stored, since(window_end, closed_at));
+        add(&mut system_stored, of_starts);
         if enforce_auth {
             // (worked out first: reading it is part of the time billed)
             let proof_gas = stated_proof_gas(&trx);
@@ -944,8 +1052,15 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         }
     }
 
+    // The node's own transaction at a block's start told no billing
+    // service anything: what it stored is kept for the next settlement.
+    if start_block {
+        keep_start_bytes(opened);
+    }
+
     unsafe {
         TRX_DATA = None;
+        UNBILLED = false;
         if let Some(account) = REMAINING_WORK.first() {
             abort_message(&format!("Work not completed: {}", account));
         }

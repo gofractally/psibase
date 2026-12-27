@@ -308,12 +308,51 @@ other account's:
 A chain needs no billing service, and starts with none. Transact names no billing service in
 its code: it calls the account its row names (`setBillingService`, sent by the account
 `transact` alone, which on a booted chain answers to the producers), and calls nobody where no
-row is: not at a block's start, not in a transaction, and nothing is asked of `cpu-limit`. The
+row is: not in a transaction, and nothing is asked of `cpu-limit`. The
 null account says none, in what is set and in what `getBillingService` answers: set, it takes
 the row away. What a billing service is called with, each call's arguments, and the start
 action every billing service answers are listed in one place, the head of
 `rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
 with no change to Transact.
+
+### A billing service cannot stop the chain
+
+A billing service is a network's own code, and a call that fails takes with it the
+transaction it is made in. Two transactions therefore call no billing service at all
+(https://github.com/gofractally/psibase/issues/3478), each known by its form alone:
+
+- **The node's own transaction at a block's start.** If it fails there is no block, so
+  nothing of a network's code is called in it. A billing service is not told that a block
+  starts. It reads the block's number and time itself the next time it is called (in
+  `prestartTx` at the earliest) and does then what it does once a block, for the blocks that
+  passed without a call too.
+- **The one transaction that names the billing service**: exactly one action,
+  `transact::setBillingService`, sent by the account `transact`. None of a transaction's
+  calls is made in it, to the service that is named or to the one it names, and the clock of
+  `cpu-limit` is not read. So a service that fails in one of its calls can be taken away, or
+  another named in its place. In everything else it is a transaction like any other: its
+  authority is checked, the default run limit is armed for it, it is recorded as applied, and
+  the service it names is started (`startBilling`). The same action beside another one, or
+  from another sender, is an ordinary transaction.
+
+What a billing service is no longer told, and how it learns it:
+
+| No longer told | How it learns it |
+|---|---|
+| That a block starts, and its number (`notifyBlock`, which is no call of the interface any more) | It reads the block's number and time when it is next called. |
+| What the node's own transaction at a block's start stored (it was settled like a transaction, with `finishTx` and `sysStored`) | Transact keeps it and hands it on in the system's bytes of the next settlement: see below. Nothing is lost. |
+| What that transaction added to the write-only database (the history event of the block's start) | Not told to anybody. No charge rested on it. |
+| What the one transaction that names the billing service stored | Not told. The service that comes counts what the chain holds in its own start; what that transaction stores after the start has returned (its record) is told to nobody. |
+
+**The bytes of a block's start.** While a billing service is named, Transact reads the node's
+counters at the end of the node's own transaction at a block's start. Where that transaction
+stored something net (most do not), it adds what was added and what was removed to one row of
+its own (`StartBytesTable`, its table 8). The next transaction that is settled hands the row's
+contents on with its own settlement, in `finishTx`'s `system`, and takes the row away. The
+row's own bytes are in what it holds from when it is made, and its removal is in the
+settlement that takes it, so the billing service is told what the starts stored to the byte.
+A chain that names no billing service writes no such row, and the row goes, told to nobody,
+when another service is named or none is.
 
 ## The run limit of a transaction
 

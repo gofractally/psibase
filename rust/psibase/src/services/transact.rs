@@ -334,13 +334,23 @@ mod service {
 
     /// Names the service that bills, or none (gofractally/psibase#3467).
     ///
-    /// While one is named, this service tells it of every block
-    /// (`notifyBlock`) and of every transaction (`prestartTx`,
-    /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
-    /// `sysStored`: the interface of `services::virtual_server`, sent to
-    /// the account named here), and takes `systemWrite` from it alone.
-    /// While none is named it makes none of these calls and stores
-    /// nothing for them: a chain that never sends this has no billing.
+    /// While one is named, this service tells it of every transaction
+    /// (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+    /// `finishTx`, `sysStored`: the interface of
+    /// `services::virtual_server`, sent to the account named here), and
+    /// takes `systemWrite` from it alone. While none is named it makes
+    /// none of these calls and stores nothing for them: a chain that
+    /// never sends this has no billing.
+    ///
+    /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
+    /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT
+    /// NAMES THE BILLING SERVICE: a transaction of exactly this one
+    /// action, sent by `transact`. So a billing service that fails in its
+    /// calls stops no block, and the transaction that takes it away is
+    /// not stopped by it. That transaction is a transaction in everything
+    /// else: its authority is checked, the default run limit is armed for
+    /// it, it is recorded as applied, and the service it names is
+    /// started.
     ///
     /// The sender must be `transact` itself. No service turns itself on.
     ///

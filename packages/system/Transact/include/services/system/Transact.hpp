@@ -167,9 +167,10 @@ namespace SystemService
    PSIO_REFLECT_TYPENAME(TransactStatusTable)
 
    // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names the
-   // account of the service this one tells of every block and every
-   // transaction, and which alone may mark a span of writes as the
-   // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+   // account of the service this one tells of every transaction (not of a
+   // block's start: gofractally/psibase#3478), and which alone may mark a
+   // span of writes as the system's. NO ROW IS NO BILLING: no call is
+   // made, nothing is stored
    // for it. The name of no billing service is written in this service's
    // code: only `setBillingService` writes the row, and only this account
    // sends it.
@@ -364,6 +365,30 @@ namespace SystemService
    using RunLimitTable = psibase::Table<RunLimit, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(RunLimitTable)
 
+   // THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478). A block's
+   // start is a transaction of the node's own, and no billing service is
+   // called in it. What it stored in the objective databases, added and
+   // removed as the node counted them, is kept in this one row until the
+   // next transaction that is settled, which hands it on with its own
+   // settlement (`finishTx`, in the system's bytes) and takes the row away.
+   // So a billing service's measure of what the chain holds does not
+   // drift, and nothing is called for it.
+   //
+   // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY WHERE
+   // A START STORED SOMETHING NET. A chain that names no billing service
+   // writes none; a start that stored nothing net writes nothing; where
+   // the row is there, a start's bytes join what it holds; and it goes
+   // when another service is named or none is (`setBillingService`). Its
+   // own bytes are in what it holds, from when it is made.
+   struct StartBytes
+   {
+      std::uint64_t added   = 0;
+      std::uint64_t removed = 0;
+   };
+   PSIO_REFLECT(StartBytes, added, removed)
+   using StartBytesTable = psibase::Table<StartBytes, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(StartBytesTable)
+
    /// All transactions enter the chain through this service
    ///
    /// This privileged service dispatches top-level actions to other
@@ -389,7 +414,8 @@ namespace SystemService
                                             CallbacksTable,
                                             EventIndexerTable,
                                             SnapshotInfoTable,
-                                            RunLimitTable>;
+                                            RunLimitTable,
+                                            StartBytesTable>;
 
       /// The default run limit where the row is absent: 200 ms
       static constexpr std::uint64_t defaultRunLimitNs = 200'000'000;
@@ -544,13 +570,23 @@ namespace SystemService
 
       /// Names the service that bills, or none (gofractally/psibase#3467).
       ///
-      /// While one is named, this service tells it of every block
-      /// (`notifyBlock`) and of every transaction (`prestartTx`,
-      /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
-      /// `sysStored`: the interface `VirtualServer` declares, sent to the
-      /// account named here), and takes `systemWrite` from it alone.
-      /// While none is named it makes none of these calls and stores
-      /// nothing for them: a chain that never sends this has no billing.
+      /// While one is named, this service tells it of every transaction
+      /// (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+      /// `finishTx`, `sysStored`: the interface `VirtualServer` declares,
+      /// sent to the account named here), and takes `systemWrite` from it
+      /// alone. While none is named it makes none of these calls and
+      /// stores nothing for them: a chain that never sends this has no
+      /// billing.
+      ///
+      /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
+      /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT
+      /// NAMES THE BILLING SERVICE: a transaction of exactly this one
+      /// action, sent by `transact` (`isSetBillingService`). So a billing
+      /// service that fails in its calls stops no block, and the
+      /// transaction that takes it away is not stopped by it. That
+      /// transaction is a transaction in everything else: its authority
+      /// is checked, the default run limit is armed for it, it is recorded
+      /// as applied, and the service it names is started.
       ///
       /// The sender must be `transact` itself. No service turns itself on.
       ///
@@ -814,5 +850,21 @@ namespace SystemService
    inline bool isStartBlock(psio::pssz_view<psibase::Transaction> tx)
    {
       return tx.actions().size() == 1 && isStartBlock(tx.actions()[0]);
+   }
+
+   // THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
+   // (gofractally/psibase#3478): exactly one action, `setBillingService`
+   // of `transact`, sent by the account `transact`. It makes none of a
+   // transaction's calls to a billing service, and the queue asks no
+   // billing service before it hands it out. The same action from another
+   // sender, or beside another action, is an ordinary transaction.
+   inline bool isSetBillingService(psio::pssz_view<psibase::Action> act)
+   {
+      return act.sender() == Transact::service && act.service() == Transact::service &&
+             act.method() == psibase::MethodNumber{"setBillingService"};
+   }
+   inline bool isSetBillingService(psio::pssz_view<psibase::Transaction> tx)
+   {
+      return tx.actions().size() == 1 && isSetBillingService(tx.actions()[0]);
    }
 }  // namespace SystemService

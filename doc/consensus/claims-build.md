@@ -6511,7 +6511,10 @@ it is not among the stored modules a test of the node can load.
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
 after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
-`VirtualServer::useCpuSys(sender, nanoseconds, proofGas)`, then `finishTx`.
+`VirtualServer::useCpuSys(sender, nanoseconds, proofGas)`, then `finishTx`. (Not in the one
+transaction that names the billing service, of exactly one action
+`transact::setBillingService` sent by `transact`: it calls no billing service and reads no
+clock, gofractally/psibase#3478. What it states for its claims is billed to nobody.)
 
 THE HAND-OFF IS THE THIRD ARGUMENT OF THAT CALL, a plain 64-bit number: the gas the
 transaction STATES for the checks of its claims, in the units a run is counted in. It is

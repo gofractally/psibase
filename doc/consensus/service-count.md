@@ -174,9 +174,13 @@ is not held to the producers' number (no setting may be able to stop the
 chain) but to the constant 64, the largest value the producers' number may
 have, and its message is `exceeded maximum number of running services`.
 What it calls is the transaction service's `startBlock`, what that calls
-(the registered event indexer, which calls the merkle service where one has registered; the resource service) and the objective
+(the registered event indexer, which calls the merkle service where one has
+registered) and the objective
 transaction callbacks, which the transaction service runs in every
-transaction, this one included. Only the transaction service can register
+transaction, this one included. No billing service is called in it
+(gofractally/psibase#3478; it was, for the block's number and to settle
+what the transaction stored): a call that fails there gives the block up,
+and a billing service is a network's own code. Only the transaction service can register
 an objective callback (`transact::addCallback` with `objective` requires
 the sender `transact`, and the callback's action must have the sender
 `transact`): the producers, through the governance path.

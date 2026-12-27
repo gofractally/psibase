@@ -190,6 +190,39 @@ kind of execution it is. There is no separate rule for "outside a
 transaction": a callback or a query has a context of its own, which started
 at zero.
 
+## A block's start
+
+The node's own transaction at the start of a block (its form is given in
+`service-count.md`, "The start of a block") is counted like any other, and
+no billing service is called in it (gofractally/psibase#3478). So that a
+billing service's measure of what the chain holds does not drift,
+`transact` keeps what that transaction stored and hands it on:
+
+- at the transaction's very end it reads the counters. Where its row names
+  a billing service, and `objectiveAdded` and `objectiveRemoved` moved by
+  different amounts since the transaction began, it adds the two
+  differences to the one row of its table 8 (`StartBytesTable`: a record of
+  two u64, `added` and `removed`; a row that is not there counts as 0 and
+  0). Where they moved by the same amount, or no billing service is named,
+  nothing is read from the table and nothing written;
+- where that write made the row, it reads the counters once more and adds
+  what the write itself moved to the row, in a second write (which is of a
+  row that is there and keeps its size, and so moves nothing);
+- the next transaction it settles with a billing service (every
+  transaction but a block's start and the one transaction that names the
+  billing service) removes the row before it reads the counters for its
+  settlement, and adds what the row held to the system's bytes it tells
+  the billing service. The removal is in that reading, so it meets the
+  row's own bytes: what is told is what the starts stored;
+- an action that names another billing service, or none, removes the row
+  before anything else. Nobody is told what it held.
+
+The write-only counters are not kept: what a block's start adds to the
+write-only database is told to nobody.
+
+This is state, written by both forms of `transact` at the same points with
+the same bytes.
+
 ## What is gone
 
 Under the rule before this one (gofractally/psibase#2437) a row cost

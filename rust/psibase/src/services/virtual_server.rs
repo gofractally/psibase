@@ -17,33 +17,63 @@
 //!    made once, from inside `transact::setBillingService(account)`, in
 //!    the same action, after the row that names the service is written.
 //!    See "The start action" below.
-//! 2. `notifyBlock(block_num: BlockNum)`. At the start of every block:
-//!    the number of the block that starts.
-//! 3. `prestartTx(actor: AccountNumber)`. Before anything of a
+//! 2. `prestartTx(actor: AccountNumber)`. Before anything of a
 //!    transaction runs: the sender of its first action.
-//! 4. `setBillableAcc(account: AccountNumber)`. Before the authority of
+//! 3. `setBillableAcc(account: AccountNumber)`. Before the authority of
 //!    the first action is checked: its sender, who pays.
-//! 5. `useNetSys(user: AccountNumber, amount_bytes: u64)`. After that
+//! 4. `useNetSys(user: AccountNumber, amount_bytes: u64)`. After that
 //!    check: the payer, and the size of the packed transaction.
-//! 6. `useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64)`.
+//! 5. `useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64)`.
 //!    After the last action: the payer, the time the transaction's run
 //!    took (`cpu-limit::getCpuTime`), and the gas the transaction states
 //!    for the checks of its claims (0 with no claim).
-//! 7. `finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`. THE
+//! 6. `finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`. THE
 //!    SETTLEMENT, once at the end of a transaction: what each root action
 //!    stored, in order, and what the system stored on its own account.
-//!    In the transaction that names the service, `storage` has an entry
-//!    for the root action that named it and for each one after it.
-//! 8. `sysStored(storage: StorageUsage)`. After the settlement: what the
+//!    In a transaction of several actions that names the service,
+//!    `storage` has an entry for the root action that named it and for
+//!    each one after it. `system` holds, too, what blocks' starts stored
+//!    since a transaction was last settled (see below).
+//! 7. `sysStored(storage: StorageUsage)`. After the settlement: what the
 //!    system stored since, told only where it is not zero net.
-//! 9. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
+//! 8. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
 //!    which is the sender) before it offers a transaction to a block:
 //!    whether the block has room for another.
 //!
-//! 3 to 6 are made for a transaction whose authority is checked: not for
-//! the transactions of a chain's first block, nor for the node's own
-//! transaction at the start of a block. 7 and 8 are made for every
-//! transaction applied while the service is named, those too.
+//! 2 to 5 are made for a transaction whose authority is checked: not for
+//! the transactions of a chain's first block. 6 and 7 are made for every
+//! transaction applied while the service is named, those too. None of 2
+//! to 7 is made in the two transactions of the next section.
+//!
+//! # Two transactions call no billing service
+//!
+//! A call that aborts fails the transaction it is made in, and a billing
+//! service is a network's own code. So that a faulty one can stop neither
+//! every block nor its own removal (gofractally/psibase#3478), two
+//! transactions make none of the calls 2 to 7. Each is known by its form
+//! alone.
+//!
+//! - THE NODE'S OWN TRANSACTION AT A BLOCK'S START. A billing service is
+//!   not told that a block starts: `notifyBlock(block_num)` was that
+//!   call, and is no call of the interface. A service reads the block's
+//!   number and time itself (the node's status row, no call), at the
+//!   first call it gets in a block, and does there what it does once a
+//!   block, for the blocks that passed without a call too. WHAT THAT
+//!   TRANSACTION STORED IS NOT LOST: `transact` keeps it, added and
+//!   removed, in a row of its own, and hands it on in `system` of the
+//!   next `finishTx`. (Most starts store nothing net. One stores where
+//!   it is a chain's first, where it schedules a snapshot, and where the
+//!   event indexer stores at its own start.) What it added to the
+//!   write-only database is told to nobody.
+//! - THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE: exactly one
+//!   action, `transact::setBillingService`, sent by the account
+//!   `transact`. The service that is named is not called in it, and the
+//!   clock (`cpu-limit::getCpuTime`) is not read; the service it names
+//!   gets its start (1) and no other call. So a service that fails in
+//!   its calls can be taken away, and another named. What that
+//!   transaction stores after the start has returned (its record) is
+//!   told to nobody. The same action from another sender, or beside
+//!   another action, is an ordinary transaction with all its calls.
 //!
 //! # The start action
 //!
@@ -55,7 +85,7 @@
 //! calls nobody but the new one. NONE IS THE NULL ACCOUNT, in what is set
 //! and in what `getBillingService` answers: a chain starts with none and
 //! needs no billing service, and while none is named `transact` makes no
-//! call of this list, at a block's start or in a transaction.
+//! call of this list.
 //!
 //! A billing service holds its start action to this:
 //!

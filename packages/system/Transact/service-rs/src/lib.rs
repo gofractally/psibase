@@ -38,9 +38,10 @@ pub mod tables {
     }
 
     // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names
-    // the account of the service this one tells of every block and every
-    // transaction, and which alone may mark a span of writes as the
-    // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+    // the account of the service this one tells of every transaction (not
+    // of a block's start: gofractally/psibase#3478), and which alone may
+    // mark a span of writes as the system's. NO ROW IS NO BILLING: no
+    // call is made, nothing is stored
     // for it. The name of no billing service is written in this service's
     // code: only `setBillingService` writes the row, and only this account
     // sends it.
@@ -197,6 +198,42 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    // THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478). A block's
+    // start is a transaction of the node's own, and no billing service is
+    // called in it. What it stored in the objective databases, added and
+    // removed as the node counted them, is kept in this one row until the
+    // next transaction that is settled, which hands it on with its own
+    // settlement (`finishTx`, in the system's bytes) and takes the row
+    // away. So a billing service's measure of what the chain holds does
+    // not drift, and nothing is called for it.
+    //
+    // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY
+    // WHERE A START STORED SOMETHING NET. A chain that names no billing
+    // service writes none; a start that stored nothing net writes
+    // nothing; where the row is there, a start's bytes join what it holds;
+    // and it goes when another service is named or none is
+    // (`setBillingService`). Its own bytes are in what it holds, from when
+    // it is made.
+    #[table(name = "StartBytesTable", index = 8)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct StartBytes {
+        pub added: u64,
+        pub removed: u64,
+    }
+    impl StartBytes {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 /// An account whose authority is asked for, with the action it is asked
@@ -336,9 +373,12 @@ pub mod service {
             }
         }
 
-        if let Some(billing) = billing() {
-            billing.notifyBlock(stat.current.blockNum);
-        }
+        // NO BILLING SERVICE IS CALLED HERE (gofractally/psibase#3478): a
+        // call that fails here gives the block up, and a billing service
+        // is a network's own code. A billing service that wants a block's
+        // number or time reads them when it is next called; what this
+        // transaction stored is kept for it (`keep_start_bytes`, at the
+        // end of the transaction).
     }
 
     fn config_to_change() -> (KvHandle, ConfigRow) {
@@ -705,6 +745,11 @@ pub mod service {
     // the row is written (`start_billing`). None calls nobody, and the
     // service that billed is not told. What is set already is left as it
     // is: nothing is written and nobody is called.
+    //
+    // A TRANSACTION OF THIS ONE ACTION, SENT BY THIS ACCOUNT, MAKES NONE OF
+    // A TRANSACTION'S CALLS TO A BILLING SERVICE (gofractally/psibase#3478;
+    // `is_set_billing_service`): a billing service that fails in its calls
+    // cannot stop the transaction that takes it away.
     #[action]
     fn setBillingService(service: AccountNumber) {
         let _entered = enter();
@@ -714,6 +759,10 @@ pub mod service {
         if service == billing_service() {
             return;
         }
+        // What blocks' starts stored and the service that billed was not
+        // told yet goes with it: the service that comes counts what the
+        // chain holds at its own start, and none is told nothing.
+        drop_start_bytes();
         let table = BillingServiceTable::read_write();
         match service {
             Some(service) => {

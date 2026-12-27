@@ -7198,3 +7198,217 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    CHECK(asks(Transact::service).failed(refused));
    CHECK(asked() == std::vector<Asked>{});
 }
+
+// A FAULTY BILLING SERVICE CANNOT STOP THE CHAIN (gofractally/psibase#3478).
+// A billing service is a network's own code, and a call that fails takes
+// with it the transaction it is made in. Two transactions therefore call
+// no billing service, each known by its form alone: the node's own at a
+// block's start, and THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE,
+// of exactly one action, `transact::setBillingService`, sent by the
+// account `transact` (`isSetBillingService`). In everything else that one
+// is a transaction like any other: its authority is checked, it is
+// recorded as applied, and the service it names is started.
+//
+// The chain is the default one, whose billing service is the billing
+// package's own and does not fail. So this case reads the traces: the one
+// transaction holds no call of the billing service and none of
+// `cpu-limit`, where an ordinary transaction holds both (shown first), and
+// where the same action twice in one transaction, which is not of the
+// form, holds both too.
+//
+// WHAT THIS CASE DOES NOT HOLD: that a block's start calls no billing
+// service (a tester gives a test no trace of a block's start), that the
+// default run limit is armed for the one transaction (a tester gives a
+// test no way to read it), and that a billing service which fails in each
+// of its calls is taken away by the one transaction (no service of this
+// build fails so). Those, and each thing this case holds, are held for
+// the Rust build of Transact, with a stand-in that aborts in each call in
+// turn, by tests of rust/node/psinode-native/tests/system_services.rs:
+// `the_transaction_that_names_the_billing_service_makes_no_billing_call`,
+// `the_transaction_that_names_the_billing_service_is_held_to_its_authority`
+// and the six whose names begin `a_billing_service_faulty_in_`; for a
+// block's start, `only_the_account_transact_sets_the_billing_service`,
+// `the_calls_of_billing_go_to_the_service_that_is_set` and
+// `the_set_makes_the_first_call_to_the_service_it_names`.
+//
+// NOT RUN where it was written: this case was written by reading; the
+// Linux build is its first compile.
+TEST_CASE("The transaction that names the billing service makes no billing call")
+{
+   DefaultTestChain    t;
+   auto                alice   = t.addAccount("alice");
+   const AccountNumber billing = VirtualServer::service;
+   // (the null account: none)
+   const AccountNumber nobody{};
+   // How many calls of `service` a trace holds
+   std::function<std::size_t(const ActionTrace&, AccountNumber)> within =
+       [&](const ActionTrace& action, AccountNumber service) -> std::size_t
+   {
+      std::size_t found = action.action.service == service ? 1 : 0;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            found += within(*below, service);
+      return found;
+   };
+   auto calls = [&](const TransactionTrace& trace, AccountNumber service)
+   {
+      std::size_t found = 0;
+      for (const auto& action : trace.actionTraces)
+         found += within(action, service);
+      return found;
+   };
+   auto told = [&] { return t.from(alice).to<Transact>().getBillingService().returnVal(); };
+   transactor<Transact> transact{Transact::service, Transact::service};
+
+   // An ordinary transaction calls the billing service, and `cpu-limit`
+   auto billed = t.pushTransaction(
+       t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(alice)}));
+   INFO("an ordinary transaction: " << billed.error.value_or("no error"));
+   REQUIRE(!billed.error);
+   CHECK(calls(billed, billing) > 0);
+   CHECK(calls(billed, CpuLimit::service) > 0);
+
+   // NOT OF THE FORM: the action twice in one transaction. (It names the
+   // service that is named: nothing changes and nobody is started.) An
+   // ordinary transaction, with all its calls.
+   auto twice = t.pushTransaction(t.makeTransaction(
+       {transact.setBillingService(billing), transact.setBillingService(billing)}));
+   INFO("the action twice: " << twice.error.value_or("no error"));
+   REQUIRE(!twice.error);
+   CHECK(calls(twice, billing) > 0);
+   CHECK(calls(twice, CpuLimit::service) > 0);
+
+   // THE ONE TRANSACTION, naming the service that is named: it is
+   // applied, and nothing is called for billing
+   auto one  = t.makeTransaction({transact.setBillingService(billing)});
+   auto same = t.pushTransaction(one);
+   INFO("the one transaction: " << same.error.value_or("no error"));
+   REQUIRE(!same.error);
+   CHECK(calls(same, billing) == 0);
+   CHECK(calls(same, CpuLimit::service) == 0);
+   CHECK(told() == billing);
+   // IT IS RECORDED AS APPLIED: not a second time
+   CHECK(Result<void>{t.pushTransaction(one)}.failed("duplicate transaction"));
+
+   // Naming none: the service that is named is called nowhere, and is
+   // taken away
+   t.startBlock();
+   auto none = t.pushTransaction(t.makeTransaction({transact.setBillingService(nobody)}));
+   INFO("naming none: " << none.error.value_or("no error"));
+   REQUIRE(!none.error);
+   CHECK(calls(none, billing) == 0);
+   CHECK(calls(none, CpuLimit::service) == 0);
+   CHECK(told() == nobody);
+
+   // THE SERVICE IT NAMES IS STARTED, in the one transaction as in any
+   // other: named again, the billing package's service is called
+   // (`startBilling`) and refuses a second start, and the set fails with
+   // it
+   t.startBlock();
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({transact.setBillingService(billing)}))}
+             .failed("billing was started before"));
+   CHECK(told() == nobody);
+
+   // ITS AUTHORITY IS CHECKED AS ALWAYS. With `transact` under an auth
+   // service that takes nobody, the one transaction is refused. (Last:
+   // nothing is sent as `transact` after this.)
+   REQUIRE(t.from(Transact::service).to<Accounts>().setAuthServ(AuthNone::service).succeeded());
+   t.startBlock();
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({transact.setBillingService(nobody)}))}
+             .failed("Authorization for transact -> transact::"));
+}
+
+// WHAT A BLOCK'S START STORED IS KEPT FOR THE NEXT SETTLEMENT
+// (gofractally/psibase#3478). No billing service is called in the node's
+// own transaction at a block's start, so what that transaction stored is
+// told to nobody when it ends. So that a billing service's measure of what
+// the chain holds does not drift, Transact keeps it, added and removed, in
+// ONE ROW OF ITS OWN (`StartBytesTable`, its table 8), and the next
+// transaction that is settled hands it on with its settlement (`finishTx`,
+// in the system's bytes) and takes the row away. The row is there only
+// while a billing service is named and only where a start stored
+// something net; it goes, told to nobody, when another service is named
+// or none is.
+//
+// This case holds THE LIFE OF THE ROW on the default chain. A start that
+// stores is made by a snapshot scheduled at every block's start
+// (`setSnapTime`, 1 second: one row of the node's each time).
+//
+// WHAT THIS CASE DOES NOT HOLD: the numbers. That the row holds what the
+// starts stored and its own bytes, that a second start's bytes join the
+// first's, and that the settlement is told exactly what the starts stored
+// (the default chain's billing service stores rows of its own in the same
+// settlement, so this case cannot tell the two apart). Those are held for
+// the Rust build of Transact, with a stand-in that stores nothing, by two
+// tests of rust/node/psinode-native/tests/system_services.rs:
+// `what_blocks_starts_stored_is_handed_on_with_the_next_settlement` and
+// `a_chain_with_no_billing_service_keeps_nothing_of_its_blocks_starts`.
+//
+// NOT RUN where it was written: this case was written by reading; the
+// Linux build is its first compile. No case of this file scheduled a
+// snapshot before this one.
+TEST_CASE("Transact keeps what a block's start stored for the next settlement")
+{
+   DefaultTestChain    t;
+   auto                alice = t.addAccount("alice");
+   const AccountNumber nobody{};
+   // The row as it lies, if it is there: the one row of Transact's table 8
+   auto kept = [&]
+   {
+      auto key = psibase::tablePrefix(Transact::service, 8);
+      key.push_back(0);
+      return t.kvGetRaw(DbId::service, key);
+   };
+   // A transaction of alice's, which is settled (she asks about `of`: two
+   // of them in one block are two transactions)
+   auto settle = [&](AccountNumber of)
+   {
+      auto trace = t.pushTransaction(
+          t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(of)}));
+      INFO("the transaction: " << trace.error.value_or("no error"));
+      REQUIRE(!trace.error);
+   };
+   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+
+   // Every block's start stores a row from here on
+   REQUIRE(t.from(Transact::service).to<Transact>().setSnapTime(1).succeeded());
+   // (settled after whatever start came before: no row is left)
+   CHECK(!kept().has_value());
+
+   // A START THAT STORED: the row is there, a record of two counts
+   t.startBlock();
+   auto row = kept();
+   REQUIRE(row.has_value());
+   CHECK(row->size() == 17);
+   const auto held = psio::from_pssz<StartBytes>(*row);
+   CHECK(held.added > held.removed);
+   // A second start: the row stays, and holds more
+   t.startBlock();
+   row = kept();
+   REQUIRE(row.has_value());
+   CHECK(psio::from_pssz<StartBytes>(*row).added > held.added);
+
+   // THE NEXT SETTLEMENT TAKES IT AWAY
+   t.startBlock();
+   settle(alice);
+   CHECK(!kept().has_value());
+   // and a second transaction of the block finds none
+   settle(Transact::service);
+   CHECK(!kept().has_value());
+
+   // NO SERVICE NAMED ANY MORE: the row goes with the service
+   t.startBlock();
+   REQUIRE(kept().has_value());
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(nobody).succeeded());
+   CHECK(!kept().has_value());
+
+   // A CHAIN THAT NAMES NO BILLING SERVICE WRITES NO ROW, whatever its
+   // blocks' starts store
+   for (int i = 0; i < 2; ++i)
+   {
+      t.startBlock();
+      CHECK(!kept().has_value());
+   }
+   settle(alice);
+   CHECK(!kept().has_value());
+}
