@@ -67,15 +67,15 @@ impl EntryPoint {
     ];
 
     pub fn name(self) -> &'static str {
-        [
-            "start",
-            "called",
-            "serve",
-            "processTransaction",
-            "recv",
-            "close",
-            "psibase_alloc",
-        ][self as usize]
+        match self {
+            EntryPoint::Start => "start",
+            EntryPoint::Called => "called",
+            EntryPoint::Serve => "serve",
+            EntryPoint::ProcessTransaction => "processTransaction",
+            EntryPoint::Recv => "recv",
+            EntryPoint::Close => "close",
+            EntryPoint::Alloc => "psibase_alloc",
+        }
     }
 
     /// The parameters: `true` an `i64`, `false` an `i32`.
@@ -895,6 +895,10 @@ unsafe fn call_raw_in<T: 'static>(
     finish(cx, outcome)
 }
 
+/// An export by a name the caller gives: with the three functions below,
+/// for this crate's own tests and its scenario runner alone (the feature
+/// `testing`). The node enters a module by an entry point ([`enter_in`]).
+#[cfg(any(test, feature = "testing"))]
 fn func_named<T: 'static>(
     cx: &mut StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -906,6 +910,7 @@ fn func_named<T: 'static>(
 
 /// `instance::call<void>(name)`: an export that takes nothing and returns
 /// nothing, looked up by name.
+#[cfg(any(test, feature = "testing"))]
 fn call_void_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -921,6 +926,7 @@ fn call_void_in<T: 'static>(
     unsafe { call_raw_in(cx, func, &mut [ValRaw::i64(0)]) }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn call_dynamic_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -1149,14 +1155,19 @@ impl<T: 'static> Instance<T> {
         )
     }
 
-    /// Calls an export that takes nothing and returns nothing, by name
-    /// (`ExecutionContextImpl::exec`: a callback named by the caller).
+    /// Calls an export that takes nothing and returns nothing, by a name
+    /// the caller gives. For this crate's tests and its scenario runner
+    /// (the feature `testing`): the node enters a module through
+    /// [`enter`](Instance::enter) and has no function that takes a name.
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
         call_void_in(self.store.as_context_mut(), name)
     }
 
-    /// Calls any export with numeric parameters and results. For tests and
-    /// tools; the node enters services through [`enter`](Instance::enter).
+    /// Calls any export with numeric parameters and results, by a name the
+    /// caller gives. As [`call_void`](Instance::call_void): the feature
+    /// `testing`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
         call_dynamic_in(self.store.as_context_mut(), name, args)
     }
@@ -1522,12 +1533,16 @@ impl<'a, T: 'static> HostContext<'a, T> {
         outcome.map(Some)
     }
 
-    /// Re-enters the calling instance through a `() -> ()` export.
+    /// Re-enters the calling instance through a `() -> ()` export, by a
+    /// name the caller gives (the feature `testing`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
         call_void_in(self.caller.as_context_mut(), name)
     }
 
-    /// Re-enters the calling instance through any export (tests and tools).
+    /// Re-enters the calling instance through any export, by a name the
+    /// caller gives (the feature `testing`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
         call_dynamic_in(self.caller.as_context_mut(), name, args)
     }
@@ -1574,6 +1589,22 @@ mod tests {
                 crate::admission::least_stack_of_entry(name).is_some(),
                 "{name}"
             );
+        }
+    }
+
+    /// EVERY ENTRY POINT IS IN THE LIST AT ITS OWN NUMBER.
+    /// [`EntryPoint::ALL`] is a list written by hand. What the engine
+    /// keeps of a module for each entry point is filled by going over
+    /// that list and read by the entry's number (`Entries`), and the
+    /// type an export is held to is the one of the list's entry: with
+    /// the list out of step with the numbers, the engine would enter one
+    /// export where another was meant, with the other's type. The node
+    /// goes over the same list for the least stack of each entry.
+    #[test]
+    fn every_entry_point_is_in_the_list_at_its_own_number() {
+        assert_eq!(EntryPoint::ALL.len(), ENTRY_COUNT);
+        for (index, entry) in EntryPoint::ALL.into_iter().enumerate() {
+            assert_eq!(entry as usize, index, "{}", entry.name());
         }
     }
 

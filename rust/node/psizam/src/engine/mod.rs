@@ -33,6 +33,9 @@ mod native_stack;
 pub mod ranges;
 mod runtime;
 pub mod stack_meter;
+/// For this crate's own tests and its example (the feature `testing`); no
+/// build of the node has it.
+#[cfg(feature = "testing")]
 pub mod testing;
 
 pub use cache::{

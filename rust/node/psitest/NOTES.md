@@ -158,7 +158,7 @@ Each of these was a judgment call; none changes a test's verdict in the
 acceptance run.
 
 1. **`--version`** prints `psitest-rs 0.29.0` and the Rust build identity
-   ("psinode-rs vm 0.29.0 artifact 1; wasmtime 51.0.0 source ..."). The line
+   ("psinode-rs vm 0.29.0 artifact 2; wasmtime 51.0.0 source ..."). The line
    CTest matches ("test module engine: wasmtime (") is there.
 2. **`-s` / `--subst`** is described by the help and refused by the parser
    ("unknown option: -s"), exactly as in the C++ (its parsing is commented

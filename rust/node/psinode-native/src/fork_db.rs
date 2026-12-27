@@ -11,7 +11,7 @@
 use crate::block_context::BlockContext;
 use crate::db::{ConstRevisionPtr, Database, WriterPtr};
 use crate::error::{check, Error, Result};
-use crate::header_validation::{copy_services, update_services};
+use crate::header_validation::{check_announced_limits, copy_services, update_services};
 use crate::prover::{CheckedProver, FixedProver, Prover};
 use crate::system_context::SystemContext;
 use crate::verify_prover::VerifyProver;
@@ -33,9 +33,10 @@ use std::rc::Rc;
 #[path = "fork_db_snapshot.rs"]
 mod snapshot;
 pub use snapshot::{
-    consensus_state_hash, is_block_data_of, KeyRange, KeyRanges, LightHeaderState, LightVerify,
-    SnapshotLoader, SnapshotPart, SnapshotSender, HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY,
-    HEADER_DOES_NOT_LINK, MAX_UNVERIFIED_HEADER_BYTES, NOT_BLOCK_DATA,
+    consensus_state_hash, is_block_data_of, verify_state_limits, KeyRange, KeyRanges,
+    LightHeaderState, LightVerify, SnapshotLoader, SnapshotPart, SnapshotSender,
+    HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK, LIMITS_NO_BLOCK_WROTE,
+    MAX_UNVERIFIED_HEADER_BYTES, NOT_BLOCK_DATA,
 };
 
 // The node's records for a light client (`LIGHT-RECORDS.md`). A child
@@ -331,6 +332,12 @@ impl BlockAuthState {
         header: &BlockHeader,
     ) -> Result<Rc<BlockAuthState>> {
         if let Some(new_consensus) = prev.get_updated_auth_services(header) {
+            // The limits first, before the header is asked for its code:
+            // a header that fails on both is refused in the words of its
+            // limits, whether it carries too little code or none
+            // (`update_services` asks them again, before it reads any).
+            check_announced_limits(&prev.wasm_config, &new_consensus.wasmConfig)
+                .map_err(Error::msg)?;
             let Some(auth_code) = &header.authCode else {
                 return Err(Error::msg(
                     "code must be provided when changing auth services",

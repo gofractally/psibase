@@ -1282,10 +1282,16 @@ fn the_relays_shape(path: Path) {
     assert_eq!((alone.called, alone.pages), (0, 1));
     println!("one signature checked by the key checker itself: {alone:?}");
     for (signatures, row) in sizes.into_iter().zip(&checkers) {
-        // (a whole check of a signature counted some 5,850,000 when this
-        // was written; the called code's setup and the two pages are
-        // 1,500,000 more under the default pair)
-        let needs = signatures as u64 * 6_000_000 + 2_000_000;
+        // (the budget is not what is asked here: room for as many whole
+        // checks as the one above and a twentieth more each, since what
+        // a check counts moves with the hash that was signed, by a
+        // fiftieth over the hashes the neighbouring file measures
+        // (`claim_gas_checkers.rs`, `SEEN`); the called code's setup and
+        // the two pages are 1,500,000 more under the default pair. A
+        // whole check counts some 13,000,000 under the weights of the
+        // count as they stand, and the figure is read from the run above
+        // so that a weight that changes does not leave this budget short)
+        let needs = signatures as u64 * (alone.counted + alone.counted / 20) + 2_000_000;
         let budget = claim_gas::budget(DEFAULT_PAIR, &[needs]).unwrap();
         let claim =
             |proof: Vec<u8>| keyed_claim_trx(pair.slot(), budget, id_of(row), &public, proof);

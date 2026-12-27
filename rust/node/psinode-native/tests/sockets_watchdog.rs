@@ -279,13 +279,17 @@ fn set_flags_in_section(mask: u32, value: u32, commit: bool) -> String {
     )
 }
 
+/// The time it returns is counted from before the context is made: a
+/// limit counts from there (`Watchdog::new`), not from where it is set,
+/// so a clock read after either can show less than the limit for a run
+/// the node interrupted on time.
 fn run_action(node: &Node, service: &str, limit: Option<Duration>) -> (Result<()>, Duration) {
     let bc = node.block();
+    let started = Instant::now();
     let tc = node.rpc(&bc);
     if let Some(limit) = limit {
         tc.set_watchdog(limit);
     }
-    let started = Instant::now();
     let result = tc.exec_non_trx_action(0, action(service));
     if result.is_err() {
         tc.set_failed();

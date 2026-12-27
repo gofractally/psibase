@@ -1841,31 +1841,45 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     );
     assert_eq!(check(&chain, id_of(&opens)).as_deref(), Some(NO_DATABASE));
 
-    // ONE PROFILE. This checker returns true only where (a * b) + c of a
-    // relaxed multiply-add is computed in two steps, as the strict profile
-    // does: a = b = 1 + 2^-12 and c = -(1 + 2^-11) give exactly 0 in two
-    // steps and 2^-24 fused. Stored under the performance version only, it
-    // is still run strict.
+    // NO FLOAT AND NO VECTOR (doc/consensus/claims.md, section 7). This
+    // checker would return true only where (a * b) + c of a relaxed
+    // multiply-add is computed in two steps, as the strict profile does:
+    // a = b = 1 + 2^-12 and c = -(1 + 2^-11) give exactly 0 in two steps
+    // and 2^-24 fused. Only such code could tell by which float profile it
+    // is run, and the code a claim names holds none of it: it is refused
+    // where it is admitted for a claim, whatever version it is stored
+    // under.
     let strict_only = checker(
         "(if (i32.eqz (i32x4.extract_lane 0 (f32x4.relaxed_madd \
          (v128.const i32x4 0x3f800800 0 0 0) (v128.const i32x4 0x3f800800 0 0 0) \
          (v128.const i32x4 0xbf801000 0 0 0)))) \
          (then (call $setRetval (i32.const 0) (i32.const 1))))",
     );
-    let profiled = store(&mut chain, &strict_only, 1);
-    assert_eq!(check(&chain, id_of(&profiled)), None);
+    let telling = store(&mut chain, &strict_only, 1);
+    assert_eq!(
+        check(&chain, id_of(&telling)).as_deref(),
+        Some("the vector operator 0xfd 12: a claim's code may hold none")
+    );
+    // ONE BEHAVIOUR, WHATEVER VERSION THE ROW IS STORED UNDER: code stored
+    // under the performance version only is run by its id.
+    let of_version_1 = store(
+        &mut chain,
+        &checker("(drop (i32.const 7)) (call $setRetval (i32.const 0) (i32.const 1))"),
+        1,
+    );
+    assert_eq!(check(&chain, id_of(&of_version_1)), None);
 
     // THE COUNT of different codes one check may run is the number in the
     // limits for proofs, the claim's own code included: with room for one,
     // code that calls other code is refused; with room for two it is taken.
-    let through = store(&mut chain, &calls(id_of(&profiled), own), 0);
+    let through = store(&mut chain, &calls(id_of(&of_version_1), own), 0);
     let put_limits = |chain: &mut Chain, limits: &psibase::WasmConfigRow| {
         let put = native_put(&limits_key, &psio::to_pssz(limits));
         assert_eq!(chain.run(put).error_text(), None);
     };
     limits.numExecutionMemories = 1;
     put_limits(&mut chain, &limits);
-    assert_eq!(check(&chain, id_of(&profiled)), None);
+    assert_eq!(check(&chain, id_of(&of_version_1)), None);
     assert_eq!(
         check(&chain, id_of(&through)).as_deref(),
         Some("exceeded maximum number of running services")
@@ -1905,7 +1919,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         check(&chain, id_of(&large)).as_deref(),
         Some(NOT_ADMITTED_FOR_PROOFS)
     );
-    assert_eq!(check(&chain, id_of(&profiled)), None);
+    assert_eq!(check(&chain, id_of(&of_version_1)), None);
     limits.vmOptions.max_pages = psibase::WasmConfigRow::default().vmOptions.max_pages;
     put_limits(&mut chain, &limits);
     assert_eq!(check(&chain, id_of(&large)), None);
@@ -1991,8 +2005,8 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     );
     let _reading = database.start_read().unwrap();
     assert_eq!(
-        code_of_id(&database, id_of(&profiled)).unwrap(),
-        Some((profiled.codeHash, 1))
+        code_of_id(&database, id_of(&of_version_1)).unwrap(),
+        Some((of_version_1.codeHash, 1))
     );
     assert_eq!(
         code_of_id(&database, id_of(&large)).unwrap(),
@@ -6606,12 +6620,23 @@ fn one_claim_budget() -> u16 {
 /// at (doc/consensus/claims-build.md, 4.1, "The node's calls"). The
 /// number is the rule: these tests do not read it from the node.
 const NODE_CALL: u64 = 500;
+/// What the engine counts for the operators of these tests that weigh
+/// more than 1 (4.1, "THE WEIGHTS"): `call`, of the node or of a function
+/// of the module alike; `if`; `br_if`; a load. The numbers are the rule:
+/// these tests do not read them from the engine.
+const CALL: u64 = 64;
+const IF: u64 = 8;
+const BR_IF: u64 = 4;
+const LOAD: u64 = 16;
 /// How a checker of these tests accepts: `setRetval` with the one byte
-/// 01. The call, and the byte.
-const ACCEPTS: u64 = NODE_CALL + 1;
+/// 01. Its two constants and its `call`; the node's call, and the byte.
+const ACCEPTS: u64 = 2 + CALL + NODE_CALL + 1;
 /// What `(drop (memory.grow (i32.const n)))` counts, granted or refused:
 /// the constant, `memory.grow` at its weight of 32, and `drop`.
 const A_GROW: u64 = 1 + 32 + 1;
+/// What the operators of [`call_and_drop`] count: eight arguments, `call`,
+/// `drop`.
+const CALLS: u64 = 8 + CALL + 1;
 
 /// ONE RUN OF THE CODE `id` NAMES, AS A CLAIM'S CODE IS RUN (verify mode
 /// by id, a context of its own), handed `args`, given `gas`, the node
@@ -6720,11 +6745,12 @@ fn call_and_drop(callee: &str, method: &str) -> String {
 /// What is done to make the instance (an active data segment: every
 /// module here has one) is in no count.
 ///
-/// The counts are by hand: one for each operator, one for each function
-/// of the module that begins to run. Every `called` here is 6 with two
-/// `nop`: the function, the two, and the three by which it accepts; and
-/// the call by which it accepts costs what a call to the node does
-/// ([`ACCEPTS`]; 4.1, "The node's calls").
+/// The counts are by hand: one for each operator but those that weigh
+/// more ([`CALL`]), one for each function of the module that begins to
+/// run. Every `called` here is 3 with two `nop`, the function and the
+/// two, and then it accepts ([`ACCEPTS`]: two constants, the `call` at
+/// its weight, and what a call to the node costs; 4.1, "The node's
+/// calls").
 #[test]
 fn what_a_claims_code_runs_while_it_starts_is_counted() {
     let mut chain = Chain::new("claim-gas-start");
@@ -6748,23 +6774,38 @@ fn what_a_claims_code_runs_while_it_starts_is_counted() {
     let called_for_ever = stored("", FOR_EVER);
 
     // `called` alone
-    assert_eq!(counted(&chain, plain), 6 + ACCEPTS);
+    assert_eq!(counted(&chain, plain), 3 + ACCEPTS);
     // The export `start` before it: the function, and its three
-    assert_eq!(counted(&chain, with_export), 4 + 6 + ACCEPTS);
+    assert_eq!(counted(&chain, with_export), 4 + 3 + ACCEPTS);
     // The function of the start section before it: the function, its four
-    assert_eq!(counted(&chain, with_section), 5 + 6 + ACCEPTS);
+    assert_eq!(counted(&chain, with_section), 5 + 3 + ACCEPTS);
     // Both, the start section's first
-    assert_eq!(counted(&chain, with_both), 5 + 4 + 6 + ACCEPTS);
+    assert_eq!(counted(&chain, with_both), 5 + 4 + 3 + ACCEPTS);
 
     // A limit is held as for any run (4.4): given one more than the limit,
-    // over is nothing left. What `with_both` uses, 15 and its call, to
+    // over is nothing left. What `with_both` uses, 12 and its accept, to
     // the unit. (Given one under that, it ends, with nothing left: over.)
-    let uses = 15 + ACCEPTS;
+    let uses = 12 + ACCEPTS;
     assert_eq!(counted_run(&chain, with_both, uses + 1), (true, 1));
     assert_eq!(counted_run(&chain, with_both, uses), (true, 0));
-    // (the last three: the gas ends in the call to the node, at its 500
+    // (the last four: the gas ends in the `call` of the accept, the 12 and
+    // the two constants before it; and in the call to the node, at its 500
     // and at its byte)
-    for limit in [0, 4, 5, 8, 9, 10, 13, 14, 15, 15 + NODE_CALL - 1] {
+    let operators = 12 + 2 + CALL;
+    for limit in [
+        0,
+        4,
+        5,
+        8,
+        9,
+        10,
+        13,
+        14,
+        15,
+        operators - 1,
+        operators,
+        operators + NODE_CALL - 1,
+    ] {
         let (ended, left) = counted_run(&chain, with_both, limit + 1);
         assert_eq!((ended, left), (false, 0), "a limit of {limit}");
     }
@@ -6794,8 +6835,9 @@ fn what_a_claims_code_runs_while_it_starts_is_counted() {
 /// with nothing left.
 ///
 /// What a call to the node costs besides its operator (4.1) is in every
-/// count: [`ACCEPTS`] for each code that accepts, and for each `call`
-/// here the 500 and the one byte of its answer.
+/// count: in [`ACCEPTS`] for each code that accepts, and for each `call`
+/// here the 500 and the one byte of its answer. The operator itself is
+/// [`CALL`], as the `call` of any function is.
 #[test]
 fn what_a_callee_runs_is_counted_in_the_callers_run() {
     let mut chain = Chain::new("claim-gas-callee");
@@ -6809,13 +6851,14 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
     // What the node takes for a `call` with no arguments that is answered
     // one byte (the callee's 01)
     const ANSWERED: u64 = NODE_CALL + 1;
-    // A callee by itself: its export `start` (4), `called` (6)
+    // A callee by itself: its export `start` (4), `called` (3), its accept
     let callee = stored_checker(&mut chain, &export, &nops(2));
-    assert_eq!(counted(&chain, callee), 4 + 6 + ACCEPTS);
-    // Called once: the caller's function, the ten operators of the call
-    // and the three by which it accepts; and the callee's ten
+    assert_eq!(counted(&chain, callee), 4 + 3 + ACCEPTS);
+    // Called once: the caller's function, the operators of the call, what
+    // the node takes for it, and its accept; and the callee's seven and
+    // its accept
     let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
-    let once_uses = 14 + ANSWERED + ACCEPTS + 10 + ACCEPTS;
+    let once_uses = 1 + CALLS + ANSWERED + ACCEPTS + 7 + ACCEPTS;
     assert_eq!(counted(&chain, once), once_uses);
     // Called twice: the callee has one instance for the whole check, so
     // its `start` runs once
@@ -6830,25 +6873,26 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
     );
     assert_eq!(
         counted(&chain, twice),
-        24 + 2 * ANSWERED + ACCEPTS + 10 + 6 + 2 * ACCEPTS
+        1 + 2 * (CALLS + ANSWERED) + ACCEPTS + 4 + 2 * (3 + ACCEPTS)
     );
-    // A callee with a start section (5), then `called` (6)
+    // A callee with a start section (5), then `called` (3) and its accept
     let with_section = stored_checker(&mut chain, &section, &nops(2));
     let calls_section =
         stored_checker(&mut chain, "", &call_and_drop(&id_of(with_section), METHOD));
     assert_eq!(
         counted(&chain, calls_section),
-        14 + ANSWERED + ACCEPTS + 11 + ACCEPTS
+        1 + CALLS + ANSWERED + ACCEPTS + 8 + ACCEPTS
     );
-    // Through two codes: each caller's fourteen, and the last callee's ten
+    // Through two codes: each caller's function, call and accept, and the
+    // last callee's seven and its accept
     let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
     assert_eq!(
         counted(&chain, through),
-        2 * (14 + ANSWERED + ACCEPTS) + 10 + ACCEPTS
+        2 * (1 + CALLS + ANSWERED + ACCEPTS) + 7 + ACCEPTS
     );
     // A code that calls its own id: the same instance is entered again.
     // The first entry: the function, four operators that look at the
-    // method, the ten of the call, the three by which it accepts. The
+    // method (three and the `if`), those of the call, its accept. The
     // second: the function, the four, and `nop nop return`: it returns
     // nothing, so its caller's `call` is answered no byte.
     let own = stored_checker(
@@ -6859,23 +6903,29 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
             call_and_drop("(local.get $service)", "(i64.const 1)")
         ),
     );
-    assert_eq!(counted(&chain, own), 18 + NODE_CALL + ACCEPTS + 8);
+    assert_eq!(
+        counted(&chain, own),
+        2 * (1 + 3 + IF) + CALLS + NODE_CALL + ACCEPTS + 3
+    );
 
     // THE LIMIT IS OF THE WHOLE RUN: of what `once` uses the callee uses
-    // its ten and its call, in the middle. Given one more than a limit
+    // its seven and its accept, in the middle. Given one more than a limit
     // under the whole it is over (nothing left), wherever the gas ran out:
     // in the caller, in the call to the node, in the callee, in the
     // callee's call, and after it in the caller again; given one more
-    // than the whole it is not.
+    // than the whole it is not. (`entered`: what the run has used where
+    // the callee begins, the caller's function, its eight arguments, the
+    // `call` and the node's 500.)
     assert_eq!(counted_run(&chain, once, once_uses + 1), (true, 1));
+    let entered = 1 + 8 + CALL + NODE_CALL;
     for limit in [
         9,
         10,
-        11,
-        10 + NODE_CALL - 1,
-        10 + NODE_CALL + 5,
-        10 + NODE_CALL + 10 + 7,
-        10 + NODE_CALL + 10 + ACCEPTS + 1,
+        9 + CALL,
+        entered - 1,
+        entered + 5,
+        entered + 7 + 2 + CALL + 7,
+        entered + 7 + ACCEPTS + 1,
         once_uses - ACCEPTS,
         once_uses - 2,
     ] {
@@ -6948,16 +6998,16 @@ fn a_run_on_the_claim_engines_that_is_given_no_gas_has_none() {
     drop(tc);
     // Given what it uses and ten more, it runs and leaves the ten...
     let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
-    tc.fuel.set(Some(6 + ACCEPTS + 10));
+    tc.fuel.set(Some(3 + ACCEPTS + 10));
     assert_eq!(
         tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
         Ok(())
     );
     assert_eq!(tc.fuel.get(), Some(10));
-    // ...and a second run on the instance it made (the same 6 and its
-    // call: this code has no `start`) leaves what it does not use...
+    // ...and a second run on the instance it made (the same 3 and its
+    // accept: this code has no `start`) leaves what it does not use...
     assert_eq!(
-        tc.exec_again(6 + ACCEPTS + 10, action())
+        tc.exec_again(3 + ACCEPTS + 10, action())
             .map_err(|e| e.what()),
         Ok(())
     );
@@ -6995,56 +7045,58 @@ fn kept(chain: &Chain, id: u64, draws: ClaimDraws) -> psibase::claim_gas::Run {
 /// for each byte the node copies out of or into the caller's memory; 20
 /// for each byte `sha256` hashes; nothing for an abort. A call the node
 /// refuses costs its 500 and no more. The counts are by hand: every
-/// `called` here is the function (1), its body, and the three operators
-/// and the call by which it accepts.
+/// `called` here is the function (1), its body, and its accept
+/// ([`ACCEPTS`]); in a body a `call` is [`CALL`] and any other operator 1.
 #[test]
 fn a_claims_code_pays_for_its_calls_to_the_node() {
     let mut chain = Chain::new("claim-gas-node-calls");
     chain.set_privileged(true);
-    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const FRAME: u64 = 1 + ACCEPTS;
     fn uses(chain: &mut Chain, body: &str) -> u64 {
         let id = stored_checker(chain, "", body);
         counted(chain, id)
     }
     assert_eq!(uses(&mut chain, ""), FRAME);
 
-    // `setRetval`: the bytes given (two constants and the call: 3)
+    // `setRetval`: the bytes given (two constants and the call)
     assert_eq!(
         uses(&mut chain, "(call $setRetval (i32.const 8) (i32.const 0))"),
-        FRAME + 3 + NODE_CALL
+        FRAME + 2 + CALL + NODE_CALL
     );
     assert_eq!(
         uses(
             &mut chain,
             "(call $setRetval (i32.const 8) (i32.const 300))"
         ),
-        FRAME + 3 + NODE_CALL + 300
+        FRAME + 2 + CALL + NODE_CALL + 300
     );
     // `sha256`: 20 for each byte hashed, nothing for the 32 bytes written
+    // (three constants and the call)
     assert_eq!(
         uses(
             &mut chain,
             "(call $sha256 (i32.const 0) (i32.const 0) (i32.const 2000))"
         ),
-        FRAME + 4 + NODE_CALL
+        FRAME + 3 + CALL + NODE_CALL
     );
     assert_eq!(
         uses(
             &mut chain,
             "(call $sha256 (i32.const 0) (i32.const 100) (i32.const 2000))"
         ),
-        FRAME + 4 + NODE_CALL + 20 * 100
+        FRAME + 3 + CALL + NODE_CALL + 20 * 100
     );
     // `importHandles`: the bytes written to the caller, which are the
-    // empty list, packed. `exportHandles`: the bytes of the list given
-    // (here the list the node has just written there).
+    // empty list, packed (two constants, the call, the drop).
+    // `exportHandles`: the bytes of the list given (here the list the node
+    // has just written there; two constants and the call).
     let none = psio::to_pssz(&Vec::<u32>::new()).len() as u64;
     assert_eq!(
         uses(
             &mut chain,
             "(drop (call $importHandles (i32.const 3000) (i32.const 64)))"
         ),
-        FRAME + 4 + NODE_CALL + none
+        FRAME + 3 + CALL + NODE_CALL + none
     );
     assert_eq!(
         uses(
@@ -7054,31 +7106,32 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
                  (call $exportHandles (i32.const 3000) (i32.const {none}))"
             )
         ),
-        FRAME + 4 + 3 + 2 * NODE_CALL + 2 * none
+        FRAME + (3 + CALL) + (2 + CALL) + 2 * NODE_CALL + 2 * none
     );
 
     // `call`: the bytes of the arguments given, then the bytes of the
     // answer written to the caller. This callee returns 300 bytes. It is
     // handed 40 bytes of arguments, for which its `psibase_alloc` runs
     // (the function and its one operator); its own count is that, its
-    // function, three operators, and the call with its 300 bytes.
+    // function, two constants and the `call`, and the node's call with
+    // its 300 bytes.
     let long = stored(
         &mut chain,
         &checker("(call $setRetval (i32.const 8) (i32.const 300))"),
     );
-    let callee_uses = 2 + 1 + 3 + NODE_CALL + 300;
+    let callee_uses = 2 + 1 + (2 + CALL) + NODE_CALL + 300;
     let asks = format!(
         "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
          (i32.const 100) (i32.const 40) (i64.const 0) (i32.const 512) (i32.const 16)))",
         long as i64
     );
-    // (ten operators; of the answer 16 bytes are written: the size of the
-    // destination)
-    let call_uses = 10 + NODE_CALL + 40 + callee_uses + 16;
+    // (ten operators, as those of `call_and_drop`; of the answer 16 bytes
+    // are written: the size of the destination)
+    let call_uses = CALLS + NODE_CALL + 40 + callee_uses + 16;
     assert_eq!(uses(&mut chain, &asks), FRAME + call_uses);
     // `getResult`: the bytes written to the caller (three constants, the
-    // call, the drop: 5). 100 of the 300; and from the 250th on, the 50
-    // that are left.
+    // call, the drop). 100 of the 300; and from the 250th on, the 50 that
+    // are left.
     assert_eq!(
         uses(
             &mut chain,
@@ -7086,7 +7139,7 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
                 "{asks} (drop (call $getResult (i32.const 3000) (i32.const 100) (i32.const 0)))"
             )
         ),
-        FRAME + call_uses + 5 + NODE_CALL + 100
+        FRAME + call_uses + 4 + CALL + NODE_CALL + 100
     );
     assert_eq!(
         uses(
@@ -7095,13 +7148,13 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
                 "{asks} (drop (call $getResult (i32.const 3000) (i32.const 400) (i32.const 250)))"
             )
         ),
-        FRAME + call_uses + 5 + NODE_CALL + 50
+        FRAME + call_uses + 4 + CALL + NODE_CALL + 50
     );
 
     // THE TEXT OF A CALLEE'S ABORT IS AN ANSWER WRITTEN TO THE CALLER LIKE
     // ANY OTHER. This callee aborts with "no" (its function, two constants
-    // and the call: 4; the abort itself costs nothing), and its caller,
-    // told, aborts in its turn (two constants and the call: 3).
+    // and the call; the abort itself costs nothing), and its caller, told
+    // the two bytes, aborts in its turn (two constants and the call).
     let aborts = stored(
         &mut chain,
         &checker("(call $abort (i32.const 2) (i32.const 2))"),
@@ -7120,14 +7173,14 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
     assert_eq!(outcome, Err("no".to_string()));
     assert_eq!(
         run.map(|run| run.counted),
-        Some(1 + 10 + NODE_CALL + 2 + 4 + 3)
+        Some(1 + CALLS + NODE_CALL + 2 + (3 + CALL) + (2 + CALL))
     );
 
     // AN ABORT COSTS NOTHING, not the 500 either
     let (outcome, run, _) = claim_run_of(&chain, aborts, &[], AMPLE_GAS, ClaimDraws::NOTHING);
     assert_eq!(
         (outcome, run.map(|run| run.counted)),
-        (Err("no".to_string()), Some(4))
+        (Err("no".to_string()), Some(3 + CALL))
     );
 
     // A CALL THE NODE REFUSES IS PAID ALL THE SAME, and nothing more is
@@ -7145,7 +7198,7 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
         assert_eq!(outcome, Err("service may not open databases".to_string()));
         assert_eq!(
             run.map(|run| run.counted),
-            Some(1 + 5 + NODE_CALL),
+            Some(1 + 4 + CALL + NODE_CALL),
             "a prefix of {prefix}"
         );
     }
@@ -7153,20 +7206,21 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
     // A CALL THE RUN CANNOT PAY FOR is refused as a run over its budget:
     // before the call is looked at where it is the 500 it cannot pay, and
     // before the bytes are copied where it is they. This code returns 300
-    // bytes and then accepts: 4 for its function and three operators, the
-    // call's 500, its 300, and the accept.
+    // bytes and then accepts: its function, two constants and the `call`
+    // (`first`), the call's 500, its 300, and the accept.
     let returns = stored_checker(
         &mut chain,
         "",
         "(call $setRetval (i32.const 8) (i32.const 300))",
     );
-    let whole = FRAME + 3 + NODE_CALL + 300;
+    let first = 1 + 2 + CALL;
+    let whole = FRAME + 2 + CALL + NODE_CALL + 300;
     assert_eq!(counted_outcome(&chain, returns, whole + 1), (Ok(()), 1));
     for given in [
-        4,
-        4 + NODE_CALL - 1,
-        4 + NODE_CALL,
-        4 + NODE_CALL + 299,
+        first,
+        first + NODE_CALL - 1,
+        first + NODE_CALL,
+        first + NODE_CALL + 299,
         whole - ACCEPTS,
         whole - 1,
     ] {
@@ -7200,7 +7254,10 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
         )
         .unwrap(),
     );
-    assert_eq!(counted(&debug, says), 1 + 3 + NODE_CALL + 40 + 3 + ACCEPTS);
+    assert_eq!(
+        counted(&debug, says),
+        1 + (2 + CALL) + NODE_CALL + 40 + ACCEPTS
+    );
 }
 
 /// A CODE THE RUN CALLS DRAWS THE CHAIN'S `setup` THE FIRST TIME THE CHECK
@@ -7247,13 +7304,13 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, callee, draws),
         Run {
-            counted: 6 + ACCEPTS,
+            counted: 3 + ACCEPTS,
             called: 0,
             pages: 1
         }
     );
     // One code called: one
-    let once_counted = 14 + ANSWERED + ACCEPTS + 6 + ACCEPTS;
+    let once_counted = 1 + CALLS + ANSWERED + ACCEPTS + 3 + ACCEPTS;
     assert_eq!(
         kept(&chain, once, draws),
         Run {
@@ -7266,7 +7323,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, twice, draws),
         Run {
-            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (6 + ACCEPTS),
+            counted: 1 + 2 * (CALLS + ANSWERED) + ACCEPTS + 2 * (3 + ACCEPTS),
             called: 1,
             pages: 2
         }
@@ -7275,7 +7332,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, through, draws),
         Run {
-            counted: 2 * (14 + ANSWERED + ACCEPTS) + 6 + ACCEPTS,
+            counted: 2 * (1 + CALLS + ANSWERED + ACCEPTS) + 3 + ACCEPTS,
             called: 2,
             pages: 3
         }
@@ -7284,7 +7341,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, own, draws),
         Run {
-            counted: 18 + NODE_CALL + ACCEPTS + 8,
+            counted: 2 * (1 + 3 + IF) + CALLS + NODE_CALL + ACCEPTS + 3,
             called: 0,
             pages: 1
         }
@@ -7300,10 +7357,10 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
         (Ok(()), Some(1), 1)
     );
     assert_eq!(claim_run_of(&chain, once, &[], whole, draws).1, None);
-    // WHERE: after the caller's ten operators and the 500 of its call. A
-    // run that has one unit less than the setup there is over, by the
-    // node's refusal.
-    let before = 10 + NODE_CALL;
+    // WHERE: after the caller's function, its eight arguments, the `call`
+    // and the 500 of the node's call. A run that has one unit less than
+    // the setup there is over, by the node's refusal.
+    let before = 1 + 8 + CALL + NODE_CALL;
     assert_eq!(
         claim_run_of(&chain, once, &[], before + draws.setup - 1, draws),
         (Err(OVER.to_string()), None, 0)
@@ -7352,7 +7409,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     const PAGE: u64 = 250_000;
     const SETUP: u64 = 1_000_000;
     assert_eq!((draws.setup, draws.page), (SETUP, PAGE));
-    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const FRAME: u64 = 1 + ACCEPTS;
     const GROW: &str = "(drop (memory.grow (i32.const 2)))";
     const ANSWERED: u64 = NODE_CALL + 1;
     const METHOD: &str = "(local.get $method)";
@@ -7424,7 +7481,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     // grow needs: the run ends at the callee's grow, and the check holds
     // the two pages its instances were made with.
     let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(grows), METHOD));
-    let counted = 14 + ANSWERED + ACCEPTS + FRAME + A_GROW;
+    let counted = 1 + CALLS + ANSWERED + ACCEPTS + FRAME + A_GROW;
     let whole = counted + SETUP + 4 * PAGE;
     let held = |gas: u64| claim_run_held(&chain, calls, &[], gas, draws);
     assert_eq!(
@@ -7457,7 +7514,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
             &format!("{GROW} {}", call_and_drop(&id_of(grows), METHOD)),
         ),
     );
-    let counted = 1 + A_GROW + 10 + 3 + ANSWERED + ACCEPTS + FRAME + A_GROW;
+    let counted = 1 + A_GROW + CALLS + ANSWERED + ACCEPTS + FRAME + A_GROW;
     let whole = counted + SETUP + 6 * PAGE;
     let held = |gas: u64| claim_run_held(&chain, grows_and_calls, &[], gas, draws);
     assert_eq!(
@@ -7504,10 +7561,10 @@ fn with_memory(memory: &str, items: &str, body: &str) -> Vec<u8> {
 /// the check pays for its own; a second entry of an instance pays nothing
 /// for the pages already paid. A run that cannot pay is over its budget.
 ///
-/// The counts are by hand: the function (1), the body, and the three
-/// operators and the call of the accept; a grow is three operators (the
-/// constant, `memory.grow` at its weight of 32, `drop`: [`A_GROW`]) and
-/// costs nothing by its size in the engine's count.
+/// The counts are by hand: the function (1), the body, and the accept
+/// ([`ACCEPTS`]); a grow is three operators (the constant, `memory.grow`
+/// at its weight of 32, `drop`: [`A_GROW`]) and costs nothing by its size
+/// in the engine's count.
 #[test]
 fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     use psibase::claim_gas::Run;
@@ -7517,7 +7574,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
         setup: 400,
         page: 100,
     };
-    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const FRAME: u64 = 1 + ACCEPTS;
     const GROW: &str = "(drop (memory.grow (i32.const 2)))";
 
     // THE PAGES IT IS MADE WITH: one, and three
@@ -7550,9 +7607,9 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
 
     // THEY ARE DRAWN BEFORE ANYTHING OF THE MODULE RUNS. The function the
     // start section of this one names aborts (its function, two constants
-    // and the call: 4). A run that cannot pay the three pages is the
-    // node's refusal, and the abort is never reached; one that can pay
-    // them and the four is refused by the abort.
+    // and the call: 3 and [`CALL`]). A run that cannot pay the three pages
+    // is the node's refusal, and the abort is never reached; one that can
+    // pay them and those is refused by the abort.
     let aborts_first = stored(
         &mut chain,
         &with_memory(
@@ -7565,14 +7622,19 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
         claim_run_of(&chain, aborts_first, &[], 3 * draws.page - 1, draws),
         (Err(OVER.to_string()), None, 0)
     );
-    let (outcome, run, left) =
-        claim_run_of(&chain, aborts_first, &[], 3 * draws.page + 4 + 1, draws);
+    let (outcome, run, left) = claim_run_of(
+        &chain,
+        aborts_first,
+        &[],
+        3 * draws.page + 3 + CALL + 1,
+        draws,
+    );
     assert_eq!(
         (outcome, run, left),
         (
             Err("no".to_string()),
             Some(Run {
-                counted: 4,
+                counted: 3 + CALL,
                 called: 0,
                 pages: 3
             }),
@@ -7651,13 +7713,13 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, calls_three, draws),
         Run {
-            counted: 14 + ANSWERED + ACCEPTS + FRAME,
+            counted: 1 + CALLS + ANSWERED + ACCEPTS + FRAME,
             called: 1,
             pages: 4
         }
     );
     // (what it draws: its count, the callee's setup, and the four pages)
-    let whole = 14 + ANSWERED + ACCEPTS + FRAME + draws.setup + 4 * draws.page;
+    let whole = 1 + CALLS + ANSWERED + ACCEPTS + FRAME + draws.setup + 4 * draws.page;
     let (outcome, _, left) = claim_run_of(&chain, calls_three, &[], whole + 1, draws);
     assert_eq!((outcome, left), (Ok(()), 1));
     assert_eq!(claim_run_of(&chain, calls_three, &[], whole, draws).1, None);
@@ -7682,16 +7744,17 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, calls_twice, draws),
         Run {
-            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (FRAME + A_GROW),
+            counted: 1 + 2 * (CALLS + ANSWERED) + ACCEPTS + 2 * (FRAME + A_GROW),
             called: 1,
             pages: 4
         }
     );
     // An instance entered again while its first entry waits (a code that
     // calls its own id) pays for what that entry grew by: the first entry
-    // is the function, four operators that look at the method, the ten of
-    // the call and the accept; the second the function, the four, the
-    // three operators of the grow (34) and `return`.
+    // is the function, four operators that look at the method (three and
+    // the `if`), those of the call and the accept; the second the
+    // function, the four, the three operators of the grow (34) and
+    // `return`.
     let grows_inside = stored(
         &mut chain,
         &with_memory(
@@ -7707,7 +7770,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, grows_inside, draws),
         Run {
-            counted: 18 + NODE_CALL + ACCEPTS + 6 + A_GROW,
+            counted: 2 * (1 + 3 + IF) + CALLS + NODE_CALL + ACCEPTS + A_GROW + 1,
             called: 0,
             pages: 2
         }
@@ -7737,23 +7800,24 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
 
 /// What [`burner`] uses besides what its proof asks for, where it is
 /// handed arguments and accepts: its `psibase_alloc` (2), its function
-/// (1), reading the number (6 operators at 1 and the load at 4), `block`
-/// and `loop` (2), the test that ends the loop (4), the last fill's
-/// operators (4 at 1 and the fill at 128), and the accept (3 and its
-/// call).
-const BURNER_FIXED: u64 = 2 + 1 + (6 + 4) + 1 + 1 + 4 + (4 + 128) + 3 + ACCEPTS;
-/// The same for one that aborts in place of accepting (an abort costs
-/// nothing).
-const BURNER_ABORTS: u64 = BURNER_FIXED - ACCEPTS;
+/// (1), reading the number (6 operators at 1 and the load), `block` and
+/// `loop` (2), the test that ends the loop (3 operators at 1 and the
+/// `br_if`), the last fill's operators (4 at 1 and the fill at 128), and
+/// the accept.
+const BURNER_FIXED: u64 = 2 + 1 + (6 + LOAD) + 1 + 1 + (3 + BR_IF) + (4 + 128) + ACCEPTS;
+/// The same for one that aborts in place of accepting: its two constants
+/// and its `call` are counted as those of the accept are, and the abort
+/// costs nothing at the node, neither the 500 nor the byte.
+const BURNER_ABORTS: u64 = BURNER_FIXED - (NODE_CALL + 1);
 
 /// A CHECKER THAT USES WHAT ITS PROOF SAYS: the last 8 bytes of its
 /// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
 /// a number `n`, and its run counts [`BURNER_FIXED`] and exactly `n` more
 /// before it accepts (or aborts with "no": `accepts` false). A whole turn
-/// of its loop is 32,768 units: 12 operators at 1, a fill at 128 and its
-/// 32,628 bytes; what is left under a turn is one fill of that many
-/// bytes. `grows`: it first grows its memory, made with one page, by so
-/// many ([`A_GROW`] more).
+/// of its loop is 32,768 units: 11 operators at 1, the `br_if` at 4, a
+/// fill at 128 and its 32,625 bytes; what is left under a turn is one
+/// fill of that many bytes. `grows`: it first grows its memory, made with
+/// one page, by so many ([`A_GROW`] more).
 fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
     let grow = if grows == 0 {
         String::new()
@@ -7781,7 +7845,7 @@ fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
     (block $done
       (loop $more
         (br_if $done (i64.lt_u (local.get $n) (i64.const 32768)))
-        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32628))
+        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32625))
         (local.set $n (i64.sub (local.get $n) (i64.const 32768)))
         (br $more)))
     (memory.fill (i32.const 4096) (i32.const 0) (i32.wrap_i64 (local.get $n)))
@@ -7896,7 +7960,7 @@ fn the_checker_of_the_budget_tests_counts_what_its_proof_says() {
             "{more}"
         );
     }
-    assert_eq!(BURNER_FIXED, 655);
+    assert_eq!(BURNER_FIXED, 733);
 }
 
 /// A chain whose conformance service has the privilege, which holds the
@@ -8048,7 +8112,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     let least = BURNER_FIXED + PAGE;
 
     // B0 before all: a slot of the record that holds no block
-    let unheld = claims_trx(100, one, &[burns(id, 700)], None);
+    let unheld = claims_trx(100, one, &[burns(id, 800)], None);
     assert_eq!(
         chain.check_proofs(&unheld).err().as_deref(),
         Some(NAMES_NO_BLOCK)
@@ -8082,7 +8146,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     );
     // B0a before the budget: a claim with no proof, and a proof with no
     // claim, under a budget that is refused too
-    let mut no_proof = claims_trx(slot, 0, &[burns(id, 700)], None);
+    let mut no_proof = claims_trx(slot, 0, &[burns(id, 800)], None);
     no_proof.proofs.clear();
     assert_eq!(chain.check_proofs(&no_proof).err().as_deref(), Some(SIZES));
     let mut no_claim = claims_trx(slot, one, &[], None);
@@ -8097,9 +8161,9 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // B2: under a setup for each claim, before any claim is looked at (a
     // claim that names no code is not refused as that)
     let under = claim_gas::smallest(DEFAULT_PAIR.limit, DEFAULT_PAIR.setup).unwrap() - 1;
-    assert_eq!(refused(0, &[burns(id, 700)]).as_deref(), Some(UNDER_SETUP));
+    assert_eq!(refused(0, &[burns(id, 800)]).as_deref(), Some(UNDER_SETUP));
     assert_eq!(
-        refused(under, &[burns(id, 700)]).as_deref(),
+        refused(under, &[burns(id, 800)]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -8107,7 +8171,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
         Some(UNDER_SETUP)
     );
     assert_eq!(
-        refused(one, &[burns(id, 700), burns(id, 700)]).as_deref(),
+        refused(one, &[burns(id, 800), burns(id, 800)]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -8166,7 +8230,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // (the same count fits the budget by far where the code does not grow)
     assert!(check(wide, &[burns(id, most - 3 * PAGE + 1)]).is_ok());
     // (under the budget of one page its count alone would fit: over)
-    assert_eq!(refused(one, &[grown(700)]).as_deref(), Some(OVER));
+    assert_eq!(refused(one, &[grown(800)]).as_deref(), Some(OVER));
     // NOTHING LEFT IS OVER, WHATEVER ELSE THE RUN DID. This code aborts
     // when it has used what its proof says: within the budget the claim
     // is refused by its abort; where the run has used the budget and one
@@ -8275,13 +8339,13 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // A CLAIM ITS CODE REFUSES is refused as that, within its budget; the
     // claims after it are not run (one trace: the first claim's)
     assert_eq!(
-        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 700)]).as_deref(),
+        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 800)]).as_deref(),
         Some(NOT_ACCEPTED)
     );
     let trx = claims_trx(
         slot,
         two,
-        &[(refusing, b"a proof".to_vec()), burns(id, 700)],
+        &[(refusing, b"a proof".to_vec()), burns(id, 800)],
         None,
     );
     let (traces, _) =
@@ -8290,7 +8354,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
             .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
     assert_eq!(traces.len(), 1);
     // (accepted: a trace for each claim that was run)
-    let trx = claims_trx(slot, two, &[burns(id, 700), burns(id, 800)], None);
+    let trx = claims_trx(slot, two, &[burns(id, 800), burns(id, 900)], None);
     let (traces, checked) =
         chain
             .proofs_block()
@@ -8823,7 +8887,7 @@ fn a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction() {
     );
     // TWO CLAIMS, EACH RUN WITHIN THE PAIR WRITTEN AND THE TWO TOGETHER
     // OVER. The budget (635) states 1,270 under a limit of 2,097,024; two
-    // setups of 4 leave 1,262, a page is 1, and each run used 656.
+    // setups of 4 leave 1,262, a page is 1, and each run used 734.
     let to = Pair {
         limit: 2 * 1_048_512,
         setup: 4,
@@ -9130,8 +9194,8 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 ///   for proofs hold a stack the engine allows, room for the code a claim
 ///   names, no more pages than a memory has, and the stack the entry of a
 ///   claim's code costs at least (which only limits held by hand fail,
-///   `Chain::hold_proofs_limits_by_hand`: twenty of the last twenty-three
-///   blocks);
+///   `Chain::hold_proofs_limits_by_hand`: twenty-five of the last
+///   thirty-three blocks);
 /// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
 ///   names code, and code this chain holds;
 /// * of G6 (4.2), the two parts that need no run: a transaction that
@@ -9145,17 +9209,26 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// executed there, and refused by a node that checks. NOR WHAT LOADING A
 /// CODE SAYS, with nothing of the code run: a block whose claim names
 /// bytes with a tail call in them (stored under code version 2; code
-/// named by its id is judged by the rules of version 0), and one whose
+/// named by its id is judged by the rules of version 0), one whose
+/// claim names bytes with an operator of floats in them (the code a
+/// claim names holds none: `claims.md`, section 7), and one whose
 /// claim's code is made with more pages than its budget leaves, are
 /// executed there and refused by a node that checks. So is a block with
 /// a claim on a chain whose limits for proofs give a run the stack its
 /// entry costs at the least and no more, which a block may write: what
 /// refuses there is a function of the claim's own code that costs more,
 /// and a claim whose code costs no more is accepted by both (two of the
-/// last blocks). So the two kinds differ in the blocks that loading a code
-/// or running it refuses, and in the words for a block that a run refuses
-/// BEFORE the rule the other node stops at is reached (one case below: the
-/// first claim never ends and the second names no code).
+/// last blocks). AND SO IS A BLOCK WITH A CLAIM ON A CHAIN WHOSE LIMITS
+/// FOR PROOFS GIVE A MEMORY NO PAGE, WHICH A BLOCK MAY WRITE TOO, and
+/// there whatever the claim's code is: admission refuses every module a
+/// claim can name under them, and admission reads the module. That is
+/// OPEN, and pinned here as it is (4.3, "Limits a block may write under
+/// which no claim is accepted": one of seventeen members of the limits
+/// that have such values; the last four blocks). So the two kinds differ
+/// in the blocks that loading a code or running it refuses, and in the
+/// words for a block that a run refuses BEFORE the rule the other node
+/// stops at is reached (one case below: the first claim never ends and
+/// the second names no code).
 ///
 /// Each block is made by a producer that checked none of its transactions
 /// (`Chain::take_block_unchecked`), on a chain built like the ones that
@@ -9182,26 +9255,33 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     const UNBOUND: u64 = u64::from_le_bytes([7; 8]);
     const TAIL_CALL: &str = "code named by its id has a tail call: \
         it is run by the rules of code version 0, which have none";
+    const FLOAT: &str = "the float operator 0x44: a claim's code may hold none";
     const STACK: &str = "max_stack_bytes is larger than the wasmtime engine's native stack allows";
     const NO_ROOM: &str = "exceeded maximum number of running services";
     const PAGES: &str = "native WASM policy exceeds memory32 page limit";
     const OVERFLOW: &str = "stack overflow";
+    const NO_PAGES: &str = "native WASM exceeds max_pages: 1 is more than 0";
+    const NO_MEMORY: &str = "host span is outside linear memory";
     // The chains, alike: each holds the burner, a code that never ends, one
     // that does not accept, the id of a code it held and holds no more
     // (its row removed: the id is bound still), bytes with a tail call in
-    // them (stored under code version 2, which admits them), a code
+    // them (stored under code version 2, which admits them), bytes that
+    // accept, were they run, after an operator of floats, a code
     // made with three pages whose start section's function aborts with
     // "no": run at all, it says so; and a code that costs the least stack
     // an accepted code can: it accepts in the function its start section
-    // names, and its `called` has nothing but its parameters
+    // names, and its `called` has nothing but its parameters; and that
+    // same code with a memory of no page
     struct Twin {
         on: Changing,
         endless: u64,
         refusing: u64,
         gone: u64,
         tail: u64,
+        float: u64,
         wide: u64,
         least: u64,
+        flat: u64,
     }
     let twin_with = |name: &str, proofs_limits: Option<&psibase::WasmConfigRow>| -> Twin {
         let mut on = Changing::new(name);
@@ -9236,6 +9316,13 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         )
         .unwrap();
         let tail = id_number(&store_code(&mut on.chain, &tail, 2));
+        let float = stored(
+            &mut on.chain,
+            &checker(
+                "(drop (f64.sqrt (f64.const 4))) \
+                 (call $setRetval (i32.const 0) (i32.const 1))",
+            ),
+        );
         let wide = stored(
             &mut on.chain,
             &with_memory(
@@ -9256,14 +9343,27 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         )
         .unwrap();
         let least = stored(&mut on.chain, &least);
+        let flat = wat::parse_str(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 0)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 0))
+  (func $begin (call $setRetval (i32.const 0) (i32.const 1)))
+  (start $begin)
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+        )
+        .unwrap();
+        let flat = stored(&mut on.chain, &flat);
         Twin {
             on,
             endless,
             refusing,
             gone: id_number(&row),
             tail,
+            float,
             wide,
             least,
+            flat,
         }
     };
     let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
@@ -9340,7 +9440,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 error.is_some(),
                 "{name}, {node}: a block refused is not applied"
             );
-            // THE CLASS OF THE REFUSAL, on every row (reading-3 T2). Each
+            // THE CLASS OF THE REFUSAL, on every row. Each
             // of these blocks breaks a rule, so its refusal is the
             // BLOCK'S OWN: the kind the block's door marks a block
             // invalid for. The same words in the kind of a failure of the
@@ -9361,7 +9461,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             answer("checks", &block, false),
         ]
     };
-    let cases: [(&str, Made, [Option<&str>; 3]); 32] = [
+    let cases: [(&str, Made, [Option<&str>; 3]); 33] = [
         // B1
         (
             "a budget and no claim",
@@ -9492,7 +9592,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             },
             [Some(NO_CODE); 3],
         ),
-        // (asked where the full check asks them: after B0, B0a and B2)
+        // (asked where the full check asks them: after B0, B0a, B2 and
+        // B2a to B2d)
         (
             "a claim that names no code and the budget 0",
             &|at| {
@@ -9541,8 +9642,9 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             [None, None, Some(NOT_ACCEPTED)],
         ),
         // NOR WHAT LOADING A CODE SAYS, which a node that checks finds
-        // with nothing of the code run: bytes with a tail call in them
-        // are refused where they are admitted for a claim; and the pages
+        // with nothing of the code run: bytes with a tail call in them,
+        // and bytes with an operator of floats in them, are refused
+        // where they are admitted for a claim; and the pages
         // a code is made with are drawn before its instance is made (this
         // one's three cost more than the budget leaves; had its start
         // section's function run, the refusal would be its "no")
@@ -9557,6 +9659,18 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 )]
             },
             [None, None, Some(TAIL_CALL)],
+        ),
+        (
+            "a claim whose code has an operator of floats in it",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(at.float, proof())],
+                    None,
+                )]
+            },
+            [None, None, Some(FLOAT)],
         ),
         (
             "a claim whose code is made with more pages than its budget leaves",
@@ -9746,6 +9860,18 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // node differ, as declared.
     let mut the_floor = psibase::WasmConfigRow::default();
     the_floor.vmOptions.max_stack_bytes = 48;
+    // And limits a block may write UNDER WHICH NO CLAIM IS ACCEPTED,
+    // WHATEVER ITS CODE, AS IT IS TODAY: a memory of no page. Nothing
+    // that reads only the limits refuses there. What refuses reads the
+    // code or runs it: admission, of a module whose memory declares a
+    // page; and of one that declares none the run, which cannot hand the
+    // node the one byte of its memory that accepts. So a node that
+    // checks refuses every transaction with a claim whose code the chain
+    // holds, and a node that loads no code executes the block. OPEN
+    // (4.3, "Limits a block may write under which no claim is
+    // accepted"): the rule that closes it turns these rows.
+    let mut no_pages = psibase::WasmConfigRow::default();
+    no_pages.vmOptions.max_pages = 0;
     let with_a_claim: Made = &|at| vec![within(at)];
     let with_a_claim_and_the_budget_0: Made = &|at| {
         vec![claims_trx(
@@ -9763,6 +9889,24 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             None,
         )]
     };
+    // (the code the chain held and holds no more: its id is bound still)
+    let with_a_claim_of_code_not_held: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.gone, proof())],
+            None,
+        )]
+    };
+    // (the code admission refuses, for the tail call in it: V4)
+    let with_a_claim_of_code_not_admitted: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.tail, proof())],
+            None,
+        )]
+    };
     let with_no_claim: Made = &|at| vec![claims_trx(at.on.chain.head_slot(), 0, &[], None)];
     let with_a_claim_of_the_least_code: Made = &|at| {
         vec![claims_trx(
@@ -9772,13 +9916,21 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             None,
         )]
     };
+    let with_a_claim_of_code_with_no_page: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.flat, proof())],
+            None,
+        )]
+    };
     type Limited<'a> = (
         &'a psibase::WasmConfigRow,
         &'a str,
         Made<'a>,
         [Option<&'a str>; 3],
     );
-    let under_other_limits: [Limited; 23] = [
+    let under_other_limits: [Limited; 33] = [
         (
             &over_the_ceiling,
             "a stack over the ceiling: a claim within its budget",
@@ -9795,6 +9947,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &over_the_ceiling,
             "a stack over the ceiling: a claim that names no code",
             with_a_claim_that_names_no_code,
+            [Some(STACK); 3],
+        ),
+        (
+            &over_the_ceiling,
+            "a stack over the ceiling: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
             [Some(STACK); 3],
         ),
         (
@@ -9823,6 +9981,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         ),
         (
             &no_room,
+            "room for no code: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(NO_ROOM); 3],
+        ),
+        (
+            &no_room,
             "room for no code: no claim",
             with_no_claim,
             [None; 3],
@@ -9837,6 +10001,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &too_many_pages,
             "more pages than a memory has: a claim that names no code",
             with_a_claim_that_names_no_code,
+            [Some(PAGES); 3],
+        ),
+        (
+            &too_many_pages,
+            "more pages than a memory has: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
             [Some(PAGES); 3],
         ),
         // (B2a is asked before B2b, and B2b before B2c)
@@ -9870,6 +10040,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             with_a_claim_that_names_no_code,
             [Some(OVERFLOW); 3],
         ),
+        (
+            &no_stack,
+            "no stack: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(OVERFLOW); 3],
+        ),
         (&no_stack, "no stack: no claim", with_no_claim, [None; 3]),
         (
             &a_byte_short,
@@ -9887,6 +10063,15 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &a_byte_short,
             "a stack one byte short of the entry: a claim that names no code",
             with_a_claim_that_names_no_code,
+            [Some(OVERFLOW); 3],
+        ),
+        // (nor is a claim told that admission refuses its code: under
+        // the default limits the node that checks says so, the case `a
+        // claim whose code has a tail call in it` above)
+        (
+            &a_byte_short,
+            "a stack one byte short of the entry: a claim whose code admission refuses",
+            with_a_claim_of_code_not_admitted,
             [Some(OVERFLOW); 3],
         ),
         // (B2c is asked before B2d)
@@ -9913,6 +10098,38 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             "the stack of the entry and no more: a claim that names no code",
             with_a_claim_that_names_no_code,
             [Some(NO_CODE); 3],
+        ),
+        (
+            &the_floor,
+            "the stack of the entry and no more: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(NOT_HELD); 3],
+        ),
+        // (limits a block may write, under which no claim is accepted:
+        // OPEN, pinned as it is)
+        (
+            &no_pages,
+            "no pages: a claim within its budget",
+            with_a_claim,
+            [None, None, Some(NO_PAGES)],
+        ),
+        (
+            &no_pages,
+            "no pages: a claim of the least code",
+            with_a_claim_of_the_least_code,
+            [None, None, Some(NO_PAGES)],
+        ),
+        (
+            &no_pages,
+            "no pages: a claim whose code has a memory of no page",
+            with_a_claim_of_code_with_no_page,
+            [None, None, Some(NO_MEMORY)],
+        ),
+        (
+            &no_pages,
+            "no pages: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(NOT_HELD); 3],
         ),
     ];
     let rows = cases
@@ -9958,6 +10175,15 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
 /// what a code's own functions cost above that is the code's, and a run
 /// says it. So this chain's next run, which enters a service by `called`,
 /// ends there.
+///
+/// A ROW WITH TWO FAULTS IS REFUSED IN THE WORDS OF THE ONE ASKED FIRST,
+/// and the order is the rule's, since every node has to give the same
+/// words: the count of execution memories, then each member's ceiling,
+/// then for proofs the ceiling of their pages and that of their table,
+/// then the floor of the stack. So no stack with 65,537 pages is refused
+/// for its pages, no stack with no execution memory for its memories,
+/// and for proofs no stack with 513 pages for the pages and no stack
+/// with a table of 8,193 elements for the table.
 #[test]
 fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
     let mut chain = Chain::new("limits-stack-floor");
@@ -9995,6 +10221,41 @@ fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
                 "table {table}"
             );
             assert_eq!(held(&chain, table), before, "table {table}: {stack}");
+        }
+        // TWO FAULTS IN ONE ROW, the second of them no stack: which
+        // words win
+        let no_stack_and = |change: &dyn Fn(&mut psibase::WasmConfigRow)| {
+            let mut limits = psibase::WasmConfigRow::default();
+            limits.vmOptions.max_stack_bytes = 0;
+            change(&mut limits);
+            limits
+        };
+        let mut two_faults = vec![
+            (
+                no_stack_and(&|limits| limits.vmOptions.max_pages = 65_537),
+                "wasm configuration: max_pages is 65537, above its ceiling of 65536",
+            ),
+            (
+                no_stack_and(&|limits| limits.numExecutionMemories = 0),
+                "numExecutionMemories too small for a service to run",
+            ),
+        ];
+        if table == psibase::PROOF_WASM_CONFIG_TABLE {
+            two_faults.push((
+                no_stack_and(&|limits| limits.vmOptions.max_pages = 513),
+                "wasm configuration for proofs: max_pages is 513, above its ceiling of 512",
+            ));
+            two_faults.push((
+                no_stack_and(&|limits| limits.vmOptions.max_table_elements = 8_193),
+                "wasm configuration for proofs: max_table_elements is 8193, above its ceiling \
+                 of 8192",
+            ));
+        }
+        for (limits, words) in two_faults {
+            let key = psio::to_key(&psibase::WasmConfigRow::key(table));
+            let answer = chain.run(native_put(&key, &psio::to_pssz(&limits)));
+            assert_eq!(answer.error_text().as_deref(), Some(words), "table {table}");
+            assert_eq!(held(&chain, table), before, "table {table}: {words}");
         }
         let (answer, limits) = put(&mut chain, table, floor);
         assert_eq!(answer, None, "table {table}");
@@ -11047,10 +11308,10 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
     // A code it calls draws its setup and its page from the same budget:
     // answered here, and refused under a pair that leaves less than the
     // two cost. (The asked code is handed arguments: its `psibase_alloc`
-    // is 2; then its 14 and the callee's 6, the call's 501 and the two
-    // accepts.)
+    // is 2; then its function and the operators of its call, the callee's
+    // 3, the call's 501 and the two accepts.)
     assert_eq!(ask(&mut chain, calling, b"a proof"), accepted);
-    let counted = 2 + 14 + (NODE_CALL + 1) + ACCEPTS + 6 + ACCEPTS;
+    let counted = 2 + 1 + CALLS + (NODE_CALL + 1) + ACCEPTS + 3 + ACCEPTS;
     let fits = |pair: Pair| pair.limit - pair.setup >= counted + pair.setup + 2 * (pair.setup / 4);
     assert!(fits(pair));
     for (limit, expected) in [
@@ -11092,6 +11353,508 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
         ask(&mut chain, id, &number(0)),
         Err("the budget is under the setup of its claims".to_string())
     );
+}
+
+/// A CODE IS ENTERED BY AN ENTRY POINT OF THE ENGINE AND BY NOTHING ELSE.
+/// The floor of the stack a chain's limits are held to is the least cost
+/// of an entry, taken over the entries of every run
+/// (doc/consensus/claims-build.md, 4.3, B2d;
+/// `transaction_context::stack_floor`): that holds only if no run is
+/// entered by anything else. `TransactionContext::exec_export` is the
+/// function a socket's message and its end are run by (`recv`, `close`).
+///
+/// It took the NAME of an export as text, and a name that is no entry
+/// point was entered as a function that takes nothing, under the limits
+/// for services: an entry the floor was not taken over (this test's first
+/// form gave it the name `other` of the module below, and the code was
+/// entered). IT TAKES AN ENTRY POINT NOW, AS EVERY FUNCTION THAT BEGINS A
+/// RUN DOES, so no name can be given to the node at all, and the export
+/// `other` is one nothing can enter. Of the entry points it enters the two
+/// a socket causes; each of the others has a function of its own and is
+/// refused here, before anything is prepared, as the node's own mistake
+/// (`Error::Engine`: it says nothing of a code or of a block). Every
+/// export of this module traps where it is entered, so "entered" is seen.
+#[test]
+fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
+    use psinode_native::transaction_context::NOT_A_SOCKETS_ENTRY;
+    use psizam::engine::EntryPoint;
+    const ENTERED: &str = "wasm trap: wasm `unreachable` instruction executed";
+    let module = wat::parse_str(
+        r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "recv") (param i32 i32) (unreachable))
+  (func (export "close") (param i32 i32) (unreachable))
+  (func (export "other") (unreachable)))"#,
+    )
+    .unwrap();
+    let chain =
+        Chain::with("entered-by-name", None, &module).unwrap_or_else(|e| panic!("genesis: {e}"));
+    let enter = |entry: EntryPoint| -> Option<psinode_native::Error> {
+        let bc = chain.block();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_export(
+            entry,
+            Action {
+                sender: AccountNumber::default(),
+                service: conf(),
+                method: MethodNumber::from(entry.name()),
+                rawData: Vec::new(),
+            },
+        )
+        .err()
+    };
+    for entry in EntryPoint::ALL {
+        let error = enter(entry).expect("every export traps, and the others are refused");
+        if matches!(entry, EntryPoint::Recv | EntryPoint::Close) {
+            // The two entries of a run that a socket causes are entered
+            assert_eq!(error.what(), ENTERED, "{}", entry.name());
+        } else {
+            // EVERY OTHER ENTRY POINT is refused here, and nothing of the
+            // code is entered: `called`, which this module exports, too
+            assert_eq!(
+                error.what(),
+                format!("{}{NOT_A_SOCKETS_ENTRY}", entry.name())
+            );
+            assert!(
+                matches!(error, psinode_native::Error::Engine(_)),
+                "{}: the node's own mistake, of the kind that says nothing of a block: {error:?}",
+                entry.name()
+            );
+        }
+    }
+}
+
+/// THE LIMITS FOR PROOFS WHERE A CHAIN HAS WRITTEN NONE ALLOW 8 PAGES OF
+/// MEMORY (doc/consensus/claims-build.md, 4.1, "Memory": "The limits for
+/// proofs"). They are `WasmConfigRow::default_for` of the proofs' table:
+/// the type's defaults but for `max_pages`. The limits for transactions
+/// where a chain has written none are the type's defaults, 512 pages.
+///
+/// A missing row has that one meaning for every reader of the node: where
+/// a claim's code is admitted, where it grows, where a service asks
+/// about code, and in what the chain's headers say of the limits for
+/// proofs (the consensus a block writes when the row and the header
+/// differ).
+#[test]
+fn the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none() {
+    use psibase::claim_gas::DEFAULT_PAIR;
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    // The library's function
+    let plain = WasmConfigRow::default();
+    assert_eq!(plain.vmOptions.max_pages, 512);
+    let mut for_proofs = plain.clone();
+    for_proofs.vmOptions.max_pages = 8;
+    assert_eq!(
+        WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE),
+        for_proofs
+    );
+    assert_eq!(
+        WasmConfigRow::default_for(TRANSACTION_WASM_CONFIG_TABLE),
+        plain
+    );
+
+    let mut chain = Chain::new("proof-limits-default");
+    chain.set_privileged(true);
+    // (the chain holds neither row)
+    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
+        let row: Option<WasmConfigRow> = chain
+            .block()
+            .db
+            .kv_get(WasmConfigRow::DB, &WasmConfigRow::key(table))
+            .unwrap();
+        assert_eq!(row, None);
+    }
+    // A module made with `pages` pages that returns `true`; and one made
+    // with one page that grows by `pages`, traps unless the grow answers
+    // `answer`, and returns `true`.
+    let made_with = |pages: u32| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") {pages})
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    };
+    let grows_by = |pages: u32, answer: i32| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (if (i32.ne (memory.grow (i32.const {pages})) (i32.const {answer}))
+      (then unreachable))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    };
+    let draws = ClaimDraws::of(DEFAULT_PAIR);
+    // What a claim's run of the code answers, and the pages its instance
+    // held when it ended
+    let held = |chain: &Chain, id: u64| {
+        let (outcome, _, _, pages) = claim_run_held(chain, id, &[], AMPLE_GAS, draws);
+        (outcome, pages)
+    };
+
+    // A CLAIM'S CODE MADE WITH 8 PAGES is admitted and runs; made with 9
+    // it is not admitted.
+    let eight = store_code(&mut chain, &made_with(8), 0);
+    let nine = store_code(&mut chain, &made_with(9), 0);
+    assert_eq!(held(&chain, id_number(&eight)), (Ok(()), 8));
+    assert_eq!(
+        held(&chain, id_number(&nine)).0,
+        Err("native WASM exceeds max_pages: 9 is more than 8".to_string())
+    );
+    // ITS GROWS: made with one page, a grow by 7 is granted, 8 pages in
+    // all; a grow by 8 answers -1.
+    let to_eight = stored(&mut chain, &grows_by(7, 1));
+    let to_nine = stored(&mut chain, &grows_by(8, -1));
+    assert_eq!(held(&chain, to_eight), (Ok(()), 8));
+    assert_eq!(held(&chain, to_nine), (Ok(()), 1));
+
+    // THE CODE A SERVICE ASKS ABOUT (the flag value 3) is held to the
+    // same limits, read where the service asks: the code of 8 pages is
+    // run for it, and the code of 9 is not admitted.
+    let verify_sys = MethodNumber::from("verifySys").value;
+    let asks = |chain: &mut Chain, id: u64| {
+        let script = Ops::new()
+            .call(conf().value, id, verify_sys, &[], RUN_MODE_VERIFY, 8)
+            .returns(&[1])
+            .done();
+        chain.run(script).error_text()
+    };
+    assert_eq!(asks(&mut chain, id_number(&eight)), None);
+    assert_eq!(
+        asks(&mut chain, id_number(&nine)).as_deref(),
+        Some("native WASM exceeds max_pages: 9 is more than 8")
+    );
+
+    // THE SAME BYTES AS A SERVICE OF A TRANSACTION are held to the limits
+    // for transactions, which are not changed: the nine pages run.
+    let large: AccountNumber = "ninepages".parse().unwrap();
+    give_code(&mut chain, &[large], &nine);
+    let output = script_in(
+        &chain,
+        DbMode::transaction(),
+        Ops::new()
+            .call(conf().value, large.value, 0, &[], 0, 8)
+            .done(),
+    )
+    .unwrap();
+    assert_eq!(
+        call_answer(&output, 0, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+
+    // WHAT THE CHAIN'S HEADERS SAY of the limits for proofs: the
+    // consensus its first block wrote, which had none before.
+    let status: psibase::StatusRow = chain
+        .block()
+        .db
+        .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+        .unwrap()
+        .unwrap();
+    let said = match status.consensus.next {
+        Some(next) => next.consensus.wasmConfig,
+        None => status.consensus.current.wasmConfig,
+    };
+    assert_eq!(
+        (said.numExecutionMemories, said.vmOptions),
+        (for_proofs.numExecutionMemories, for_proofs.vmOptions)
+    );
+}
+
+/// THE LIMITS FOR PROOFS ARE HELD TO 512 PAGES WHEREVER A BLOCK WRITES
+/// THEM (4.1, "Memory": "The limits for proofs"): a put of the proofs'
+/// row with more is refused in words, by a privileged service here (a
+/// row of a state delta is held to the same function:
+/// `state_deltas.rs`). The limits for transactions keep the ceiling they
+/// had, 65,536 pages.
+#[test]
+fn a_chain_holds_its_limits_for_proofs_to_512_pages() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let mut chain = Chain::new("proof-limits-ceiling");
+    chain.set_privileged(true);
+    let mut put = |table: psibase::NativeTable, pages: u32| {
+        let mut row = WasmConfigRow::default_for(table);
+        row.vmOptions.max_pages = pages;
+        chain
+            .run(native_put(
+                &psio::to_key(&WasmConfigRow::key(table)),
+                &psio::to_pssz(&row),
+            ))
+            .error_text()
+    };
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8), None);
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 512), None);
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 513).as_deref(),
+        Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512")
+    );
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 65_536).as_deref(),
+        Some("wasm configuration for proofs: max_pages is 65536, above its ceiling of 512")
+    );
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 513), None);
+    assert_eq!(
+        put(TRANSACTION_WASM_CONFIG_TABLE, 65_537).as_deref(),
+        Some("wasm configuration: max_pages is 65537, above its ceiling of 65536")
+    );
+}
+
+/// NO LIMITS ALLOW A TABLE LARGER THAN A SLOT OF THE ENGINE'S INSTANCE POOL
+/// HOLDS, 65,536 ELEMENTS (gofractally/psibase#3399; 4.3, "Where limits
+/// are held"). In a slot a table grows no further, whatever the limits
+/// say, and out of a slot it grows to the limit; which of the two an
+/// instance has is the node's own matter. So limits above a slot would
+/// have two nodes answer one `table.grow` differently, and no state holds
+/// them: a put of either table's row with more is refused in the words of
+/// every ceiling, by a privileged service here (a row of a state delta, a
+/// header and the state of a snapshot file are held to the same function,
+/// each in the test of its own door).
+#[test]
+fn a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let mut chain = Chain::new("table-limits-ceiling");
+    chain.set_privileged(true);
+    let mut put = |table: psibase::NativeTable, elements: u32| {
+        let mut row = WasmConfigRow::default_for(table);
+        row.vmOptions.max_table_elements = elements;
+        chain
+            .run(native_put(
+                &psio::to_key(&WasmConfigRow::key(table)),
+                &psio::to_pssz(&row),
+            ))
+            .error_text()
+    };
+    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
+        assert_eq!(put(table, 8_192), None, "table {table}");
+        assert_eq!(
+            put(table, 65_537).as_deref(),
+            Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
+            "table {table}"
+        );
+        assert_eq!(
+            put(table, 1_048_576).as_deref(),
+            Some("wasm configuration: max_table_elements is 1048576, above its ceiling of 65536"),
+            "table {table}"
+        );
+    }
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 65_536), None);
+}
+
+/// THE LIMITS FOR PROOFS ALLOW A TABLE 8,192 ELEMENTS AT THE MOST, WHEREVER
+/// A BLOCK WRITES THEM (4.1, "Tables"). A table's elements are not charged
+/// to a claim's budget, so what a run can be granted of them is bounded by
+/// a ceiling of the limits for proofs, like their pages: the default of
+/// the member. A put of the proofs' row with more is refused in words of
+/// its own, by a privileged service here (the row of a state delta, a
+/// header and the state of a snapshot file are held to the same function,
+/// each in the test of its own door). It is asked after the ceilings every
+/// table has and after the proofs' ceiling of the pages. The limits for
+/// transactions keep the ceiling of every table, 65,536.
+#[test]
+fn a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    // The ceiling is the default of the member, in both tables.
+    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
+        assert_eq!(
+            WasmConfigRow::default_for(table)
+                .vmOptions
+                .max_table_elements,
+            8_192
+        );
+    }
+    let mut chain = Chain::new("proof-limits-table");
+    chain.set_privileged(true);
+    let mut put = |table: psibase::NativeTable, pages: u32, elements: u32| {
+        let mut row = WasmConfigRow::default_for(table);
+        row.vmOptions.max_pages = pages;
+        row.vmOptions.max_table_elements = elements;
+        chain
+            .run(native_put(
+                &psio::to_key(&WasmConfigRow::key(table)),
+                &psio::to_pssz(&row),
+            ))
+            .error_text()
+    };
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8, 8_192), None);
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8, 8_191), None);
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 8, 8_193).as_deref(),
+        Some(
+            "wasm configuration for proofs: max_table_elements is 8193, above its ceiling of 8192"
+        )
+    );
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 8, 65_536).as_deref(),
+        Some(
+            "wasm configuration for proofs: max_table_elements is 65536, above its ceiling of 8192"
+        )
+    );
+    // The ceilings every table has are asked first,
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 8, 65_537).as_deref(),
+        Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536")
+    );
+    // and of the two of the limits for proofs, the pages.
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 513, 8_193).as_deref(),
+        Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512")
+    );
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 512, 8_193), None);
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 512, 65_536), None);
+}
+
+/// A BOOTED CHAIN HOLDS THE DEFAULT LIMITS OF EACH TABLE (4.1, "Memory":
+/// "The limits for proofs"): `Transact` writes both rows where the boot
+/// ends (`finishBoot`), the limits for transactions with 512 pages and
+/// the limits for proofs with 8. The rows themselves are read here, after
+/// a first block that holds the genesis action and `finishBoot`.
+///
+/// The `Transact` is the stored module of its Rust build
+/// (`tests/data/transact-service.wasm`), or the module the environment
+/// names: `PROOF_LIMITS_TRANSACT_WASM=<path>`, for a build that is not
+/// stored and for the packaged module of a build tree.
+///
+/// RED UNTIL THE STORED MODULE IS REBUILT, AND NOT IGNORED. The stored
+/// `Transact` was built before the limits for proofs had a default of
+/// their own: it writes 512 pages into both tables. The stored modules
+/// are rebuilt once, after the branches of this work are joined (the
+/// test `what_the_stored_checkers_use` waits for the same rebuild), and
+/// until then this test fails with the stored module and passes with a
+/// `Transact` built from this tree and named by the variable above. An
+/// ignored test is forgotten; a red one is not.
+#[test]
+fn a_booted_chain_holds_the_default_limits_of_each_table() {
+    use psibase::{Tapos, TimePointSec};
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let transact = match std::env::var_os("PROOF_LIMITS_TRANSACT_WASM") {
+        Some(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
+        None => include_bytes!("data/transact-service.wasm").to_vec(),
+    };
+    let chain = Chain::with_boot(
+        "proof-limits-boot",
+        None,
+        &transact,
+        vec![
+            // (`Transact` keeps its tables through the `db` service)
+            GenesisService::of_module(
+                "db".parse().unwrap(),
+                CodeRow::IS_PRIVILEGED,
+                1,
+                include_bytes!("data/db-service.wasm"),
+            ),
+            Chain::conformance_service(CONFORMANCE_WASM),
+        ],
+        |bc| {
+            let transaction = Transaction {
+                tapos: Tapos {
+                    expiration: TimePointSec::from_ticks(3),
+                    ..Default::default()
+                },
+                actions: vec![Action {
+                    sender: psibase::TRANSACTION_SERVICE,
+                    service: psibase::TRANSACTION_SERVICE,
+                    method: MethodNumber::from("finishBoot"),
+                    rawData: psio::to_pssz(&()).into(),
+                }],
+                claims: Vec::new(),
+            };
+            let trx = SignedTransaction {
+                transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+                proofs: Vec::new(),
+                subjectiveData: None,
+            };
+            let (_, result) = bc.push_transaction(trx, true, true);
+            result.map_err(|e| e.what())
+        },
+    )
+    .unwrap_or_else(|e| panic!("the boot: {e}"));
+    let row = |table: psibase::NativeTable| -> Option<WasmConfigRow> {
+        chain
+            .block()
+            .db
+            .kv_get(WasmConfigRow::DB, &WasmConfigRow::key(table))
+            .unwrap()
+    };
+    assert_eq!(
+        row(TRANSACTION_WASM_CONFIG_TABLE),
+        Some(WasmConfigRow::default_for(TRANSACTION_WASM_CONFIG_TABLE))
+    );
+    assert_eq!(
+        row(PROOF_WASM_CONFIG_TABLE),
+        Some(WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE)),
+        "the limits for proofs after the boot (a `Transact` built before \
+         the limits for proofs had a default of their own writes 512 pages)"
+    );
+}
+
+/// A RUN ON A THREAD THAT DOES NOT LOAD MODULES, of a code that no thread
+/// has loaded, fails with `vm_engine::MODULE_ELSEWHERE` and is given to a
+/// thread that loads (line 15 of the list in
+/// doc/consensus/claims-build.md, 4.3: the node's own, it decides no
+/// block). No thread that executes a block has such a cache: that is one
+/// guard, by construction. THE KIND OF THE FAILURE IS THE SECOND: it is
+/// the kind that says nothing of the code or of a block (`Error::Engine`),
+/// which a block's door leaves a block untaken for, and not the kind it
+/// marks a block invalid for (`Error::Other`). Same words, and the cause
+/// is the node's as before.
+#[test]
+fn a_module_left_to_another_thread_is_the_nodes_own_failure() {
+    use psinode_native::vm_engine::MODULE_ELSEWHERE;
+    // (a module of this test's own: the map of what is loaded is the
+    // process's, and no other test may have loaded it)
+    let module = wat::parse_str(
+        r#"(module
+  (memory (export "memory") 1)
+  (data (i32.const 0) "a module no other test of this program loads")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+    )
+    .unwrap();
+    let chain =
+        Chain::with("module-elsewhere", None, &module).unwrap_or_else(|e| panic!("genesis: {e}"));
+    let run = |chain: &Chain| {
+        let bc = chain.block();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::from("run"),
+                rawData: Vec::new(),
+            },
+        )
+    };
+    let cache = &chain.system_context.wasm_cache;
+    cache.set_defer(true);
+    let error = run(&chain).expect_err("the module is loaded on no thread");
+    assert_eq!(error.what(), MODULE_ELSEWHERE);
+    assert!(cache.take_deferred(), "the run is one for another thread");
+    assert_eq!(
+        error.cause(),
+        Some(psinode_native::error::Cause::Node),
+        "the cause is the node's"
+    );
+    assert!(
+        matches!(error, psinode_native::Error::Engine(_)),
+        "the kind a block is left untaken for, not the kind it is marked invalid for: {error:?}"
+    );
+    // (a thread that loads runs it)
+    cache.set_defer(false);
+    assert_eq!(run(&chain).map_err(|e| e.what()), Ok(()));
+    assert!(!cache.take_deferred());
 }
 
 /// WHAT THE TESTS OF A CALL IN THE CALLBACK MODE ON A NODE THAT APPLIES A
@@ -12241,343 +13004,4 @@ fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
             );
         }
     }
-}
-
-/// A CODE IS ENTERED BY AN ENTRY POINT OF THE ENGINE AND BY NOTHING ELSE.
-/// The floor of the stack a chain's limits are held to is the least cost
-/// of an entry, taken over the entries of every run
-/// (doc/consensus/claims-build.md, 4.3, B2d;
-/// `transaction_context::stack_floor`): that holds only if no run is
-/// entered by anything else. `TransactionContext::exec_export` is the
-/// function a socket's message and its end are run by (`recv`, `close`).
-///
-/// It took the NAME of an export as text, and a name that is no entry
-/// point was entered as a function that takes nothing, under the limits
-/// for services: an entry the floor was not taken over (this test's first
-/// form gave it the name `other` of the module below, and the code was
-/// entered). IT TAKES AN ENTRY POINT NOW, AS EVERY FUNCTION THAT BEGINS A
-/// RUN DOES, so no name can be given to the node at all, and the export
-/// `other` is one nothing can enter. Of the entry points it enters the two
-/// a socket causes; each of the others has a function of its own and is
-/// refused here, before anything is prepared, as the node's own mistake
-/// (`Error::Engine`: it says nothing of a code or of a block). Every
-/// export of this module traps where it is entered, so "entered" is seen.
-#[test]
-fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
-    use psinode_native::transaction_context::NOT_A_SOCKETS_ENTRY;
-    use psizam::engine::EntryPoint;
-    const ENTERED: &str = "wasm trap: wasm `unreachable` instruction executed";
-    let module = wat::parse_str(
-        r#"(module
-  (memory (export "memory") 1)
-  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called") (param i64 i64 i64 i32 i32))
-  (func (export "recv") (param i32 i32) (unreachable))
-  (func (export "close") (param i32 i32) (unreachable))
-  (func (export "other") (unreachable)))"#,
-    )
-    .unwrap();
-    let chain =
-        Chain::with("entered-by-name", None, &module).unwrap_or_else(|e| panic!("genesis: {e}"));
-    let enter = |entry: EntryPoint| -> Option<psinode_native::Error> {
-        let bc = chain.block();
-        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
-        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
-        tc.exec_export(
-            entry,
-            Action {
-                sender: AccountNumber::default(),
-                service: conf(),
-                method: MethodNumber::from(entry.name()),
-                rawData: Vec::new(),
-            },
-        )
-        .err()
-    };
-    for entry in EntryPoint::ALL {
-        let error = enter(entry).expect("every export traps, and the others are refused");
-        if matches!(entry, EntryPoint::Recv | EntryPoint::Close) {
-            // The two entries of a run that a socket causes are entered
-            assert_eq!(error.what(), ENTERED, "{}", entry.name());
-        } else {
-            // EVERY OTHER ENTRY POINT is refused here, and nothing of the
-            // code is entered: `called`, which this module exports, too
-            assert_eq!(
-                error.what(),
-                format!("{}{NOT_A_SOCKETS_ENTRY}", entry.name())
-            );
-            assert!(
-                matches!(error, psinode_native::Error::Engine(_)),
-                "{}: the node's own mistake, of the kind that says nothing of a block: {error:?}",
-                entry.name()
-            );
-        }
-    }
-}
-
-/// THE LIMITS FOR PROOFS WHERE A CHAIN HAS WRITTEN NONE ALLOW 8 PAGES OF
-/// MEMORY (doc/consensus/claims-build.md, 4.1, "Memory": "The limits for
-/// proofs"). They are `WasmConfigRow::default_for` of the proofs' table:
-/// the type's defaults but for `max_pages`. The limits for transactions
-/// where a chain has written none are the type's defaults, 512 pages.
-///
-/// A missing row has that one meaning for every reader of the node: where
-/// a claim's code is admitted, where it grows, where a service asks
-/// about code, and in what the chain's headers say of the limits for
-/// proofs (the consensus a block writes when the row and the header
-/// differ).
-#[test]
-fn the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none() {
-    use psibase::claim_gas::DEFAULT_PAIR;
-    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
-    // The library's function
-    let plain = WasmConfigRow::default();
-    assert_eq!(plain.vmOptions.max_pages, 512);
-    let mut for_proofs = plain.clone();
-    for_proofs.vmOptions.max_pages = 8;
-    assert_eq!(
-        WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE),
-        for_proofs
-    );
-    assert_eq!(
-        WasmConfigRow::default_for(TRANSACTION_WASM_CONFIG_TABLE),
-        plain
-    );
-
-    let mut chain = Chain::new("proof-limits-default");
-    chain.set_privileged(true);
-    // (the chain holds neither row)
-    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
-        let row: Option<WasmConfigRow> = chain
-            .block()
-            .db
-            .kv_get(WasmConfigRow::DB, &WasmConfigRow::key(table))
-            .unwrap();
-        assert_eq!(row, None);
-    }
-    // A module made with `pages` pages that returns `true`; and one made
-    // with one page that grows by `pages`, traps unless the grow answers
-    // `answer`, and returns `true`.
-    let made_with = |pages: u32| {
-        wat::parse_str(format!(
-            r#"(module
-  (import "env" "setRetval" (func $setRetval (param i32 i32)))
-  (memory (export "memory") {pages})
-  (data (i32.const 0) "\01")
-  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called") (param i64 i64 i64 i32 i32)
-    (call $setRetval (i32.const 0) (i32.const 1))))"#
-        ))
-        .unwrap()
-    };
-    let grows_by = |pages: u32, answer: i32| {
-        wat::parse_str(format!(
-            r#"(module
-  (import "env" "setRetval" (func $setRetval (param i32 i32)))
-  (memory (export "memory") 1)
-  (data (i32.const 0) "\01")
-  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called") (param i64 i64 i64 i32 i32)
-    (if (i32.ne (memory.grow (i32.const {pages})) (i32.const {answer}))
-      (then unreachable))
-    (call $setRetval (i32.const 0) (i32.const 1))))"#
-        ))
-        .unwrap()
-    };
-    let draws = ClaimDraws::of(DEFAULT_PAIR);
-    // What a claim's run of the code answers, and the pages its instance
-    // held when it ended
-    let held = |chain: &Chain, id: u64| {
-        let (outcome, _, _, pages) = claim_run_held(chain, id, &[], AMPLE_GAS, draws);
-        (outcome, pages)
-    };
-
-    // A CLAIM'S CODE MADE WITH 8 PAGES is admitted and runs; made with 9
-    // it is not admitted.
-    let eight = store_code(&mut chain, &made_with(8), 0);
-    let nine = store_code(&mut chain, &made_with(9), 0);
-    assert_eq!(held(&chain, id_number(&eight)), (Ok(()), 8));
-    assert_eq!(
-        held(&chain, id_number(&nine)).0,
-        Err("native WASM exceeds max_pages: 9 is more than 8".to_string())
-    );
-    // ITS GROWS: made with one page, a grow by 7 is granted, 8 pages in
-    // all; a grow by 8 answers -1.
-    let to_eight = stored(&mut chain, &grows_by(7, 1));
-    let to_nine = stored(&mut chain, &grows_by(8, -1));
-    assert_eq!(held(&chain, to_eight), (Ok(()), 8));
-    assert_eq!(held(&chain, to_nine), (Ok(()), 1));
-
-    // THE CODE A SERVICE ASKS ABOUT (the flag value 3) is held to the
-    // same limits, read where the service asks: the code of 8 pages is
-    // run for it, and the code of 9 is not admitted.
-    let verify_sys = MethodNumber::from("verifySys").value;
-    let asks = |chain: &mut Chain, id: u64| {
-        let script = Ops::new()
-            .call(conf().value, id, verify_sys, &[], RUN_MODE_VERIFY, 8)
-            .returns(&[1])
-            .done();
-        chain.run(script).error_text()
-    };
-    assert_eq!(asks(&mut chain, id_number(&eight)), None);
-    assert_eq!(
-        asks(&mut chain, id_number(&nine)).as_deref(),
-        Some("native WASM exceeds max_pages: 9 is more than 8")
-    );
-
-    // THE SAME BYTES AS A SERVICE OF A TRANSACTION are held to the limits
-    // for transactions, which are not changed: the nine pages run.
-    let large: AccountNumber = "ninepages".parse().unwrap();
-    give_code(&mut chain, &[large], &nine);
-    let output = script_in(
-        &chain,
-        DbMode::transaction(),
-        Ops::new()
-            .call(conf().value, large.value, 0, &[], 0, 8)
-            .done(),
-    )
-    .unwrap();
-    assert_eq!(
-        call_answer(&output, 0, 8),
-        (1, [vec![1], vec![0xEE; 7]].concat())
-    );
-
-    // WHAT THE CHAIN'S HEADERS SAY of the limits for proofs: the
-    // consensus its first block wrote, which had none before.
-    let status: psibase::StatusRow = chain
-        .block()
-        .db
-        .kv_get(psibase::StatusRow::DB, &psibase::status_key())
-        .unwrap()
-        .unwrap();
-    let said = match status.consensus.next {
-        Some(next) => next.consensus.wasmConfig,
-        None => status.consensus.current.wasmConfig,
-    };
-    assert_eq!(
-        (said.numExecutionMemories, said.vmOptions),
-        (for_proofs.numExecutionMemories, for_proofs.vmOptions)
-    );
-}
-
-/// THE LIMITS FOR PROOFS ARE HELD TO 512 PAGES WHEREVER A BLOCK WRITES
-/// THEM (4.1, "Memory": "The limits for proofs"): a put of the proofs'
-/// row with more is refused in words, by a privileged service here (a
-/// row of a state delta is held to the same function:
-/// `state_deltas.rs`). The limits for transactions keep the ceiling they
-/// had, 65,536 pages.
-#[test]
-fn a_chain_holds_its_limits_for_proofs_to_512_pages() {
-    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
-    let mut chain = Chain::new("proof-limits-ceiling");
-    chain.set_privileged(true);
-    let mut put = |table: psibase::NativeTable, pages: u32| {
-        let mut row = WasmConfigRow::default_for(table);
-        row.vmOptions.max_pages = pages;
-        chain
-            .run(native_put(
-                &psio::to_key(&WasmConfigRow::key(table)),
-                &psio::to_pssz(&row),
-            ))
-            .error_text()
-    };
-    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8), None);
-    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 512), None);
-    assert_eq!(
-        put(PROOF_WASM_CONFIG_TABLE, 513).as_deref(),
-        Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512")
-    );
-    assert_eq!(
-        put(PROOF_WASM_CONFIG_TABLE, 65_536).as_deref(),
-        Some("wasm configuration for proofs: max_pages is 65536, above its ceiling of 512")
-    );
-    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 513), None);
-    assert_eq!(
-        put(TRANSACTION_WASM_CONFIG_TABLE, 65_537).as_deref(),
-        Some("wasm configuration: max_pages is 65537, above its ceiling of 65536")
-    );
-}
-
-/// A BOOTED CHAIN HOLDS THE DEFAULT LIMITS OF EACH TABLE (4.1, "Memory":
-/// "The limits for proofs"): `Transact` writes both rows where the boot
-/// ends (`finishBoot`), the limits for transactions with 512 pages and
-/// the limits for proofs with 8. The rows themselves are read here, after
-/// a first block that holds the genesis action and `finishBoot`.
-///
-/// The `Transact` is the stored module of its Rust build
-/// (`tests/data/transact-service.wasm`), or the module the environment
-/// names: `PROOF_LIMITS_TRANSACT_WASM=<path>`, for a build that is not
-/// stored and for the packaged module of a build tree.
-///
-/// RED UNTIL THE STORED MODULE IS REBUILT, AND NOT IGNORED. The stored
-/// `Transact` was built before the limits for proofs had a default of
-/// their own: it writes 512 pages into both tables. The stored modules
-/// are rebuilt once, after the branches of this work are joined (the
-/// test `what_the_stored_checkers_use` waits for the same rebuild), and
-/// until then this test fails with the stored module and passes with a
-/// `Transact` built from this tree and named by the variable above. An
-/// ignored test is forgotten; a red one is not.
-#[test]
-fn a_booted_chain_holds_the_default_limits_of_each_table() {
-    use psibase::{Tapos, TimePointSec};
-    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
-    let transact = match std::env::var_os("PROOF_LIMITS_TRANSACT_WASM") {
-        Some(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
-        None => include_bytes!("data/transact-service.wasm").to_vec(),
-    };
-    let chain = Chain::with_boot(
-        "proof-limits-boot",
-        None,
-        &transact,
-        vec![
-            // (`Transact` keeps its tables through the `db` service)
-            GenesisService::of_module(
-                "db".parse().unwrap(),
-                CodeRow::IS_PRIVILEGED,
-                1,
-                include_bytes!("data/db-service.wasm"),
-            ),
-            Chain::conformance_service(CONFORMANCE_WASM),
-        ],
-        |bc| {
-            let transaction = Transaction {
-                tapos: Tapos {
-                    expiration: TimePointSec::from_ticks(3),
-                    ..Default::default()
-                },
-                actions: vec![Action {
-                    sender: psibase::TRANSACTION_SERVICE,
-                    service: psibase::TRANSACTION_SERVICE,
-                    method: MethodNumber::from("finishBoot"),
-                    rawData: psio::to_pssz(&()).into(),
-                }],
-                claims: Vec::new(),
-            };
-            let trx = SignedTransaction {
-                transaction: psio::pssz::Nested::new(&transaction).unwrap(),
-                proofs: Vec::new(),
-                subjectiveData: None,
-            };
-            let (_, result) = bc.push_transaction(trx, true, true);
-            result.map_err(|e| e.what())
-        },
-    )
-    .unwrap_or_else(|e| panic!("the boot: {e}"));
-    let row = |table: psibase::NativeTable| -> Option<WasmConfigRow> {
-        chain
-            .block()
-            .db
-            .kv_get(WasmConfigRow::DB, &WasmConfigRow::key(table))
-            .unwrap()
-    };
-    assert_eq!(
-        row(TRANSACTION_WASM_CONFIG_TABLE),
-        Some(WasmConfigRow::default_for(TRANSACTION_WASM_CONFIG_TABLE))
-    );
-    assert_eq!(
-        row(PROOF_WASM_CONFIG_TABLE),
-        Some(WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE)),
-        "the limits for proofs after the boot (a `Transact` built before \
-         the limits for proofs had a default of their own writes 512 pages)"
-    );
 }

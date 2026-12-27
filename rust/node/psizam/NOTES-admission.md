@@ -265,6 +265,31 @@ the member functions of `NativeFunctions`; the two are compared
 C++ signature changes, `host.rs` must change with it**; `live_tables` then
 fails until it does.
 
+### 3.5 The code a claim names (`claim.rs`; no part of the port)
+
+One rule here is not the C++ policy's: `admit_for_a_claim` is `admit_with`, and then
+refuses what was admitted if the module holds a float or a vector (the type f32, f64 or
+v128 wherever a value type is written; an operator of floats; any operator of the prefix
+0xFD) or an atomic operator (the prefix 0xFE). The rule and its numbers are
+`doc/consensus/claims.md`, section 7; the engine asks it where a cache of the engines
+that count a claim's gas admits a module (`engine/cache.rs`, `ModuleCache::obtain`).
+
+The parser is not changed by it. As it reads a module it notes the first of these it
+meets (`Notes`, a field of the parser and of the validator of a body), and nothing in
+the port reads a note. So `admit_with` answers every module as before, and the
+differential test against the C++ is of `admit_with`.
+
+What the notes do not cover, because no admitted module has it: a shared memory, and a
+global the module imports. The first pass refuses both for every code (3.2), and
+`tests/claim_code.rs` holds it to that.
+
+The rule has a vector file, `doc/consensus/vectors/claim-code.json`, which that test
+file reads (`admission_for_a_claim_follows_the_vectors`). It is not written by this
+crate: `claim_code_vectors.py`, beside it, puts each module together byte by byte and
+takes each verdict from the numbers of the document. The file is one JSON value with
+every case on a line of its own, so the test reads it with a line scanner and the crate
+needs no JSON library for it.
+
 ## 4. psizam against the WebAssembly validator
 
 Measured by `tests/wasmparser_differences.rs` over 224,850 inputs (both
@@ -425,11 +450,13 @@ over every corpus and the 209,860 mutations.
   unique, so there is one.
 - Atomic instructions are admitted on an unshared memory, as the policy says.
 - The ceilings are held where a configuration row is written
-  (`VmOptions::check_ceilings`). Where code is loaded only two members are
-  asked again, `max_pages` and `max_stack_bytes` (section 3.1, and the
-  engine's native stack): a configuration that came into a state without the
-  write's check, with any other member above its ceiling, is refused by
-  nothing, on every kind of node alike.
+  (`VmOptions::check_ceilings`), and the node asks the same check wherever
+  limits come into a state it holds (`doc/consensus/claims-build.md`, 4.3,
+  "Where limits are held"). Where code is loaded only two members are asked
+  again, `max_pages` and `max_stack_bytes` (section 3.1, and the engine's
+  native stack). A configuration with any other member above its ceiling,
+  were one in a state all the same, is refused by no node where code is
+  loaded. The kinds of node are alike there only in that none asks.
 - A module with a `psizam.execution` section (memory16) is admitted by the
   chain rule if its memory is 1 page fixed. Whether the node's wasmtime
   configuration is meant to run such modules I did not check.
@@ -452,6 +479,18 @@ the reason. "Scopes" are `module` (`admitNativeModule`), `service`
 | (d) limit probes (section 7) | 205 | module, service | 410 | 230 | 0 | 0 |
 | (d) mutations: 14 of each of 14,990 seeds ((a), (b), repo modules, small probes) | 209,860 | module, service | 419,720 | 11,610 | 0 | 0 |
 | (d) mutations: 48 of each of the 1,000 modules of (c) | 48,000 | module, local | 96,000 | 6,744 | 0 | 0 |
+
+SINCE THAT COMPARISON the ceiling of `max_table_elements` came down from 1,048,576
+to 65,536, what a slot of the engine's instance pool holds (gofractally/psibase#3399;
+doc/consensus/claims-build.md, 4.3, "Where limits are held"). At the ceilings two
+modules of (a) whose table is made with more are now refused, so 4,272 are admitted
+there, and three are refused in words that state the new number. THE C++ TOOL WAS
+NOT RUN FOR IT: the member's line of `recorded/members.txt` and those five modules'
+lines of `recorded/ceilings.txt` were changed by hand to what this crate says, and
+the row "every member at its ceiling" above is of the comparison before. It is to be
+made again (`live_at_ceilings`, `live_tables`) when the C++ number is compiled. The
+six lines are named in `recorded/NOT-YET-PRINTED-BY-CPP.txt`, which a test holds to
+the recorded files and which is deleted when the comparison is made.
 
 In addition:
 

@@ -744,7 +744,43 @@ fn join_with(
     parts: &[Part],
     claimed: Option<&StateChecksum>,
 ) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
-    let (dir, mut chain, received) = receive_with(source, headers, head, parts, claimed);
+    join_with_rows(source, headers, head, &[], parts, claimed)
+}
+
+/// `join_with`, with `native` as more rows of the state's `native`
+/// database, in the one part that has its status row.
+fn join_with_rows(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    native: &[(Vec<u8>, Vec<u8>)],
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
+    join_with_state(source, headers, head, in_office(), native, parts, claimed)
+}
+
+/// The consensus of the state's status row where a test names none.
+fn in_office() -> JointConsensus {
+    JointConsensus {
+        current: consensus(true, &["a", "b", "c", "e"]),
+        next: None,
+    }
+}
+
+/// `join_with_rows`, with `joint` as the consensus of the state's status
+/// row.
+fn join_with_state(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    joint: JointConsensus,
+    native: &[(Vec<u8>, Vec<u8>)],
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
+    let (dir, mut chain, received) =
+        receive_with_state(source, headers, head, joint, native, parts, claimed);
     let result = received.and_then(|received| {
         let applied = chain
             .apply_snapshot(received.loader, &received.hash, &received.signatures)
@@ -760,6 +796,19 @@ fn receive_with(
     source: &Script,
     headers: &[SignedBlock],
     head: u32,
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<Received, String>) {
+    receive_with_state(source, headers, head, in_office(), &[], parts, claimed)
+}
+
+/// `join_with_state` up to where the snapshot is applied, and not that.
+fn receive_with_state(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    joint: JointConsensus,
+    native: &[(Vec<u8>, Vec<u8>)],
     parts: &[Part],
     claimed: Option<&StateChecksum>,
 ) -> (tempfile::TempDir, ForkDb, Result<Received, String>) {
@@ -785,10 +834,7 @@ fn receive_with(
             chainId: psibase::block_id(source.header(2)),
             current: BlockHeader::default(),
             head: Some(info.clone()),
-            consensus: JointConsensus {
-                current: consensus(true, &["a", "b", "c", "e"]),
-                next: None,
-            },
+            consensus: joint,
         };
         let mut loader = chain.start_snapshot(validator, &info.blockId);
         let key = psio::to_key(&psibase::status_key());
@@ -808,7 +854,11 @@ fn receive_with(
                 DbId::Native as u32,
                 Vec::new(),
                 Vec::new(),
-                [(key.as_slice(), value.as_slice())].into_iter(),
+                [(key.as_slice(), value.as_slice())].into_iter().chain(
+                    native
+                        .iter()
+                        .map(|(key, value)| (key.as_slice(), value.as_slice())),
+                ),
             )
             .map_err(|e| e.to_string())?;
         for (db, low, high, rows) in parts {
@@ -2863,19 +2913,39 @@ fn file_inside_a_change_with_rows(
     data: &[(u32, Vec<u8>)],
     more: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let info = BlockInfo::new(source.header(6).clone());
+    let joint = JointConsensus {
+        current: consensus(true, &["a", "b", "c", "d"]),
+        next: Some(PendingConsensus {
+            consensus: consensus(true, &["a", "b", "c", "e"]),
+            blockNum: 5,
+        }),
+    };
+    let headers = [source.header(2), source.header(5), source.header(6)];
+    file_of_a_state(headers, joint, data, more)
+}
+
+/// A snapshot file of the block of the last of `headers` (those of
+/// blocks 2, 5 and 6 of a chain), with `joint` as the consensus of its
+/// state's status row; `data` and `more` as above.
+fn file_of_a_state(
+    headers: [&BlockHeader; 3],
+    joint: JointConsensus,
+    data: &[(u32, Vec<u8>)],
+    more: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<u8> {
+    let header = |num: u32| -> &BlockHeader {
+        headers
+            .iter()
+            .find(|header| header.blockNum == num)
+            .unwrap_or_else(|| panic!("no header of block {num}"))
+    };
+    let info = BlockInfo::new(header(6).clone());
     let status = StatusRow {
         debug: None,
-        chainId: psibase::block_id(source.header(2)),
+        chainId: psibase::block_id(header(2)),
         current: BlockHeader::default(),
         head: Some(info),
-        consensus: JointConsensus {
-            current: consensus(true, &["a", "b", "c", "d"]),
-            next: Some(PendingConsensus {
-                consensus: consensus(true, &["a", "b", "c", "e"]),
-                blockNum: 5,
-            }),
-        },
+        consensus: joint,
     };
     let mut rows: Vec<(u32, Vec<u8>, Vec<u8>)> = Vec::new();
     let (key, value) = (psio::to_key(&psibase::status_key()), psio::to_pssz(&status));
@@ -2890,11 +2960,11 @@ fn file_inside_a_change_with_rows(
         rows.push((
             DbId::BlockLog as u32,
             psio::to_key(&num),
-            psio::to_pssz(&Block::header_only(source.header(num).clone())),
+            psio::to_pssz(&Block::header_only(header(num).clone())),
         ));
     }
     for (num, aux) in data {
-        let id = psibase::block_id(source.header(*num));
+        let id = psibase::block_id(header(*num));
         let row = psibase::BlockDataRow {
             blockId: id,
             auxConsensusData: Some(aux.clone()),
@@ -3110,10 +3180,20 @@ fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
     assert_eq!(
         load(&[(
             key(PROOF_WASM_CONFIG_TABLE),
-            row(&|r| r.vmOptions.max_table_elements = 1_048_577)
+            row(&|r| r.vmOptions.max_table_elements = 65_537)
         )]),
-        refused("wasm configuration: max_table_elements is 1048577, above its ceiling of 1048576"),
-        "a table over its ceiling, for proofs"
+        refused("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
+        "a table over the ceiling of every table of limits, for proofs"
+    );
+    assert_eq!(
+        load(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_table_elements = 8_193)
+        )]),
+        refused(
+            "wasm configuration for proofs: max_table_elements is 8193, above its ceiling of 8192"
+        ),
+        "an element more than the limits for proofs may allow a table"
     );
     assert_eq!(
         load(&[(
@@ -3158,6 +3238,398 @@ fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
     assert_eq!(
         load(&[(key(PROOF_WASM_CONFIG_TABLE), vec![1, 2, 3])]),
         refused("WasmConfigRow has invalid format")
+    );
+}
+
+/// THE LIMITS OF A STATE A PEER SENDS ARE HELD TO WHAT A BLOCK COULD HAVE
+/// WRITTEN, as those of a file's state are (the test above;
+/// doc/consensus/claims-build.md, 4.3, "Where limits are held"). The rows
+/// of a snapshot that comes from a peer are stored as they come, with no
+/// service's write (`ForkDb::add_to_snapshot`). The two rows of limits
+/// among them are held to the check of that write where the snapshot is
+/// applied (`ForkDb::apply_snapshot`): after its signatures and its
+/// checksum, and before anything of the node is changed. A snapshot that
+/// fails is refused in the words the file's loader has for it, and the
+/// node is as it was: at its start, with nothing recorded.
+///
+/// The snapshot is the one of
+/// `a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_changes`
+/// (the state of block 10 of a chain, signed by two of its producers,
+/// who have no key) with rows of limits added to its state; the checksum
+/// its producers signed is that of the state with those rows.
+#[test]
+fn a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let key = |table| psio::to_key(&WasmConfigRow::key(table));
+    let row = |change: &dyn Fn(&mut WasmConfigRow)| {
+        let mut row = WasmConfigRow::default();
+        change(&mut row);
+        psio::to_pssz(&row)
+    };
+    // The number of the head the node has after it was given the
+    // snapshot, or what the snapshot was refused with.
+    let given = |more: &[(Vec<u8>, Vec<u8>)]| -> Result<u32, String> {
+        let (_dir, chain, result) = join_with_rows(&source, &headers, 10, more, &[], None);
+        match result {
+            Ok(_) => Ok(chain.get_head().blockNum),
+            Err(refused) => {
+                // (nothing of a refused snapshot is the node's)
+                nothing_recorded(&chain);
+                Err(refused)
+            }
+        }
+    };
+    let refused = |words: &str| {
+        Err(format!(
+            "Snapshot holds limits no block could have written: {words}"
+        ))
+    };
+    // Rows a block could have written: both tables with the defaults of
+    // the type (for proofs that is 512 pages, the most their limits may
+    // allow), the proofs' table at its own default, each stack at its
+    // floor, and 513 pages for services.
+    assert_eq!(
+        given(&[
+            (key(TRANSACTION_WASM_CONFIG_TABLE), row(&|_| ())),
+            (key(PROOF_WASM_CONFIG_TABLE), row(&|_| ())),
+        ]),
+        Ok(10)
+    );
+    assert_eq!(
+        given(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            psio::to_pssz(&WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE))
+        )]),
+        Ok(10)
+    );
+    assert_eq!(
+        given(&[
+            (
+                key(TRANSACTION_WASM_CONFIG_TABLE),
+                row(&|r| {
+                    r.vmOptions.max_stack_bytes = 24;
+                    r.vmOptions.max_pages = 513;
+                })
+            ),
+            (
+                key(PROOF_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 48)
+            ),
+        ]),
+        Ok(10)
+    );
+    // Rows no block could have written.
+    assert_eq!(
+        given(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_stack_bytes = 0)
+        )]),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "no stack for proofs"
+    );
+    assert_eq!(
+        given(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_pages = 513)
+        )]),
+        refused("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        "a page more than the limits for proofs may allow"
+    );
+    assert_eq!(
+        given(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_stack_bytes = 23)
+        )]),
+        refused("wasm configuration: max_stack_bytes is 23, under its floor of 24"),
+        "a byte less stack for services than the entry of a transaction costs"
+    );
+    assert_eq!(
+        given(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.numExecutionMemories = 0)
+        )]),
+        refused("numExecutionMemories too small for a service to run"),
+        "no execution memory, for services"
+    );
+    // The first of the two that fails is the one that is said (the
+    // limits for services are asked first).
+    assert_eq!(
+        given(&[
+            (
+                key(TRANSACTION_WASM_CONFIG_TABLE),
+                row(&|r| r.numExecutionMemories = 65)
+            ),
+            (
+                key(PROOF_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 0)
+            ),
+        ]),
+        refused("numExecutionMemories too big")
+    );
+    // Bytes that are no row of limits.
+    assert_eq!(
+        given(&[(key(PROOF_WASM_CONFIG_TABLE), vec![1, 2, 3])]),
+        refused("WasmConfigRow has invalid format")
+    );
+}
+
+/// `consensus` with these limits for proofs: those of a table with no
+/// row, changed by `change`.
+fn with_limits(
+    mut consensus: Consensus,
+    change: &dyn Fn(&mut psibase::WasmConfigRow),
+) -> Consensus {
+    let mut row = psibase::WasmConfigRow::default();
+    change(&mut row);
+    consensus.wasmConfig = psibase::BlockHeaderWasmConfig {
+        numExecutionMemories: row.numExecutionMemories,
+        vmOptions: row.vmOptions,
+    };
+    consensus
+}
+
+/// THE LIMITS THE CONSENSUS OF A FILE'S STATE ANNOUNCES ARE HELD TO WHAT
+/// A BLOCK COULD HAVE WRITTEN, where the two rows of limits are
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"): those of
+/// the consensus in office and those of a change that is pending at the
+/// file's block, each as a change from the limits a chain starts with,
+/// before anything of the file is kept.
+///
+/// The limits of a change that is still pending at the file's block are
+/// the case that matters. The headers of the file are followed, and a
+/// header's limits are asked where its change ends; a change that has not
+/// ended was asked by nothing until the node wrote the state as its own,
+/// after it had written its own rows of the file.
+///
+/// The file is the one of the tests above with other headers: block 5
+/// announces a change of the verify services' side (the limits alone, the
+/// producers as they are), and block 6, the file's block, is inside it.
+/// The headers are made here by hand, since no node that follows a chain
+/// takes a block that announces such limits.
+#[test]
+fn a_file_whose_consensus_announces_limits_no_block_could_have_written_is_refused() {
+    let source = bft_chain_with_a_change_pending();
+    let producers = || consensus(true, &["a", "b", "c", "d"]);
+    // The number of the head a load gives, or what the file is refused
+    // with. `in_office`: what block 2 announces; `pending`: what block 5
+    // announces.
+    let load = |in_office: Consensus, pending: Consensus| -> Result<u32, String> {
+        let mut joint = JointConsensus::default();
+        let mut second = source.header(2).clone();
+        joint.next = Some(PendingConsensus {
+            consensus: in_office.clone(),
+            blockNum: 2,
+        });
+        second.newConsensus = Some(in_office.clone());
+        second.consensusState = consensus_state_hash(&joint);
+        let joint = JointConsensus {
+            current: in_office,
+            next: Some(PendingConsensus {
+                consensus: pending.clone(),
+                blockNum: 5,
+            }),
+        };
+        let mut fifth = source.header(5).clone();
+        fifth.newConsensus = Some(pending);
+        fifth.consensusState = consensus_state_hash(&joint);
+        let mut sixth = source.header(6).clone();
+        sixth.previous = psibase::block_id(&fifth);
+        sixth.consensusState = consensus_state_hash(&joint);
+        let file = file_of_a_state([&second, &fifth, &sixth], joint, &[], &[]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let own_rows = || {
+            let mut rows = 0;
+            shared
+                .kv_scan_subjective(
+                    &shared.create_writer(),
+                    DbId::NativeSubjective,
+                    &[],
+                    |_, _| rows += 1,
+                )
+                .unwrap();
+            rows
+        };
+        let before = own_rows();
+        let mut notes = Vec::new();
+        let result = psinode::load_snapshot::load_snapshot(&system_context, &file, &mut notes);
+        let database = Database::new(shared.clone(), shared.get_head());
+        let _session = database.start_read().unwrap();
+        let status: Option<StatusRow> = database
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap();
+        match result {
+            Ok(loaded) => {
+                assert!(status.is_some());
+                assert!(own_rows() > before, "the node's own rows of the file");
+                Ok(loaded.head.header.blockNum)
+            }
+            Err(refused) => {
+                assert!(status.is_none(), "nothing of a refused file is kept");
+                assert_eq!(
+                    own_rows(),
+                    before,
+                    "the node's own rows of a refused file: {}",
+                    refused.0
+                );
+                Err(refused.0)
+            }
+        }
+    };
+    let refused = |words: &str| {
+        Err(format!(
+            "Snapshot holds limits no block could have written: {words}"
+        ))
+    };
+    // Limits a block could have written, in office and pending: the file
+    // is taken.
+    assert_eq!(
+        load(producers(), with_wasm_config(producers(), 7)),
+        Ok(6),
+        "a change of the limits that a block could have written"
+    );
+    assert_eq!(
+        load(
+            with_wasm_config(producers(), 7),
+            with_limits(producers(), &|r| r.vmOptions.max_stack_bytes = 48)
+        ),
+        Ok(6),
+        "in office and pending"
+    );
+    // A CHANGE THAT IS PENDING at the file's block.
+    assert_eq!(
+        load(
+            producers(),
+            with_limits(producers(), &|r| r.vmOptions.max_stack_bytes = 0)
+        ),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "pending: no stack"
+    );
+    assert_eq!(
+        load(
+            producers(),
+            with_limits(producers(), &|r| r.vmOptions.max_pages = 513)
+        ),
+        refused("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        "pending: a page more than the limits for proofs may allow"
+    );
+    assert_eq!(
+        load(
+            producers(),
+            with_limits(producers(), &|r| r.numExecutionMemories = 0)
+        ),
+        refused("numExecutionMemories too small for a service to run"),
+        "pending: no execution memory"
+    );
+    // THE CONSENSUS IN OFFICE, with a change pending that has limits a
+    // block could have written. (The header that announced these was
+    // refused for them before, in the words of a header.)
+    assert_eq!(
+        load(
+            with_limits(producers(), &|r| r.vmOptions.max_stack_bytes = 0),
+            with_wasm_config(producers(), 7)
+        ),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "in office: no stack"
+    );
+}
+
+/// THE SAME OF A STATE A PEER SENDS: the limits the consensus of its
+/// status row announces, in office and pending, are held where the two
+/// rows of limits are (`ForkDb::apply_snapshot`), before anything of the
+/// node is changed.
+///
+/// For a peer's snapshot nothing else asks them in time. The status row
+/// comes as a row of the state, and the node wrote the state as its own
+/// with the limits of the newest consensus asked only there, as the
+/// node's own failure and after the node had taken the snapshot's block
+/// for a block it holds; the limits in office of a state with a change
+/// pending were asked by nothing.
+#[test]
+fn a_peers_snapshot_whose_consensus_announces_limits_no_block_could_have_written_is_refused() {
+    let source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let producers = || consensus(true, &["a", "b", "c", "e"]);
+    // The number of the head the node has after it was given the
+    // snapshot, or what the snapshot was refused with.
+    let given = |in_office: Consensus, pending: Option<Consensus>| -> Result<u32, String> {
+        let joint = JointConsensus {
+            current: in_office,
+            next: pending.map(|consensus| PendingConsensus {
+                consensus,
+                blockNum: 9,
+            }),
+        };
+        let (_dir, chain, result) = join_with_state(&source, &headers, 10, joint, &[], &[], None);
+        match result {
+            Ok(_) => Ok(chain.get_head().blockNum),
+            Err(refused) => {
+                // (nothing of a refused snapshot is the node's)
+                nothing_recorded(&chain);
+                assert!(
+                    chain
+                        .get_state(&psibase::block_id(source.header(10)))
+                        .is_none(),
+                    "the snapshot's block is not one the node holds: {refused}"
+                );
+                Err(refused)
+            }
+        }
+    };
+    let refused = |words: &str| {
+        Err(format!(
+            "Snapshot holds limits no block could have written: {words}"
+        ))
+    };
+    // Limits a block could have written: the snapshot is taken.
+    assert_eq!(given(with_wasm_config(producers(), 7), None), Ok(10));
+    assert_eq!(
+        given(
+            with_wasm_config(producers(), 7),
+            Some(with_limits(producers(), &|r| r.vmOptions.max_stack_bytes = 48))
+        ),
+        Ok(10),
+        "in office and pending"
+    );
+    // The consensus in office.
+    assert_eq!(
+        given(
+            with_limits(producers(), &|r| r.vmOptions.max_stack_bytes = 0),
+            None
+        ),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "in office: no stack"
+    );
+    assert_eq!(
+        given(
+            with_limits(producers(), &|r| r.vmOptions.max_pages = 513),
+            None
+        ),
+        refused("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        "in office: a page more than the limits for proofs may allow"
+    );
+    // A change that is pending.
+    assert_eq!(
+        given(
+            producers(),
+            Some(with_limits(producers(), &|r| r.vmOptions.max_stack_bytes = 0))
+        ),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "pending: no stack"
+    );
+    // THE CONSENSUS IN OFFICE WHILE A CHANGE IS PENDING: the newest
+    // consensus is the pending one, and its limits are ones a block could
+    // have written.
+    assert_eq!(
+        given(
+            with_limits(producers(), &|r| r.numExecutionMemories = 0),
+            Some(with_wasm_config(producers(), 7))
+        ),
+        refused("numExecutionMemories too small for a service to run"),
+        "in office, with a change pending: no execution memory"
     );
 }
 

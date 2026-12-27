@@ -81,7 +81,18 @@ pub const SERVICE_NATIVE_STACK_BYTES: u64 = MAX_STACK_BYTES_CEILING * NATIVE_BYT
 /// (`ExecutionContextWasmtime.cpp:53`). Tuning, not consensus.
 pub const DEFAULT_POOL_INSTANCES: u32 = 256;
 
-/// `o.pool_table_elements` (`ExecutionContextWasmtime.cpp:93`). Tuning.
+/// `o.pool_table_elements` (`ExecutionContextWasmtime.cpp`): the elements
+/// a table in a slot of the pool holds. NOT TUNING ALONE. In a slot the
+/// engine grows a table to this and no further, whatever the limits of the
+/// chain say, and an instance made without the pool grows its table to the
+/// limit; which of the two a run gets is the node's own matter. So a slot
+/// holds no less than limits may allow: this is the ceiling of
+/// `max_table_elements` (`admission::VmOptions::MEMBERS`), the same number.
+/// With a smaller slot, limits a chain may write would have two nodes
+/// answer one `table.grow` differently (gofractally/psibase#3399). A test
+/// holds the two equal, and a table to grow alike in a slot and out of one
+/// under limits at the ceiling (`tests/engine.rs`,
+/// `a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one`).
 pub const POOL_TABLE_ELEMENTS: u32 = 65536;
 
 /// `backtraceFrames` (`ExecutionContextWasmtime.cpp:66`).
@@ -176,27 +187,81 @@ pub mod claim_draws {
 }
 
 /// WHAT AN OPERATOR WEIGHS IN THE COUNT OF A CLAIM'S RUN WHERE IT IS NOT 1
-/// (`doc/consensus/claims-build.md`, 4.1, "The weights"). A unit is to buy
-/// at most a nanosecond of a reference host in any code a claim may name,
-/// under the default limits for proofs: each weight is the smallest power
-/// of two that brings the measured rows of its operators to that, on both
-/// hosts (`measure_what_a_counted_unit_buys`, the engine crate's tests).
+/// (`doc/consensus/claims-build.md`, 4.1, "The weights"). A unit's worth
+/// is "no code we could write takes more than a nanosecond for it on
+/// either reference host", under the default limits for proofs: each
+/// weight is the smallest power of two that brings the measured rows of
+/// its operators to that, on both hosts
+/// (`measure_what_a_counted_unit_buys`, the engine crate's tests, whose
+/// header says what the two hosts are and that this is measured and not
+/// proven).
+///
+/// THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. With weights w
+/// and worst times t, what a budget of B units bounds is B times the
+/// largest t/w. Weights that follow the worst row make that factor 1 ns;
+/// any flatter table makes it the largest t there is (a call through a
+/// table: 57 ns), and so lets a hostile checker run that much longer
+/// against the count of the same honest one. An honest checker's loads
+/// are from memory at hand and its jumps are foreseen, and it counts 16
+/// and 8 for them all the same: its count is several times what its time
+/// is, and that is no loss, because a budget is set from the honest
+/// checkers' counts and what shrinks is the room a hostile one has over
+/// them. The usual cost is not what the count is for.
+///
+/// WHAT THE BOUND IS OF: the two hosts measured, by the rows of that test.
+/// The two highest rows stand at 0.957 (a load, on the arm64 host) and
+/// 0.959 (`br_table`, on the x86-64 host) of a nanosecond a unit, so
+/// another machine of the same kinds may pass 1. `if` at 8 and `br_if` at
+/// 4 are what a jump costs that the processor could not foresee (5 to 6 ns
+/// on the x86-64 host), and honest code pays it on every jump, foreseen or
+/// not: that is the price of a bound.
+///
+/// EVERY WEIGHT IS CONSENSUS: a node that gives the engine another number
+/// counts another total for the same run, and accepts a transaction the
+/// others refuse. `doc/consensus/vectors/claim-gas-costs.json` has every
+/// entry.
 ///
 /// An entry of the engine's table is one byte: no weight is over 255, and
 /// the largest here is 128.
 pub mod claim_weights {
-    /// A load of any width and kind: the address may be one the last load
-    /// gave, anywhere in the memory, so each can wait for memory.
-    pub const LOAD: u8 = 4;
+    /// A load of any width and kind. The address may be one the last load
+    /// gave, anywhere in the memory, and it may lie across the end of a
+    /// page of the host, which is what sets this.
+    pub const LOAD: u8 = 16;
+    /// A store of any width and kind: one that lies across the end of a
+    /// page of the host.
+    pub const STORE: u8 = 16;
     /// An integer `div` or `rem`, 32 or 64 bits, signed or not.
     pub const DIVIDE: u8 = 4;
     /// An integer `popcnt`, which one of the hosts has no instruction for.
     pub const POPCNT: u8 = 4;
-    /// A call through a table: the bounds, the signature, and a target
-    /// that cannot be foreseen.
-    pub const CALL_INDIRECT: u8 = 4;
+    /// `call` (and `return_call`): to a function whose code is not at
+    /// hand, from one whose code is not at hand when the call comes back:
+    /// a chain of as many functions as a module may have.
+    pub const CALL: u8 = 64;
+    /// A call through a table (`call_indirect`, `return_call_indirect`):
+    /// the same, with the bounds, the signature, and a target that cannot
+    /// be foreseen. A call through a reference (`call_ref`,
+    /// `return_call_ref`) is given the same, so that no entry of a call
+    /// is left at 1: no code the node admits has one.
+    pub const CALL_INDIRECT: u8 = 64;
+    /// `if`: a jump over an arm that does not run, where there are more
+    /// such jumps than a processor keeps the targets of.
+    pub const IF: u8 = 8;
+    /// `br_if`: the same jump, which takes a unit more to write.
+    pub const BR_IF: u8 = 4;
+    /// `br_table`: the same jump through a table of targets.
+    pub const BR_TABLE: u8 = 8;
+    /// `memory.copy`, for the operator; its bytes count 1 each besides. A
+    /// copy of 2 bytes from across the end of one page of the host to
+    /// across the end of another.
+    pub const MEMORY_COPY: u8 = 32;
+    /// `memory.init`, for the operator; its bytes count 1 each besides.
+    pub const MEMORY_INIT: u8 = 8;
+    /// `table.copy`, for the operator; its elements count 1 each besides.
+    pub const TABLE_COPY: u8 = 4;
     /// `table.init`, for the operator; its elements count 1 each besides.
-    pub const TABLE_INIT: u8 = 2;
+    pub const TABLE_INIT: u8 = 4;
     /// `elem.drop`.
     pub const ELEM_DROP: u8 = 8;
     /// `table.grow`, granted or refused.
@@ -225,9 +290,15 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
     macro_rules! weigh {
         ($weight:expr; $($operator:ident)*) => { $( cost.$operator = $weight; )* };
     }
-    // Every load the engine names. (Those of floats, of 128 bits and the
-    // atomic ones are in no code a claim may name; they are loads all the
-    // same, and no entry is left to be thought of later.)
+    // Every load the engine names, at one weight: of an integer, a float
+    // or a vector, atomic or not. (The loads of floats, of vectors and the
+    // atomic ones are in no code this table counts: the code a claim names
+    // holds no float, no vector and no atomic operator, and is refused
+    // where it is admitted for a claim if it does,
+    // `admission::admit_for_a_claim`. They are loads all the same, and no
+    // entry is left to be thought of if that rule is ever changed. Of the
+    // other operators of those families none is weighed: `i8x16.popcnt`
+    // counts 1.)
     weigh!(LOAD;
         I32Load I64Load F32Load F64Load
         I32Load8S I32Load8U I32Load16S I32Load16U
@@ -239,10 +310,29 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
         V128Load8Splat V128Load16Splat V128Load32Splat V128Load64Splat
         V128Load32Zero V128Load64Zero
         V128Load8Lane V128Load16Lane V128Load32Lane V128Load64Lane);
+    // Every store the engine names, as the loads are and for the reason
+    // said with them. (The atomic operators that read, change and write
+    // are neither here nor with the loads: no code this table counts has
+    // one.)
+    weigh!(STORE;
+        I32Store I64Store F32Store F64Store
+        I32Store8 I32Store16 I64Store8 I64Store16 I64Store32
+        I32AtomicStore I64AtomicStore I32AtomicStore8 I32AtomicStore16
+        I64AtomicStore8 I64AtomicStore16 I64AtomicStore32
+        V128Store V128Store8Lane V128Store16Lane V128Store32Lane V128Store64Lane);
     weigh!(DIVIDE;
         I32DivS I32DivU I32RemS I32RemU I64DivS I64DivU I64RemS I64RemU);
     weigh!(POPCNT; I32Popcnt I64Popcnt);
-    weigh!(CALL_INDIRECT; CallIndirect ReturnCallIndirect);
+    // (`return_call` and `return_call_indirect` are in no code this table
+    // counts either: code a claim names is stored without tail calls.)
+    weigh!(CALL; Call ReturnCall);
+    weigh!(CALL_INDIRECT; CallIndirect ReturnCallIndirect CallRef ReturnCallRef);
+    weigh!(IF; If);
+    weigh!(BR_IF; BrIf);
+    weigh!(BR_TABLE; BrTable);
+    weigh!(MEMORY_COPY; MemoryCopy);
+    weigh!(MEMORY_INIT; MemoryInit);
+    weigh!(TABLE_COPY; TableCopy);
     weigh!(TABLE_INIT; TableInit);
     weigh!(ELEM_DROP; ElemDrop);
     weigh!(TABLE_GROW; TableGrow);
@@ -514,8 +604,13 @@ impl EngineHandle {
 /// any code version (the costs of version 2's tail calls among them:
 /// `doc/consensus/tail-calls.md`, section 3) is such a change: a stored
 /// artifact holds the costs it was compiled with, and its key does not
-/// say them.
-const ARTIFACT_REVISION: u32 = 1;
+/// say them. So is a change of what is admitted at all: a module found in
+/// a store is loaded without being judged again
+/// (`doc/consensus/tail-calls.md`, section 1, (c)).
+///
+/// 2: the code a claim names holds no float, no vector and no atomic
+/// operator (`admission::admit_for_a_claim`).
+const ARTIFACT_REVISION: u32 = 2;
 
 /// Identifies what this build compiles a module into: the engine's source,
 /// this crate, and the target. Part of every key under which a compiled
@@ -857,10 +952,10 @@ mod tests {
             granted,
             refused,
         };
-        // What the whole entry counts (a `memory.grow` is 32, the other
-        // seven 1 each), and what it has counted when the grow is asked:
-        // the function, `local.get`, `memory.grow`
-        const WHOLE: u64 = 7 + 32;
+        // What the whole entry counts (a `memory.grow` is 32, the
+        // `i32.store8` 16, the other six 1 each), and what it has counted
+        // when the grow is asked: the function, `local.get`, `memory.grow`
+        const WHOLE: u64 = 6 + 16 + 32;
         const TO_THE_GROW: u64 = 2 + 32;
 
         // COVERED BY THE BOUND, to the unit: the run was given what two
@@ -968,6 +1063,19 @@ mod tests {
           (memory.fill (i32.const 0) (i32.const 7) (local.get $n))
           (i32.const 0)))"#;
 
+    /// A `br_table` of two entries in three blocks: 0 leaves the inmost
+    /// and 1 the middle one, each to a `return` of its own; any other
+    /// number leaves all three.
+    const BR_TABLE: &str = r#"(module (memory (export "memory") 1)
+        (func (export "run") (param $n i32) (result i32)
+          (block $all
+            (block $middle
+              (block $inmost
+                (br_table $inmost $middle $all (local.get $n)))
+              (return (i32.const 10)))
+            (return (i32.const 11)))
+          (i32.const 12)))"#;
+
     /// One vector of the unit: a module, the argument `run` is called
     /// with, what the call has used when it ends, and the count by hand.
     struct Count {
@@ -1011,8 +1119,8 @@ mod tests {
                 name: "a function that begins to run is one more",
                 text: TWO_CALLS,
                 argument: 0,
-                gas: 1 + 3 + 3 + 1,
-                count: "1 the function; twice 3: call, the function called, its i32.const; 1 i32.add",
+                gas: 1 + 2 * (64 + 1 + 1) + 1,
+                count: "1 the function; twice 66: call 64, the function called 1, its i32.const 1; 1 i32.add",
             },
             Count {
                 name: "a function entered through a table",
@@ -1024,8 +1132,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (call_indirect (type $t) (i32.const 0))))"#,
                 argument: 0,
-                gas: 1 + (1 + 4) + 2,
-                count: "1 the function; 5: i32.const 1, call_indirect 4; 2: the function called, its i32.const",
+                gas: 1 + (1 + 64) + 2,
+                count: "1 the function; 65: i32.const 1, call_indirect 64; 2: the function called, its i32.const",
             },
             Count {
                 name: "if, the first arm",
@@ -1034,8 +1142,8 @@ mod tests {
                       (if (result i32) (local.get $n)
                         (then (i32.const 1)) (else (i32.const 2)))))"#,
                 argument: 1,
-                gas: 1 + 3,
-                count: "1 the function; 3: local.get if i32.const. else and end are nothing",
+                gas: 1 + (1 + 8 + 1),
+                count: "1 the function; 10: local.get 1, if 8, i32.const 1. else and end are nothing",
             },
             Count {
                 name: "if, the other arm",
@@ -1044,8 +1152,8 @@ mod tests {
                       (if (result i32) (local.get $n)
                         (then (i32.const 1)) (else (i32.const 2)))))"#,
                 argument: 0,
-                gas: 1 + 3,
-                count: "1 the function; 3: local.get if i32.const. else and end are nothing",
+                gas: 1 + (1 + 8 + 1),
+                count: "1 the function; 10: local.get 1, if 8, i32.const 1. else and end are nothing",
             },
             Count {
                 name: "operators that are not reached",
@@ -1060,15 +1168,15 @@ mod tests {
                 name: "a loop of 100 turns",
                 text: NINE_A_TURN,
                 argument: 100,
-                gas: 1 + 2 + 900 + 4 + 1,
-                count: "1 the function; 2: block loop, once each; 100 turns of 9; 4 of the turn that leaves: local.get local.get i32.ge_u br_if; 1 local.get",
+                gas: 1 + 2 + 100 * (8 + 4) + (3 + 4) + 1,
+                count: "1 the function; 2: block loop, once each; 100 turns of 12: eight operators 1 each and br_if 4, which does not leave; 7 of the turn that leaves: local.get local.get i32.ge_u 1 each, br_if 4; 1 local.get",
             },
             Count {
                 name: "a loop of no turn",
                 text: NINE_A_TURN,
                 argument: 0,
-                gas: 1 + 2 + 4 + 1,
-                count: "1 the function; 2: block loop; 4 of the turn that leaves; 1 local.get",
+                gas: 1 + 2 + (3 + 4) + 1,
+                count: "1 the function; 2: block loop; 7 of the turn that leaves: local.get local.get i32.ge_u 1 each, br_if 4; 1 local.get",
             },
             Count {
                 name: "memory.fill of 4096 bytes",
@@ -1094,8 +1202,8 @@ mod tests {
                       (memory.copy (i32.const 0) (i32.const 8192) (local.get $n))
                       (i32.const 0)))"#,
                 argument: 4096,
-                gas: 1 + 5 + 4096,
-                count: "1 the function; 5: i32.const i32.const local.get memory.copy i32.const; 4096 bytes",
+                gas: 1 + (4 + 32) + 4096,
+                count: "1 the function; 36: i32.const i32.const local.get i32.const 1 each, memory.copy 32; 4096 bytes",
             },
             Count {
                 name: "memory.init of 16 bytes",
@@ -1105,8 +1213,8 @@ mod tests {
                       (memory.init $d (i32.const 0) (i32.const 0) (local.get $n))
                       (i32.const 0)))"#,
                 argument: 16,
-                gas: 1 + 5 + 16,
-                count: "1 the function; 5: i32.const i32.const local.get memory.init i32.const; 16 bytes",
+                gas: 1 + (4 + 8) + 16,
+                count: "1 the function; 12: i32.const i32.const local.get i32.const 1 each, memory.init 8; 16 bytes",
             },
             Count {
                 name: "memory.grow of 3 pages, granted",
@@ -1164,8 +1272,8 @@ mod tests {
                         (br_if $next (i32.const 0)))
                       (local.get $r)))"#,
                 argument: 0,
-                gas: 1 + (8 + 32),
-                count: "1 the function; 40: i32.const local.set loop local.get 1 each, memory.grow 32, local.set i32.const br_if local.get 1 each; nothing for the page",
+                gas: 1 + (7 + 32 + 4),
+                count: "1 the function; 43: i32.const local.set loop local.get 1 each, memory.grow 32, local.set i32.const 1 each, br_if 4, local.get 1; nothing for the page",
             },
             Count {
                 name: "table.fill of 10 elements",
@@ -1186,8 +1294,8 @@ mod tests {
                       (table.copy (i32.const 0) (i32.const 8) (local.get $n))
                       (i32.const 0)))"#,
                 argument: 8,
-                gas: 1 + 5 + 8,
-                count: "1 the function; 5: i32.const i32.const local.get table.copy i32.const; 8 elements",
+                gas: 1 + (4 + 4) + 8,
+                count: "1 the function; 8: i32.const i32.const local.get i32.const 1 each, table.copy 4; 8 elements",
             },
             Count {
                 name: "table.init of 4 elements",
@@ -1199,8 +1307,8 @@ mod tests {
                       (table.init $e (i32.const 0) (i32.const 0) (local.get $n))
                       (i32.const 0)))"#,
                 argument: 4,
-                gas: 1 + (4 + 2) + 4,
-                count: "1 the function; 6: i32.const i32.const local.get i32.const 1 each, table.init 2; 4 elements",
+                gas: 1 + (4 + 4) + 4,
+                count: "1 the function; 8: i32.const i32.const local.get i32.const 1 each, table.init 4; 4 elements",
             },
             Count {
                 name: "table.grow of 5 elements, granted",
@@ -1245,8 +1353,56 @@ mod tests {
                           (i32.wrap_i64
                             (i64.add (i64.load (i32.const 16)) (i64.load32_u (i32.const 24))))))))"#,
                 argument: 0,
-                gas: 1 + 5 * (1 + 4) + 5,
-                count: "1 the function; five times 5: i32.const 1 and a load 4 (i32.load i32.load8_s i32.load16_u i64.load i64.load32_u); 5: i32.add i32.add i32.add i64.add i32.wrap_i64",
+                gas: 1 + 5 * (1 + 16) + 5,
+                count: "1 the function; five times 17: i32.const 1 and a load 16 (i32.load i32.load8_s i32.load16_u i64.load i64.load32_u); 5: i32.add i32.add i32.add i64.add i32.wrap_i64",
+            },
+            // (with `i32.load8_u`, which the case of an active data segment
+            // has, these are the twelve integer loads)
+            Count {
+                name: "the other integer loads",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (i32.add
+                        (i32.load16_s (i32.const 0))
+                        (i32.wrap_i64
+                          (i64.add
+                            (i64.add (i64.load8_s (i32.const 8)) (i64.load8_u (i32.const 9)))
+                            (i64.add
+                              (i64.add (i64.load16_s (i32.const 10)) (i64.load16_u (i32.const 12)))
+                              (i64.load32_s (i32.const 16))))))))"#,
+                argument: 0,
+                gas: 1 + 6 * (1 + 16) + 6,
+                count: "1 the function; six times 17: i32.const 1 and a load 16 (i32.load16_s i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s); 6: i64.add i64.add i64.add i64.add i32.wrap_i64 i32.add",
+            },
+            Count {
+                name: "stores of every width",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (i32.store (i32.const 0) (local.get $n))
+                      (i32.store8 (i32.const 4) (local.get $n))
+                      (i32.store16 (i32.const 6) (local.get $n))
+                      (i64.store (i32.const 8) (i64.const 1))
+                      (i64.store8 (i32.const 16) (i64.const 2))
+                      (i64.store16 (i32.const 18) (i64.const 3))
+                      (i64.store32 (i32.const 20) (i64.const 4))
+                      (i32.const 0)))"#,
+                argument: 7,
+                gas: 1 + 7 * (2 + 16) + 1,
+                count: "1 the function; seven times 18: the address and the value 1 each and a store 16 (i32.store i32.store8 i32.store16 i64.store i64.store8 i64.store16 i64.store32: the seven integer stores); 1 i32.const",
+            },
+            Count {
+                name: "br_table, to an entry",
+                text: BR_TABLE,
+                argument: 1,
+                gas: 1 + 3 + (1 + 8) + 2,
+                count: "1 the function; 3: block block block; 9: local.get 1, br_table 8; 2 where the entry leaves to: i32.const return",
+            },
+            Count {
+                name: "br_table, past its entries",
+                text: BR_TABLE,
+                argument: 7,
+                gas: 1 + 3 + (1 + 8) + 1,
+                count: "1 the function; 3: block block block; 9: local.get 1, br_table 8, the same whichever way it leaves; 1 i32.const",
             },
             Count {
                 name: "i32 division and remainder",
@@ -1330,8 +1486,8 @@ mod tests {
                       (if (global.get $g) (then nop nop nop)))
                     (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
                 argument: 0,
-                gas: 3 + 6 + 2,
-                count: "3: the start section's function, i32.const, global.set; 6: the function start, global.get, if, and the three nop, which run only because the start section's function ran before it; then 1 the function, 1 i32.const",
+                gas: 3 + (5 + 8) + 2,
+                count: "3: the start section's function, i32.const, global.set; 13: the function start 1, global.get 1, if 8, and the three nop, which run only because the start section's function ran before it; then 1 the function, 1 i32.const",
             },
             Count {
                 name: "an active data segment",
@@ -1340,8 +1496,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (i32.load8_u (i32.const 16))))"#,
                 argument: 0,
-                gas: 1 + (1 + 4),
-                count: "1 the function; 5: i32.const 1, i32.load8_u 4. Nothing for the 16 bytes the segment places when the instance is made",
+                gas: 1 + (1 + 16),
+                count: "1 the function; 17: i32.const 1, i32.load8_u 16. Nothing for the 16 bytes the segment places when the instance is made",
             },
             Count {
                 name: "an active table segment",
@@ -1353,8 +1509,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (call_indirect (type $t) (i32.const 3))))"#,
                 argument: 0,
-                gas: 1 + (1 + 4) + 2,
-                count: "1 the function; 5: i32.const 1, call_indirect 4; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made",
+                gas: 1 + (1 + 64) + 2,
+                count: "1 the function; 65: i32.const 1, call_indirect 64; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made",
             },
         ]
     }
@@ -1377,17 +1533,17 @@ mod tests {
                 name: "the head of each turn of a loop",
                 text: NINE_A_TURN,
                 argument: 100,
-                gas: 908,
-                fails_with: 903,
-                looks: "the last look is at the head of the turn that leaves, with 903 used; 5 more follow it",
+                gas: 1211,
+                fails_with: 1203,
+                looks: "the last look is at the head of the turn that leaves, with 1203 used; 8 more follow it",
             },
             Limit {
                 name: "where a function begins",
                 text: TWO_CALLS,
                 argument: 0,
-                gas: 8,
-                fails_with: 6,
-                looks: "the last look is where the second call's function begins, with 6 used; 2 more follow it",
+                gas: 134,
+                fails_with: 132,
+                looks: "the last look is where the second call's function begins, with 132 used (two calls at 64 among them); 2 more follow it",
             },
             Limit {
                 name: "after a bulk operator",
@@ -1475,7 +1631,7 @@ mod tests {
     fn unit_vector_text() -> String {
         let about = "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run IN THE ORDER A NODE ENTERS A CLAIM'S CODE: an instance of `module` is made (the bytes, as hex; `text` is the same module as text), which places its active segments and its globals and runs nothing of the module; THEN it is given its gas; then the function its start section names is run, if it has one; then its export `start` is called with the i64 1, if it has one; then `run` is called with `argument`. In `counts`, `gas` is what all of that has used when the call ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left. In `no_end` the module never ends: with each amount of `given` it fails, wherever in that order it loops, and nothing is left.";
         let rule = [
-            "1 for each operator executed, but else and end, which are nothing, and but the operators that weigh more: 4 a load of any width, 4 an integer div or rem, 4 an integer popcnt, 4 a call_indirect, 2 a table.init, 8 an elem.drop, 16 a table.grow, 32 a memory.grow, 128 a memory.fill (the whole table, entry by entry: claim-gas-costs.json)",
+            "1 for each operator executed, but else and end, which are nothing, and but the operators that weigh more: 16 a load of any width, 16 a store of any width, 64 a call, 64 a call_indirect, 8 an if, 4 a br_if, 8 a br_table, 4 an integer div or rem, 4 an integer popcnt, 32 a memory.copy, 8 a memory.init, 128 a memory.fill, 32 a memory.grow, 4 a table.copy, 4 a table.init, 16 a table.grow, 8 an elem.drop (the whole table, entry by entry: claim-gas-costs.json)",
             "1 more for each function of the module that begins to run, called by the module or entered from outside",
             "1 more for each byte of a memory.fill, memory.copy or memory.init",
             "1 more for each element of a table.fill, table.copy or table.init",
@@ -1803,13 +1959,24 @@ mod tests {
         for (name, cost) in &operators {
             let rule = match name.as_str() {
                 "Else" | "End" => 0,
-                // every load, of any width and kind
-                load if load.contains("Load") => 4,
+                // every load and every store, of any width and kind
+                load if load.contains("Load") => 16,
+                store if store.contains("Store") => 16,
                 "I32DivS" | "I32DivU" | "I32RemS" | "I32RemU" => 4,
                 "I64DivS" | "I64DivU" | "I64RemS" | "I64RemU" => 4,
                 "I32Popcnt" | "I64Popcnt" => 4,
-                "CallIndirect" | "ReturnCallIndirect" => 4,
-                "TableInit" => 2,
+                // every call: by its number, through a table, through a
+                // reference; and each as a tail call
+                "Call" | "ReturnCall" => 64,
+                "CallIndirect" | "ReturnCallIndirect" => 64,
+                "CallRef" | "ReturnCallRef" => 64,
+                "If" => 8,
+                "BrIf" => 4,
+                "BrTable" => 8,
+                "MemoryCopy" => 32,
+                "MemoryInit" => 8,
+                "TableCopy" => 4,
+                "TableInit" => 4,
                 "ElemDrop" => 8,
                 "TableGrow" => 16,
                 "MemoryGrow" => 32,
@@ -1819,9 +1986,11 @@ mod tests {
             weighted += usize::from(rule > 1);
             assert_eq!(*cost, rule, "{name}");
         }
-        // (38 loads, 8 of div and rem, 2 popcnt, 2 indirect calls, and the
-        // five that stand alone)
-        assert_eq!(weighted, 38 + 8 + 2 + 2 + 5);
+        // (38 loads, 21 stores, 8 of div and rem, 2 popcnt, 6 calls, 3
+        // that jump, and the eight that stand alone: `memory.copy`,
+        // `memory.init`, `memory.fill`, `memory.grow`, `table.copy`,
+        // `table.init`, `table.grow`, `elem.drop`)
+        assert_eq!(weighted, 38 + 21 + 8 + 2 + 6 + 3 + 8);
         // (the listing was read: these are operators every module has)
         for name in [
             "Unreachable",

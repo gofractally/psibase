@@ -1688,49 +1688,49 @@ fn the_stored_checkers_have_the_stacks_their_manifests_name() {
 #[rustfmt::skip]
 const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
     ("K1", &[
-        ("accepted, key compressed", 4_959_424, 5_051_522), // 32
-        ("accepted, key uncompressed", 4_802_016, 4_894_114), // 32
-        ("refused: another hash, key compressed", 4_957_723, 5_049_821), // 32
-        ("refused: another hash, key uncompressed", 4_800_315, 4_892_413), // 32
-        ("refused: another key, compressed", 4_957_723, 5_049_821), // 32
-        ("refused: another key, uncompressed", 4_800_315, 4_892_413), // 32
-        ("refused: the high s", 178_550, 178_550), // 1
-        ("refused: an s of zero", 177_966, 177_966), // 1
-        ("refused: a proof one byte short", 10_752, 10_752), // 1
-        ("refused: a key that is no point", 174_820, 174_820), // 1
+        ("accepted, key compressed", 12_942_102, 13_214_847), // 32
+        ("accepted, key uncompressed", 12_679_420, 12_952_165), // 32
+        ("refused: another hash, key compressed", 12_936_576, 13_209_321), // 32
+        ("refused: another hash, key uncompressed", 12_673_894, 12_946_639), // 32
+        ("refused: another key, compressed", 12_936_576, 13_209_321), // 32
+        ("refused: another key, uncompressed", 12_673_894, 12_946_639), // 32
+        ("refused: the high s", 343_987, 343_987), // 1
+        ("refused: an s of zero", 342_027, 342_027), // 1
+        ("refused: a proof one byte short", 48_381, 48_381), // 1
+        ("refused: a key that is no point", 332_725, 332_725), // 1
     ]),
     ("R1", &[
-        ("accepted, key compressed", 9_408_345, 9_488_520), // 32
-        ("accepted, key uncompressed", 9_298_112, 9_378_287), // 32
-        ("refused: another hash, key compressed", 9_406_647, 9_486_822), // 32
-        ("refused: another hash, key uncompressed", 9_296_414, 9_376_589), // 32
-        ("refused: another key, compressed", 9_406_647, 9_486_822), // 32
-        ("refused: another key, uncompressed", 9_296_414, 9_376_589), // 32
-        ("refused: the high s", 12_363, 12_363), // 1
-        ("refused: an s of zero", 133_129, 133_129), // 1
-        ("refused: a proof one byte short", 10_893, 10_893), // 1
-        ("refused: a key that is no point", 130_014, 130_014), // 1
+        ("accepted, key compressed", 27_487_002, 27_734_226), // 32
+        ("accepted, key uncompressed", 27_287_209, 27_534_433), // 32
+        ("refused: another hash, key compressed", 27_481_449, 27_728_673), // 32
+        ("refused: another hash, key uncompressed", 27_281_656, 27_528_880), // 32
+        ("refused: another key, compressed", 27_481_449, 27_728_673), // 32
+        ("refused: another key, uncompressed", 27_281_656, 27_528_880), // 32
+        ("refused: the high s", 53_812, 53_812), // 1
+        ("refused: an s of zero", 286_558, 286_558), // 1
+        ("refused: a proof one byte short", 48_994, 48_994), // 1
+        ("refused: a key that is no point", 277_252, 277_252), // 1
     ]),
     ("BLS", &[
-        ("accepted", 299_540_819, 299_540_819), // 8
-        ("refused: another hash", 299_539_091, 299_539_091), // 8
-        ("refused: another key", 299_539_091, 299_539_091), // 8
-        ("refused: the key uncompressed", 14_164, 14_164), // 1
-        ("refused: a proof one byte short", 11_661_425, 11_661_425), // 1
-        ("refused: a proof outside the group", 27_962_348, 27_962_348), // 1
-        ("refused: a key outside the group", 11_661_148, 11_661_148), // 1
+        ("accepted", 866_949_969, 866_949_969), // 8
+        ("refused: another hash", 866_944_116, 866_944_116), // 8
+        ("refused: another key", 866_944_116, 866_944_116), // 8
+        ("refused: the key uncompressed", 63_922, 63_922), // 1
+        ("refused: a proof one byte short", 31_371_857, 31_371_857), // 1
+        ("refused: a proof outside the group", 74_392_087, 74_392_087), // 1
+        ("refused: a key outside the group", 31_371_508, 31_371_508), // 1
     ]),
     ("P-384", &[
-        ("accepted, key compressed", 96_333_284, 96_333_284), // 8
-        ("accepted, key uncompressed", 94_069_794, 94_069_794), // 8
-        ("refused: another hash, key compressed", 96_331_607, 96_331_607), // 8
-        ("refused: another hash, key uncompressed", 94_068_066, 94_068_066), // 8
-        ("refused: another key, compressed", 96_331_607, 96_331_607), // 8
-        ("refused: another key, uncompressed", 94_068_066, 94_068_066), // 8
-        ("refused: the high s", 2_332_899, 2_332_899), // 1
-        ("refused: an s of zero", 2_321_026, 2_321_026), // 1
-        ("refused: a proof one byte short", 12_953, 12_953), // 1
-        ("refused: a key that is no point", 2_316_216, 2_316_216), // 1
+        ("accepted, key compressed", 127_942_902, 127_942_902), // 8
+        ("accepted, key uncompressed", 125_504_262, 125_504_262), // 8
+        ("refused: another hash, key compressed", 127_937_601, 127_937_601), // 8
+        ("refused: another hash, key uncompressed", 125_498_843, 125_498_843), // 8
+        ("refused: another key, compressed", 127_937_601, 127_937_601), // 8
+        ("refused: another key, uncompressed", 125_498_843, 125_498_843), // 8
+        ("refused: the high s", 2_583_068, 2_583_068), // 1
+        ("refused: an s of zero", 2_569_003, 2_569_003), // 1
+        ("refused: a proof one byte short", 58_163, 58_163), // 1
+        ("refused: a key that is no point", 2_556_963, 2_556_963), // 1
     ]),
 ];
 
@@ -1740,9 +1740,9 @@ const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
 /// refused check. A stored module that is built
 /// again changes them.
 const PINNED: [[u64; 3]; 5] = [
-    [4_994_109, 4_992_522, 4_992_408],
-    [9_449_654, 9_448_067, 9_447_956],
-    [299_540_819, 299_539_232, 299_539_091],
-    [299_540_045, 299_538_458, 299_538_193],
-    [96_333_284, 96_331_697, 96_331_607],
+    [13_043_687, 13_037_084, 13_038_161],
+    [27_611_120, 27_604_517, 27_605_567],
+    [866_949_969, 866_943_366, 866_944_116],
+    [866_945_014, 866_938_411, 866_938_597],
+    [127_942_902, 127_936_299, 127_937_601],
 ];

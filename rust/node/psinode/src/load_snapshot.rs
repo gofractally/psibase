@@ -22,9 +22,10 @@
 //!    id of its header, `sha256(consensus)` is the header's
 //!    `consensusState`, the verify services in the state are the ones the
 //!    consensus names; and the two rows of limits of the state, those for
-//!    services and those for proofs, are limits a block could have
-//!    written ([`LIMITS_NO_BLOCK_WROTE`]; this last is not of the C++
-//!    program);
+//!    services and those for proofs, with the limits for proofs its
+//!    consensus announces, in office and pending, are limits a block
+//!    could have written ([`LIMITS_NO_BLOCK_WROTE`]; this last is not of
+//!    the C++ program);
 //! 5. the producer set chain (`verifyHeaders`, `LightValidator::push`):
 //!    every block of the block log below the head, in order; each consensus
 //!    change must be announced by a header whose `consensusState` matches,
@@ -846,34 +847,21 @@ fn verify_state(database: &Database, status: &StatusRow) -> Result<()> {
     )
 }
 
-/// What a file is refused with whose state holds limits that no block
-/// could have written; the words of the check follow.
-pub const LIMITS_NO_BLOCK_WROTE: &str = "Snapshot holds limits no block could have written: ";
+/// What a snapshot is refused with whose state holds limits that no
+/// block could have written; the words of the check follow.
+pub use psinode_native::fork_db::LIMITS_NO_BLOCK_WROTE;
 
-/// THE TWO ROWS OF LIMITS OF THE FILE'S STATE, those for services and
-/// those for proofs, each as the bytes the file has, through the check
-/// of a service's write of such a row: its form, its key, then the
-/// limits (`native_functions::check_limits`). A state with no such row
-/// has the default, which passes that check.
-///
-/// The rows of a file are stored as the file has them, with no write of
-/// a service. What says they are the chain's is the producers'
-/// signatures over the checksum of the state; this is the node's own
-/// check of the limits it will run code under, the same one in the three
-/// places it takes limits from (a service's write, a header, here). No
-/// other row of `native` is held to the check of its write here.
+/// THE LIMITS OF THE FILE'S STATE, held to what a block could have
+/// written: its two rows of limits, those for services and those for
+/// proofs, and the limits for proofs its consensus announces, in office
+/// and pending. The one function a snapshot's state is asked this by,
+/// whether it came in a file or from a peer
+/// (`fork_db::verify_state_limits`, which says what is asked and why).
+/// The file's headers are followed after this, and ask the limits of a
+/// change where it ends: those of a change still pending at the file's
+/// block are asked here and nowhere else before the store changes.
 fn verify_limits(database: &Database) -> Result<()> {
-    for table in [
-        nt::TRANSACTION_WASM_CONFIG_TABLE,
-        nt::PROOF_WASM_CONFIG_TABLE,
-    ] {
-        let key = psio::to_key(&nt::WasmConfigRow::key(table));
-        if let Some(value) = native(database.kv_get_raw(DbId::Native, &key))? {
-            psinode_native::native_functions::verify_wasm_config_row(table, &key, &value)
-                .map_err(|e| Refused(format!("{LIMITS_NO_BLOCK_WROTE}{e}")))?;
-        }
-    }
-    Ok(())
+    native(psinode_native::fork_db::verify_state_limits(database))
 }
 
 /// C++ `verifyHeaders`.

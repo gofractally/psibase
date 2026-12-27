@@ -395,10 +395,12 @@ pub fn grows(mark: u32, before: u32, callee: Option<u64>, after: u32) -> Vec<u8>
 /// A CHECKER THAT USES WHAT ITS PROOF SAYS: the last 8 bytes of its
 /// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
 /// a number `n`, and its run counts exactly `n` more than with the number
-/// 0 before it accepts. A whole turn of its loop is 32,768 units (12
-/// operators at 1, a fill at 128 and its 32,628 bytes); what is left under
-/// a turn is one fill of that many bytes. (The neighbouring file's
-/// `burner`, which has a test of its own there.)
+/// 0 before it accepts. A whole turn of its loop is 32,768 units (11
+/// operators at 1, the `br_if` at 4, a fill at 128 and its 32,625 bytes);
+/// what is left under a turn is one fill of that many bytes. (The
+/// neighbouring file's `burner`, which has a test of its own there: the
+/// weights of the count are the engine's, `claim_weights`, and a weight
+/// that changes changes the bytes of the fill, there and here.)
 pub fn burner() -> Vec<u8> {
     wat::parse_str(
         r#"(module
@@ -414,7 +416,7 @@ pub fn burner() -> Vec<u8> {
     (block $done
       (loop $more
         (br_if $done (i64.lt_u (local.get $n) (i64.const 32768)))
-        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32628))
+        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32625))
         (local.set $n (i64.sub (local.get $n) (i64.const 32768)))
         (br $more)))
     (memory.fill (i32.const 4096) (i32.const 0) (i32.wrap_i64 (local.get $n)))

@@ -131,7 +131,7 @@ fn deliver(
     cx.host_mut().in_alloc = false;
     let ptr = match made.map_err(Error::from)? {
         Some(ptr) => ptr,
-        None => return Err(Error::caused(Cause::Stack, "stack overflow")),
+        None => return Err(Error::caused(Cause::Stack, psizam::engine::STACK_OVERFLOW)),
     };
     // The memory is looked up again: the export may have grown it
     let mut memory = cx.memory();
@@ -243,6 +243,9 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
         "StatusRow has invalid format",
     )?;
     // TODO (C++): Verify that only nextConsensus has changed
+    // (Of what a service's put may not change, `verify_status_change`
+    // holds the consensus in office and the chain's debug status. The
+    // row's other members are not held to the row before.)
     check_as(
         key == psio::to_key(&nt::status_key()).as_slice(),
         Cause::Argument,
@@ -258,6 +261,18 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
 /// one. The genesis block sets both.
+///
+/// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). Outside
+/// the first block a put whose `consensus.current` is not the row's as it
+/// was is refused, whatever it has as the change. The node writes what is
+/// in office, by its own hand, where a change ends: the change it then
+/// makes current is one a service asked for (the producers) or one the
+/// node announced from the state (the verify services, with the limits
+/// for proofs). Without this a service put limits into the consensus in
+/// office that nothing had asked anything of, alone or with a change that
+/// has them too (which the checks below take for no change of the
+/// services' side): the block's own header then announced them.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -265,7 +280,7 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE,
+        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
@@ -279,6 +294,13 @@ fn verify_status_change(
             .is_none_or(|old| old.is_debug() == status.is_debug()),
         Cause::Argument,
         "the chain's debug status does not change",
+    )?;
+    // What is in office stays as the row before has it
+    check_as(
+        old.as_ref()
+            .is_none_or(|old| old.consensus.current == status.consensus.current),
+        Cause::Argument,
+        CURRENT_NOT_WRITTEN,
     )?;
     let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
     if old_next == status.consensus.next.as_ref() {
@@ -706,6 +728,18 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
 /// transactions keep the ceiling of the engine, 65,536.
 pub const PROOF_PAGES_CEILING: u32 = 512;
 
+/// THE MOST ELEMENTS A CHAIN'S LIMITS FOR PROOFS MAY ALLOW A TABLE
+/// (doc/consensus/claims-build.md, 4.1, "Tables"): the default of the
+/// member. A table's elements are not charged to a claim's budget, so
+/// what a run can be granted of them has to be bounded on every chain,
+/// and by a figure the `setup` of a check pays for: code has one table
+/// at the most, the table holds no more than the limits allow, and the
+/// limits allow no more than this. Limits for proofs with more are
+/// refused wherever a node takes limits from ([`check_limits`]). The
+/// limits for transactions keep the ceiling of every table, what a slot
+/// of the engine's instance pool holds, 65,536.
+pub const PROOF_TABLE_ELEMENTS_CEILING: u32 = 8192;
+
 /// THE LIMITS OF `table` ON THIS STATE: its row, and where the chain
 /// holds none `WasmConfigRow::default_for(table)`. The one reader of a
 /// missing row: what code is admitted and run under, and what a block's
@@ -719,9 +753,10 @@ pub fn wasm_config_of(db: &Database, table: nt::NativeTable) -> Result<WasmConfi
 /// WHAT LIMITS A TABLE MAY HOLD, WHOEVER WOULD PUT THEM THERE
 /// (doc/consensus/claims-build.md, 4.3): at least one execution memory
 /// and no more than every node has room for, no member above its
-/// ceiling, for proofs no more pages than their own ceiling, the stack
-/// that an entry of a run under the table costs at the least, and no
-/// more than the engine's own types hold.
+/// ceiling, for proofs no more pages and no more elements of a table
+/// than their own ceilings, the stack that an entry of a run under the
+/// table costs at the least, and no more than the engine's own types
+/// hold.
 ///
 /// ONE FUNCTION FOR THE THREE PLACES A NODE TAKES LIMITS FROM: a
 /// service's write of a row ([`verify_wasm_config_row`]); a header that
@@ -752,6 +787,16 @@ pub fn check_limits(
         return Err(format!(
             "wasm configuration for proofs: max_pages is {}, above its ceiling of {}",
             row.vmOptions.max_pages, PROOF_PAGES_CEILING
+        ));
+    }
+    // And one for the elements of a table, asked after that of the
+    // pages: what a claim's run is granted of them is paid by no count.
+    if table == nt::PROOF_WASM_CONFIG_TABLE
+        && row.vmOptions.max_table_elements > PROOF_TABLE_ELEMENTS_CEILING
+    {
+        return Err(format!(
+            "wasm configuration for proofs: max_table_elements is {}, above its ceiling of {}",
+            row.vmOptions.max_table_elements, PROOF_TABLE_ELEMENTS_CEILING
         ));
     }
     // The floor of the stack: what an entry of a run under this table
@@ -1718,7 +1763,7 @@ fn call_impl(
     check_as(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
         Cause::Stack,
-        "stack overflow",
+        psizam::engine::STACK_OVERFLOW,
     )?;
     tc.remaining_stack
         .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);

@@ -16,7 +16,9 @@
 //! (speculative runs, producer deferral, compile threads, abandon, retry
 //! memory).
 
-use crate::admission::{admit_with, admits_tail_calls, FloatProfile, Refusal, Scope, VmOptions};
+use crate::admission::{
+    admit_for_a_claim, admit_with, admits_tail_calls, FloatProfile, Refusal, Scope, VmOptions,
+};
 use crate::engine::config::{
     build_identity, Costs, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
 };
@@ -439,8 +441,24 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
         }
         // Admission is the chain's rule, applied again: the limits may have
         // changed since the code was stored.
+        //
+        // THE CODE A CLAIM NAMES IS HELD TO ONE RULE MORE, HERE, BEFORE A
+        // COMPILER IS GIVEN IT (`doc/consensus/claims.md`, section 7): it
+        // holds no float, no vector and no atomic operator, because the
+        // count of a claim's run weighs none of them. Which code that is
+        // is not the caller's to say: it is whatever is compiled on the
+        // engines that count a claim's gas, so no code runs counted that
+        // was not held to the rule. (An artifact found above under such an
+        // engine's key was stored below, by a cache of those engines: it
+        // was held to the rule when it was compiled.)
+        let for_a_claim = pooled.options().fuel && pooled.options().costs == Costs::EveryOperator;
+        let admit = if for_a_claim {
+            admit_for_a_claim
+        } else {
+            admit_with
+        };
         let admitted =
-            admit_with(&wasm, options, key.vm_version, scope).map_err(ObtainError::Refused)?;
+            admit(&wasm, options, key.vm_version, scope).map_err(ObtainError::Refused)?;
         let result = match pooled.compile_metered(&wasm, &admitted.costs, cancel) {
             Ok(module) => Compiled {
                 module,
@@ -538,16 +556,27 @@ pub fn is_reservation_failure(message: &str) -> bool {
 /// state is one it must be able to honour
 /// (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`). The process ends (C++
 /// `vm::memoryReservationFailed`).
+///
+/// WHY IT ENDED IS WRITTEN TO THE PROCESS'S OWN STANDARD ERROR, and not by
+/// the print macro: under the test harness the macro's output is kept
+/// with the test's and shown when the test ends, and here no test ends,
+/// the process does. A program of tests that came to the end of its
+/// address space then ended with no word of why.
 fn node_failure<I>(outcome: Result<I, CallError>) -> Result<I, CallError> {
     if let Err(CallError::Instantiation(message)) = &outcome {
         if is_reservation_failure(message) {
-            eprintln!(
+            use std::io::Write;
+            let mut stderr = std::io::stderr().lock();
+            // (nothing can be done about a failure to write it)
+            let _ = writeln!(
+                stderr,
                 "psibase: out of address space for a service's memory ({message}). Every limit \
                  this node accepts into chain state is one it must be able to honour, so this \
                  is the node's failure and not an outcome of what it was running: the process \
                  ends. Check the address space limit (ulimit -v) and the number of memory \
                  mappings the system allows."
             );
+            let _ = stderr.flush();
             std::process::abort();
         }
     }
