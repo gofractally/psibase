@@ -81,7 +81,8 @@
 //     within the window: the price now as the row says it and the interest so far, each beside its name, in words that
 //     stand out from their ground; it closes by its own close, Escape and a press outside, the focus back on the
 //     figure; "Near liq. price" beside the level of a position that is near, on one line; a loan that has not traded
-//     says a dash, and its guide that one sentence. EX_SHOTS: a picture of each;
+//     says a dash, and its guide that one sentence. EX_SHOTS: a picture of each, and (pictures alone, nothing measured)
+//     of the margin form filled in beside the row of a long and of a short;
 //   - "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin
 //     column only where the margin of the market shown is open, the first figure "Spot" beside it and "Available"
 //     where there is none;
@@ -2204,7 +2205,8 @@ for (const engine of ENGINES) {
         // guide by a press, by Enter and by Space, whole within the window, with the price now as the row says it and the
         // interest so far, its words standing out from their ground; its three ways to close, the focus back on the figure;
         // "Near liq. price" beside the level of a position that is near; a loan that has not traded: a dash, and the
-        // guide's one sentence. EX_SHOTS: a picture of each state and of each guide is kept there.
+        // guide's one sentence. EX_SHOTS: a picture of each state and of each guide is kept there, and of the margin form
+        // filled in beside a long's row and a short's.
         if (part("profit") && (!keptOnly || narrow)) {
             const until = (page, when, arg = null) => page.waitForFunction(when, arg, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
             const FIGURE = "#positions .pos .ppl", TIP = "Interest so far counted in, the closing fee left out"; // prettier-ignore
@@ -2346,6 +2348,27 @@ for (const engine of ENGINES) {
                 await picture(page, `${scheme}-profit-none-guide`);
                 ok(dash.open && dash.none === "Nothing of the loan has traded yet." && dash.price === null && dash.interest === null && dash.rows.length === 0, `the profit guide of a loan that has not traded, ${scheme}: it does not say that one sentence, with no price and no interest`, dash);
                 await page.close();
+
+                // EX_SHOTS ALONE, AND NOTHING IS MEASURED HERE: THE MARGIN FORM FILLED IN BESIDE THE POSITION ITS ORDER ADDS TO,
+                // of a long and of a short (a limit purchase of 0.01, the order the button's own states are walked with). A
+                // desk has the form and the Positions row in one window; a phone shows a section at a time: the form, and
+                // after it the short's row (a long's row is "profit-won"). A form that has not said in time what the order
+                // does is named in a "note" line, and its picture is kept as it stands.
+                if (SHOTS) {
+                    for (const state of ["long", "short"]) {
+                        page = await fresh(`flags=network&scheme=${scheme}&margin=${state}&form=margin&type=limit&amount=0.01&atab=positions`);
+                        const says = await until(page, () => document.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!document.querySelector("#mliq"));
+                        if (!says) results.push(`note  ${where}: the picture of the margin form, ${state}, ${scheme}: the form has not said what the order does`);
+                        if (!narrow && (await until(page, () => !!document.querySelector("#positions .pos")))) await page.locator("#positions .pos").first().scrollIntoViewIfNeeded();
+                        await picture(page, `${scheme}-margin-${state}`);
+                        await page.close();
+                    }
+                    if (narrow) {
+                        page = await pane("short", scheme);
+                        await picture(page, `${scheme}-margin-short-row`);
+                        await page.close();
+                    }
+                }
             }
         }
         // ---- "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin column
