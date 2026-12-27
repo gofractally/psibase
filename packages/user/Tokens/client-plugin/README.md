@@ -158,18 +158,23 @@ again on top of the earlier, four times at most, then the person is told).
 
 ONE INSTANCE, ONE ACCOUNT. An instance of the plugin has one user for its
 whole life: a browser's host is one shared worker for each network and
-user (`Supervisor/ui/src/host/frame.ts:404`, `acting.ts:147`), a broker is
-for one user (`rust/psibase_broker/src/broker.rs:608`), and the sign-in is
-an instance's first message (`rust/psibase_client_plugin/src/rt.rs:694`);
+each account its pages act as (`Supervisor/ui/src/host/frame.ts`, the
+function `shared`: the worker is named by the chain and by `hostKey` of
+`acting.ts`), a broker is for one user
+(`rust/psibase_broker/src/broker.rs`, `Broker::new`), and the sign-in is
+an instance's first message (`login`, which `deliver` of
+`rust/psibase_client_plugin/src/rt.rs` takes from the host alone);
 gofractally/psibase#2849 found the same for Chat. The list does not lean on
 it: what a query read of the kept row is held under the NUMBER of the
 account it was read for (`live::Need::OwnList`), so a row read for one
 account is never what another's query is answered from. Two instances for
-ONE account exist only where a browser has no shared worker (each tab then
-hosts its own, `frame.ts:362`) and beside a terminal session, whose kept
-tables are a file of its own (`rust/clpsi/src/driver.rs:3793`), apart from
-the browser's: a change made in one is shown by the other when it next
-reads the row (a list opened, or its own next change), not at once.
+ONE account exist only beside a terminal session, whose kept tables are a
+file of its own (`rust/clpsi/src/driver.rs`, `tables_of`), apart from the
+browser's: a change made in one is shown by the other when it next reads
+the row (a list opened, or its own next change), not at once. (A browser
+with no shared worker gives an account no host at all, and so no second
+instance: `Supervisor/ui/src/host/one-host.ts`, `hostWay`,
+gofractally/psibase#3352. A tab's own host there is a guest's.)
 
 `tests/own_list.rs` holds all of the above, with a hashed issuer the host
 spells, one it does not, and a readable one.

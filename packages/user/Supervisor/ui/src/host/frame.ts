@@ -731,10 +731,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             return post({ kind: "switch-intent", id: request.id, noted: noteAsked(app, request.account, request.n) });
         }
         await entering.get(key);
-        // THREE REQUESTS THE PAGE LIBRARY STILL TYPES AND THIS FRAME SERVES TO NOBODY (they were a terminal page's, and
-        // no channel is one: ./shell.ts): dropped here, answered nothing, and no host hears of them. Without this line
-        // the last branch below would hand each on as a CALL. It leaves when the library's type loses the three.
-        if (request.action === "host-answer" || request.action === "view-module" || request.action === "views") return;
         if (request.action === "proceed") {
             page.host?.proceed(page.channel, request.hop);
             return;

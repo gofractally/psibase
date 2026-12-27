@@ -187,7 +187,7 @@ describe("the network's name, for the dock's header", () => {
 });
 
 describe("a frame that names another app", () => {
-    it("is carried as itself, with no mark: every app's frame, the held name `cli` too", () => {
+    it("is carried as itself, with no mark: every app's frame, the reserved name `cli` too", () => {
         const { carry, posted } = made();
         carry.from(4, "cli", ask("open", { view: "tokens" }));
         carry.from(4, "cli", ask("open", { view: "tokens", terminal: true }, "marked"));
