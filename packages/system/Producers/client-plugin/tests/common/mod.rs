@@ -899,6 +899,9 @@ impl Host {
             .retain(|candidate| candidate.account != gone);
         if name == self.user {
             self.state.me.candidate = false;
+            // (the service erases, with the registration, the time its
+            // account last took a key of its own)
+            self.state.me.ownKeyNotBefore = None;
         }
         ProducersUi::CandidateGone { account: gone }
     }

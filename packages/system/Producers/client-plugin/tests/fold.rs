@@ -208,6 +208,34 @@ fn candidates_and_cards_follow_their_events() {
     );
 }
 
+/// P10. THE DAY AN ACCOUNT WAITS FOR ITS NEXT KEY GOES WITH ITS
+/// REGISTRATION. dave was a producer, took a key of his own and was
+/// removed: a candidate still, and told the time before which he takes
+/// no other key. He withdraws his offer: the service erases that time
+/// with the registration, and his picture says none, as the query
+/// service does, with nothing asked of the node.
+///
+/// THE FAULT THIS CATCHES: the time kept in the picture when its
+/// registration is gone (the page tells an account that is no candidate
+/// to wait a day for a key; registered again, it reads a wait the
+/// service does not hold it to).
+#[test]
+fn the_day_to_wait_goes_with_the_registration() {
+    let mut chain = chain_as("dave");
+    chain.me.ownKeyNotBefore = Some(90_400);
+    let mut host = Host::start_as("dave", chain);
+    let me = Prepared::new(ME);
+    let told = host.held(&me);
+    assert_eq!(told["data"]["me"]["candidate"], true);
+    assert_eq!(told["data"]["me"]["ownKeyNotBefore"], 90_400);
+
+    let event = said(host.leaves("dave"));
+    host.next_block(vec![event]);
+    let told = host.held(&me);
+    assert_eq!(told["data"]["me"]["candidate"], false);
+    assert_eq!(told["data"]["me"]["ownKeyNotBefore"], json!(null));
+}
+
 /// The candidates are answered a page at a time from what is held, with
 /// the cursor the service gives.
 #[test]
