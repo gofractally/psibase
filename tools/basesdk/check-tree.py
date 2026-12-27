@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fails when a kept file still names something tools/basesdk/removed-paths.txt removed,
-in a way that breaks a build, a test list or a link.
+in a way that breaks a build, a test list or a link; and when a plugin lets a caller
+through by the name of an account that no package of the tree makes.
 
 One line for each finding: file:line: [rule] what is named. Exit 1 if there is any.
 
@@ -38,6 +39,8 @@ What is looked at, and the rule each finding carries:
                                     README.md under doc/ or docs/, and in the top README.md
   tests, scripts,   package-asked   a package handed by name to a chain's boot or install
   walks                             list, which no build list declares
+  plugins           caller-unmade   an account's name in a plugin's list of callers (who
+                                    is let through by name) that no package makes
   everything else   script-path     a tool, a script or a test that names a removed path
                     source-path     source code that does (an include, a file read)
                     data-path       a data file a tool reads that does
@@ -97,6 +100,42 @@ list kept under another name, a name made of parts, a helper of one test file th
 argument on, and a shell script's command line, whose words are not quoted. The files under
 doc/, docs/ and external/ are not read, nor this check's own.
 
+A PLUGIN lets a caller through BY THE NAME of its account, with no question to the person.
+The name must then be an account that a package of the tree makes: a name nothing makes is
+anybody's to register (accounts gives a name of 8 characters or more to whoever asks), and
+the right comes with the name. Read are the Rust sources under a folder named plugin or
+client-plugin, but for its tests folders, in these forms (caller-unmade):
+
+  the list handed to assert_authorized_with_whitelist or is_authorized_with_whitelist
+  whitelist = [...] of an `authorized` attribute
+  the list handed to a plugin's own helper: assert_caller and check_caller (the first
+  argument), get_assert_top_level_app (the second)
+  a constant list of names whose own name ends in CALLERS
+
+A name is what is quoted in the list. A constant written there is read where the file or
+its crate defines it, and so is a function without arguments that the file defines; a list
+that is one variable is read where it is set, a few lines above. The finding is at the line
+the name is written on. An entry
+that is no fixed name (the app that is open, the plugin's own account) is not one. An
+account is MADE by: SERVICE and ACCOUNTS of a package block; a newAccount action of the
+file its POSTINSTALL names; and, for a package cargo-psibase builds, each of its service
+crates (the name its service macro states in src/lib.rs, else the crate's name), its
+`accounts = [...]` and a newAccount action of a `postinstall` in its manifests. An account
+that only a removed package makes is not made. NOT READ: a list built while the plugin
+runs, or kept in another crate; the hosts (the broker, the terminal client, the
+supervisor's TypeScript); services, which the chain tells who calls.
+
+--callers prints those findings alone (it reads the build lists, the manifests and the
+plugins only, and knows no removed package), and after them two REPORTS that are no
+findings. (caller-apart): a name whose account is made, but by a package that the plugin's
+own package does not name, itself or through what it names, so that a chain may hold the
+plugin without the account; with the sets (a package block that is only a list) that do.
+The plugin's package is the one whose block or manifest carries the plugin's crate, else
+the package of its folder. (caller-compared): each place a plugin compares who calls with
+one fixed name (`get_sender() != "home"`, `calling_app()? != card::LANDING`), with the
+name, read as a list's constant is or from the file of that module's name in the client
+plugin runtime, and whether a package makes it.
+
 A cmake TARGET is a removed name too, when a kept cmake file declared it by a plain name
 (ExternalProject_Add, add_custom_target, add_executable, add_library) in lines that named
 something removed, in that same commit, and no kept cmake file declares it now: the
@@ -110,13 +149,15 @@ passed over, with a note that counts them; only a path named by a script, a sour
 data file can be passed over that way, never an entry of a build list.
 
 Not looked at: comments; prose and recorded evidence (*.md but for the document rule,
-doc/, docs/, *.csv, *.html); lock files, except with --locks. A name in CODE (an account
-in an allow list, a link in a page) is not a finding of this check: it breaks no build.
+doc/, docs/, *.csv, *.html); lock files, except with --locks. A name in CODE (a link in a
+page, an account a page shows) is not a finding of this check: it breaks no build. The one
+exception is a plugin's list of callers (caller-unmade).
 
 The whole tree is read with `git ls-files` and `git grep` only.
 
 usage: check-tree.py [--pending-ok | --as-if-removed] [--locks] [--list FILE]
        check-tree.py --sets NAME[,NAME...]
+       check-tree.py --callers
        check-tree.py --self-test
 
   --pending-ok      a listed path that is still tracked is passed over (with a note), and
@@ -128,6 +169,8 @@ usage: check-tree.py [--pending-ok | --as-if-removed] [--locks] [--list FILE]
   --sets            reads the build lists and the manifests only: for each named package
                     (a set), every package it names and those name in turn, and whether
                     each is declared. Exit 1 when one is not.
+  --callers         the caller rule alone, and its two reports (above). Exit 1 when a
+                    list of callers names an account no package makes.
   --self-test       every rule on a small made-up input that must fail, and on its mended
                     form, which must pass
 
@@ -939,6 +982,578 @@ def check_asked(path, text, graph, removed=()):
 
 # ---------------------------------------------------------------------------- lists
 
+# ---------------------------------------------------------------------------- callers
+
+ACCOUNT = re.compile(r'^[a-z0-9][a-z0-9+-]*$')
+PLUGIN_FOLDERS = ('plugin', 'client-plugin')
+# The calls whose argument is a list of callers: which argument (from 0).
+CALLER_CALLS = {'assert_authorized_with_whitelist': 1, 'is_authorized_with_whitelist': 1,
+                'assert_caller': 0, 'check_caller': 0, 'get_assert_top_level_app': 1}
+CALLER_CALL = re.compile(r'\b(%s)\s*\(' % '|'.join(sorted(CALLER_CALLS)))
+CALLER_ATTRIBUTE = re.compile(r'\bauthorized\s*\(')
+CALLER_WHITELIST = re.compile(r'\bwhitelist\s*=\s*\[')
+CALLER_CONST = re.compile(r'\b(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*([^={}]+?)\s*=\s*')
+CALLER_NAMES_OF = re.compile(r"^&?\s*\[\s*&\s*(?:'static\s+)?str\s*(?:;\s*\d+\s*)?\]$")
+CALLER_ASKED = (r'(?:\b(?:get_sender|sender|calling_app|get_active_app)\s*\(\s*\)\s*\??'
+                r'|\b(?:sender|caller|app)\b)')
+CALLER_FIXED = r'&?\s*("[a-z0-9+-]*"|(?:[A-Za-z_]\w*\s*::\s*)*[A-Z][A-Z0-9_]{2,}\b(?!\s*[(:!]))'
+CALLER_COMPARED = re.compile(r'(?:%s\s*[=!]=\s*%s|%s\s*[=!]=\s*%s)'
+                             % (CALLER_ASKED, CALLER_FIXED, CALLER_FIXED, CALLER_ASKED))
+SERVICE_MACRO = re.compile(r'#\s*\[\s*(?:psibase\s*::\s*)?service\b\s*(\(|\])')
+RUNTIME = 'rust/psibase_client_plugin/src/'
+
+
+def rust_code(text):
+    """A Rust source with its comments blanked: the same length and the same lines, so
+    that a place in it is the place in the file. What is quoted stays."""
+    out, i, n = [], 0, len(text)
+
+    def blank(upto):
+        out.append(''.join(c if c == '\n' else ' ' for c in text[i:upto]))
+
+    while i < n:
+        c = text[i]
+        if text.startswith('//', i):
+            end = text.find('\n', i)
+            end = n if end < 0 else end
+            blank(end)
+            i = end
+        elif text.startswith('/*', i):
+            end = text.find('*/', i + 2)
+            end = n if end < 0 else end + 2
+            blank(end)
+            i = end
+        elif c == '"' or (c == 'r' and re.match(r'r#*"', text[i:i + 8])
+                          and not (i and (text[i - 1].isalnum() or text[i - 1] == '_'))):
+            if c == 'r':
+                hashes = re.match(r'r(#*)"', text[i:i + 8]).group(1)
+                end = text.find('"' + hashes, i + len(hashes) + 2)
+                end = n if end < 0 else end + 1 + len(hashes)
+            else:
+                end = i + 1
+                while end < n and text[end] != '"':
+                    end += 2 if text[end] == '\\' else 1
+                end = min(end + 1, n)
+            out.append(text[i:end])
+            i = end
+        elif c == "'":
+            literal = re.match(r"'(?:\\.[^']*|[^'\\])'", text[i:i + 12])
+            end = i + (literal.end() if literal else 1)
+            out.append(text[i:end])
+            i = end
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+def closing(code, at):
+    """The place of the bracket that closes the one at `at`; the end if none does."""
+    pairs = {'(': ')', '[': ']', '{': '}'}
+    depth, i, n = 0, at, len(code)
+    while i < n:
+        c = code[i]
+        if c == '"':
+            i += 1
+            while i < n and code[i] != '"':
+                i += 2 if code[i] == '\\' else 1
+        elif c in pairs:
+            depth += 1
+        elif c in pairs.values():
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def arguments_of(code, at):
+    """[(start, end)] of the arguments between the bracket at `at` and the one closing it."""
+    end = closing(code, at)
+    spans, start, i = [], at + 1, at + 1
+    while i < end:
+        c = code[i]
+        if c == '"':
+            i += 1
+            while i < end and code[i] != '"':
+                i += 2 if code[i] == '\\' else 1
+        elif c in '([{':
+            i = closing(code, i)
+        elif c == ',':
+            spans.append((start, i))
+            start = i + 1
+        i += 1
+    if code[start:end].strip():
+        spans.append((start, end))
+    return spans
+
+
+def statement_end(code, at):
+    """The place of the `;` that ends the statement begun at `at`; the end if none does."""
+    i, n = at, len(code)
+    while i < n and code[i] != ';':
+        if code[i] == '"':
+            i += 1
+            while i < n and code[i] != '"':
+                i += 2 if code[i] == '\\' else 1
+        elif code[i] in '([{':
+            i = closing(code, i)
+        i += 1
+    return i
+
+
+def line_at(code, at):
+    return code.count('\n', 0, at) + 1
+
+
+class Source:
+    """One Rust file of a plugin: its code, its constants and the functions it defines."""
+
+    def __init__(self, path, text):
+        self.path = path
+        self.code = rust_code(text)
+        self.constants = {}                # name: (type, start, end) of its value
+        for found in CALLER_CONST.finditer(self.code):
+            self.constants.setdefault(found.group(1), (found.group(2), found.end(),
+                                                       statement_end(self.code, found.end())))
+
+
+def names_in(source, start, end, others, seen=None):
+    """The fixed names of a list written in source.code[start:end]: [(name, path, line)].
+    A name is what is quoted there; a constant written there is read where it is
+    defined (in the file, then in `others`, the rest of the crate), and so is a
+    function without arguments that the file defines. A list that is one variable
+    (`&callers`) is read where the variable is set, a few lines above."""
+    seen = set() if seen is None else seen
+    code = source.code
+    piece = code[start:end]
+    found = [(m.group(1), source.path, line_at(code, start + m.start()))
+             for m in STRING.finditer(piece)]
+    variable = re.match(r'^\s*&?\s*(?:mut\s+)?([a-z_]\w*)\s*$', piece)
+    if variable and (source.path, variable.group(1)) not in seen:
+        above = code[max(0, start - 1200):start]
+        let = None
+        for let in re.finditer(r'\blet\s+(?:mut\s+)?%s\b[^=;]*=' % variable.group(1), above):
+            pass
+        if let:
+            seen.add((source.path, variable.group(1)))
+            at = start - len(above) + let.end()
+            found += names_in(source, at, statement_end(code, at), others, seen)
+        return found
+    bare = STRING.sub(lambda m: ' ' * len(m.group(0)), piece)
+    for word in re.finditer(r'\b([A-Za-z_]\w*)\b(\s*\(\s*\))?', bare):
+        name, call = word.group(1), word.group(2)
+        before = bare[:word.start()].rstrip()
+        key = (source.path, name)
+        if key in seen:
+            continue
+        if re.match(r'^[A-Z][A-Z0-9_]{2,}$', name):
+            for other in [source] + [o for o in others if o is not source]:
+                if name in other.constants:
+                    seen.add(key)
+                    _, at, upto = other.constants[name]
+                    found += names_in(other, at, upto, others, seen)
+                    break
+        elif call and not before.endswith(('.', '::')):
+            defined = re.search(r'\bfn\s+%s\s*\(\s*\)[^{;]*\{' % re.escape(name), code)
+            if defined:
+                seen.add(key)
+                found += names_in(source, defined.end() - 1, closing(code, defined.end() - 1),
+                                  others, seen)
+    return found
+
+
+def caller_lists(source, others):
+    """The lists of callers a plugin's file has: [(what the list is, line, [names])],
+    each name (name, path, line) where it is written."""
+    code = source.code
+    lists = []
+    for found in CALLER_CALL.finditer(code):
+        if re.search(r'\bfn\s+$', code[:found.start()]):
+            continue
+        spans = arguments_of(code, found.end() - 1)
+        which = CALLER_CALLS[found.group(1)]
+        if which < len(spans):
+            lists.append(('%s(...)' % found.group(1), line_at(code, found.start()),
+                          names_in(source, spans[which][0], spans[which][1], others)))
+    for found in CALLER_ATTRIBUTE.finditer(code):
+        end = closing(code, found.end() - 1)
+        inside = CALLER_WHITELIST.search(code, found.end(), end)
+        if inside:
+            lists.append(('authorized(..., whitelist = [...])', line_at(code, found.start()),
+                          names_in(source, inside.end() - 1, closing(code, inside.end() - 1),
+                                   others)))
+    for name, (kind, start, end) in sorted(source.constants.items()):
+        if name.endswith('CALLERS') and CALLER_NAMES_OF.match(' '.join(kind.split())):
+            lists.append(('const %s' % name, line_at(code, start),
+                          names_in(source, start, end, others)))
+    return lists
+
+
+def callers_compared(source, others, wider):
+    """The places a plugin's file compares who calls with a fixed name:
+    [(line, the name or None, what is written)]. A constant is read where the file or
+    its crate defines it; one written with its module (`card::LANDING`) also where a
+    file of that module's name among `wider` does."""
+    code = source.code
+    found = []
+    for hit in CALLER_COMPARED.finditer(code):
+        fixed = hit.group(1) or hit.group(2)
+        name = None
+        if fixed.startswith('"'):
+            name = fixed.strip('"')
+        else:
+            parts = [part.strip() for part in fixed.split('::')]
+            pool = [source] + [o for o in others if o is not source]
+            if len(parts) > 1:
+                pool += [o for o in wider if posixpath.basename(o.path) == parts[-2] + '.rs']
+            for other in pool:
+                if parts[-1] in other.constants:
+                    _, at, upto = other.constants[parts[-1]]
+                    value = STRING.match(other.code[at:upto].strip())
+                    name = value.group(1) if value else None
+                    break
+        found.append((line_at(code, hit.start()), name, ' '.join(hit.group(0).split())))
+    return found
+
+
+def is_plugin_source(path):
+    parts = path.split('/')
+    return path.endswith('.rs') and any(part in PLUGIN_FOLDERS for part in parts[:-1]) \
+        and 'tests' not in parts and not path.startswith(NOT_DECLARING + ('tools/basesdk/',))
+
+
+def metadata_of(text):
+    """What a manifest's [package.metadata.psibase] says of accounts: {'services': [..] or
+    None, 'server': name or None, 'accounts': [..], 'plugins': [..], 'made': [..]}, the last
+    being the accounts its postinstall makes with newAccount."""
+    lines, section = [], ''
+    for _, line in toml_lines(text):
+        head = SECTION.match(line)
+        if head:
+            section = head.group(1)
+        elif section == 'package.metadata.psibase':
+            lines.append(line)
+    body = '\n'.join(lines)
+    said = {'services': None, 'server': None, 'accounts': [], 'plugins': [], 'made': []}
+    for key in ('services', 'accounts', 'plugins'):
+        found = re.search(r'(?m)^\s*%s\s*=\s*\[(.*?)\]' % key, body, re.S)
+        if found:
+            said[key] = STRING.findall(found.group(1))
+    found = re.search(r'(?m)^\s*server\s*=\s*"([^"]+)"', body)
+    said['server'] = found.group(1) if found else None
+    for found in re.finditer(r'\bmethod\s*=\s*"newAccount"', body):
+        name = re.compile(r'\bname\s*=\s*"([^"]+)"').search(body, found.end())
+        if name:
+            said['made'].append(name.group(1))
+    return said
+
+
+def service_account(crate, text):
+    """The account of a service crate, read from its src/lib.rs: the name its service
+    macro states, the crate's name when it states none; None when the file has no
+    service of its own (a macro with dispatch = false describes another's)."""
+    code = rust_code(text or '')
+    for found in SERVICE_MACRO.finditer(code):
+        inside = ''
+        if found.group(1) == '(':
+            inside = code[found.end():closing(code, found.end() - 1)]
+        if re.search(r'\bdispatch\s*=\s*"?false', inside):
+            continue
+        name = re.search(r'\bname\s*=\s*"([^"]+)"', inside)
+        return name.group(1) if name else crate.replace('_', '-')
+    return None
+
+
+class Accounts:
+    """The accounts the tree's packages make, and the packages that carry each plugin."""
+
+    def __init__(self):
+        self.made = {}                     # an account: [(the package, where it is said)]
+        self.carried = {}                  # a plugin's crate: [the packages that carry it]
+        self.sets = []                     # the packages that are only a list of packages
+
+    def add(self, account, package, where):
+        if account and '$' not in account and (package, where) not in self.made.get(account, []):
+            self.made.setdefault(account, []).append((package, where))
+
+    def makers(self, account, removed=()):
+        return sorted(set(p for p, _ in self.made.get(account, []) if p not in removed))
+
+
+def accounts_of(cmake, manifests, text_of):
+    """`cmake`: [(path, text)]; `manifests`: {path: text}; `text_of(path)`: a tracked
+    file's text or None. Read: SERVICE and ACCOUNTS of a package block, and the accounts
+    the block's POSTINSTALL file makes (newAccount); for a package cargo-psibase builds,
+    its services' accounts (each service crate's macro), `accounts = [...]` and the
+    newAccount actions of `postinstall` in its manifests."""
+    accounts = Accounts()
+    crates = {}
+    for path in sorted(manifests):
+        if manifests[path] is not None and not path.startswith(NOT_DECLARING):
+            crate, _ = manifest_names(manifests[path])
+            if crate:
+                crates.setdefault(crate, []).append(path)
+
+    def near(crate, beside):
+        """The manifests of the crates named `crate`: first the one that shares the most
+        folders with `beside` (a plugin and its service may carry one name)."""
+        def shared(path):
+            a, b = path.split('/'), beside.split('/')
+            count = 0
+            while count < min(len(a), len(b)) and a[count] == b[count]:
+                count += 1
+            return -count
+        return sorted(crates.get(crate) or crates.get(crate.replace('_', '-')) or [], key=shared)
+
+    for path, text in cmake:
+        if text is None or path.startswith(NOT_DECLARING):
+            continue
+        here = folder_of(path)
+        for name, _, arguments in cmake_commands(text):
+            texts = [a[0] for a in arguments]
+            if name == 'psibase_package' and 'NAME' in texts[:-1]:
+                own = texts[texts.index('NAME') + 1]
+                bare = [word for word, _, quoted in arguments if not quoted]
+                if 'PACKAGE_DEPENDS' in bare and own not in accounts.sets and not \
+                        set(bare) & set(('SERVICE', 'ACCOUNTS', 'DATA', 'SITE', 'POSTINSTALL')):
+                    accounts.sets.append(own)
+                at = 0
+                while at < len(arguments):
+                    word, line, quoted = arguments[at]
+                    where = '%s:%d' % (path, line)
+                    for crate in OUTPUT_OF.findall(word):
+                        for spelled in set((crate, crate.replace('_', '-'))):
+                            accounts.carried.setdefault(spelled, [])
+                            if own not in accounts.carried[spelled]:
+                                accounts.carried[spelled].append(own)
+                    if word == 'SERVICE' and not quoted and at + 1 < len(arguments):
+                        accounts.add(texts[at + 1], own, where)
+                    elif word == 'POSTINSTALL' and not quoted and at + 1 < len(arguments):
+                        script = join(here, re.sub(r'^\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/', '',
+                                                   texts[at + 1]))
+                        try:
+                            actions = json.loads(text_of(script) or '[]') if script else []
+                        except ValueError:
+                            actions = []
+                        for action in actions if isinstance(actions, list) else []:
+                            if isinstance(action, dict) and action.get('method') == 'newAccount' \
+                                    and isinstance(action.get('data'), dict):
+                                accounts.add(str(action['data'].get('name') or ''), own,
+                                             '%s (newAccount)' % script)
+                    elif word == 'ACCOUNTS' and not quoted:
+                        at += 1
+                        while at < len(arguments) and (arguments[at][2]
+                                                       or not KEYWORD.match(texts[at])):
+                            accounts.add(texts[at], own, '%s:%d' % (path, arguments[at][1]))
+                            at += 1
+                        continue
+                    at += 1
+        _, built, _ = cmake_packages(path, text)
+        for folder, line, stem in built:
+            root = folder + '/Cargo.toml' if folder else None
+            if manifests.get(root) is None:
+                continue
+            crate, package = manifest_names(manifests[root])
+            package = package or crate or stem
+            said = metadata_of(manifests[root])
+            for account in said['accounts']:
+                accounts.add(account, package, root)
+            for account in said['made']:
+                accounts.add(account, package, '%s (newAccount)' % root)
+            todo = [(name, near(name, root)) for name in said['services']] \
+                if said['services'] is not None else [(crate, [root])]
+            done = set()
+            while todo:
+                name, places = todo.pop(0)
+                manifest = account = None
+                for manifest in places:
+                    account = service_account(name, text_of(folder_of(manifest) + '/src/lib.rs'))
+                    if account:
+                        break
+                if not account or manifest in done:
+                    continue
+                done.add(manifest)
+                own = metadata_of(manifests[manifest])
+                accounts.add(account, package, folder_of(manifest) + '/src/lib.rs')
+                for account in own['made']:
+                    accounts.add(account, package, '%s (newAccount)' % manifest)
+                for plugin in own['plugins']:
+                    accounts.carried.setdefault(plugin, [])
+                    if package not in accounts.carried[plugin]:
+                        accounts.carried[plugin].append(package)
+                if own['server']:
+                    todo.append((own['server'], near(own['server'], manifest)))
+    return accounts
+
+
+def crate_finder(manifests):
+    """A function: the folder of the crate a file is in (the nearest Cargo.toml above)."""
+    folders = set(folder_of(name) for name in manifests)
+    known = {}
+
+    def crate_of(name):
+        start = folder = folder_of(name)
+        while folder not in known:
+            if folder in folders or not folder:
+                known[folder] = folder
+                break
+            folder = folder_of(folder)
+        known[start] = known[folder]
+        return known[start]
+    return crate_of
+
+
+def callers_of(plugins, crate_of, runtime=()):
+    """`plugins`: {path: text} of the plugins' Rust files; `crate_of(path)`: the folder of
+    a file's crate; `runtime`: [(path, text)] of the client plugin runtime, where a
+    constant a plugin compares with may be defined. Returns the lists of callers
+    [(path, line, what the list is, [(name, path, line)])] and the comparisons
+    [(path, line, the name or None, what is written)]."""
+    crates = {}
+    for path in sorted(plugins):
+        if plugins[path] is not None:
+            crates.setdefault(crate_of(path), []).append(Source(path, plugins[path]))
+    wider = [Source(path, text) for path, text in runtime if text is not None]
+    for sources in crates.values():
+        wider += sources
+    lists, compared = [], []
+    for crate in sorted(crates):
+        for source in crates[crate]:
+            lists += [(source.path, line, what, names)
+                      for what, line, names in caller_lists(source, crates[crate])]
+            compared += [(source.path, line, name, written) for line, name, written
+                         in callers_compared(source, crates[crate], wider)]
+    return lists, compared
+
+
+def length_of(name):
+    """What the accounts service does with a name of this length (it gives a name of 8
+    characters or more to whoever asks: MIN_ALLOWED_ACCOUNT_LENGTH)."""
+    return '%d characters: %s' % (len(name), 'accounts gives such a name to whoever asks'
+                                  if len(name) >= 8 else 'under the 8 that anybody may take')
+
+
+def check_callers(lists, accounts, removed=()):
+    """caller-unmade: a fixed name in a plugin's list of callers that no package of the
+    tree makes an account of. Said once for each place the name is written."""
+    written = {}
+    for path, line, what, names in lists:
+        for name, at, number in names:
+            if ACCOUNT.match(name):
+                written.setdefault((at, number, name), []).append((path, line, what))
+    found = []
+    for (at, number, name), uses in sorted(written.items()):
+        if accounts.makers(name, removed):
+            continue
+        gone = accounts.makers(name)
+        why = 'made only by %s, which is removed' % ', '.join(gone) if gone \
+            else 'no package of the tree makes the account'
+        path, line, what = uses[0]
+        where = '%s at %s' % (what, 'line %d' % line if path == at else '%s:%d' % (path, line))
+        if len(uses) > 1:
+            where = '%d lists, the first %s' % (len(uses), where)
+        found.append(Finding(at, number, 'caller-unmade',
+                             '%s, a caller let through by name in %s (%s): %s'
+                             % (name, where, length_of(name), why)))
+    return found
+
+
+def callers_undepended(lists, accounts, graph, crate_names):
+    """For a report (caller-apart): a name in a list of callers whose account is made,
+    but by no package that the plugin's own package names, itself or through what it
+    names. The plugin's package is the one whose block or manifest carries the plugin's
+    crate; where none says so, the package of the folder. `crate_names`: {a crate's
+    folder: its name}. Returns [(path, line, name, the makers, the plugin's packages
+    that do not reach one (None: its package is not known), the sets that hold such a
+    package and no maker)]."""
+    reach = {}
+
+    def reached(package):
+        if package not in reach:
+            reach[package] = set(closure_of(graph, package)[0])
+        return reach[package]
+    written = {}
+    for path, line, what, names in lists:
+        for name, at, number in names:
+            if ACCOUNT.match(name) and accounts.makers(name):
+                written.setdefault((at, number, name), set()).add(path)
+    found = []
+    for (at, number, name), paths in sorted(written.items()):
+        makers = accounts.makers(name)
+        carriers = set()
+        for path in paths:
+            folder = path
+            while folder and folder not in crate_names:
+                folder = folder_of(folder)
+            carried = accounts.carried.get(crate_names.get(folder), [])
+            parts = path.split('/')
+            if not carried and len(parts) > 3 and '/'.join(parts[:2]) in PACKAGE_FOLDERS \
+                    and parts[2] in graph.declared:
+                carried = [parts[2]]
+            carriers |= set(carried)
+        lacking = sorted(c for c in carriers if not set(makers) & reached(c))
+        if not carriers or lacking:
+            without = sorted(s for s in accounts.sets
+                             if any(c in reached(s) for c in lacking)
+                             and not set(makers) & reached(s))
+            found.append((at, number, name, makers, lacking or None, without))
+    return found
+
+
+def show_callers(top):
+    """Prints the caller rule's findings, then the two reports that are not findings."""
+    tracked = [name for name in removedlist.git(top, 'ls-files', '-z').split('\0') if name]
+    known = set(tracked)
+    texts = {}
+
+    def text_of(name):
+        if name not in texts:
+            texts[name] = read(top, name) if name in known else None
+        return texts[name]
+    cmake = [(name, text_of(name)) for name in tracked if is_cmake(name)]
+    manifests = dict((name, text_of(name)) for name in tracked
+                     if posixpath.basename(name) == 'Cargo.toml')
+    graph = packages_of(cmake, manifests)
+    accounts = accounts_of(cmake, manifests, text_of)
+    plugins = dict((name, text_of(name)) for name in tracked if is_plugin_source(name))
+    runtime = [(name, text_of(name)) for name in tracked
+               if name.startswith(RUNTIME) and name.endswith('.rs')]
+    lists, compared = callers_of(plugins, crate_finder(manifests), runtime)
+    findings = check_callers(lists, accounts)
+    for finding in findings:
+        print(finding)
+    named = set(name for _, _, _, names in lists for name, _, _ in names if ACCOUNT.match(name))
+    print('check-tree: callers: %d findings; %d lists of callers in %d files of plugins name '
+          '%d accounts; the build lists and manifests make %d accounts'
+          % (len(findings), len(lists), len(set(path for path, _, _, _ in lists)), len(named),
+             len(accounts.made)))
+    crate_names = dict((folder_of(name), manifest_names(text)[0])
+                       for name, text in manifests.items() if text is not None)
+    apart = callers_undepended(lists, accounts, graph, crate_names)
+    print("check-tree: callers: REPORTED, no finding: %d names whose account is made by a "
+          "package that the plugin's own package does not name, itself or through what it "
+          "names (sets read: %s)" % (len(apart), ', '.join(accounts.sets) or 'none'))
+    for path, line, name, makers, lacking, without in apart:
+        print('%s:%d: (caller-apart) %s (%s) is made by %s, which %s; sets with the plugin '
+              'and without the account: %s'
+              % (path, line, name, length_of(name), ', '.join(makers),
+                 '%s does not name' % ', '.join(lacking) if lacking
+                 else "may not be named by the plugin's package, which is not known",
+                 ', '.join(without) or 'none'))
+    print('check-tree: callers: REPORTED, no finding: %d places a plugin compares who calls '
+          'with one fixed name' % len(compared))
+    for path, line, name, written in compared:
+        if name is None:
+            said = 'the name is not read'
+        elif accounts.makers(name):
+            said = '%s, made by %s' % (name, ', '.join(accounts.makers(name)))
+        else:
+            said = '%s (%s), WHICH NO PACKAGE OF THE TREE MAKES' % (name, length_of(name))
+        print('%s:%d: (caller-compared) %s: %s' % (path, line, written, said))
+    return 1 if findings else 0
+
+
 def check_apps_toml(path, text, ctx):
     found = []
     here = folder_of(path)
@@ -1344,6 +1959,13 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
             text = read(top, name)             # (not kept: most of the tree's sources)
             if text is not None:
                 findings += check_asked(name, text, graph, ctx.packages)
+    known = set(kept)
+    accounts = accounts_of([(name, text_of(name)) for name in cmake],
+                           dict((name, text_of(name)) for name in cargo),
+                           lambda name: read(top, name) if name in known else None)
+    plugins = dict((name, read(top, name)) for name in kept if is_plugin_source(name))
+    findings += check_callers(callers_of(plugins, crate_finder(cargo))[0], accounts,
+                              ctx.packages)
     for name in kept:
         base = posixpath.basename(name)
         if name == 'APPS.toml':
@@ -1599,6 +2221,51 @@ SELF_CASES = [
      'await P(["boot", "-p", "Prod", ...source, "Kept"]);\n'
      'const r = await P(["install", "--package-source", NEWER, "-y", "--sign", key, "Other"]);\n'
      'chromeTop(host, "install", "Install");\n'),
+    # A plugin's lists of callers. The made-up tree beside them is SELF_CALLER_LISTS and
+    # SELF_CALLER_FILES: `kept`, `kept-acct`, `spare`, `made`, `made+1`, `made-spare` and
+    # `made-acct` are accounts its packages make; no package makes `gone-app` or `gone-too`.
+    # The list handed to the check, the list a function of the file gives, and an entry
+    # that is no fixed name (the app that is open); a name in a comment is not read.
+    ('caller-unmade', 'packages/user/Kept/plugin/src/lib.rs',
+     'fn partners() -> Vec<String> {\n    vec!["made+1".into(), "gone-app".into()]\n}\n'
+     'fn set(owner: String) -> Result<(), Error> {\n'
+     '    assert_authorized_with_whitelist(FunctionName::set, partners())?;\n'
+     '    assert_authorized_with_whitelist(\n        FunctionName::other,\n'
+     '        vec![Client::get_active_app(), "kept".into()],\n    )\n}\n',
+     'fn partners() -> Vec<String> {\n    vec!["made+1".into()] // not "gone-app"\n}\n'
+     'fn set(owner: String) -> Result<(), Error> {\n'
+     '    assert_authorized_with_whitelist(FunctionName::set, partners())?;\n'
+     '    /* vec!["gone-app".into()] */\n'
+     '    assert_authorized_with_whitelist(\n        FunctionName::other,\n'
+     '        vec![Client::get_active_app(), "kept".into()],\n    )\n}\n'),
+    # The attribute's list, whose entries are constants: said where the name is written.
+    ('caller-unmade', 'packages/user/Kept/plugin/src/plugin.rs',
+     'pub const HOME_PAGE_APP: &str = "gone-app";\nconst RESOURCE_APP: &str = "made";\n'
+     '#[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]\n'
+     'fn query() {}\n'
+     '#[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]\nfn token() {}\n',
+     'const RESOURCE_APP: &str = "made";\n'
+     '#[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]\nfn query() {}\n'
+     '#[psibase_plugin::authorized(None)]\nfn token() {}\n'),
+    # A constant list of callers; a list handed to the plugin's own helper, through a
+    # variable set above; the helper's other argument is not a caller ("setname"), and a
+    # table of another kind under such a name is not a list of names.
+    ('caller-unmade', 'packages/user/Kept/plugin/src/logic.rs',
+     'pub const NEW_ACCOUNT_CALLERS: [&str; 2] = ["gone-app", "kept-acct"];\n'
+     "const CREATORS: [&'static str; 2] = [\"spare\", \"gone-too\"];\n"
+     'fn fuel() {\n    let mut callers = Self::CREATORS.to_vec();\n'
+     '    callers.push(&receiver);\n    assert_caller(&callers, "fuel");\n'
+     '    assert_caller(&["made-spare", &host::client::get_receiver()], "setname");\n}\n',
+     'pub const NEW_ACCOUNT_CALLERS: [&str; 1] = ["kept-acct"];\n'
+     "const CREATORS: [&'static str; 1] = [\"spare\"];\n"
+     'pub const CALLERS: &[(&str, Caller)] = &[("login", Host), ("card", OtherApp)];\n'
+     'fn fuel() {\n    let mut callers = Self::CREATORS.to_vec();\n'
+     '    callers.push(&receiver);\n    assert_caller(&callers, "fuel");\n'
+     '    assert_caller(&["made-spare", &host::client::get_receiver()], "setname");\n}\n'),
+    # An account that only a removed package makes (GoneService) is not made.
+    ('caller-unmade', 'packages/user/Kept/plugin/src/removed.rs',
+     'assert_authorized_with_whitelist(FunctionName::set, vec!["gone-svc".into()])?;\n',
+     'assert_authorized_with_whitelist(FunctionName::set, vec!["made-acct".into()])?;\n'),
 ]
 
 # For target-gone: a kept cmake file as it stood with the removed app, and as it is now.
@@ -1668,6 +2335,72 @@ SELF_SETS_MANIFEST = (
     '[package.metadata.psibase.dependencies]\nMade = "0.29.0"\n')
 
 
+# For caller-unmade: the rest of a tree beside the plugin file a case gives. Kept makes
+# `kept`, `r-kept`, `spare` and, by its POSTINSTALL file, `kept-acct`; it carries the crate
+# kept-plugin and names Other, which makes `other`. Made is built by cargo-psibase: its
+# service crate `made` states no name (the plugin beside it has the crate's name too, and
+# is no service), its query service states `made+1` after a comment and a description of
+# another's service; `made-spare` and `made-acct` are its plain accounts. Apart makes
+# `apart` and GoneService, a removed package, `gone-svc`. DevDefault and TestDefault are
+# sets: only lists.
+SELF_CALLER_LISTS = (
+    'psibase_package(\n    NAME Kept\n    ACCOUNTS spare # a plain account\n'
+    '    SERVICE kept\n        SERVER r-kept\n'
+    '        DATA ${Plugins_OUTPUT_FILE_kept_plugin} /plugin.wasm\n    SERVICE r-kept\n'
+    '    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Kept/postinstall.json\n'
+    '    PACKAGE_DEPENDS "Other(^0.29.0)"\n)\n'
+    'psibase_package(\n    NAME Other\n    SERVICE other\n)\n'
+    'psibase_package(\n    NAME Apart\n    SERVICE apart\n)\n'
+    'psibase_package(\n    NAME GoneService\n    SERVICE gone-svc\n)\n'
+    'cargo_psibase_package(\n    OUTPUT ${SERVICE_DIR}/Made.psi\n'
+    '    PATH packages/user/Made\n)\n'
+    'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept Made\n)\n'
+    'psibase_package(\n    NAME TestDefault\n    PACKAGE_DEPENDS Kept Apart\n)\n')
+SELF_CALLER_FILES = {
+    'packages/user/Kept/postinstall.json':
+        '[{"sender": "kept", "service": "accounts", "method": "newAccount",\n'
+        '  "data": {"name": "kept-acct", "authService": "auth-any"}},\n'
+        ' {"sender": "kept", "service": "kept", "method": "init", "data": {"name": "no"}}]\n',
+    'packages/user/Kept/plugin/Cargo.toml': '[package]\nname = "kept-plugin"\n',
+    'packages/user/Made/Cargo.toml':
+        '[package]\nname = "made-pkg"\n\n[package.metadata.psibase]\npackage-name = "Made"\n'
+        'services = ["made"]\naccounts = [\n    "made-spare",\n]\n',
+    'packages/user/Made/plugin/Cargo.toml': '[package]\nname = "made"\n',
+    'packages/user/Made/plugin/src/lib.rs': 'bindings::export!(Made with_types_in bindings);\n',
+    'packages/user/Made/service/Cargo.toml':
+        '[package]\nname = "made"\n\n[package.metadata.psibase]\nserver = "r-made"\n'
+        'postinstall = [\n    { sender = "accounts", service = "accounts", '
+        'method = "newAccount", data = { name = "made-acct", authService = "auth-any" } },\n]\n',
+    'packages/user/Made/service/src/lib.rs':
+        '#[psibase::service(tables = "tables")]\nmod service {}\n',
+    'packages/user/Made/query/Cargo.toml': '[package]\nname = "r-made"\n',
+    'packages/user/Made/query/src/lib.rs':
+        '// #[psibase::service(name = "not-this")]\n'
+        '#[psibase::service(name = "other", dispatch = false)]\nmod other {}\n'
+        '#[psibase::service(\n    name = "made+1",\n    query = "Query"\n)]\nmod service {}\n',
+}
+# For the two reports: `other` is made by a package Kept names, `apart` and `made` by
+# packages it does not; and three comparisons of who calls with a fixed name: a quoted
+# one, a constant of the runtime's that no package makes, and one that is not read.
+SELF_CALLER_REPORTS = (
+    'fn set() -> Result<(), Error> {\n    assert_authorized_with_whitelist(\n'
+    '        FunctionName::set,\n'
+    '        vec!["other".into(), "apart".into(), "made".into()],\n    )?;\n'
+    '    if Client::get_sender() != "apart" {}\n'
+    '    if host::sender() == card::LANDING {}\n'
+    '    if calling_app()? != logic::ELSEWHERE {}\n}\n')
+
+
+def self_callers(path, text, ctx):
+    """The caller rule on one plugin file of a case, beside the made-up rest of a tree."""
+    manifests = dict((name, body) for name, body in SELF_CALLER_FILES.items()
+                     if name.endswith('Cargo.toml'))
+    accounts = accounts_of([('CMakeLists.txt', SELF_CALLER_LISTS)], manifests,
+                           SELF_CALLER_FILES.get)
+    lists, _ = callers_of({path: text}, crate_finder(manifests))
+    return check_callers(lists, accounts, ctx.packages)
+
+
 def self_packages(path, text, ctx):
     """The package rule on one file of a case, beside the made-up rest of a tree."""
     cmake = [('declared.cmake', SELF_DECLARED)]
@@ -1696,6 +2429,8 @@ def self_check(path, text, ctx):
     crate = 'packages/user/Kept/service' if path.endswith('.rs') else None
     found = check_asked(path, text, packages_of([('declared.cmake', SELF_DECLARED)],
                                                 SELF_MANIFESTS), ctx.packages)
+    if is_plugin_source(path):
+        found += self_callers(path, text, ctx)
     for number, line in enumerate(text.split('\n'), 1):
         found += check_line(path, number, line, ctx, crate)
     return found
@@ -1760,6 +2495,43 @@ def self_test():
     print('%s %-15s %-45s a removed package that a block still declares is said: %s'
           % ('ok   ' if fine else 'WRONG', 'package-asked',
              'asked for while its block is still there', ', '.join(said) or 'none'))
+    # The accounts a made-up tree makes, and what the two reports of --callers say.
+    manifests = dict((name, body) for name, body in SELF_CALLER_FILES.items()
+                     if name.endswith('Cargo.toml'))
+    lists_of = [('CMakeLists.txt', SELF_CALLER_LISTS)]
+    accounts = accounts_of(lists_of, manifests, SELF_CALLER_FILES.get)
+    made = dict((name, accounts.makers(name)) for name in accounts.made)
+    fine = made == {
+        'spare': ['Kept'], 'kept': ['Kept'], 'r-kept': ['Kept'], 'kept-acct': ['Kept'],
+        'other': ['Other'], 'apart': ['Apart'], 'gone-svc': ['GoneService'],
+        'made': ['Made'], 'made+1': ['Made'], 'made-spare': ['Made'], 'made-acct': ['Made']} \
+        and accounts.makers('gone-svc', {'GoneService'}) == [] \
+        and accounts.carried.get('kept-plugin') == ['Kept'] \
+        and accounts.sets == ['DevDefault', 'TestDefault']
+    wrong += not fine
+    print('%s %-15s %-45s 11 accounts of 5 packages, by a block, a manifest, a service '
+          'macro and newAccount: %d read' % ('ok   ' if fine else 'WRONG', 'the accounts',
+                                             'what the packages of a tree make', len(made)))
+    plugin = 'packages/user/Kept/plugin/src/lib.rs'
+    lists, compared = callers_of(
+        {plugin: SELF_CALLER_REPORTS}, crate_finder(manifests),
+        [('rust/psibase_client_plugin/src/card.rs', 'pub const LANDING: &str = "gone-app";\n')])
+    crate_names = dict((folder_of(name), manifest_names(body)[0])
+                       for name, body in manifests.items())
+    apart = callers_undepended(lists, accounts, packages_of(lists_of, manifests), crate_names)
+    fine = apart == [(plugin, 4, 'apart', ['Apart'], ['Kept'], ['DevDefault']),
+                     (plugin, 4, 'made', ['Made'], ['Kept'], ['TestDefault'])] \
+        and not check_callers(lists, accounts)
+    wrong += not fine
+    print('%s %-15s %-45s of 3 made accounts in a list, 2 are of packages the plugin\'s own '
+          'does not name: %s' % ('ok   ' if fine else 'WRONG', '--callers', plugin,
+                                 ', '.join(row[2] for row in apart) or 'none'))
+    fine = [(line, name) for _, line, name, _ in compared] == [(6, 'apart'), (7, 'gone-app'),
+                                                                (8, None)]
+    wrong += not fine
+    print('%s %-15s %-45s 3 comparisons of who calls with a fixed name: %s'
+          % ('ok   ' if fine else 'WRONG', '--callers', plugin,
+             ', '.join(str(name) for _, _, name, _ in compared) or 'none'))
     for rule, path, bad, good in SELF_CASES:
         failing = [f for f in self_check(path, bad, ctx) if f.rule == rule]
         passing = self_check(path, good, ctx)
@@ -1816,7 +2588,7 @@ RULES = ('still-tracked', 'cmake-subdir', 'cmake-path', 'cmake-test', 'cmake-tar
          'package-dep', 'package-unknown', 'package-index', 'package-file', 'cargo-member',
          'cargo-path', 'cargo-dep',
          'cargo-profile', 'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'package-asked',
-         'script-path', 'source-path', 'data-path', 'yarn-lock')
+         'caller-unmade', 'script-path', 'source-path', 'data-path', 'yarn-lock')
 
 
 def main(argv):
@@ -1826,6 +2598,12 @@ def main(argv):
     if len(arguments) == 2 and arguments[0] == '--sets':
         try:
             return show_sets(removedlist.toplevel(), arguments[1].split(','))
+        except RuntimeError as error:
+            print('check-tree: %s; nothing was checked' % error)
+            return 3
+    if arguments == ['--callers']:
+        try:
+            return show_callers(removedlist.toplevel())
         except RuntimeError as error:
             print('check-tree: %s; nothing was checked' % error)
             return 3
