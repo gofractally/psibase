@@ -72,6 +72,20 @@ const acctNotice = async (page) => {
     return (await page.locator("#acct-notice").innerText()).trim();
 };
 
+const fresh = await person("B", true);
+await step(fresh, "a signing key can be imported directly without first failing a passkey login", async (page) => {
+    await toFirstScreen(page);
+    check((await page.innerText("#start-other")).includes("128 hex"), "missing secret key format");
+    check((await page.innerText("#start-import")).includes("PEM or WIF"), "missing signing key formats");
+    await page.click("#start-import");
+    check((await notice(page)).includes("Enter a username"), "import skipped username validation");
+    await page.fill("#start-name", K);
+    await page.click("#start-import");
+    await page.waitForSelector("#import-key", { timeout: 60000 });
+    check((await page.inputValue("#import-for")) === K, "the import lost the account name");
+    return "The signing key form opened for the requested account";
+});
+
 await step(a, `${K} is an account and this device has no passkey for it: the vault's page asks, the visitor has none, and the first screen offers recovery and a key file`, async (page) => {
     await toFirstScreen(page);
     await page.fill("#start-name", K);

@@ -1362,9 +1362,11 @@
                     </button>
                         </div>
                     </form>
-                    <!-- Another way than a passkey: the account's secret key, which is typed on the vault's page and
-                         nowhere else (src/sign-in/passkey.ts `chooseOtherWay`). Small secondary text, not a button. -->
-                    <p class="si-below si-other"><button class="si-link" id="start-other" type="button">Other options</button></p>
+                    <div class="si-below si-other">
+                        <button class="si-link" id="start-other" type="button">Use a secret key (128 hex characters)</button>
+                        <div><button class="si-link" id="start-import" type="button" aria-describedby="start-import-hint">Import a signing key (PEM or WIF)</button></div>
+                        <p class="si-hint" id="start-import-hint">This browser may ask for a passkey to start a session. It doesn't have to be the account's passkey.</p>
+                    </div>
                     <p class="si-below" id="below" hidden></p>
 
                     <!-- A first account starts with a sign-in provider, which says the
