@@ -314,7 +314,7 @@ await step(a, `the chain cannot be asked: on a browser that still lists ${A}, an
     const listed = ((await remembered(a)).accounts?.accounts ?? []).filter((e) => e.held !== false).map((e) => e.name);
     check(listed.includes(A), `the browser lists ${listed.join(", ") || "nobody"}`);
     // The account's record cannot be read; everything else answers.
-    const record = `${S}://auth-sig.${root}/graphql`;
+    const record = `${S}://auth-sig.${root}/pql`;
     let refused = 0;
     await page.route(record, (route) => {
         refused++;
