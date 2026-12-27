@@ -704,6 +704,76 @@ mod refused_descriptions {
         );
     }
 
+    /// A table written as a text, and a text written as a number: each
+    /// is told what it is to be.
+    #[test]
+    fn a_thing_written_as_another_kind_of_value() {
+        for (name, description, files, said) in [
+            (
+                "index-text",
+                "account = \"x\"\nindex = \"one\"\n[service]\n",
+                [CRATE],
+                "app.toml line 2: an index service is a table with its number: [index.1]",
+            ),
+            (
+                "lib-text",
+                "account = \"x\"\nlib = \"z\"\n[service]\n",
+                [CPP],
+                "app.toml line 2: an outside library is a table with its name: [lib.NAME]",
+            ),
+            (
+                "lib-name-text",
+                "account = \"x\"\n[service]\n[lib]\nz = \"https://example.org/z\"\n",
+                [CPP],
+                "app.toml line 4: an outside library is a table: write [lib.z] on a line of its own, and its keys under it",
+            ),
+            (
+                "pages-text",
+                "pages = \"site\"\n",
+                [("site/index.html", "")],
+                "app.toml line 1: `pages` is a table: write [pages] on a line of its own, and its keys under it",
+            ),
+            (
+                "policy-text",
+                "[pages]\npolicy = \"default-src 'self'\"\n",
+                [("site/index.html", "")],
+                "app.toml line 2: the policy is a table: write [pages.policy], and under it the parts that differ",
+            ),
+            (
+                "dependencies-text",
+                "account = \"x\"\ndependencies = \"tokens\"\n[service]\n",
+                [CRATE],
+                "app.toml line 2: `dependencies` is a table: write [dependencies], and under it a line for each service: account = \"why\"",
+            ),
+            (
+                "place-number",
+                "account = \"x\"\n[service]\nsource = 5\n",
+                [CRATE],
+                "app.toml line 3: [service] source is a place in quotes: \"src\"",
+            ),
+            (
+                "build-number",
+                "[pages]\nbuild = 5\noutput = \"dist\"\n",
+                [("site/index.html", "")],
+                "app.toml line 2: [pages] build is a text in quotes",
+            ),
+            (
+                "stack-none",
+                "account = \"x\"\n[service]\nstack-size = 0\n",
+                [CPP],
+                "app.toml line 3: [service] stack-size is a number of bytes: stack-size = 32768",
+            ),
+            (
+                "reason-blank",
+                "account = \"x\"\n[service]\n[dependencies]\ntokens = \"  \"\n",
+                [CRATE],
+                "app.toml line 4: [dependencies] tokens says in words why the app needs it: tokens = \"why\"",
+            ),
+        ] {
+            assert_eq!(refused(name, description, &files), said);
+        }
+    }
+
     #[test]
     fn a_project_with_no_description() {
         let project = Project::new("no-description", &[CRATE]);
@@ -885,6 +955,18 @@ mod taken_descriptions {
         assert_eq!(app.account, None);
         assert!(app_build::manifest(&app)
             .starts_with("{\n    \"site\": {\n        \"single-page\": true,\n"));
+    }
+
+    /// A folder may be named with the stroke after it.
+    #[test]
+    fn a_place_named_with_a_stroke_after_it() {
+        let app = taken(
+            "stroke",
+            "account = \"x\"\n[service]\nsource = \"svc/\"\n",
+            &[("svc/Cargo.toml", "[package]\nname = \"x-service\"\n")],
+        );
+        assert_eq!(app.units[0].source, "svc");
+        assert_eq!(app.units[0].language, rust("x-service"));
     }
 
     /// A reason is written into the manifest as a text, whatever is in it.
