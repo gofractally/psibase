@@ -736,11 +736,10 @@ endforeach()
 # no chain crate in it, so no WASI. It goes beside the app's client plugin,
 # in the directory its package takes its site's files from.
 set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
-# The terminal views of the wallet and the profile
-# (`/cli/cli.wasm` of tokens and profiles): what clpsi runs from
-# each app's site, and what the web terminal (`cli`) runs, the same
-# file. Each goes beside its app's client plugin
-# (gofractally/psibase#2439).
+# The terminal views of the apps listed here (`/cli/cli.wasm` of
+# each): what clpsi, the terminal client, runs from each app's site;
+# no page of the base runs one. Each goes beside its app's client
+# plugin (gofractally/psibase#2439).
 set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
