@@ -608,7 +608,7 @@ fn write_console_is_imported_on_a_debug_chain_only() {
         bytes(&mut data, &[]);
         word(&mut data, 3);
         word(&mut data, 16);
-        word(&mut data, 0);
+        word(&mut data, 2);
         bytes(&mut data, key);
         bytes(&mut data, value);
         word(&mut data, 0);
@@ -709,7 +709,7 @@ fn native_put(key: &[u8], value: &[u8]) -> Vec<u8> {
     bytes(&mut data, &[]);
     word(&mut data, 3);
     word(&mut data, 16);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, key);
     bytes(&mut data, value);
     word(&mut data, 0);
@@ -945,7 +945,7 @@ fn native_remove(key: &[u8]) -> Vec<u8> {
     bytes(&mut data, &[]);
     word(&mut data, 3);
     word(&mut data, 17);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, key);
     data
 }
@@ -1133,7 +1133,7 @@ fn native_remove_range(lower: &[u8], upper: &[u8]) -> Vec<u8> {
     bytes(&mut data, &[]);
     word(&mut data, 3);
     word(&mut data, 19);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, lower);
     bytes(&mut data, upper);
     word(&mut data, 0);
@@ -1158,7 +1158,7 @@ fn native_puts(rows: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
     word(&mut data, 3);
     for (key, value, flags) in rows {
         word(&mut data, 16);
-        word(&mut data, 0);
+        word(&mut data, 2);
         bytes(&mut data, key);
         bytes(&mut data, value);
         word(&mut data, *flags);
@@ -2237,6 +2237,9 @@ fn modes_and_local_checks() {
         // It has no database handle and can come by none: every call on a
         // handle finds none, nothing can be exported, and what it imports
         // is an empty list (a close of handle 0 after it finds no handle).
+        // (The two handles a service starts with are not made for it: the
+        // cases with handle 1, and those of a listed verify service, are
+        // after this table.)
         (
             "by id: kvOpenAt",
             DbMode::verify(),
@@ -2577,6 +2580,63 @@ fn modes_and_local_checks() {
             failures.push(format!("{name}: expected {expected:?}, got {error:?}"));
         }
     }
+    // NEITHER KIND OF VERIFY CODE HAS THE TWO HANDLES A SERVICE STARTS
+    // WITH (gofractally/psibase#3406, rule 6). Each call that names a
+    // handle finds none under number 0 and none under number 1: the code
+    // a claim names by its id, and a listed verify service.
+    let naming = |handle: u32| -> Vec<(&str, Vec<u8>)> {
+        let key = || Bytes(b"k".to_vec());
+        let none = || Bytes(vec![]);
+        vec![
+            (
+                "kvOpenAt",
+                script(&[(12, vec![U32(handle), none(), U32(1)])]),
+            ),
+            ("kvClose", script(&[(13, vec![U32(handle)])])),
+            (
+                "kvPut",
+                script(&[(16, vec![U32(handle), key(), key(), U32(0)])]),
+            ),
+            ("kvRemove", script(&[(17, vec![U32(handle), key()])])),
+            (
+                "kvGet",
+                script(&[(18, vec![U32(handle), key(), U32(8), U32(0)])]),
+            ),
+            (
+                "kvRemoveRange",
+                script(&[(19, vec![U32(handle), none(), none(), U32(0), U32(1)])]),
+            ),
+            (
+                "kvScan",
+                script(&[(
+                    2,
+                    vec![U32(handle), none(), none(), U32(0), U32(64), U32(1), U32(8)],
+                )]),
+            ),
+            (
+                "exportHandles",
+                script(&[(14, vec![Bytes(psio::to_pssz(&vec![handle]))])]),
+            ),
+        ]
+    };
+    let mut named = 0;
+    for (kind, mode) in [
+        ("by id", DbMode::verify()),
+        ("listed", DbMode::verify_listed()),
+    ] {
+        for handle in [0, 1] {
+            for (call, data) in naming(handle) {
+                let error = run_in(&chain, mode, data);
+                if error.as_deref() != Some(NO_HANDLE) {
+                    failures.push(format!(
+                        "{kind}: {call} of handle {handle}: expected {NO_HANDLE:?}, got {error:?}"
+                    ));
+                }
+                named += 1;
+            }
+        }
+    }
+    assert_eq!(named, 32);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!("{} cases", table.len());
 }
@@ -2596,8 +2656,9 @@ fn storage_usage_is_as_the_vectors_say() {
             data.extend_from_slice(&(b.len() as u32).to_le_bytes());
             data.extend_from_slice(b);
         };
-        // kvOpen: handle 0 the service database (read and write), handle 1
-        // the write-only database (write)
+        // kvOpen: handle 2 the service database (read and write), handle 3
+        // the write-only database (write): the first two numbers after
+        // the two a service starts with
         for (db, mode) in [(0, 3), (1, 2)] {
             word(&mut data, 11);
             word(&mut data, db);
@@ -2606,8 +2667,8 @@ fn storage_usage_is_as_the_vectors_say() {
         }
         for op in ops.as_array().unwrap() {
             let handle = match op["db"].as_str().unwrap() {
-                "service" => 0,
-                "writeOnly" => 1,
+                "service" => 2,
+                "writeOnly" => 3,
                 other => panic!("{other}"),
             };
             let key_len = op["keyLen"].as_u64().unwrap() as usize;
@@ -2717,7 +2778,7 @@ fn a_stored_config_row_with_the_removed_storage_members_is_read_without_them() {
     bytes(&mut data, prefix);
     word(&mut data, 3);
     word(&mut data, 31);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, &[0u8; 16 - 6]);
     word(&mut data, 25);
     word(&mut data, 0x5a);
@@ -2753,7 +2814,7 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
         bytes(&mut data, &[]);
         word(&mut data, 3);
         word(&mut data, if value.is_some() { 16 } else { 17 });
-        word(&mut data, 0);
+        word(&mut data, 2);
         bytes(&mut data, key);
         if let Some(value) = value {
             bytes(&mut data, value);
@@ -3859,7 +3920,7 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
         match case["op"].as_str().unwrap() {
             "put" => {
                 word(&mut data, 16);
-                word(&mut data, 0);
+                word(&mut data, 2);
                 bytes(&mut data, &key);
                 bytes(&mut data, &optional(&case["value"]).unwrap());
                 word(&mut data, 0);
@@ -3867,7 +3928,7 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
             "remove" => {
                 assert!(case["value"].is_null());
                 word(&mut data, 17);
-                word(&mut data, 0);
+                word(&mut data, 2);
                 bytes(&mut data, &key);
             }
             other => panic!("{other}"),
@@ -4944,6 +5005,41 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
             o().call(id, id, run, &o().done(), 99, 16).done(),
             Some("Invalid call flags: 99"),
         ),
+        // The two handles a service starts with are not made for it
+        // (gofractally/psibase#3406, rule 6): number 1 is no handle
+        // either, for each call that names one
+        (
+            "kvOpenAt of handle 1",
+            o().open_at(1, &[], 1).done(),
+            Some(NO_HANDLE),
+        ),
+        ("kvClose of handle 1", o().close(1).done(), Some(NO_HANDLE)),
+        (
+            "kvPut of handle 1",
+            o().put(1, b"k", b"v").done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvRemove of handle 1",
+            o().remove(1, b"k").done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvGet of handle 1",
+            o().get(1, b"k").done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvRemoveRange of handle 1",
+            o().remove_range(1, &[], &[]).done(),
+            Some(NO_HANDLE),
+        ),
+        ("kvScan of handle 1", o().scan(1, 0).done(), Some(NO_HANDLE)),
+        (
+            "exportHandles, handle 1",
+            o().export(&[1]).done(),
+            Some(NO_HANDLE),
+        ),
     ];
     let mut failures = Vec::new();
     for mode in [DbMode::transaction(), DbMode::rpc(), DbMode::callback()] {
@@ -4959,18 +5055,20 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     // NO HANDLE OF THE CALLER'S. The caller opens a database and exports
-    // the handle for its next call. Called with no flag under its account,
-    // the callee imports one handle. Asked by its id it imports none, and
-    // a close of handle 0 finds no handle.
+    // the handle for its next call (number 2: the first after the two it
+    // starts with). Called with no flag under its account, the callee
+    // imports one handle. Asked by its id it imports none, and a close of
+    // handle 0 finds no handle.
     let imports = o().op(15).word(16).done();
     let imports_and_closes = o().op(15).word(16).op(13).word(0).done();
+    let opened_handle = psio::to_pssz(&vec![2u32]);
     let exports_and_calls = |service: u64, flags: u64, inner: &[u8]| {
         o().op(11)
             .word(2)
             .bytes(&[])
             .word(1)
             .op(14)
-            .bytes(&one_handle)
+            .bytes(&opened_handle)
             .call(conf().value, service, run, inner, flags, 24)
             .done()
     };
@@ -5003,9 +5101,45 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
         );
     }
 
+    // NOR ONE OF THE TWO THE CALLER STARTED WITH (gofractally/psibase#3406,
+    // rule 6). The caller exports its handle 0, its own rows, for its next
+    // call. Called with no flag under its account, the callee imports the
+    // copy. Asked by its id it imports none, and it has no handle 0 of
+    // its own to close.
+    let exports_its_own = |service: u64, flags: u64, inner: &[u8]| {
+        o().export(&[0])
+            .call(conf().value, service, run, inner, flags, 24)
+            .done()
+    };
+    let imported_first = |output: &[u8]| -> Vec<u32> {
+        let (result, callee) = call_answer(output, 0, 24);
+        assert_eq!(result, 24);
+        let size = u64::from_le_bytes(callee[..8].try_into().unwrap()) as usize;
+        psio::from_pssz(&callee[8..8 + size]).unwrap()
+    };
+    for mode in [DbMode::transaction(), DbMode::rpc()] {
+        let output = script_in(&chain, mode, exports_its_own(conf().value, 0, &imports));
+        assert_eq!(imported_first(&output.unwrap()), [2], "{mode:?}");
+        let output = script_in(&chain, mode, exports_its_own(id, RUN_MODE_VERIFY, &imports));
+        assert_eq!(
+            imported_first(&output.unwrap()),
+            Vec::<u32>::new(),
+            "{mode:?}"
+        );
+        assert_eq!(
+            script_in(
+                &chain,
+                mode,
+                exports_its_own(id, RUN_MODE_VERIFY, &imports_and_closes)
+            ),
+            Err(NO_HANDLE.to_string()),
+            "{mode:?}"
+        );
+    }
+
     // AFTER THE CALL THE CALLER IS WHAT IT WAS. In a transaction it opens
-    // its database to write and puts a row (handle 0, no row was there);
-    // in a query it reads the clock.
+    // its database to write and puts a row (the handle its open gave, 2;
+    // no row was there); in a query it reads the clock.
     let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
     let output = script_in(
         &chain,
@@ -5016,7 +5150,7 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
             .bytes(&[])
             .word(3)
             .op(16)
-            .word(0)
+            .word(2)
             .bytes(b"k")
             .bytes(b"v")
             .word(0)
@@ -5024,7 +5158,7 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     )
     .unwrap();
     assert_eq!(call_answer(&output, 0, 16).0, 1);
-    assert_eq!(output[24..28], 0u32.to_le_bytes());
+    assert_eq!(output[24..28], 2u32.to_le_bytes());
     assert_eq!(output[28..36], (-1i64).to_le_bytes());
     let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
     let output = script_in(&chain, DbMode::rpc(), asked.op(5).word(0).done()).unwrap();
@@ -5035,7 +5169,7 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     // handle: the clock is not a transaction's to read, and the handle is
     // this instance's, not that of the service in the transaction's own
     // mode.
-    let closes = o().op(13).word(0).done();
+    let closes = o().op(13).word(2).done();
     for flags in [1, 2] {
         let inner = o()
             .op(11)
@@ -5053,9 +5187,10 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
         let output = script_in(&chain, DbMode::transaction(), outer).unwrap();
         let (result, inner) = call_answer(&output, 0, 48);
         assert_eq!(result, 48, "{flags}");
-        // (its handle; what it was answered; the clock's result; the
-        // result of the call that closed the handle)
-        assert_eq!(inner[..4], 0u32.to_le_bytes(), "{flags}");
+        // (its handle, the first after the two it starts with; what it
+        // was answered; the clock's result; the result of the call that
+        // closed the handle)
+        assert_eq!(inner[..4], 2u32.to_le_bytes(), "{flags}");
         assert_eq!(
             call_answer(&inner, 4, 16),
             (1, [vec![1], vec![0xEE; 15]].concat()),
@@ -5556,15 +5691,15 @@ fn an_abort_by_the_code_a_service_asks_is_an_answer() {
             8,
         )
     };
-    // The caller opens its database to write (the run's first handle, 0)
-    // and puts a row
+    // The caller opens its database to write (the first handle a run
+    // opens, 2: it starts with 0 and 1) and puts a row
     let puts = |ops: Ops, key: &[u8]| {
         ops.op(11)
             .word(0)
             .bytes(&[])
             .word(3)
             .op(16)
-            .word(0)
+            .word(2)
             .bytes(key)
             .bytes(b"v")
             .word(0)
@@ -5577,7 +5712,7 @@ fn an_abort_by_the_code_a_service_asks_is_an_answer() {
             .bytes(&[])
             .word(3)
             .op(18)
-            .word(0)
+            .word(2)
             .bytes(key)
             .word(8)
             .word(0)
@@ -5598,7 +5733,7 @@ fn an_abort_by_the_code_a_service_asks_is_an_answer() {
     let root = &trace.action_traces[0];
     assert_eq!(call_answer(&root.raw_retval, 0, 8), told_no);
     // (its handle; the put's answer: no row was there)
-    assert_eq!(root.raw_retval[16..20], 0u32.to_le_bytes());
+    assert_eq!(root.raw_retval[16..20], 2u32.to_le_bytes());
     assert_eq!(root.raw_retval[20..28], (-1i64).to_le_bytes());
     assert_eq!(row(&mut chain, b"after-no"), there);
     // The trace of the call keeps the abort's text, in a run that has none
@@ -6185,7 +6320,7 @@ fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
         .bytes(&[])
         .word(3)
         .op(16)
-        .word(0)
+        .word(2)
         .bytes(b"k")
         .bytes(b"v")
         .word(0)
@@ -6207,7 +6342,8 @@ fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
         );
         assert_eq!(call_answer(&output, 24, 8), accepted);
         assert_eq!(call_answer(&output, 40, 8), accepted);
-        assert_eq!(output[56..60], 0u32.to_le_bytes());
+        // (the handle its open gave)
+        assert_eq!(output[56..60], 2u32.to_le_bytes());
         assert_eq!(output[60..68], (-1i64).to_le_bytes());
     }
 
@@ -13004,4 +13140,571 @@ fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// THE TWO HANDLES A SERVICE STARTS WITH (gofractally/psibase#3406). Every
+// instance of a service has two open handles before any of its code runs:
+// number 0, the service's own rows of the service database (the 8 bytes
+// of its account), to read and write; number 1, its family's rows (the
+// first 7 of those bytes), to read. Nothing is asked to make them. The
+// chain of these tests has no `db` service, so what passes here made no
+// call to it.
+
+const STARTING_HANDLES_STAY: &str = "the handles a service starts with cannot be closed";
+const TOO_MANY_HANDLES: &str = "Too many database handles";
+const NO_SUCH_HANDLE: &str = "Invalid bucket";
+const NOT_WRITTEN_HERE: &str = "database cannot be written in subjective context";
+/// The node's causes `refused` and `limit` (`causes` of host-api.json).
+const REFUSED: u32 = 7;
+const LIMIT: u32 = 11;
+/// The bytes a script gives `kvScan` and `importHandles` to answer into.
+const ANSWER: u32 = 512;
+
+/// The key of the conformance service's account: its 8 bytes.
+fn own_key() -> Vec<u8> {
+    conf().value.to_be_bytes().to_vec()
+}
+
+/// The row the chain holds under a key of the service database.
+fn service_stored(chain: &Chain, key: &[u8]) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Service, key)
+        .unwrap()
+}
+
+/// Every row the chain holds in the service database.
+fn service_rows(chain: &Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let bc = chain.block();
+    let mut rows = Vec::new();
+    let mut from = Vec::new();
+    while let Some(row) = bc
+        .db
+        .kv_greater_equal_raw(psibase::DbId::Service, &from, 0)
+        .unwrap()
+    {
+        from = row.key.clone();
+        from.push(0);
+        rows.push((row.key, row.value));
+    }
+    rows
+}
+
+/// The operations of these tests, each with what it appends to a script's
+/// output ([`Output`] reads it).
+impl Ops {
+    /// `kvPut`, any row: the size of the value that was there (8 bytes)
+    fn put(self, handle: u32, key: &[u8], value: &[u8]) -> Ops {
+        self.op(16).word(handle).bytes(key).bytes(value).word(0)
+    }
+    /// `kvGet` into 8 bytes: the value's size and those bytes
+    fn get(self, handle: u32, key: &[u8]) -> Ops {
+        self.op(18).word(handle).bytes(key).word(8).word(0)
+    }
+    /// `kvRemove`: nothing
+    fn remove(self, handle: u32, key: &[u8]) -> Ops {
+        self.op(17).word(handle).bytes(key)
+    }
+    /// `kvRemoveRange` of `[lower, upper)`, up to 16 rows: its result
+    fn remove_range(self, handle: u32, lower: &[u8], upper: &[u8]) -> Ops {
+        self.op(19)
+            .word(handle)
+            .bytes(lower)
+            .bytes(upper)
+            .word(0)
+            .word(16)
+    }
+    /// `kvOpenAt`: the new handle (4 bytes)
+    fn open_at(self, handle: u32, prefix: &[u8], mode: u32) -> Ops {
+        self.op(12).word(handle).bytes(prefix).word(mode)
+    }
+    /// `kvOpen` of the service database: the new handle (4 bytes)
+    fn open(self, prefix: &[u8], mode: u32) -> Ops {
+        self.op(11).word(0).bytes(prefix).word(mode)
+    }
+    /// `kvClose`: nothing
+    fn close(self, handle: u32) -> Ops {
+        self.op(13).word(handle)
+    }
+    /// `kvScan` of every row of the handle, up to 64, with these flags:
+    /// the size of the result and [`ANSWER`] bytes
+    fn scan(self, handle: u32, flags: u32) -> Ops {
+        self.op(2)
+            .word(handle)
+            .bytes(&[])
+            .bytes(&[])
+            .word(flags)
+            .word(ANSWER)
+            .word(64)
+            .word(8)
+    }
+    /// `exportHandles`: nothing
+    fn export(self, handles: &[u32]) -> Ops {
+        self.op(14).bytes(&psio::to_pssz(&handles.to_vec()))
+    }
+    /// `importHandles`: the size of the list and [`ANSWER`] bytes
+    fn import(self) -> Ops {
+        self.op(15).word(ANSWER)
+    }
+    /// Op 34: the next operation is run this many times
+    fn repeat(self, count: u32) -> Ops {
+        self.op(34).word(count)
+    }
+    /// The service calls itself with no flag, and its callee runs `inner`:
+    /// the call's result and `dest` bytes of what the callee returned
+    fn calls_itself(self, inner: Ops, flags: u64, dest: u32) -> Ops {
+        let run = MethodNumber::from("run").value;
+        self.call(conf().value, conf().value, run, &inner.done(), flags, dest)
+    }
+}
+
+/// What a script's operations appended to its output, read in their order.
+struct Output<'a>(&'a [u8]);
+
+impl Output<'_> {
+    fn take(&mut self, count: usize) -> Vec<u8> {
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        taken.to_vec()
+    }
+    /// A handle, as `kvOpen` and `kvOpenAt` answer
+    fn word(&mut self) -> u32 {
+        u32::from_le_bytes(self.take(4).try_into().unwrap())
+    }
+    /// The result of `kvPut` and of `kvRemoveRange`
+    fn wide(&mut self) -> i64 {
+        i64::from_le_bytes(self.take(8).try_into().unwrap())
+    }
+    /// [`Ops::get`]: the row's value (of at most 8 bytes), or none
+    fn got(&mut self) -> Option<Vec<u8>> {
+        let size = self.wide();
+        let mut value = self.take(8);
+        (size >= 0).then(|| {
+            value.truncate(size as usize);
+            value
+        })
+    }
+    /// [`Ops::scan`]: the keys of the rows, and that the range was done
+    fn scanned(&mut self) -> Vec<Vec<u8>> {
+        let size = self.wide() as usize;
+        let answer = self.take(ANSWER as usize);
+        let result: psibase::ScanResult = psio::from_pssz(&answer[..size]).unwrap();
+        assert!(!result.more);
+        result.keys.0.into_iter().map(|key| key.0).collect()
+    }
+    /// [`Ops::import`]: the handles
+    fn imported(&mut self) -> Vec<u32> {
+        let size = self.wide() as usize;
+        let answer = self.take(ANSWER as usize);
+        psio::from_pssz(&answer[..size]).unwrap()
+    }
+    /// [`Ops::calls_itself`]: what the callee returned, `dest` bytes of it
+    fn called(&mut self, dest: usize) -> Vec<u8> {
+        let size = self.wide();
+        let mut answer = self.take(dest);
+        assert!(
+            size >= 0 && size as usize <= dest,
+            "the call answered {size}"
+        );
+        answer.truncate(size as usize);
+        answer
+    }
+    fn end(&self) {
+        assert!(self.0.is_empty(), "{} bytes more", self.0.len());
+    }
+}
+
+/// A script as a transaction of the chain, kept where it ended well: what
+/// it left as its output, or the words and the cause it was refused with.
+fn ran(chain: &mut Chain, script: Ops) -> Result<Vec<u8>, (String, Option<u32>)> {
+    let trace = chain.run(script.done());
+    match trace.error_text() {
+        None => Ok(trace.action_traces[0].raw_retval.clone()),
+        Some(text) => Err((text, chain.last_cause)),
+    }
+}
+
+fn refusal(text: &str, cause: u32) -> Result<Vec<u8>, (String, Option<u32>)> {
+    Err((text.to_string(), Some(cause)))
+}
+
+/// Test 1 (rules 1 to 4 and 7). A SERVICE WITHOUT THE PRIVILEGE HAS BOTH
+/// HANDLES, AND NOBODY WAS ASKED FOR THEM: a row put through handle 0 is
+/// read through handle 0, and through handle 1 under the account's last
+/// byte. In the store it is in the service database, at the account's 8
+/// bytes followed by the key.
+#[test]
+fn a_service_starts_with_its_own_rows_open_and_its_familys() {
+    let mut chain = Chain::new("starting-handles");
+    let own = own_key();
+    // (what handle 1 gives a key is the 7 bytes; the account's last byte
+    // is the key's first)
+    let through_family = [&own[7..], b"k"].concat();
+    let output = ran(
+        &mut chain,
+        Ops::new()
+            .put(0, b"k", b"value")
+            .get(0, b"k")
+            .get(1, &through_family),
+    )
+    .unwrap();
+    let mut output = Output(&output);
+    assert_eq!(output.wide(), -1, "no row was there");
+    assert_eq!(output.got().as_deref(), Some(&b"value"[..]));
+    assert_eq!(output.got().as_deref(), Some(&b"value"[..]));
+    output.end();
+    assert_eq!(
+        service_rows(&chain),
+        [([&own[..], b"k"].concat(), b"value".to_vec())],
+        "the one row of the service database"
+    );
+}
+
+/// Test 2 (rules 3, 8 and 9). HANDLE 1 IS TO READ: a put, a removal and a
+/// removal of a range that holds a row are refused in the words every
+/// handle to read is refused in, and the row is as it was. No handle to
+/// write is derived from it.
+#[test]
+fn the_handle_of_a_services_family_is_read_only() {
+    let mut chain = Chain::new("family-handle");
+    let own = own_key();
+    let stored = [&own[..], b"k"].concat();
+    let row = [&own[7..], b"k"].concat();
+    let after = [&own[7..], b"l"].concat();
+    let last = [&own[7..], b"m"].concat();
+    assert!(ran(&mut chain, Ops::new().put(0, b"k", b"value")).is_ok());
+    let words = format!(
+        "Cannot write to this db handle db=0 prefix={} mode=1",
+        hex(&own[..7])
+    );
+    for (what, script) in [
+        ("kvPut", Ops::new().put(1, &row, b"other")),
+        ("kvRemove", Ops::new().remove(1, &row)),
+        ("kvRemoveRange", Ops::new().remove_range(1, &row, &after)),
+    ] {
+        assert_eq!(ran(&mut chain, script), refusal(&words, REFUSED), "{what}");
+        assert_eq!(
+            service_stored(&chain, &stored).as_deref(),
+            Some(&b"value"[..]),
+            "{what}"
+        );
+    }
+    // A range with no row: there is nothing to refuse, and 0 rows went
+    let output = ran(&mut chain, Ops::new().remove_range(1, &after, &last)).unwrap();
+    assert_eq!(Output(&output).wide(), 0);
+    for mode in [2, 3] {
+        assert_eq!(
+            ran(&mut chain, Ops::new().open_at(1, &[], mode)),
+            refusal("Cannot increase permissions", REFUSED),
+            "mode {mode}"
+        );
+    }
+    // (a handle to read is)
+    let output = ran(&mut chain, Ops::new().open_at(1, &[], 1).get(2, &row)).unwrap();
+    let mut output = Output(&output);
+    assert_eq!(output.word(), 2);
+    assert_eq!(output.got().as_deref(), Some(&b"value"[..]));
+}
+
+/// Test 3 (rules 2 and 3). NEITHER HANDLE REACHES A KEY OUTSIDE ITS
+/// PREFIX. The store holds rows of the service, of the account beside it,
+/// of the last account of its family, of the family above and of the one
+/// below. A scan of all of handle 0 returns the service's own rows and no
+/// other, from either end; of handle 1, the family's and no other. A
+/// handle derived with an empty prefix reaches what its source reaches.
+#[test]
+fn neither_starting_handle_reaches_a_key_outside_its_prefix() {
+    let mut chain = Chain::new("starting-handles-reach");
+    let own = own_key();
+    let family = own[..7].to_vec();
+    assert!(own[7] == 0 && (1..0xff).contains(&family[6]));
+    let under = |prefix: &[u8], rest: &[u8]| [prefix, rest].concat();
+    let mut above = family.clone();
+    above[6] += 1;
+    let mut below = family.clone();
+    below[6] -= 1;
+    // (key, what handle 0 names it, what handle 1 names it), in the
+    // store's order
+    type Row = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+    let rows: Vec<Row> = vec![
+        // the last keys below the family
+        (family[..6].to_vec(), None, None),
+        (under(&below, &[0xff; 24]), None, None),
+        // the family's own 7 bytes, and the service's own 8
+        (family.clone(), None, Some(vec![])),
+        (own.clone(), Some(vec![]), Some(vec![0])),
+        (
+            under(&own, b"a"),
+            Some(b"a".to_vec()),
+            Some(b"\0a".to_vec()),
+        ),
+        (
+            under(&own, &[0xff, 0xff]),
+            Some(vec![0xff, 0xff]),
+            Some(vec![0, 0xff, 0xff]),
+        ),
+        // the account beside it, and the last of the family
+        (under(&family, &[1]), None, Some(vec![1])),
+        (under(&family, b"\x01s"), None, Some(b"\x01s".to_vec())),
+        (under(&family, b"\xffz"), None, Some(b"\xffz".to_vec())),
+        // the first keys above the family
+        (above.clone(), None, None),
+        (under(&above, b"\0n"), None, None),
+    ];
+    let bc = chain.block();
+    for (key, _, _) in &rows {
+        bc.db
+            .kv_put_raw(psibase::DbId::Service, key, b"row")
+            .unwrap();
+    }
+    chain.finish(bc);
+    assert_eq!(service_rows(&chain).len(), rows.len());
+    let own_rows: Vec<Vec<u8>> = rows.iter().filter_map(|row| row.1.clone()).collect();
+    let family_rows: Vec<Vec<u8>> = rows.iter().filter_map(|row| row.2.clone()).collect();
+    assert_eq!((own_rows.len(), family_rows.len()), (3, 7));
+    let reversed = |rows: &[Vec<u8>]| rows.iter().rev().cloned().collect::<Vec<_>>();
+    let output = ran(
+        &mut chain,
+        Ops::new()
+            .scan(0, 0)
+            .scan(0, 1)
+            .scan(1, 0)
+            .scan(1, 1)
+            .open_at(0, &[], 1)
+            .open_at(1, &[], 1)
+            .scan(2, 0)
+            .scan(2, 1)
+            .scan(3, 0)
+            .scan(3, 1),
+    )
+    .unwrap();
+    let mut output = Output(&output);
+    assert_eq!(output.scanned(), own_rows, "handle 0");
+    assert_eq!(output.scanned(), reversed(&own_rows), "handle 0, reverse");
+    assert_eq!(output.scanned(), family_rows, "handle 1");
+    assert_eq!(
+        output.scanned(),
+        reversed(&family_rows),
+        "handle 1, reverse"
+    );
+    assert_eq!((output.word(), output.word()), (2, 3));
+    assert_eq!(output.scanned(), own_rows, "beneath handle 0");
+    assert_eq!(output.scanned(), reversed(&own_rows));
+    assert_eq!(output.scanned(), family_rows, "beneath handle 1");
+    assert_eq!(output.scanned(), reversed(&family_rows));
+    output.end();
+}
+
+/// Test 4 (rule 10). CLOSING EITHER IS REFUSED, and the refusal ends the
+/// transaction: a row it put before is not there. The next transaction
+/// has both handles.
+#[test]
+fn the_handles_a_service_starts_with_are_not_closed() {
+    let mut chain = Chain::new("starting-handles-stay");
+    let own = own_key();
+    for (handle, key) in [(0, b"c"), (1, b"d")] {
+        assert_eq!(
+            ran(&mut chain, Ops::new().put(0, key, b"1").close(handle)),
+            refusal(STARTING_HANDLES_STAY, REFUSED),
+            "kvClose({handle})"
+        );
+        assert_eq!(service_stored(&chain, &[&own[..], key].concat()), None);
+    }
+    let output = ran(
+        &mut chain,
+        Ops::new()
+            .put(0, b"e", b"1")
+            .get(1, &[&own[7..], b"e"].concat()),
+    )
+    .unwrap();
+    let mut output = Output(&output);
+    assert_eq!(output.wide(), -1);
+    assert_eq!(output.got().as_deref(), Some(&b"1"[..]));
+    assert_eq!(service_rows(&chain).len(), 1);
+}
+
+/// Test 5 (rules 1 and 11). A NEW HANDLE TAKES THE LOWEST FREE NUMBER,
+/// AND 0 AND 1 ARE NEVER FREE: the first is 2, whichever call makes it
+/// (`kvOpenAt`, a privileged service's `kvOpen`, `importHandles`). The
+/// next transaction has 0 and 1 and no other.
+#[test]
+fn a_services_own_handles_are_numbered_from_2() {
+    let mut chain = Chain::new("handle-numbers");
+    let output = ran(
+        &mut chain,
+        Ops::new()
+            .open_at(0, b"a", 3)
+            .open_at(0, b"b", 1)
+            .close(2)
+            .open_at(1, &[], 1),
+    )
+    .unwrap();
+    let mut output = Output(&output);
+    assert_eq!((output.word(), output.word(), output.word()), (2, 3, 2));
+    output.end();
+    // What it imports first: its own handle 0, which it exported for the
+    // call (the callee is this instance: the copy is beside the two)
+    let output = ran(
+        &mut chain,
+        Ops::new()
+            .export(&[0])
+            .calls_itself(Ops::new().import(), 0, 8 + ANSWER),
+    )
+    .unwrap();
+    let callee = Output(&output).called(8 + ANSWER as usize);
+    assert_eq!(Output(&callee).imported(), [2]);
+    // The next transaction: 0 and 1 are handles, 2 is none
+    assert_eq!(
+        ran(
+            &mut chain,
+            Ops::new().get(0, b"k").get(1, b"k").put(2, b"k", b"v")
+        ),
+        refusal(NO_SUCH_HANDLE, REFUSED)
+    );
+    assert_eq!(
+        ran(&mut chain, Ops::new().get(0, b"k").get(1, b"k").close(2)),
+        refusal(NO_SUCH_HANDLE, REFUSED)
+    );
+    // A privileged service's first open
+    chain.set_privileged(true);
+    let output = ran(&mut chain, Ops::new().open(&[], 1).open(b"x", 3)).unwrap();
+    let mut output = Output(&output);
+    assert_eq!((output.word(), output.word()), (2, 3));
+}
+
+/// Test 6 (rule 12). THE TWO COUNT AGAINST THE LIMIT of 64: a service has
+/// 62 handles of its own, numbers 2 to 63, and the open or the import
+/// that would make a 65th entry is refused.
+#[test]
+fn the_two_starting_handles_count_against_the_limit_of_64() {
+    assert_eq!(psibase::WasmConfigRow::MAX_HANDLES, 64);
+    let mut chain = Chain::new("handle-limit");
+    // A privileged service's opens of a database
+    chain.set_privileged(true);
+    assert_eq!(
+        ran(&mut chain, Ops::new().repeat(63).open(&[], 1)),
+        refusal(TOO_MANY_HANDLES, LIMIT),
+        "the 63rd open of a database"
+    );
+    let numbers = |output: &[u8]| -> Vec<u32> {
+        output
+            .chunks(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .collect()
+    };
+    let output = ran(&mut chain, Ops::new().repeat(62).open(&[], 1)).unwrap();
+    assert_eq!(numbers(&output), (2..64).collect::<Vec<u32>>());
+    // The opens beneath a handle, by a service without the privilege
+    chain.set_privileged(false);
+    let output = ran(&mut chain, Ops::new().repeat(62).open_at(0, &[], 1)).unwrap();
+    assert_eq!(numbers(&output), (2..64).collect::<Vec<u32>>());
+    assert_eq!(
+        ran(&mut chain, Ops::new().repeat(63).open_at(0, &[], 1)),
+        refusal(TOO_MANY_HANDLES, LIMIT),
+        "the 63rd open beneath a handle"
+    );
+    // After one close, one open: it takes the number that was closed
+    let full_less_one = || Ops::new().repeat(62).open_at(0, &[], 1).close(10);
+    let output = ran(&mut chain, full_less_one().open_at(1, &[], 1)).unwrap();
+    assert_eq!(numbers(&output)[62], 10);
+    assert_eq!(
+        ran(
+            &mut chain,
+            full_less_one().open_at(1, &[], 1).open_at(1, &[], 1)
+        ),
+        refusal(TOO_MANY_HANDLES, LIMIT),
+        "one open more than was closed"
+    );
+    // An import: with 60 of its own the service has room for two more.
+    // Two are taken; three are refused, all of them
+    let sixty = || Ops::new().repeat(60).open_at(0, &[], 1);
+    let dest = 8 + ANSWER;
+    let output = ran(
+        &mut chain,
+        sixty()
+            .export(&[0, 1])
+            .calls_itself(Ops::new().import(), 0, dest),
+    )
+    .unwrap();
+    let callee = Output(&output[60 * 4..]).called(dest as usize);
+    assert_eq!(Output(&callee).imported(), [62, 63]);
+    assert_eq!(
+        ran(
+            &mut chain,
+            sixty()
+                .export(&[0, 1, 2])
+                .calls_itself(Ops::new().import(), 0, dest)
+        ),
+        refusal(TOO_MANY_HANDLES, LIMIT),
+        "an import of three with room for two"
+    );
+}
+
+/// Test 8 (rule 8). THE TWO ARE HELD TO THE RUN MODE AT EACH USE, as
+/// every handle is, by the one check there is. In a query and in a
+/// callback, and where the service is called in either mode from a
+/// transaction, a read through 0 and through 1 is answered and a put
+/// through 0 is refused. A handle opened beneath 0 to write is given
+/// there, and its put is refused in the same words. A speculative run
+/// takes the put, and nothing of it is in the store afterwards.
+#[test]
+fn the_starting_handles_are_held_to_the_run_mode_at_each_use() {
+    let mut chain = Chain::new("starting-handles-modes");
+    let own = own_key();
+    let through_family = [&own[7..], b"k"].concat();
+    assert!(ran(&mut chain, Ops::new().put(0, b"k", b"value")).is_ok());
+    let reads = || Ops::new().get(0, b"k").get(1, &through_family);
+    let read = |output: &[u8]| {
+        let mut output = Output(output);
+        assert_eq!(output.got().as_deref(), Some(&b"value"[..]));
+        assert_eq!(output.got().as_deref(), Some(&b"value"[..]));
+        output.end();
+    };
+    let puts = || Ops::new().put(0, b"k", b"other");
+    let opens_and_puts = || Ops::new().open_at(0, &[], 3).put(2, b"k", b"other");
+    // The service run as a query and as a callback
+    for mode in [DbMode::rpc(), DbMode::callback()] {
+        read(&script_in(&chain, mode, reads().done()).unwrap());
+        assert_eq!(
+            script_in(&chain, mode, puts().done()),
+            Err(NOT_WRITTEN_HERE.to_string()),
+            "{mode:?}"
+        );
+        // (the open is given: the handle is 2)
+        let opened = script_in(&chain, mode, Ops::new().open_at(0, &[], 3).done()).unwrap();
+        assert_eq!(Output(&opened).word(), 2, "{mode:?}");
+        assert_eq!(
+            script_in(&chain, mode, opens_and_puts().done()),
+            Err(NOT_WRITTEN_HERE.to_string()),
+            "{mode:?}"
+        );
+    }
+    // Called with the flag of either mode from a transaction: another
+    // instance of the service, with two handles of its own
+    for flags in [1, 2] {
+        let output = ran(&mut chain, Ops::new().calls_itself(reads(), flags, 32)).unwrap();
+        read(&Output(&output).called(32));
+        for inner in [puts(), opens_and_puts()] {
+            assert_eq!(
+                ran(&mut chain, Ops::new().calls_itself(inner, flags, 32)),
+                refusal(NOT_WRITTEN_HERE, REFUSED),
+                "flag {flags}"
+            );
+        }
+    }
+    assert_eq!(
+        service_stored(&chain, &[&own[..], b"k"].concat()).as_deref(),
+        Some(&b"value"[..])
+    );
+    // A speculative run, which is not kept
+    let output = script_in(&chain, DbMode::speculative(), puts().get(0, b"k").done()).unwrap();
+    let mut output = Output(&output);
+    assert_eq!(output.wide(), 5, "the row that was there");
+    assert_eq!(output.got().as_deref(), Some(&b"other"[..]));
+    assert_eq!(
+        service_rows(&chain),
+        [([&own[..], b"k"].concat(), b"value".to_vec())]
+    );
 }

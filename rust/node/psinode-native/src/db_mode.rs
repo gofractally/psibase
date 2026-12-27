@@ -8,6 +8,7 @@
 //! itself enforces only what `usePsitri.cpp` enforces: a write needs a write
 //! session, and a write to a node-local database needs a section.
 
+use crate::bucket_set::{Bucket, KvMode};
 use psibase::{AccountNumber, DbId, RunMode};
 
 /// C++ `DbMode`: what the databases are to the code that is running.
@@ -247,6 +248,47 @@ pub fn check_db_access(
     }
 }
 
+/// The handles an instance of `account` starts with, in the run mode it
+/// is made in (gofractally/psibase#3406; doc/consensus/host-api.md, "The
+/// two handles a service starts with"). They are the first entries of its
+/// table, numbers 0 and 1, before any of its code runs:
+///
+/// * 0: the service's own rows, read and write. The prefix is the
+///   account's number as 8 bytes, most significant first.
+/// * 1: its family's rows, read only. The prefix is the first 7 of those
+///   bytes: the account whose last byte is 0 and its sub-accounts.
+///
+/// Both are of the service database; on an index thread, of that thread's
+/// `events` database in its place. A verify run has neither: such code
+/// reads no database.
+///
+/// Nothing is asked and nothing is read to make them: they follow from
+/// the account and the run mode. What may be done through them is decided
+/// where it is for every handle, at each use: the handle's mode, then
+/// [`check_db_access`] in the run mode of that moment.
+pub fn starting_handles(account: AccountNumber, db_mode: &DbMode) -> Vec<Bucket> {
+    if db_mode.verify_only {
+        return Vec::new();
+    }
+    let db = match db_mode.index {
+        Some(thread) => DbId::events(u32::from(thread)).expect("an index thread"),
+        None => DbId::Service,
+    };
+    let own = account.value.to_be_bytes();
+    vec![
+        Bucket {
+            db,
+            prefix: own.to_vec(),
+            mode: KvMode::ReadWrite,
+        },
+        Bucket {
+            db,
+            prefix: own[..7].to_vec(),
+            mode: KvMode::Read,
+        },
+    ]
+}
+
 /// THE RULE OF THE `db` SERVICE, WRITTEN A SECOND TIME. Whether `caller`
 /// may open the prefix `prefix` of its standard database with `mode` (1
 /// read, 2 write, 3 both).
@@ -400,6 +442,43 @@ mod tests {
         assert_eq!(DbMode::from(RunMode::RPC), Ok(DbMode::rpc()));
         assert_eq!(DbMode::from(RunMode::CALLBACK), Ok(DbMode::callback()));
         assert_eq!(DbMode::from(RunMode(4)), Err("Unknown RunMode"));
+    }
+
+    /// The two handles of `alice`, whose number is 09 17 8F 00 00 00 00 00
+    /// as a key, in each run mode.
+    #[test]
+    fn the_handles_an_instance_starts_with() {
+        let alice = AccountNumber::from_exact("alice").unwrap();
+        let own = vec![0x09, 0x17, 0x8F, 0, 0, 0, 0, 0];
+        let two = |db: DbId| {
+            vec![
+                Bucket {
+                    db,
+                    prefix: own.clone(),
+                    mode: KvMode::ReadWrite,
+                },
+                Bucket {
+                    db,
+                    prefix: own[..7].to_vec(),
+                    mode: KvMode::Read,
+                },
+            ]
+        };
+        for mode in [
+            DbMode::transaction(),
+            DbMode::speculative(),
+            DbMode::callback(),
+            DbMode::rpc(),
+        ] {
+            assert_eq!(starting_handles(alice, &mode), two(DbId::Service));
+        }
+        for (thread, db) in [(1, DbId::Events1), (2, DbId::Events2), (3, DbId::Events3)] {
+            assert_eq!(starting_handles(alice, &DbMode::index(thread)), two(db));
+            assert_eq!(db as u32, 16 + u32::from(thread));
+        }
+        for mode in [DbMode::verify(), DbMode::verify_listed()] {
+            assert_eq!(starting_handles(alice, &mode), Vec::new());
+        }
     }
 
     /// `tests/data/standard-open-vectors.txt`: caller, prefix (hex), mode,

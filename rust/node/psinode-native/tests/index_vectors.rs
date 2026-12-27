@@ -1286,12 +1286,13 @@ fn cases() -> Vec<Case> {
         &big((8 << 20) + 1),
         1 << 40,
     );
-    // Handles: 64 at one time (MAX_HANDLES); the 65th open fails
+    // Handles: 64 at one time (MAX_HANDLES), the two a service starts
+    // with included and the one `OPEN` takes; the 65th fails
     let handles = |more: u32| {
         format!("{OPEN} (loop $next (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (local.set $n (i32.add (local.get $n) (i32.const 1))) (br_if $next (i32.lt_u (local.get $n) (i32.const {more}))))")
     };
-    fails("kvOpenAt-to-64-handles", "", "", &handles(63), AMPLE);
-    fails("fails-host-65-handles", "", "", &handles(64), AMPLE);
+    fails("kvOpenAt-to-64-handles", "", "", &handles(61), AMPLE);
+    fails("fails-host-65-handles", "", "", &handles(62), AMPLE);
     // (a handle that was closed is free again)
     fails(
         "kvOpenAt-65-opens-one-closed",
@@ -1299,7 +1300,7 @@ fn cases() -> Vec<Case> {
         "",
         &format!(
             "{} (global.set $count (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (call $kvClose (global.get $count)) (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3)))",
-            handles(62)
+            handles(60)
         ),
         AMPLE,
     );
@@ -1388,7 +1389,7 @@ fn cases() -> Vec<Case> {
         "fails-write-through-a-handle-to-read",
         &data,
         "",
-        &format!("(drop {}) (drop (call $importHandles (i32.const 61000) (i32.const 256))) (drop (call $kvPutFlags (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", call_made(len, 0)),
+        &format!("(drop {}) (drop (call $importHandles (i32.const 61000) (i32.const 256))) (drop (call $kvPutFlags (i32.const 2) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", call_made(len, 0)),
         AMPLE,
     );
     let calling = |len: usize, flags: u64| format!("(drop {})", call_made(len, flags));

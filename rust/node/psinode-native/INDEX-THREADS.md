@@ -299,6 +299,15 @@ between emit thread and database number".
   `tests/data/standard-open-vectors.txt` (caller, prefix, mode, allowed or
   refused). The Rust test `standard_open_vectors` reads it. psibase-ea can
   run the same lines against `Db::open`.
+- **Two handles are there from the start** (gofractally/psibase#3406;
+  `doc/consensus/host-api.md`, "The two handles a service starts with").
+  An index service's instance, like every service's, starts with handle 0
+  (its own rows, read and write) and handle 1 (its family's rows, read
+  only). On an index thread both are of the thread's `events` database.
+  No call is made for them and no gas is paid. A sibling's rows are read
+  through handle 1 only where the sibling is indexed on the same thread.
+  They count against the limit of 64 handles, and a handle the standard
+  open gives has a number from 2.
 - The service never names a thread or a database number. Which thread it
   is on is decided by the `thread` of the `indexEvent` that asked for it.
 - **One account, two stores.** The same account running in a transaction
@@ -1283,7 +1292,7 @@ instance; the state read is the block before's):
 | 24 | A key longer than the chain's `maxKeySize`, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long`, `fails-host-value-too-big` (8 MiB and a byte; `kvPut-value-of-maxValueSize`, 8 MiB exactly, ends) |
 | 25 | A put or a remove under the prefix of the table of failed events | "the table of failed events is written by the node only" | test `a_service_cannot_write_the_table_of_failed_events` (it cannot be reached through the standard open, whose prefix is never account 0) |
 | 26 | A pointer or a length a host function is given that is not inside the service's memory | the engine's text | `fails-host-pointer-out-of-memory`, `fails-host-getResult-out-of-memory`, the four `fails-host-sha256-...-out-of-memory` |
-| 27 | More handles than `WasmConfigRow::MAX_HANDLES` (64) open at once | the database's text | `fails-host-65-handles` (`kvOpenAt-to-64-handles` ends; so does `kvOpenAt-65-opens-one-closed`: a closed handle is free again) |
+| 27 | More handles than `WasmConfigRow::MAX_HANDLES` (64) open at once, the two a service starts with included | the database's text | `fails-host-65-handles` (`kvOpenAt-to-64-handles` ends; so does `kvOpenAt-65-opens-one-closed`: a closed handle is free again) |
 | 28 | `indexSetRoot` on thread 2 or 3, or on thread 1 with a length other than 32 | [The root in the header](#the-root-in-the-header) | `fails-indexSetRoot-on-a-thread-that-counts-gas`, `thread-1-fails-indexSetRoot-31-bytes` |
 
 *What is not in the node's list because it is the service's own doing:*

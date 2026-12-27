@@ -135,9 +135,44 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 - So `kvPut` returns: a size >= 0 (a row was there), -1 (no row was there), -2 (not known).
 
 ### Unchanged
-`kvRemove`, `kvOpen`, `kvOpenAt`, `kvClose`, `exportHandles`.
-An instance's table holds at most `MAX_OPEN_HANDLES = 64` entries: the open or the import
-that would make a 65th is refused `Too many database handles` (cause `limit`).
+`kvRemove`, `kvOpen`, `kvOpenAt`, `exportHandles`; `kvClose`, but for the two handles below.
+An instance's table holds at most `MAX_OPEN_HANDLES = 64` entries, the two a service starts
+with included: the open or the import that would make a 65th is refused
+`Too many database handles` (cause `limit`).
+
+### The two handles a service starts with
+A hard-fork change (gofractally/psibase#3406).
+- When the node makes an instance of a service, the instance's handle table holds two open
+  handles before any code of the module runs, its start function included: number 0 and
+  number 1. Every instance has its own.
+- HANDLE 0, the service's own rows: the service database (number 0); the prefix is the
+  account's number as 8 bytes, most significant first; read and write (mode 3). For `alice`:
+  `09 17 8F 00 00 00 00 00`.
+- HANDLE 1, its family's rows: the same database; the prefix is the first 7 of those bytes
+  (the account whose last byte is `00` and its sub-accounts `01` to `FF`); read (mode 1).
+- The account is the one the instance runs as: the account of its code row.
+- On index thread `n` (1 to 3) both are of that thread's `events` database (number 16 + `n`)
+  in place of the service database. The service cannot tell.
+- A VERIFY RUN HAS NEITHER (the code a claim names, code it calls, a listed verify service,
+  the code a service asks with call flag 3): its table is empty, and a call that names 0 or 1
+  is refused `Invalid bucket`.
+- Nothing is asked to make them: no call between services, no read of a database, no rule of
+  the service `db`, no gas. They follow from the account and the run mode alone.
+- AT EACH USE they are held to what every handle is held to, in this order: the handle's
+  mode, then the run mode of the call in hand for the handle's database. So handle 0 is
+  written in a transaction and on an index thread, and in a query or a callback a write is
+  refused `database cannot be written in subjective context`. A write through handle 1 is
+  refused in every run that has one, cause `refused`:
+  `Cannot write to this db handle db=0 prefix=09178F00000000 mode=1` (the account's own 7
+  bytes; `db=17` to `db=19` on an index thread).
+- `kvOpenAt` beneath either is as beneath any handle; the run mode is not asked there.
+- `kvClose(0)` and `kvClose(1)` are refused:
+  `the handles a service starts with cannot be closed`, cause `refused`. Their numbers are
+  never free, so the first handle a service opens or imports has the number 2.
+- `exportHandles` may name either. What is imported is a copy: in the importer's table an
+  ordinary handle (a number from 2, closed like any other, counted against its own limit). A
+  copy of handle 1 is read only.
+- `kvOpen` and the services `db` and `x-db` are as they were: they answer every other open.
 
 ## 3. Calls between services
 

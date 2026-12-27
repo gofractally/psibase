@@ -6,7 +6,9 @@
 //! The engine is `psizam::engine`; this is the chain policy on top of it.
 
 use crate::action_context::ActionContext;
+use crate::bucket_set::BucketSet;
 use crate::db::Database;
+use crate::db_mode::starting_handles;
 use crate::error::{check_as, Cause, Error, Result};
 use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
@@ -395,6 +397,12 @@ impl ExecutionContext {
     }
 
     fn host(&self) -> NativeFunctions {
+        // The run mode the instance is made in. (No context: nothing runs
+        // any more, and no handle is of use.)
+        let db_mode = self
+            .transaction_context
+            .upgrade()
+            .map(|tc| tc.db_mode.get());
         NativeFunctions {
             transaction_context: self.transaction_context.clone(),
             execution_context: self.this.clone(),
@@ -402,13 +410,16 @@ impl ExecutionContext {
             act_stack: Vec::new(),
             result_key: Vec::new(),
             result_value: Vec::new(),
-            buckets: Default::default(),
+            // The two handles a service starts with, there before the
+            // module's start function runs (`db_mode::starting_handles`)
+            buckets: BucketSet::starting_with(
+                db_mode
+                    .map(|mode| starting_handles(self.code.codeNum, &mode))
+                    .unwrap_or_default(),
+            ),
             in_alloc: false,
             claim_gas: self.cache.is_for_claims(),
-            index_service: self
-                .transaction_context
-                .upgrade()
-                .is_some_and(|tc| tc.db_mode.get().index.is_some()),
+            index_service: db_mode.is_some_and(|mode| mode.index.is_some()),
         }
     }
 
