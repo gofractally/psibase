@@ -1713,7 +1713,7 @@ await step(c, `THE FIRST BROWSER IS SIGNED OUT by the other device's "Sign out o
     await snap(c, "signed-out-from-another-device", { fullPage: false });
     // HELD (it was the walk's open check for gofractally/psibase#3411, which is mended): 20 s after the load the tab
     // stands at the sign-in page, where it was taken with nobody's press.
-    // (Wrong expectation: the tab left standing in Home at the place, under a bar that says "Sign up / Sign in" and
+    // (Wrong expectation: the tab left standing in Home at the place, under a bar that offers only its call to sign in and
     // over a page of the wallet's that could not be loaded, with nothing that says why: what a person saw before
     // that issue was mended.)
     hold(

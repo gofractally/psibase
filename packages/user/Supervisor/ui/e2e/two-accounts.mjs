@@ -1,5 +1,6 @@
-// TWO ACCOUNTS MADE IN ONE BROWSER, one after the other, by the host's sign-up: the first from Home's "Sign up /
-// Sign in", the second by the sign-up service's own address in the same tab. AFTER THE SECOND SIGN-UP the person is
+// TWO ACCOUNTS MADE IN ONE BROWSER, one after the other, by the host's sign-up: the first from Home's "Sign in"
+// (then "New here?" on the sign-in page), the second by the sign-up service's own address in the same tab. AFTER THE SECOND
+// SIGN-UP the person is
 // in Home as the second account WITHOUT ONE QUESTION ("Continue as …" in Home or on the sign-in page), and the
 // passkey was asked for exactly twice in the whole run: once to make each account's.
 //

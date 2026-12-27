@@ -138,7 +138,7 @@
 //      the worker's sockets (c); every supervisor frame in the tab and the page it is under; and, at the look's
 //      end, whether any page in the tab shows anything of the account's own under a bar that says nobody. AND THE
 //      RULE, held as the walk's one OPEN line (below).
-//   7  the person signs in again BY THE CONTROL THEY CAN SEE: the bar's "Sign up / Sign in" (where the tab was not
+//   7  the person signs in again BY THE CONTROL THEY CAN SEE: the bar's "Sign in" (where the tab was not
 //      taken to the sign-in page already), then what that page offers. HELD: Home is the account's with ANOTHER
 //      token (the two are compared here and neither is printed), and the node names the account for the new one.
 //      TOLD: what the sign-in page showed, what was done there, where the tab is afterwards.
@@ -225,7 +225,7 @@ const SUPERVISOR = `${S}://supervisor.${root}`;
 const EVENTS = `${S === "https" ? "wss" : "ws"}://x-events.${root}/subscribe`;
 const CHALLENGE = 'Bearer error="invalid_token"';
 /** The words of Home's bar where nobody is signed in (Home ui arrive.ts `SIGN_CALL`). */
-const SIGN_CALL = "Sign up / Sign in";
+const SIGN_CALL = "Sign in";
 
 // THE RECORDS OF THE EVENTS SOCKET, AS THE TREE DECLARES THEM (src/live/psio.ts `declare`), with the build's psio.
 const psioDir = process.env.PSIO_JS ?? (process.env.PSIBASE ? path.resolve(process.env.PSIBASE, "../../../build/psio-js") : undefined);
