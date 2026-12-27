@@ -29,22 +29,30 @@ WHAT IS LOOKED FOR, line by line:
     in words (DESCRIBED), "8 bytes" and "16 hex" wherever they stand;
   - in the same kinds of file, WHAT A CLAIM IS GIVEN: a member `verifier`
     given 8 bytes (a helper that makes eight bytes of a number, a slice of
-    8, a member declared 8 wide) or an account's name (`verify-...`); and
-    the width, "8 bytes", "8-byte" or "16 hex", on a line that says
-    `claim` or `verifier` and no word for code;
+    8, a member declared 8 wide), an account's name (`verify-...`) or 16
+    hex digits as text; and the width, "8 bytes", "8-byte" or "16 hex", on
+    a line that says `claim` or `verifier` and no word for code;
   - in every file, in hex text: the 8 bytes of an account whose name
     begins `verify-` as the first member of a packed record of two
     (`0c000000`, the 8 bytes, `0c000000`): a claim packed in the form that
     left, or a key at rest, in a vector file or a fixture that no pattern
-    of words can see; and the same record with 8 zero bytes, which is a
+    of words can see; the same record with 8 zero bytes, which is a
     claim that names no service in that form, or another record of the
-    same shape (an entry that may stay says which);
+    same shape (an entry that may stay says which); and the same record
+    with 8 bytes none of which is zero, which is what a claim of a
+    transaction had there, the first 8 bytes of a hash, or again another
+    record of the same shape;
   - in every source file: the method verifySys beside a member `service`,
     outside the one place of each language that forms that action
     (ONE_PLACE);
   - in the files written in C++ (CPP_KINDS), which nothing of this set
     compiles: where a claim is declared with its first member `service`,
     and the record's `aggregateFinality` declared as an account.
+
+The check finds the forms in which this tree writes these things, and is
+no proof that none is left: bytes written spaced, wrapped over lines,
+split, as numbers, escaped or in base64 are not seen, nor the first 8
+bytes of a hash where one of them is zero.
 
 THE LIST. LISTED has every file that may still hold any of it, each with:
 
@@ -218,10 +226,16 @@ PATTERNS += [
         r"""(?:[Ee]ight|(?<![0-9A-Za-z_.])8(?![0-9A-Za-z_]))"""), ['verifier']),
     (NAMED, UNCOMPILED, re.compile(
         r"""(?<![A-Za-z0-9_])verifier\\*["']?\s*[:=]\s*\\*["']verify-"""), ['verify-']),
+    # Sixteen hex digits between quotes, no more and no fewer.
+    (GIVEN_HEX, UNCOMPILED, re.compile(
+        r"""(?<![A-Za-z0-9_])verifier\\*["']?\]?\s*[:=](?![:=>])\s*\\*["'][0-9a-fA-F]{16}\\*["']"""), ['verifier']),
     # Every account whose name begins `verify-` has the same three high
     # bytes, which stand last: e4 87 71.
     (PACKED, None, re.compile(r'0c000000[0-9a-f]{10}e487710c000000', re.IGNORECASE), ['e487710c000000']),
-    (PACKED_ZERO, None, re.compile(r'0c000000(?:00){8}0c000000'), ['0c00000000000000000000000c000000']),
+    (PACKED_ZERO, None, re.compile(r'0c000000(?:00){8}0c000000', re.IGNORECASE),
+     ['0c00000000000000000000000c000000']),
+    # Byte by byte from the offset: a zero digit is no zero byte.
+    (PACKED_ID, None, re.compile(r'0c000000(?:(?!00)[0-9a-f]{2}){8}0c000000', re.IGNORECASE), ['0c000000']),
 ]
 # Written in C++: the claim declared with an account as its first member,
 # and the record's `aggregateFinality` declared as one. (`ClaimKey`, a key
@@ -433,8 +447,9 @@ KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and n
 BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
           'the vectors say the width that left, on purpose')
 WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
-ROW_OF_ZERO = ("the 8 zero bytes are the account 0 in a row of code entries, which the cases refuse: "
-               'no claim')
+BEFORE_HELD = BEFORE + '; and those cases hold the claim packed in that form'
+ROW_OF_AN_ACCOUNT = ("the 8 bytes are an account's number in a row of code entries: the account 0, which "
+                     'the cases refuse, and the account of the greatest number; no claim')
 MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
              "tools find the module's folder by it and compare it with the type asked for; no claim's "
              'code is made from it or compared with it')
@@ -653,11 +668,11 @@ LISTED = together(
         tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
     ''', why=WIDE_OF),
     listed(SET, 'none', STAYS, '''
-        doc/consensus/vectors/signed-transaction.json  8 bytes or 16 hex beside a claim=1
-    ''', why=BEFORE),
+        doc/consensus/vectors/signed-transaction.json  8 bytes or 16 hex beside a claim=1  eight bytes, none of them zero, packed before bytes=6
+    ''', why=BEFORE_HELD),
     listed(SET, 'none', STAYS, '''
-        doc/consensus/vectors/code-entries.json  eight zero bytes packed before bytes=7
-    ''', why=ROW_OF_ZERO),
+        doc/consensus/vectors/code-entries.json  eight zero bytes packed before bytes=7  eight bytes, none of them zero, packed before bytes=1
+    ''', why=ROW_OF_AN_ACCOUNT),
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1  8 bytes or 16 hex beside a claim=1
     ''', why=WIDE_OF_AND_BEFORE),
