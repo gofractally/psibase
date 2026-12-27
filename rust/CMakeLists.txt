@@ -1324,17 +1324,22 @@ add_test(
             TestUiEvents.test_a_socket_made_another_account_keeps_no_filter_of_the_account_it_was
             TestUiEvents.test_a_guest_made_nobody_keeps_no_filter_on_a_node_that_answers_the_identified
 )
-# A query over the socket is held to the rule between two apps' hosts as
-# the page's own request is (gofractally/psibase#3424): refused, 403, from
-# a page of one app's host to another app's service, with a token and with
+# A socket is held to the rule between two apps' hosts as the page's own
+# request is (gofractally/psibase#3424). A query from a page of one app's
+# host to another app's service is refused, 403, with a token and with
 # none; answered from the service's own page, from the supervisor's, and
-# from a client that names no page. Three more nodes are booted.
+# from a client that names no page. A subscribe from such a page closes the
+# socket, with a token and with none, and a message that is refused is
+# refused whole and leaves no filter. Six more nodes are booted.
 add_test(
     NAME rust-node-ui-events-between-hosts
-    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 600
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1000
             TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_answered_403
             TestUiEvents.test_query_from_the_services_page_or_the_supervisors_is_the_account
             TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_refused_with_no_token_too
+            TestUiEvents.test_subscribe_from_one_apps_page_to_another_apps_service_closes_the_socket
+            TestUiEvents.test_subscribe_from_one_apps_page_with_no_token_closes_the_socket_too
+            TestUiEvents.test_a_message_refused_between_hosts_is_refused_whole_and_leaves_no_filter
 )
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once

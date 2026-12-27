@@ -48,6 +48,11 @@ INVALID_TOKEN = (4401, 'invalid_token')
 # (services/system/HttpServerRequest.hpp, betweenHostsRefusal): status 403,
 # and a body in which these words are
 REFUSED_BETWEEN_HOSTS = "a page may not ask another app's host"
+# How a socket is closed whose message names, with no query, a service that
+# rule refuses to the page that opened the socket (services/local/
+# XEvents.hpp, betweenHostsCode): this code, and the body of that 403 as the
+# reason
+BETWEEN_HOSTS_CLOSE = 4403
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
@@ -1107,12 +1112,15 @@ class TestUiEvents(unittest.TestCase):
     @testutil.psinode_test
     async def test_cookie_at_the_handshake_is_nobody(self, cluster):
         # A session cookie on the opening request is nobody, WHATEVER ORIGIN
-        # the request names: the page of another app (the fault of
+        # the request names: the page of an app (the fault of
         # gofractally/psibase#3386: a browser sends x-events' own cookie
         # with that page's socket), a page at x-events' own host, and no
         # origin at all (a client that is no browser). Each of the three
         # sockets is sent what is public and nothing addressed to alice,
-        # whom the cookie names.
+        # whom the cookie names. (The app's page is the emitter's own: a
+        # page of another app's host is refused the emitter's events
+        # whoever it is, gofractally/psibase#3424, and would say nothing of
+        # the cookie.)
         #
         # Fails if x-events reads the opening request's session: taken as it
         # comes, all three are sent 'for alice'; judged as other requests'
@@ -1120,7 +1128,7 @@ class TestUiEvents(unittest.TestCase):
         t = self.socket_owners(cluster)
         cookie = t.cookie(t.alice)
         async with open_socket(t.a, t.url, {}) as ws_known, \
-                   open_socket(t.a, t.url, {**cookie, **t.page_of(SERVICE)}) as ws_page, \
+                   open_socket(t.a, t.url, {**cookie, **t.page_of(EMITTER)}) as ws_page, \
                    open_socket(t.a, t.url, {**cookie, **t.page_of('x-events')}) as ws_own, \
                    open_socket(t.a, t.url, cookie) as ws_none:
             known = await t.listen(ws_known, t.alice)
@@ -1166,9 +1174,11 @@ class TestUiEvents(unittest.TestCase):
     @testutil.psinode_test
     async def test_bearer_header_at_the_handshake_is_nobody(self, cluster):
         # A token in the Authorization header of the opening request is not
-        # read either, from a page of another host or from a client that
-        # names no origin: the socket is nobody. Whoever holds a token says
-        # it in a message, where the socket keeps it.
+        # read either, from a page of a host that is not x-events' (the
+        # emitter's own, which may ask for the emitter's events:
+        # gofractally/psibase#3424) or from a client that names no origin:
+        # the socket is nobody. Whoever holds a token says it in a message,
+        # where the socket keeps it.
         #
         # Fails if x-events reads the opening request's session, as it comes
         # or through `sessionUser`, which takes a token in a header for the
@@ -1177,7 +1187,7 @@ class TestUiEvents(unittest.TestCase):
         t = self.socket_owners(cluster)
         header = t.bearer(t.alice)
         async with open_socket(t.a, t.url, {}) as ws_known, \
-                   open_socket(t.a, t.url, {**header, **t.page_of(SERVICE)}) as ws_page, \
+                   open_socket(t.a, t.url, {**header, **t.page_of(EMITTER)}) as ws_page, \
                    open_socket(t.a, t.url, header) as ws_none:
             known = await t.listen(ws_known, t.alice)
             others = [await t.listen(ws) for ws in (ws_page, ws_none)]
@@ -1188,18 +1198,21 @@ class TestUiEvents(unittest.TestCase):
 
     @testutil.psinode_test
     async def test_token_message_is_the_account_whatever_the_handshake_carried(self, cluster):
-        # THE TOKEN MESSAGE IS THE ACCOUNT, on a socket opened from
-        # anywhere and whatever its opening request carried: from another
-        # host's page with nothing (what the supervisor's page does, whose
-        # host is not x-events'), with a cookie of alice's, and with a
-        # token of alice's in the header. Each of the three then says bob's
-        # token and is bob: not nobody, and not alice.
+        # THE TOKEN MESSAGE IS THE ACCOUNT, whatever the opening request
+        # carried: from a page of a host that is not x-events' with nothing
+        # (what the supervisor's page does), with a cookie of alice's, and
+        # with a token of alice's in the header. Each of the three then
+        # says bob's token and is bob: not nobody, and not alice. The page
+        # is the emitter's own, which may ask for the emitter's events:
+        # WHO the socket is goes by the token and not by the handshake;
+        # WHAT a page may ask goes by the page (gofractally/psibase#3424,
+        # the cases of a page of another app's host).
         #
         # Fails if the token message is refused or not taken on such a
         # socket (sent 'for all' alone), or if something of the opening
         # request is kept over it (sent 'for alice').
         t = self.socket_owners(cluster)
-        page = t.page_of(SERVICE)
+        page = t.page_of(EMITTER)
         async with open_socket(t.a, t.url, page) as ws_page, \
                    open_socket(t.a, t.url, {**t.cookie(t.alice), **page}) as ws_cookie, \
                    open_socket(t.a, t.url, {**t.bearer(t.alice), **page}) as ws_header:
@@ -1222,6 +1235,11 @@ class TestUiEvents(unittest.TestCase):
         # Fails if the guest is read from the opening request's session: as
         # it comes, every socket below is told of blocks; judged as the
         # account of a session is, all but the last.
+        #
+        # (The page of another host is the supervisor's, which may ask
+        # every app's service. A page of an app's own host is refused the
+        # blocks, another app's events, whoever it is:
+        # gofractally/psibase#3424. It would say nothing of the guest.)
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         a.install_local(['XEvents'])
@@ -1250,17 +1268,17 @@ class TestUiEvents(unittest.TestCase):
 
         # Nobody is told nothing on this node, wherever the socket is opened from
         self.assertFalse(await told_of_blocks({}))
-        self.assertFalse(await told_of_blocks(page_of(SERVICE)))
+        self.assertFalse(await told_of_blocks(page_of('supervisor')))
         # The guest by a token message, from wherever the socket is opened
         self.assertTrue(await told_of_blocks({}, token=guest))
-        self.assertTrue(await told_of_blocks(page_of(SERVICE), token=guest))
+        self.assertTrue(await told_of_blocks(page_of('supervisor'), token=guest))
         # The guest's token in the header of the opening request: nobody
         self.assertFalse(await told_of_blocks(header))
-        self.assertFalse(await told_of_blocks({**header, **page_of(SERVICE)}))
+        self.assertFalse(await told_of_blocks({**header, **page_of('supervisor')}))
         # The guest's cookie on the opening request: nobody, whatever the origin
         self.assertFalse(await told_of_blocks(cookie))
         self.assertFalse(await told_of_blocks({**cookie, **page_of('x-events')}))
-        self.assertFalse(await told_of_blocks({**cookie, **page_of(SERVICE)}))
+        self.assertFalse(await told_of_blocks({**cookie, **page_of('supervisor')}))
 
     # WHAT A PAGE MAY ASK OVER ITS SOCKET (gofractally/psibase#3424). A
     # query on the socket is a request to the service it names, and it is
@@ -1303,10 +1321,18 @@ class TestUiEvents(unittest.TestCase):
             kind, fixed, got, _, status, at = struct.unpack_from('<BIIIHI', message, 0)
             self.assertEqual((kind, fixed, got, at), (RESULT, 14, sub, 14))
             return status, bytes(message[5 + at:])
-        async def of_tokens(ws, sub, token=None):
+        def refusal(page, service):
+            # What a request of its own from that page to the service's host
+            # is refused with: 403, and this body
+            with t.a.new_api().get('/common/tapos/head', service, headers=page) as reply:
+                self.assertEqual(reply.status_code, 403, reply.text)
+                self.assertIn(REFUSED_BETWEEN_HOSTS, reply.text)
+                return reply.text
+        async def of_tokens(ws, sub, token=None, **also):
             # ONE message: that query of the token service under `sub`, and
-            # with it the token where one is given. (status, body)
-            await ws.send(request(token=token, query=Query(sub, tokens, body=own_row)))
+            # with it the token where one is given, and whatever other
+            # members are given. (status, body)
+            await ws.send(request(token=token, query=Query(sub, tokens, body=own_row), **also))
             status, body = await result(ws, sub)
             return status, body.decode(errors='replace')
         async def of_emitter(ws, sub, token=None):
@@ -1336,8 +1362,24 @@ class TestUiEvents(unittest.TestCase):
                 got += [(sub, data.decode()) for service, _, data in parse(message)[2]
                         if service == emitter]
             return got
+        async def sent_before_the_answer(ws, sub):
+            # What the socket is sent of the emitter before the answer under
+            # `sub` comes: [(the number it came under, its text)]
+            got = []
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] == RESULT:
+                    self.assertEqual(struct.unpack_from('<BII', message, 0)[2], sub)
+                    return got
+                if message[0] != EVENTS:
+                    self.assertIn(message[0], (SUBSCRIBED, GAP))
+                    continue
+                _, _, _, under = struct.unpack_from('<BIII', message, 0)
+                got += [(under, data.decode()) for service, _, data in parse(message)[2]
+                        if service == emitter]
         return types.SimpleNamespace(direct=direct, of_tokens=of_tokens, of_emitter=of_emitter,
-                                     row=row, told=told)
+                                     row=row, told=told, refusal=refusal, own_row=own_row,
+                                     sent_before_the_answer=sent_before_the_answer)
 
     @testutil.psinode_test
     async def test_query_from_one_apps_page_to_another_apps_service_is_answered_403(
@@ -1359,11 +1401,9 @@ class TestUiEvents(unittest.TestCase):
         # `betweenHosts`.)
         #
         # A socket of such a page that has said no token: the case after
-        # the next. NOT ASKED HERE, and not decided by that mend: whether
-        # such a socket may hold a FILTER on another app's service as an
-        # account, by a `subscribe` or by the one a query makes, a refused
-        # query too. The events a socket is sent go by who the socket is,
-        # as before (the same issue asks it).
+        # the next. That a refused query leaves the socket no filter, and
+        # what becomes of a `subscribe` from such a page: the three cases
+        # after that one.
         #
         # Fails if a query from a page of one app's host to another app's
         # service is answered (any status but 403; today 200), if it is
@@ -1494,6 +1534,134 @@ class TestUiEvents(unittest.TestCase):
             # A socket that names no page, with alice's token
             self.assertEqual(q.row(await q.of_tokens(ws_none, 7, token=t.alice)),
                              {'trustee': 'alice'})
+
+    @testutil.psinode_test
+    async def test_subscribe_from_one_apps_page_to_another_apps_service_closes_the_socket(
+            self, cluster):
+        # A FILTER IS HELD TO THE RULE BETWEEN TWO APPS' HOSTS AS A QUERY IS
+        # (gofractally/psibase#3424). What a socket is sent of a service's
+        # events for an account is that service's data for the account, and
+        # a page of another app's host is not to have it for a token: its
+        # own request to that service's host is refused. A message that
+        # names such a service in its `subscribe` is REFUSED WHOLE, in the
+        # one shape this socket refuses a message in. It carries no query
+        # to answer, so the socket is closed: with a close code of its own
+        # (4403; not 4401, which tells a page to sign in again) and, as the
+        # reason, the words the page's own request is refused with. Nothing
+        # is said on the socket first: no `subscribed`, no event.
+        #
+        # A page of the token service's host, with a token of alice's that
+        # the node takes, asks for the EMITTER's events: where the token
+        # was said first, alone, and where it comes with the subscribe in
+        # one message. (Both were subscribed, and sent what is for alice.)
+        #
+        # Fails if such a socket is subscribed ('not closed', and the kinds
+        # of what it was sent), if it is quietly read as nobody instead (the
+        # same, one event fewer), and if it is closed in other words or
+        # under the code of an ended token.
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        page = t.page_of(SERVICE)
+        closed = (BETWEEN_HOSTS_CLOSE, q.refusal(page, EMITTER))
+        subscribe = filters([{'service': EMITTER}])
+        async with open_socket(t.a, t.url, page) as ws_first, \
+                   open_socket(t.a, t.url, page) as ws_with:
+            # The token alone, which is taken; then the subscribe alone
+            await ws_first.send(request(token=t.alice))
+            await ws_first.send(request(subscribe=subscribe))
+            # The token and the subscribe in one message
+            await ws_with.send(request(token=t.alice, subscribe=subscribe))
+            await t.emit()
+            self.assertEqual(await closing(ws_first), (closed, []))
+            self.assertEqual(await closing(ws_with), (closed, []))
+
+    @testutil.psinode_test
+    async def test_subscribe_from_one_apps_page_with_no_token_closes_the_socket_too(
+            self, cluster):
+        # THE SAME WITH NO TOKEN (gofractally/psibase#3424): the rule does
+        # not go by the token. A page of the token service's host that has
+        # said no token asks for the emitter's events: the socket is closed
+        # as in the case above, and is not read as nobody (it was: it was
+        # subscribed, and sent what is public).
+        #
+        # What the refusal leaves as it is: a page of the EMITTER's own
+        # host that has said no token listens to the emitter, and is sent
+        # what is public.
+        #
+        # Fails if a page's socket without a token is subscribed to another
+        # app's service ('not closed', and the kinds of what it was sent),
+        # and if every socket that a page opened is refused a subscribe (the
+        # emitter's own page is sent nothing: that read fails on a closed
+        # socket).
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        page = t.page_of(SERVICE)
+        closed = (BETWEEN_HOSTS_CLOSE, q.refusal(page, EMITTER))
+        async with open_socket(t.a, t.url, page) as ws, \
+                   open_socket(t.a, t.url, t.page_of(EMITTER)) as ws_own:
+            own = await t.listen(ws_own)
+            await ws.send(request(subscribe=filters([{'service': EMITTER}])))
+            await t.emit()
+            self.assertEqual(await t.sent(own), ['for all'])
+            self.assertEqual(await closing(ws), (closed, []))
+
+    @testutil.psinode_test
+    async def test_a_message_refused_between_hosts_is_refused_whole_and_leaves_no_filter(
+            self, cluster):
+        # REFUSED WHOLE (gofractally/psibase#3424): nothing of a message
+        # that the rule between two apps' hosts refuses is applied. No
+        # filter is made or replaced for it, an `unsubscribe` in it is not
+        # done, and a token in it is not taken. Its query is answered 403
+        # and the socket stays open.
+        #
+        # 1. A REFUSED QUERY LEAVES NO FILTER. A page of the token
+        #    service's host says alice's token and asks the EMITTER under
+        #    the number 6: refused, 403. The emitter then emits for alice
+        #    and for everybody: the socket is sent neither. (The query was
+        #    answered, and both came under 6.)
+        # 2. NOTHING ELSE OF THE MESSAGE IS DONE. A page of the emitter's
+        #    host says alice's token with a query of its own service under
+        #    5. Then ONE message brings bob's token, unsubscribes from the
+        #    emitter, and asks the TOKEN service: refused, 403. The socket
+        #    is alice still and listens to the emitter still: it is sent
+        #    what is for alice and what is for everybody, under 5. (The
+        #    message was applied: the socket was bob, and was sent nothing
+        #    of the emitter.)
+        #
+        # What each socket was sent of the emitter is read up to the answer
+        # to a later query of that page's own service, which comes after
+        # the events: a socket of alice's that names no page was sent them
+        # first.
+        #
+        # Fails, in one line of four parts, if either query is answered
+        # (200), if the refused query leaves the socket its filter (events
+        # under 6), and if the refused message's token or unsubscribe is
+        # applied (no event under 5, or bob's).
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        emitter = account_to_number(EMITTER)
+        async with open_socket(t.a, t.url, t.page_of(SERVICE)) as ws_none, \
+                   open_socket(t.a, t.url, t.page_of(EMITTER)) as ws_kept, \
+                   open_socket(t.a, t.url, {}) as ws_witness:
+            witness = await t.listen(ws_witness, t.alice)
+            # 1
+            await ws_none.send(request(token=t.alice))
+            refused = await q.of_emitter(ws_none, 6)
+            # 2
+            self.assertEqual(await q.of_emitter(ws_kept, 5, token=t.alice), 200)
+            whole, _ = await q.of_tokens(ws_kept, 7, token=t.bob, unsubscribe=[emitter])
+
+            await t.emit()
+            self.assertEqual(await t.sent(witness), ['for alice', 'for all'])
+            # Each page asks its own service once more: what came before that answer
+            await ws_none.send(request(query=Query(8, account_to_number(SERVICE), body=q.own_row)))
+            none_sent = await q.sent_before_the_answer(ws_none, 8)
+            await ws_kept.send(request(query=Query(
+                9, emitter, target='/common/tapos/head', method='GET')))
+            kept_sent = await q.sent_before_the_answer(ws_kept, 9)
+            self.assertEqual(
+                (refused, none_sent, whole, kept_sent),
+                (403, [], 403, [(5, 'for alice'), (5, 'for all')]))
 
     @testutil.psinode_test
     async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
