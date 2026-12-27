@@ -63,10 +63,10 @@ const OWN = [
     { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
     { name: `"Remove" takes the icon away and the account's list is not changed`, file: MAIN, find: "            putSettings({ apps: listWithout(list.names(), app) });\n            return true;", put: "            void listWithout(list.names(), app);\n            return true;" },
     // (ONE THING says "Remove" cannot be asked for with no network: the network is gone, `link.dark`.)
-    { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "        offer: !!settings && listRead() && !link.dark(STORE_APP),", put: "        offer: !!settings && listRead()," },
-    { name: `the store's list offers "Add" with no network`, own: true, file: MAIN, find: "              link.dark(STORE_APP) || !listRead()\n              ? []", put: "              (link.dark(STORE_APP) && mine) || !listRead()\n              ? []" },
+    { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "        offer: mayAddRemove() && !link.dark(STORE_APP),", put: "        offer: mayAddRemove()," },
+    { name: `the store's list offers "Add" with no network`, own: true, file: MAIN, find: "              link.dark(STORE_APP) || !mayAddRemove()\n              ? []", put: "              (link.dark(STORE_APP) && mine) || !mayAddRemove()\n              ? []" },
     // ---- what is kept, and when ----
-    { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings({ launcher: layout });", put: '            console.warn("home: not kept", layout.pages.length);' },
+    { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings(arranged(layout));", put: '            console.warn("home: not kept", layout.pages.length);' },
     { name: "every drop is handed to be kept", own: true, file: TSX, find: "        land(f, air.key, made.into ?? null);", put: "        land(f, air.key, made.into ?? null);\n        dirty = false;\n        props.onKeep(layout());" },
     { name: "ending edit mode keeps nothing", own: true, file: TSX, find: `        set({ mode: "normal", ask: null });\n        keep();`, put: `        set({ mode: "normal", ask: null });` },
     { name: "the settings file is written twice", own: true, file: MAIN, find: "                    const wrote = await hooks.writeSettings(bytes);", put: "                    await hooks.writeSettings(bytes);\n                    const wrote = await hooks.writeSettings(bytes);" },
@@ -82,10 +82,10 @@ const OWN = [
         name: "the end of edit mode asks the passkey",
         own: true,
         file: MAIN,
-        find: "            putSettings({ launcher: layout });",
-        put: '            putSettings({ launcher: layout });\n            void navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname.split(".").slice(1).join(".") } }).catch(() => undefined);',
+        find: "            putSettings(arranged(layout));",
+        put: '            putSettings(arranged(layout));\n            void navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname.split(".").slice(1).join(".") } }).catch(() => undefined);',
     },
-    { name: "with no network the layout is not kept on the device", own: true, file: MAIN, find: "            launcherKept += 1;\n            putSettings({ launcher: layout });", put: "            launcherKept += 1;\n            if (link.dark(STORE_APP)) return;\n            putSettings({ launcher: layout });" },
+    { name: "with no network the layout is not kept on the device", own: true, file: MAIN, find: "            launcherKept += 1;\n            putSettings(arranged(layout));", put: "            launcherKept += 1;\n            if (link.dark(STORE_APP)) return;\n            putSettings(arranged(layout));" },
     {
         name: "a write that was not made is tried again at once",
         own: true,
