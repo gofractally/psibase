@@ -714,19 +714,23 @@ budget does not depend on a machine's speed. A run of a checker counts:
   `nop`, `drop`, `block`, `loop`, `return`, `unreachable` and `br` are operators like any
   other, at 1; `loop` is one each time it is entered from above and not each turn. AT 1
   AS WELL, named here because a checker's code may hold each of them and a reader could
-  look for it in the table: `select`, with a type and without; `table.get`, `table.set`,
-  `table.size` and `table.fill` (its elements are counted besides, below); `ref.null`,
-  `ref.is_null` and `ref.func`; `data.drop` (where `elem.drop` is 8); and the wide
-  arithmetic, `i64.add128`, `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19
-  to 22). OF THE ATOMIC OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16: the 49
-  that read, change and write (those with `rmw` in their names, the 7 `cmpxchg` among
-  them), `memory.atomic.wait32`, `memory.atomic.wait64`, `memory.atomic.notify` and
-  `atomic.fence` are at 1. No checker's code holds any atomic operator, weighed or not:
-  every operator of the prefix 0xFE is refused in code named by its id (below). A
-  weight is not what its operator usually costs a node: it is set so that no code found
-  takes more than a nanosecond for a counted unit on either of two reference hosts, and
-  so follows the costliest use of the operator (`claims-build.md`, 4.1, "The weights",
-  which has the measurements and says what the bound rests on);
+  look for it in the table: `select`, with a type and without; `memory.size` (where
+  `memory.grow` is 32); `table.get`, `table.set`, `table.size` and `table.fill` (its
+  elements are counted besides, below); `ref.null`, `ref.is_null` and `ref.func`;
+  `data.drop` (where `elem.drop` is 8); and the wide arithmetic, `i64.add128`,
+  `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19 to 22). OF THE ATOMIC
+  OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16: the 49 that read, change and write
+  (those with `rmw` in their names, the 7 `cmpxchg` among them), `memory.atomic.wait32`,
+  `memory.atomic.wait64`, `memory.atomic.notify` and `atomic.fence` are at 1. No checker's
+  code holds any atomic operator, weighed or not: every operator of the prefix 0xFE is
+  refused in code named by its id (below). (The engine knows 35 atomic operators more, of
+  globals (9), of tables (4), of structs (11) and of arrays (11), and its table has each
+  at 1. Admission admits none of them in any code, a service's or a claim's, so no run
+  counts one: they are no part of this rule.) A weight is not what its operator usually
+  costs a node: it is set so that no code found takes more than a nanosecond for a counted
+  unit on either of two reference hosts, and so follows the costliest use of the operator
+  (`claims-build.md`, 4.1, "The weights", which has the measurements and says what the
+  bound rests on);
 - 1 more for each function of its module that begins to run, whether the module called it
   (`call`, `call_indirect`) or the node entered it;
 - 1 more for each byte of a `memory.fill`, `memory.copy` or `memory.init`;
@@ -762,6 +766,15 @@ these, reachable or not:
 - any operator of the prefix 0xFD (the vectors, the relaxed ones among them) or of the
   prefix 0xFE (the atomic ones).
 
+THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS. What a module says of itself
+is not read: the custom section `target_features`, in which a toolchain lists the
+features a module was built to use, refuses nothing, like every custom section but the
+branch hints (which admission reads for their form, and this rule not at all). So a
+module whose list names `simd128` and that holds no vector operator and no vector type
+is admitted. A linker writes the name where any part it linked was built with the
+feature on, whether or not an instruction of it is left, and an implementation that
+went by the list would part from this one on such a module.
+
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
 may store such code and run it as a service; what is refused is running it by its id. The
@@ -770,12 +783,15 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 62 modules by their bytes, each
+between nodes, the refusal is. (`vectors/claim-code.json`: 71 modules by their bytes, each
 admitted as code, and what the rule says of each: the three types in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
 function has), the operators at the ends of each range above and those just outside them,
-two of each prefix, and a module of integers alone.) With this rule nothing that code
+two of each prefix, a module of integers alone (an integer type as a parameter, a result,
+a local, a global and the result of a block), each of i32 and i64 in each of the other
+four places, admitted, and a module whose feature list names `simd128` and that holds no
+vector operator and no vector type, which is admitted.) With this rule nothing that code
 named by its id may hold can tell the engine's float profiles apart (section 6). A shared
 memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
 global or a memory that a module imports; admission refuses them wherever code is stored
@@ -802,13 +818,14 @@ instructions, and the compiler made these, most of them for copies
 `i32x4.replace_lane` 6, `i32x4.add` 4, `i32x4.splat` and `i8x16.shuffle` 2 each, and one
 each of `v128.load32_zero`, `v128.and`, `i32x4.shr_u`, `i16x8.extend_low_i8x16_u` and
 `i32x4.extend_low_i16x8_u`). It holds no float and no atomic operator. A node with the
-rule refuses it where its code is admitted for a claim, before anything of it runs (`the
-type v128: a claim's code may hold none`). THE RULE IS UNCHANGED, and no vector operator
-is admitted: the C++ build of services stops asking for vector instructions
-(gofractally/psibase#3410), and until a set of packages is built so, `verify-br1` cannot
-check a claim on a node with the rule. (CORRECTED: this paragraph said before that the
-modules of all three had been read and held none of it. Of `VerifyBr1` that was wrong:
-another file had been read for it.)
+rule refuses it where its code is admitted for a claim, before anything of it runs: AT THE
+TYPE OF THOSE LOCALS, which is read before any operator (`the type v128: a claim's code
+may hold none`); the 78 operators would be refused too. THE RULE IS UNCHANGED, and no
+vector operator is admitted: the C++ build of services stops asking for vector
+instructions (gofractally/psibase#3410), and until a set of packages is built so,
+`verify-br1` cannot check a claim on a node with the rule. (CORRECTED: this paragraph said
+before that the modules of all three had been read and held none of it. Of `VerifyBr1`
+that was wrong: another file had been read for it.)
 
 The count begins with the first operator the checker's code executes for the claim, and
 holds everything it executes: the function its start section names, its `start` export,
@@ -1075,7 +1092,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 50 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 71 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
