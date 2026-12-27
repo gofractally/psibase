@@ -33,7 +33,10 @@ describe("the doors of a plugin's query", () => {
 describe("a pql query over HTTP (deps.ts)", () => {
     afterEach(() => vi.unstubAllGlobals());
 
-    const node = async (status = 200) => {
+    /** The node's sign that the token a request came with is no session (host/passed-over.ts). */
+    const SIGN = 'Bearer error="invalid_token"';
+    /** A node that answers every request with `status`, and with `challenges` as its `WWW-Authenticate` (none unless given). */
+    const node = async (status = 200, challenges: string | null = null) => {
         const sent: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
         const refused = vi.fn();
         vi.stubGlobal(
@@ -43,7 +46,7 @@ describe("a pql query over HTTP (deps.ts)", () => {
                 return {
                     ok: status >= 200 && status < 300,
                     status,
-                    headers: { get: (name: string) => ({ "Psibase-Block": "50", "Psibase-Block-Id": ID })[name] ?? null },
+                    headers: { get: (name: string) => ({ "Psibase-Block": "50", "Psibase-Block-Id": ID, "WWW-Authenticate": challenges })[name] ?? null },
                     arrayBuffer: async () => new Uint8Array([0, 9, 8]).buffer,
                     text: async () => "no",
                 };
@@ -96,10 +99,14 @@ describe("a pql query over HTTP (deps.ts)", () => {
             ["https://tokens.example/graphql", "POST", "application/graphql"],
         ]);
     });
-    it("a refusal is told as for text: a sign-in the node no longer takes, and any other status with the node's words", async () => {
-        const gone = await node(401);
+    it("a refusal is told as for text: a sign-in the node no longer takes where the answer carries the node's sign, and any other answer with its status and words", async () => {
+        const gone = await node(401, SIGN);
         await expect(gone.deps.read("forum", PQL, compiled)).rejects.toThrow(/^not-signed-in: /);
         expect(gone.refused).toHaveBeenCalledTimes(1);
+        // The same status with no sign, under the token: the service's own word, and nobody is told that a sign-in ended.
+        const own = await node(401);
+        await expect(own.deps.read("forum", PQL, compiled)).rejects.toThrow(/^refused: the node refused the query \(401\): no/);
+        expect(own.refused).toHaveBeenCalledTimes(0);
         const bad = await node(404);
         await expect(bad.deps.query("forum", PQL_SCHEMA, new Uint8Array())).rejects.toThrow(/^refused: the node refused the query \(404\): no/);
     });

@@ -9,11 +9,13 @@
 //
 // So, in a call the supervisor makes AS ITS OWN PAGE (the sign-in page's; and the frame's own calls under an app's
 // page: `seedFromVault`'s take-up, `seedFromDock`'s log-in under the dock, and `arrivedAs` in an app's entering
-// page): where that one question fails and the plugins' host heard such a refusal of a request under that very
-// token, host:login is asked to give the token up (`forget-passed-over-for`), the token is read anew, and the
-// question is asked ONCE more, as whoever the page then is. Nothing else teaches anything: not a bare 401, not
-// another caller's page, not a prompt's embedder; and an older host:login, which has no such function, leaves
-// everything as it was.
+// page): where, during that one question, the plugins' host heard the node's sign on the answer to a request under
+// that very token, host:login is asked to give the token up (`forget-passed-over-for`), the token is read anew, and
+// the question is asked ONCE more, as whoever the page then is. WHETHER THE QUESTION FAILED OR WAS ANSWERED: at a door
+// that answers everybody the request under a token that is over is served as nobody's, a 200 with the sign, and
+// that answer is nobody's, not the preparation's. Nothing else teaches anything: not a bare 401, not another
+// caller's page, not a prompt's embedder; and an older host:login, which has no such function, leaves everything as
+// it was.
 //
 // WHAT IS REAL HERE AND WHAT IS PLAYED. Real: the class with its `entry`, `lockedEntry`, `seedFromVault`,
 // `seedFromDock`, `arrivedAs` and `doPreload` (no line of the preparation is replaced), the plugins' host that sends
@@ -30,9 +32,13 @@ import { saveGuestSession } from "./guest-session";
 import { PluginHost, chainMoved } from "./plugin/plugin-host";
 import { markSigned } from "./signed-mark";
 
+/** Each plugin the loader was told to have ready, in order, as "<service>:<plugin>". */
+const tracked = vi.hoisted(() => ({ ids: [] as string[] }));
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
-        trackPlugins() {}
+        trackPlugins(ids: { service: string; plugin: string }[]) {
+            for (const id of ids) tracked.ids.push(`${id.service}:${id.plugin}`);
+        }
         async processPlugins() {}
         async awaitReady() {}
     },
@@ -92,6 +98,8 @@ type Answer = { status: number; challenges?: string };
 const ANSWERED: Answer = { status: 200 };
 const BARE: Answer = { status: 401 };
 const PASSED_OVER: Answer = { status: 401, challenges: SIGN };
+/** Answered all the same, as nobody's request: the token was passed over at a door that answers everybody. */
+const ANSWERED_AS_NOBODYS: Answer = { status: 200, challenges: SIGN };
 
 type World = {
     /** Who host:accounts says is logged in to an app. */
@@ -108,10 +116,18 @@ type World = {
     meanwhile?: () => void;
     /** What the node answers a request, by the `Authorization` it came under (undefined: none). */
     node: (authorization: string | undefined) => Answer;
+    /** The auth services an answered question names, by which asking it was (none set: none). */
+    services?: (asking: number) => string[];
 };
 
 /** THE NODE AS IT IS FOR A TOKEN THAT IS OVER, with nobody else paying: refused with the sign under the kept token, answered under the page's own session, refused bare under none. */
 const tokenIsOver = (authorization: string | undefined): Answer => (authorization === `Bearer ${KEPT}` ? PASSED_OVER : authorization === `Bearer ${PAGES}` ? ANSWERED : BARE);
+/** THE SAME TOKEN AT A DOOR THAT ANSWERS EVERYBODY: answered under the kept token too, as nobody's request and with the sign; answered under any other and under none. */
+const answersEverybody = (authorization: string | undefined): Answer => (authorization === `Bearer ${KEPT}` ? ANSWERED_AS_NOBODYS : ANSWERED);
+/** The auth services each asking is answered: told apart by which asking it was. */
+const byAsking = (asking: number) => [`auth-of-asking-${asking}`];
+/** The auth services' plugins the loader was told to have ready. */
+const loaded = () => tracked.ids.filter((id) => id.startsWith("auth-of-asking-"));
 
 /**
  * A supervisor with the played plugins in their places. ALICE IS LOGGED IN TO THE SUPERVISOR'S HOST, and host:auth
@@ -208,7 +224,7 @@ const made = (set: Partial<World> = {}) => {
             const headers = [{ key: "Content-Type", value: "application/json" }, ...(token === undefined ? [] : [{ key: "Authorization", value: `Bearer ${token}` }])];
             const answer = host.bridge["supervisor:bridge/intf"].sendRequest({ uri: QUESTION, method: "POST", headers, body: { tag: "json", val: '{"query":"{ getAccounts }"}' } } as never, false) as { status: number };
             if (answer.status !== 200) throw { code: 0, producer: { service: "accounts", plugin: "plugin" }, message: `asking ${nth}: the node answered ${answer.status}` };
-            return [];
+            return world.services?.(nth) ?? [];
         }),
         // (As the real one: the account is the one logged in to THAT app, and its row goes only where it holds that very token.)
         plugin(
@@ -270,6 +286,7 @@ beforeEach(() => {
     chainMoved();
     told.loader = [];
     told.events = [];
+    tracked.ids = [];
     vault.holds = undefined;
     vault.asked.length = 0;
 });
@@ -396,6 +413,62 @@ describe("the sign-in page's call, where the token kept for the supervisor's hos
             kept: RENEWED,
             read: { loader: [KEPT, RENEWED], events: [KEPT, RENEWED] },
             called: ["host:login forget-account(alice)"],
+            reply: "forget-account said",
+        });
+    });
+});
+
+// THE SIGN RIDES WHATEVER ANSWER THE REQUEST GETS. At a door that answers everybody the question under a token that
+// is over is not refused: it is answered, as nobody's request, and the answer carries the sign. That answer was made
+// for nobody, so it is not the preparation's: the token is given up and the question asked once more, as for a refusal.
+describe("the sign-in page's call, where the question under the kept token is ANSWERED with the sign (a door that answers everybody)", () => {
+    it("THE TOKEN IS GIVEN UP AND THE SAME QUESTION IS ASKED ONCE MORE under the page's own session; THE FIRST ANSWER IS NOT USED: the plugins made ready are those the second answer names", async () => {
+        pageHasSession();
+        const t = made({ node: answersEverybody, services: byAsking });
+        const reply = await t.call(SUPERVISOR, "host", "login", "admin", "forget-account", ["alice"]);
+        expect({ under: t.under(), again: t.seen[1]?.asked === t.seen[0].asked, gaveUp: t.gaveUp, rows: t.world.rows, read: told, loaded: loaded(), called: t.called, reply, listening: t.supervisor.tokenPassedOver }).toEqual({
+            // THE NODE SAW TWO REQUESTS AND NO THIRD: under the kept token, then under the page's own session; the same question both times.
+            under: [`Bearer ${KEPT}`, `Bearer ${PAGES}`],
+            again: true,
+            // THE GIVE-UP: asked once, for the supervisor's host and that very token; the row is gone, and no other.
+            gaveUp: [["supervisor", KEPT]],
+            rows: { "alice at shop": "shop-token", "alice at tokens": "tokens-token" },
+            // THE TOKEN WAS READ ANEW: the loader's downloads and the page's events no longer go under the dead one.
+            read: { loader: [KEPT, undefined], events: [KEPT, undefined] },
+            // WHAT THE FIRST ANSWER NAMED IS NOT MADE READY: it was nobody's answer.
+            loaded: ["auth-of-asking-2:plugin"],
+            called: ["host:login forget-account(alice)"],
+            reply: "forget-account said",
+            listening: undefined,
+        });
+    });
+
+    it.each([
+        ["AN OLDER host:login, WHICH HAS NO SUCH FUNCTION (it is not called)", { older: true }, []],
+        ["host:login HAS THE FUNCTION AND IT FAILS", { failing: true }, [["supervisor", KEPT]]],
+    ])("%s: one request, nothing is asked again, the row stands, and the first answer is the preparation's as it was before", async (_what, set, gaveUp) => {
+        pageHasSession();
+        const t = made({ ...set, node: answersEverybody, services: byAsking });
+        const reply = await t.call(SUPERVISOR, "host", "login", "admin", "forget-account", ["alice"]);
+        expect({ under: t.under(), gaveUp: t.gaveUp, kept: t.world.rows["alice at supervisor"], loaded: loaded(), called: t.called, reply }).toEqual({
+            under: [`Bearer ${KEPT}`],
+            gaveUp,
+            kept: KEPT,
+            loaded: ["auth-of-asking-1:plugin"],
+            called: ["host:login forget-account(alice)"],
+            reply: "forget-account said",
+        });
+    });
+
+    it("ANSWERED UNDER THE KEPT TOKEN WITH NO SIGN (the token is a session): one request, the answer is used, nothing is given up", async () => {
+        pageHasSession();
+        const t = made({ node: () => ANSWERED, services: byAsking });
+        const reply = await t.call(SUPERVISOR, "host", "login", "admin", "forget-account", ["alice"]);
+        expect({ under: t.under(), gaveUp: t.gaveUp, kept: t.world.rows["alice at supervisor"], loaded: loaded(), reply }).toEqual({
+            under: [`Bearer ${KEPT}`],
+            gaveUp: [],
+            kept: KEPT,
+            loaded: ["auth-of-asking-1:plugin"],
             reply: "forget-account said",
         });
     });

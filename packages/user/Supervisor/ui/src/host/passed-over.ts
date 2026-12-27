@@ -2,15 +2,20 @@
  * THE NODE'S SIGN THAT A TOKEN WAS PASSED OVER, AS A PAGE READS IT (gofractally/psibase#3440).
  *
  * A sign-in token that is no session any more (it ran out, it was retired, or the node no longer takes it) is PASSED
- * OVER by the node: the request is served as one that came without it. Where nobody else pays for such a request it
- * is refused with a 401, and the node says on that answer that a token was passed over, with one challenge of the
- * answer's `WWW-Authenticate` (packages/local/XHttp/src/XHttp.cpp, `signPassedOver`):
+ * OVER by the node: the request is served as one that came without it. The node says so ON WHATEVER ANSWER THAT
+ * REQUEST GETS, with one challenge of the answer's `WWW-Authenticate` (packages/local/XHttp/src/XHttp.cpp,
+ * `signPassedOver`):
  *
  *     Bearer error="invalid_token"
  *
- * THE STATUS ALONE TELLS NOTHING: a request that came with no token at all is refused with the same 401. THE SIGN
- * TELLS, and here it is read on a 401 only: a request that somebody else pays for is answered 200 with the sign, and
- * nothing is learned from that here (whoever asked was answered).
+ * THE STATUS TELLS NOTHING, AND IS NOT READ HERE. Where nobody else pays for such a request it is refused with a
+ * 401, which a request that came with no token at all gets too. At a door that answers everybody it is answered
+ * 200, as nobody's request. And a service may answer 401 or 403 in words of its own: that is its word about the
+ * request, and says nothing of a token. THE SIGN ALONE TELLS: a chain service cannot send this header at all (the
+ * chain's HTTP service refuses a reply that carries it), and the node takes every challenge of this form off a
+ * node-local service's reply and off what a proxied origin sent, before it decides its own. It leaves the sign off
+ * an answer a cache may keep; and it names the header in the answer's `Access-Control-Expose-Headers`, so a page of
+ * another origin is handed it.
  *
  * THE VALUE IS A LIST, AND THE SIGN IS ONE MEMBER OF IT. The node joins the sign to a challenge the answer carries
  * already (`Basic realm="up", Bearer error="invalid_token"`), so the value is read member by member, the members
@@ -21,14 +26,13 @@
  * A member is the sign where it is the scheme `Bearer` (in any case, as a scheme is read), spaces, and the one
  * parameter as the node writes it.
  *
- * This file imports nothing: it is read by the code that sends a plugin's request (plugin/plugin-host.ts).
+ * This file imports nothing: it is read by the code that sends a plugin's request (plugin/plugin-host.ts) and by
+ * the host's own requests, where there may be no page (deps.ts).
  */
 
 /** The answer's header that carries the sign. */
 export const PASSED_OVER_HEADER = "WWW-Authenticate";
 
-/** The status the sign is read on. */
-const REFUSED = 401;
 /** The sign's scheme (compared in lower case) and its one parameter, to the letter. */
 const SCHEME = "bearer";
 const PARAMETER = 'error="invalid_token"';
@@ -70,9 +74,8 @@ const isSign = (member: string): boolean => {
 };
 
 /**
- * Whether an answer says that the token its request came under was passed over AND REFUSED: `status` is 401 and
- * `challenges`, the value of the answer's `WWW-Authenticate` as the browser hands it to the page (null or undefined:
- * the page is handed none), holds the sign as one member of its list.
+ * Whether an answer says that the token its request came under was passed over: `challenges`, the value of the
+ * answer's `WWW-Authenticate` as the browser hands it to the page (null or undefined: the page is handed none), holds
+ * the sign as one member of its list. Whatever the answer's status: the caller hands none.
  */
-export const passedOver = (status: number | undefined, challenges: string | null | undefined): boolean =>
-    status === REFUSED && typeof challenges === "string" && members(challenges).some(isSign);
+export const passedOver = (challenges: string | null | undefined): boolean => typeof challenges === "string" && members(challenges).some(isSign);
