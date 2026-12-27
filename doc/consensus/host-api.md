@@ -121,6 +121,9 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 - DEFINED as `kvRemove` of each key: refused wherever `kvRemove` is, counted in the storage
   counters exactly as `kvRemove` counts (the node walks key lengths and value sizes; no value
   bytes, no service called). Refused on `native`.
+- So through a handle that only reads it is refused at the first row it would remove, in the
+  words `kvRemove` of that row is refused in; over a range that holds no row it removes
+  nothing and answers 0.
 
 ### `kvPut(handle, key, keyLen, value, valueLen, flags) -> i64`
 - `flags`: 0 any; 1 insert only; 2 update only; anything else traps.
@@ -138,7 +141,9 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 `kvRemove`, `kvOpen`, `kvOpenAt`, `exportHandles`; `kvClose`, but for the two handles below.
 An instance's table holds at most `MAX_OPEN_HANDLES = 64` entries, the two a service starts
 with included: the open or the import that would make a 65th is refused
-`Too many database handles` (cause `limit`).
+`Too many database handles` (cause `limit`). `exportHandles` still takes a list of up to 64
+numbers (one handle may be named many times), though no table takes in more than 62: the
+import that would pass the limit is refused whole, with those words.
 
 ### The two handles a service starts with
 A hard-fork change (gofractally/psibase#3406).
@@ -171,7 +176,8 @@ A hard-fork change (gofractally/psibase#3406).
   never free, so the first handle a service opens or imports has the number 2.
 - `exportHandles` may name either. What is imported is a copy: in the importer's table an
   ordinary handle (a number from 2, closed like any other, counted against its own limit). A
-  copy of handle 1 is read only.
+  copy of handle 1 is read only. A COPY OF HANDLE 0 READS AND WRITES THE EXPORTER'S ROWS: a
+  service that exports its handle 0 gives the importer every row it has, to change.
 - `kvOpen` and the services `db` and `x-db` are as they were: they answer every other open.
 
 ## 3. Calls between services
