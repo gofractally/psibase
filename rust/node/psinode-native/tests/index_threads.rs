@@ -469,24 +469,17 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (global $g (mut i32) (i32.const 0))
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param i64 i64 i32)
-    (local $h i32)
-    ;; (opened once: the instance, and the handle with it, is kept for
-    ;; the block)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (global.set $g (i32.add (global.get $g) (i32.const 1)))
     (i32.store (i32.const 100) (global.get $g))
     (i32.store (i32.const 104) (i32.add (i32.load (i32.const 104)) (i32.const 1)))
     (i32.store8 (i32.const 23) (i32.const 101))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 100) (i32.const 8))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 100) (i32.const 8))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     {fail}))
 "#,
     ))
@@ -508,23 +501,18 @@ fn sequencing() -> Vec<u8> {
   {IMPORTS}
   {GET_SEQUENCE}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (local $h i32)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get $self)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (i64.store (i32.const 64) (call $getSequence))
     (i64.store (i32.const 72) (call $getSequence))
     (i32.store8 (i32.const 23) (i32.const 115))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
     (i32.store8 (i32.const 23) (i32.const 101))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
       (then unreachable))))
 "#,
@@ -543,16 +531,11 @@ fn sharing() -> Vec<u8> {
   {IMPORTS}
   {GET_SEQUENCE}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (local $h i32)
     (local $left i32)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get $self)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (i64.store (i32.const 64) (call $getSequence))
     (local.set $left (i32.const 1022))
     (loop $l
@@ -563,9 +546,9 @@ fn sharing() -> Vec<u8> {
     (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
       (then (drop (call $getSequence))))
     (i32.store8 (i32.const 23) (i32.const 115))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))))
 "#,
     ))
 }
@@ -592,8 +575,8 @@ fn remembered(rows: &Map) -> Vec<(u32, u32)> {
 
 /// What `idxbench` can be made to do: a name, how many turns an event
 /// makes, what it does once before them, and what it does each turn. `$h`
-/// is a handle on its database, `$i` the turn; a key of 8 bytes is at
-/// 1024 and a value at 65536.
+/// is the handle on its own rows (0, which it starts with), `$i` the turn;
+/// a key of 8 bytes is at 1024 and a value at 65536.
 const BENCH: &[(&str, u32, &str, &str)] = &[
     ("a turn of the loop and nothing else", 200_000, "", ""),
     ("kvOpenAt and kvClose", 5_000, "", "(call $kvClose (call $kvOpenAt (local.get $h) (i32.const 0) (i32.const 0) (i32.const 1)))"),
@@ -680,8 +663,8 @@ fn bench(_db: DbId, case: usize) -> Vec<u8> {
   (memory (export "memory") 32)
   (data (i32.const 1024) "k")
   (func $called (param i64 i64 i32)
+    ;; (`$h` is 0: the handle on its own rows)
     (local $h i32) (local $i i32)
-    (local.set $h (call $own (local.get 0)))
     {before}
     (loop $next
       {each}
@@ -702,7 +685,7 @@ fn slow(_db: DbId) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 16) "y")
   (func $called (param i64 i64 i32)
-    (call $kvPut (call $own (local.get 0))
+    (call $kvPut (i32.const 0)
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
     (loop $forever (br $forever))))
 "#,
@@ -718,16 +701,13 @@ fn spinning(_db: DbId, turns: u64) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "s")
   (func $called (param i64 i64 i32)
     (local $i i64)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
     (loop $turn
       (local.set $i (i64.add (local.get $i) (i64.const 1)))
       (br_if $turn (i64.lt_u (local.get $i) (i64.const {turns}))))
-    (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))))
 "#,
     ))
 }
@@ -841,7 +821,7 @@ fn querying() -> Vec<u8> {
 /// Writes the services of the live run into the directory
 /// `PSINODE_INDEX_LIVE_WASM` names (`psinode/live/index_requests_live.py`
 /// says what each is for). The index services are ordinary services:
-/// none has the privileged flag, and each opens its standard database.
+/// none has the privileged flag, and each has its rows through handle 0.
 #[test]
 #[ignore]
 fn write_live_services() {
@@ -1071,18 +1051,15 @@ fn rooting(fails_at: u32) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (global $seen (mut i32) (i32.const 0))
   (data (i32.const 16) "n")
   (func $called (param i64 i64 i32)
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block})) (then (return)))
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
     (global.set $seen (i32.add (global.get $seen) (i32.const 1)))
     (i32.store (i32.const 64) (i32.const 0))
-    (drop (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
     (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
-    (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
     (call $indexSetRoot (i32.const 64) (i32.const 32))
     (if (i32.eq (global.get $seen) (i32.const {fails_at})) (then unreachable))))
 "#,
@@ -1201,7 +1178,7 @@ fn genesis(load: Load) -> SignedTransaction {
         services: vec![
             GenesisService::of_module(psibase::TRANSACTION_SERVICE, privileged, 1, &transact(load)),
             // No index service has the privileged flag (but `idxnum`, which
-            // is there to be refused): each opens its standard database.
+            // is there to be refused): each has its rows through handle 0.
             service("idxa", 0, store(DbId::Events3, false)),
             service("idxb", 0, store(DbId::Events2, false)),
             service(
@@ -1221,7 +1198,7 @@ fn genesis(load: Load) -> SignedTransaction {
                 CodeRow::INDEX_CANNOT_FAIL,
                 store(DbId::Events1, true),
             ),
-            // (no privileged flag: the standard database needs none)
+            // (no privileged flag: handle 0 needs none)
             service(
                 "idxtree",
                 CodeRow::INDEX_CANNOT_FAIL,
@@ -1237,7 +1214,7 @@ fn genesis(load: Load) -> SignedTransaction {
             // (asks for the node's table of failed events, under account 0)
             service("idxforge", 0, opening("idxforge", DbId::Service, &[0u8; 8])),
             service("idxcall", 0, calling("idxcall")),
-            // An ordinary service: no flag, and the standard database
+            // An ordinary service: no flag, and its rows through handle 0
             service("idxown", 0, store(DbId::Events3, false)),
             // (asks for `idxown`'s rows)
             service(
@@ -2658,7 +2635,7 @@ fn an_event_out_of_gas_fails_the_same_on_every_node() {
 /// first database call fails there, on every node.
 #[test]
 fn a_host_call_is_paid_in_gas() {
-    use psinode_native::index_gas::{DATABASE_CALL, HOST_CALL};
+    use psinode_native::index_gas::DATABASE_CALL;
     let run = |name: &str, gas: u64| {
         let mut producer = Node::new(&format!("{name}-producer"), Mode::Threads);
         let mut inline = Node::new(&format!("{name}-inline"), Mode::Inline);
@@ -2675,18 +2652,19 @@ fn a_host_call_is_paid_in_gas() {
         assert_eq!(follower.threads().stats().gas_used, used);
         (record_of(&block), used)
     };
-    // `idxa` reads its action, opens its database, and reads and writes
-    // rows. Less than one database call: it fails at the first, with all
+    // `idxa` reads a row and writes two, through the handle it starts
+    // with. Less than one database call: it fails at the first, with all
     // its gas gone.
     assert_eq!(
         run("gas-short", DATABASE_CALL - 1),
         (Some((1, vec![0])), DATABASE_CALL - 1)
     );
-    // Enough: what it used is mostly what the host took
+    // Enough: what it used is mostly what the host took, for its three
+    // database calls
     let (record, used) = run("gas-enough", 1_000_000);
     assert_eq!(record, None);
     assert!(
-        used > 2 * DATABASE_CALL + 2 * HOST_CALL && used < 10 * DATABASE_CALL,
+        used > 3 * DATABASE_CALL && used < 4 * DATABASE_CALL,
         "{used}"
     );
 }
