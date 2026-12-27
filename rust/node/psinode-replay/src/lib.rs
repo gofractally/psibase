@@ -1212,3 +1212,48 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recorded trace with this root action, as a capture's JSON has it.
+    fn recorded(sender: &str, service: &str, method: &str, data: &[u8]) -> serde_json::Value {
+        serde_json::json!({"actionTraces": [{"action": {
+            "sender": sender,
+            "service": service,
+            "method": method,
+            "rawData": hex(data),
+        }}]})
+    }
+
+    /// Test 9a of H.8 (doc/consensus/claims-build.md, H.5), the door of
+    /// this tool. A RECORDED RUN IS TAKEN FOR A CLAIM'S BY ITS FORM: its
+    /// action names code by its hash, with no service and no sender. So a
+    /// recorded run of `verifyPop` is one, as a run of `verifySys` is, and
+    /// is run again in the mode `verify`. A run of a service is not,
+    /// whatever its method is called, nor is one with a sender: each is
+    /// run again as a transaction's is.
+    #[test]
+    fn a_recorded_run_is_a_claims_by_its_form() {
+        let code = [0x5c; 32];
+        let mut data = code.to_vec();
+        data.extend_from_slice(b"the arguments");
+        for method in ["verifySys", "verifyPop"] {
+            let run = recorded_run(&recorded("", "", method, &data)).expect("a recorded run");
+            assert_eq!(
+                run,
+                psibase::action_by_hash(&code, method.parse().unwrap(), b"the arguments")
+            );
+            assert!(claims_run(&run), "{method}, of code named by its hash");
+        }
+        for (sender, service) in [("", "transact"), ("alice", "verify-sig"), ("alice", "")] {
+            let run = recorded_run(&recorded(sender, service, "verifySys", &data))
+                .expect("a recorded run");
+            assert!(
+                !claims_run(&run),
+                "the method of a claim's entry, of {service:?} by {sender:?}"
+            );
+        }
+    }
+}
