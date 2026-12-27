@@ -76,11 +76,14 @@ function made({ psio = true, runtime = true } = {}) {
 }
 
 // Runs the script for `page` as its package.json does; answers how often the page has been built so far
-// (with `refused`, what the script said when it ended in an error).
-function run(root, page, { ownSources = false, depfile, refused = false } = {}) {
+// (with `refused`, what the script said when it ended in an error). With `stopped` the build is one that
+// was stopped midway: it empties dist, writes a part of it and ends in an error, and so must the script.
+function run(root, page, { ownSources = false, depfile, refused = false, stopped = false } = {}) {
     const dir = path.join(root, 'packages/user', page, 'ui');
     const record = path.join(root, `built-${page}`);
-    const build = `node -e "const fs=require('fs');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','x');fs.appendFileSync(process.argv[1],'built\\n')" "${record}"`;
+    const build = stopped
+        ? `node -e "const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.mkdirSync('dist');fs.writeFileSync('dist/part.js','x');process.exit(1)"`
+        : `node -e "const fs=require('fs');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','x');fs.appendFileSync(process.argv[1],'built\\n')" "${record}"`;
     const env = { ...process.env };
     delete env.PSIREBUILD;
     delete env.PSIBASE_BUILD_DEPFILE;
@@ -98,7 +101,7 @@ function run(root, page, { ownSources = false, depfile, refused = false } = {}) 
         assert.notEqual(done.status, 0, `the script built ${page}:\n${done.stdout}`);
         return done.stdout + done.stderr;
     }
-    assert.equal(done.status, 0, `the script failed for ${page}:\n${done.stdout}\n${done.stderr}`);
+    assert.equal(done.status, stopped ? 1 : 0, `the script ${stopped ? 'did not end in the error of the build of' : 'failed for'} ${page}:\n${done.stdout}\n${done.stderr}`);
     return fs.existsSync(record) ? fs.readFileSync(record, 'utf-8').split('\n').filter(Boolean).length : 0;
 }
 
@@ -198,4 +201,19 @@ test('a page that names the path where external/psio is not there is built, and 
     const root = made({ psio: false });
     assert.equal(run(root, 'Taker'), 1);
     assert.equal(run(root, 'Taker'), 1);
+});
+
+test('a page whose build was stopped midway is built again, also when its sources are again those of the last whole build', () => {
+    const root = made();
+    const source = 'packages/user/Plain/ui/src/main.ts';
+    const first = fs.readFileSync(path.join(root, source), 'utf-8');
+    assert.equal(run(root, 'Plain'), 1);
+    // The sources become others (another branch in the same source folder); the build of those starts and is stopped.
+    write(root, source, 'export const page = "another";\n');
+    assert.equal(run(root, 'Plain', { stopped: true }), 1);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'packages/user/Plain/ui/dist')), ['part.js']);
+    // The sources are again, to the byte, what the page was last built whole from.
+    write(root, source, first);
+    assert.equal(run(root, 'Plain'), 2, 'the dist that a stopped build left was taken as whole');
+    assert.equal(run(root, 'Plain'), 2, 'nothing changed, and the page was built again');
 });

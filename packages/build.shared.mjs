@@ -16,6 +16,10 @@ const NOT_SOURCE = new Set(['target', '.tmp', 'dist', '.vite-cache', '.svelte-ki
 //              build system that watches these (the depfile written by
 //              if-build-needed.mjs) starts this script again exactly when
 //              the decision could change.
+//   forget() - to be called before the build starts: removes what record()
+//              stored, if anything. Only a build that ended then leaves a
+//              record: one that was stopped midway, with its output half
+//              written, is built again whatever its sources are by then.
 //   record() - to be called after the build succeeded: stores the sources'
 //              hashes. A build that failed stores nothing, so the next
 //              run builds again.
@@ -99,7 +103,10 @@ export function checkBuild(projectDir, buildDirs = [], implied = []) {
       fileHashes: Object.fromEntries(currentFileHashes)
     }));
   };
-  const result = (skip) => ({ skip, inputs: [...inputs], record });
+  const forget = () => {
+    fs.rmSync(cacheFile, { force: true });
+  };
+  const result = (skip) => ({ skip, inputs: [...inputs], record, forget });
 
   // Skip if PSIREBUILD is set to true
   if (process.env.PSIREBUILD === 'true') {
