@@ -185,8 +185,7 @@ impl Hooks for TransactPlugin {
             .map_err(|e| PrePublishHook(e).into())
     }
     fn hook_actions_sender() {
-        assert_authorized_with_whitelist(FunctionName::hook_actions_sender, vec!["invite".into()])
-            .unwrap();
+        assert_authorized(FunctionName::hook_actions_sender).unwrap();
 
         let sender_app = Client::get_sender();
 
