@@ -125,6 +125,62 @@ export const forgetSignedOut = (account: string): void => {
     if (others.length !== accounts.length) writeOut(others);
 };
 
+// ACCOUNTS WHOSE KEY THE VAULT DID NOT SAY IT FORGOT WHEN THEY SIGNED OUT OF THE DOCK (gofractally/psibase#3400). The
+// dock's sign-out does all the rest whatever the vault answered, and names the account here (host/sign-out.ts
+// `keyNotes`): a third note of this host, BY THE SAME RULE AS THE TWO ABOVE (the same `attributes`, the same `namesIn`
+// with an account's form: account names, which are nothing secret; the last sixteen; kept thirty days; written by a
+// script of this origin and by nothing else). It says one thing of an account: the vault was asked to forget its key
+// in this browser and did not say that it had. A sign-out of the dock as that account whose vault step was done drops
+// the name (`forgetKeyStands`).
+// THE LIMIT: A NOTE THAT IS NOT TAKEN UP WITHIN THE COOKIE'S LIFE IS LOST (thirty days; sooner in a browser that
+// shortens what a script writes). The frame names the account in the record it writes as well (host/sign-out.ts
+// `keyStandsWith`); where that record is not the sign-in pages' (kept apart) and the note is lost, the key stands
+// with nothing said.
+const STANDS = secure ? "__Host-KEYSTANDS" : "KEYSTANDS";
+
+const readStands = (): string[] => {
+    try {
+        return namesIn(
+            document.cookie
+                .split(/;\s*/)
+                .find((part) => part.startsWith(`${STANDS}=`))
+                ?.slice(STANDS.length + 1),
+            ACCOUNT,
+        );
+    } catch {
+        return [];
+    }
+};
+
+const writeStands = (accounts: string[]) => {
+    try {
+        document.cookie = `${STANDS}=${accounts.join(".")}; ${attributes}; Max-Age=${accounts.length ? KEPT_SECONDS : 0}`;
+    } catch {
+        // No cookies here: the sign-in pages do not hear of it.
+    }
+};
+
+/** For the frame under the dock's page: the vault did not say it forgot `account`'s key. */
+export const noteKeyStands = (account: string): void => {
+    // (`namesIn` keeps only names: anything else given here is not written.)
+    writeStands(namesIn([...readStands().filter((each) => each !== account), account].join("."), ACCOUNT));
+};
+
+/** For the frame under the dock's page: the vault said it forgot `account`'s key, and an older note of the account is dropped. By the account's number, as `forgetSignedOut`. */
+export const forgetKeyStands = (account: string): void => {
+    const number = accountNumberFromString(account);
+    const accounts = readStands();
+    const others = accounts.filter((each) => each !== account && (number === 0n || accountNumberFromString(each) !== number));
+    if (others.length !== accounts.length) writeStands(others);
+};
+
+/** The accounts that were noted so, once. The cookie is removed. */
+export const takeKeyStands = (): string[] => {
+    const accounts = readStands();
+    if (accounts.length) writeStands([]);
+    return accounts;
+};
+
 // WHAT A SIGN-IN PAGE DOES WITH ITS OWN RECORDS FOR WHAT WAS NOTED, as it starts and before it decides anything for
 // an app (sign-in/main.ts `start`). Each app that was left is left in the record. Each account that signed out of
 // the dock stays listed, marked as signed out; AND EVERY APP THE RECORD SAYS IS ENTERED AS IT IS LEFT TOO: the
