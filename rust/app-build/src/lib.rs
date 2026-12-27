@@ -56,14 +56,17 @@
 //! [`read`] reads a project's `app.toml` and holds it to the project's
 //! files; [`plan`] says what it found, in words; [`manifest`] is the
 //! `psibase.json` the build writes; [`build`] compiles the parts (a Rust
-//! service, so far). A key or table that is not known is refused, never
+//! service, so far); [`layout`] makes the folder to deploy from parts
+//! that are built. A key or table that is not known is refused, never
 //! passed over.
 
 mod build;
+mod layout;
 mod manifest;
 mod plan;
 
 pub use build::{build, steps, Step};
+pub use layout::{compressed, folder, layout, schema_layout, QUALITY, WINDOW};
 pub use manifest::manifest;
 pub use plan::plan;
 

@@ -3,12 +3,15 @@
 //! `app-build plan [<project>]` reads the project's `app.toml` and prints
 //! what it comes to; nothing is compiled. `app-build build <project>
 //! <built> <target> <cargo-psibase>` compiles the app's Rust services.
+//! `app-build layout <project> <built> <folder>` makes the folder to
+//! deploy from parts that are built.
 
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: app-build plan [<project>]
        app-build build <project> <built> <target> <cargo-psibase>
+       app-build layout <project> <built> <folder>
 
   plan    read the project's app.toml and print every part, where its source
           is, which file of the folder to deploy it becomes, and the
@@ -20,7 +23,14 @@ const USAGE: &str = "usage: app-build plan [<project>]
           Each module and its schema are copied into <built>, named by the
           part's kind (service.wasm, service.schema.json, query.wasm, ...).
           cargo-psibase writes the schema with the tester: it finds it as
-          it always does (CARGO_PSIBASE_PSITEST, or psitest beside it).";
+          it always does (CARGO_PSIBASE_PSITEST, or psitest beside it).
+  layout  make <folder>, the folder to deploy, from the modules in <built>
+          (a file for each part the app has: service.wasm and
+          service.schema.json, query.wasm and its schema, plugin.wasm,
+          cli.wasm), the pages where their own build left them, and the
+          project's profile.json, terms-of-service.md and appstore/.
+          psibase.json is written from the description. <folder> must not
+          exist yet. Nothing is compiled.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,6 +39,7 @@ fn main() -> ExitCode {
         ["plan"] => plan("."),
         ["plan", project] => plan(project),
         ["build", project, built, target, builder] => build(project, built, target, builder),
+        ["layout", project, built, folder] => layout(project, built, folder),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -66,6 +77,20 @@ fn build(project: &str, built: &str, target: &str, builder: &str) -> Result<(), 
     )?;
     for line in said {
         println!("{line}");
+    }
+    Ok(())
+}
+
+fn layout(project: &str, built: &str, folder: &str) -> Result<(), String> {
+    let app = read(project)?;
+    let files = app_build::layout(
+        Path::new(project),
+        &app,
+        Path::new(built),
+        Path::new(folder),
+    )?;
+    for file in files {
+        println!("{}/{file}", folder.trim_end_matches('/'));
     }
     Ok(())
 }
