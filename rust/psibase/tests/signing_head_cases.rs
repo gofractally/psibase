@@ -50,10 +50,11 @@ fn unhex(v: &Value) -> Vec<u8> {
 /// test has the type; what it shows is the bytes the packer writes for
 /// such a record.
 ///
-/// The added member is a `u32`, so that the record stays under 256 bytes
-/// and its offsets stay one byte wide: a member that widened them would
-/// be another format, not a later form of this one (the specification,
-/// section 3, "Evolution and width").
+/// The added member is a `u32`, so that the bound the format infers for
+/// the record stays at most 255 (it is 73: the head's 67, the slot, one
+/// byte more and the four of the value) and its offsets stay one byte
+/// wide: a member that widened them would be another format, not a later
+/// form of this one (the specification, section 3, "Evolution and width").
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 struct HeadWithOneMore {
     headNum: u32,
@@ -179,25 +180,33 @@ fn file() -> Value {
                   packer: `packed` of an accepted case is a packing as the packer wrote it, and \
                   `packed` of the refused case is a packing with the one edit its `made` states.",
         "rule": [
-            "the head is an extensible pSSZ record. Its largest packing is under 256 bytes, so \
-             the size of its fixed part and every offset is ONE byte (pssz-spec.md, sections \
-             2.2 and 3). Byte 0 is the size of the fixed part; the fixed part begins at byte 1; \
-             the eight members known today are 66 bytes of it",
+            "the head is an extensible pSSZ record. The bound the format infers for it is 67, \
+             at most 255, so the size of its fixed part and every offset is ONE byte \
+             (pssz-spec.md, sections 2.2 and 3). Byte 0 is the size of the fixed part; the fixed \
+             part begins at byte 1; the eight members known today are 66 bytes of it",
             "a member the head gains is an optional after the eight. It has one slot, of one \
              byte, in the fixed part: the distance from the start of the fixed part (byte 1) to \
              the member's value. The value lies AFTER the fixed part, never in it (sections \
-             5.1.1 and 7.2). No member may widen the offsets: with every member it gains the \
-             head stays under 256 bytes (section 3, 'Evolution and width')",
+             5.1.1 and 7.2). No member may widen the offsets: with every member it gains, the \
+             bound the format infers for the head stays at most 255 (an optional counts its \
+             slot, one byte more and the bound of its value: 6 for a u32); a member without a \
+             bound (text, a list) is no later form of this head (section 3, 'Evolution and \
+             width')",
             "an added member that is absent, with no later member present, has no slot: the \
              packer writes the record as if the member did not exist (section 7.2, pruning)",
             "a reader that knows the eight members reads them from the first 66 bytes of the \
              fixed part, takes every further byte of the fixed part as a slot, and passes over \
-             the values behind the slots: it answers the eight members (section 7.3)",
+             the values behind the slots: it answers the eight members (sections 7.2 and 7.3 \
+             and pssz-optional-evolution.md)",
             "a slot is an offset or the bytes are no head: the first slot is the size of the \
              fixed part (the first value begins where the fixed part ends), no slot is less \
              than the one before it, and none leads past the end of the bytes: 1 + slot is at \
-             most their length (pssz-optional-evolution.md). A head without a slot ends where \
-             its fixed part ends",
+             most their length. A head without a slot ends where its fixed part ends. This is \
+             the check of pssz-optional-evolution.md and of the format's CHECKED readers (Rust \
+             from_pssz, C++ validate_pssz and from_pssz, Python from_pssz, TypeScript decode). \
+             pssz-spec.md, section 7.3 step 5 and section 10, as written do not make it: they \
+             say such bytes are discarded. So a head is read with a checked reader; a trusted \
+             decode or an unvalidated view may answer members from bytes this check refuses",
         ],
         "added": {
             "type": "optional u32",
@@ -207,7 +216,13 @@ fn file() -> Value {
         "outcomes": {
             "accepted": "a reader answers the eight members the case gives, and nothing of the \
                          added member",
-            "refused": "the bytes are no head: a reader answers no member and signs for nothing",
+            "refused": "the bytes are no head: a reader answers no member and signs for nothing. \
+                        The refusal is the check of pssz-optional-evolution.md and of the \
+                        format's CHECKED readers (Rust from_pssz, C++ validate_pssz and \
+                        from_pssz, Python from_pssz, TypeScript decode); pssz-spec.md, section \
+                        7.3 step 5 and section 10, as written do not make it. A head is read \
+                        with a checked reader: a trusted decode or an unvalidated view may \
+                        answer members from these bytes",
         },
         "cases": [
             case(
@@ -240,7 +255,14 @@ fn file() -> Value {
                         json!("the fixed part is 70 bytes, so the four bytes after the eight \
                                members are four slots. The first slot of a record is the size \
                                of its fixed part, 70, and no slot is less; each of these holds \
-                               9, a place inside the eight members"),
+                               9, a place inside the eight members. This is the check of \
+                               pssz-optional-evolution.md and of the format's CHECKED readers \
+                               (Rust from_pssz, C++ validate_pssz and from_pssz, Python \
+                               from_pssz, TypeScript decode). pssz-spec.md, section 7.3 step 5 \
+                               and section 10, as written do not make it: by them the four \
+                               bytes are discarded and the eight members answered. So a head \
+                               is read with a checked reader; a trusted decode or an \
+                               unvalidated view may answer members from these bytes"),
                     ),
                 ],
                 &made.not_offsets,
