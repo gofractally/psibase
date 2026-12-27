@@ -66,6 +66,14 @@ static mut KEPT_NEXT: usize = 0;
 // were: the answer for the native database and the block log follows the
 // caller's code row, which a transaction can change.)
 //
+// AN INDEX SERVICE'S INSTANCE IS A BLOCK'S, not a transaction's: the node
+// makes one at the service's first event of a block, and a new one after
+// an event of the service that failed, on every node alike. There the node
+// itself answers the open of the service's standard database. With the
+// handle kept, the open is paid for by the first event an instance runs
+// and by none after it, so the gas an event uses depends on its place in
+// the block: the same on every node, since the life of the instance is.
+//
 // ONE HANDLE FOR EACH MODE: read (1), write (2) and both (3), reached by
 // the mode's number. The node derives no handle with a mode the kept one
 // does not have, so one handle of a lesser mode would not do. And one
