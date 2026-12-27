@@ -10,9 +10,10 @@ hash of its code, where this text says 8 bytes, and the binding of an id (check 
 section 5; native table 31) leaves. It is written out, with its bytes, its tests and the
 order of its build, in `claims-build.md`, "The whole hash". THE VECTOR FILES MOVED FIRST:
 `vectors/signed-transaction.json`, `vectors/checkers.json` and `vectors/code-hash.json` are
-of the whole hash, and so is the worked example of section 3, which is that file's first
-case. Every other byte below is still of the claim by id, which is what a node runs until
-the rest is built.
+of the whole hash, and with them what this text says a `Claim` is (its line in the table of
+section 1, its two members and its packed form in section 2, its form in JSON) and the
+worked example of section 3, which is that file's first case. Every other byte below is
+still of the claim by id, which is what a node runs until the rest is built.
 
 Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
 says otherwise. "PSSZ" is the packed form every record of the chain uses.
@@ -23,7 +24,7 @@ says otherwise. "PSSZ" is the packed form every record of the chain uses.
 |---|---|---|
 | Header (`Tapos`) | 15 bytes, 4 from the named block's id | 13: the 4 leave, 2 of budget arrive |
 | A key signs | the transaction's id | a hash over a tag, the block's WHOLE id, the id |
-| A claim's checker is named by | an account with the producers' flag | 8 bytes of its code's hash |
+| A claim's checker is named by | an account with the producers' flag | the 32 bytes of its code's hash |
 | Uploading a checker | waits for the producers; changes consensus | an ordinary `setCode` |
 | Code on the chain | stored as uploaded | compressed; known by the hash of the compressed bytes |
 | Cost of a proof | not metered, not billed | gas, stated in the header, billed |
@@ -38,7 +39,7 @@ Tapos             expiration     i64   seconds (in the sequenced mode a sequence
                   refBlockIndex  u8    which recent block is named (section 4)
                   claimBudget    u16   the budget for this transaction's proofs (section 7)
 Action            sender, service, method (three 64-bit numbers), rawData      unchanged
-Claim             verifier       8 bytes: the id of the code that checks it (section 5)
+Claim             verifier       32 bytes: the hash of the code that checks it (section 5)
                   rawData        bytes: what is claimed, for a signature the public key
 Transaction       tapos, actions, claims
 SignedTransaction transaction (the packed Transaction), proofs, subjectiveData   unchanged
@@ -46,10 +47,11 @@ SignedTransaction transaction (the packed Transaction), proofs, subjectiveData  
 
 `Tapos` packs to 13 bytes with no heading, in the order above. A `Transaction` therefore begins
 `15000000` (21 bytes of fixed part: 13, and two 4-byte offsets); it began `17000000`. A `Claim`
-is `0c000000`, the 8 bytes, `0c000000`, then `rawData`: the same size as before.
+is `24000000` (36 bytes of fixed part: the 32, and one 4-byte offset), the 32 bytes,
+`24000000`, then `rawData`: 24 bytes more than a claim that named an account.
 
-In JSON the members have the names above; `verifier` is the 8 bytes as 16 hex digits, the
-first 16 of the code's hash as it is written everywhere.
+In JSON the members have the names above; `verifier` is the 32 bytes as 64 hex digits, the
+code's hash as it is written everywhere.
 
 **The transaction's id** is SHA-256 of the packed `Transaction`, as before. It needs no state
 and is the same on every node and every fork.
@@ -96,7 +98,7 @@ packed transaction, 166 bytes
     93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476
                               verifier: the hash of the code that checks the claim
     24000000                  rawData at 36
-    3036301006072a86...c2d1b7eb82
+    3036301006072a86...d2c1b7eb82
                               rawData: the public key, 56 bytes
 id         = bc6b9b6d77bdbcf9d27da8549f9a9a417d6c1a751554537fa81e5a3ad678bde8
 blockId    = 000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9   (block 387)
