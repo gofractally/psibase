@@ -90,6 +90,10 @@ pub const EXPIRED: u8 = 3;
 pub const WITHDRAWN: u8 = 4;
 /// How a decision ended: its change stopped being possible.
 pub const VOID: u8 = 5;
+/// How many results the service keeps: the last this many decisions that
+/// ended, by their numbers. One more ends, and the lowest number goes.
+/// A reader that keeps the results by the service's events keeps as many.
+pub const MAX_RESULTS: usize = 32;
 
 /// The most bytes of a packed [`Change`]: `Set` with [`MAX_SET`] names of
 /// 8 bytes, and 16 for what stands before them (the alternative's number

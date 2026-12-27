@@ -506,7 +506,8 @@ pub mod service {
     use producers_core::{
         change_bytes, fingerprint, max_producers_bounds, ui_event_bounds, AccountRelease, Card,
         Change, ProducersUi, Release, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED, MAX_ENDPOINT,
-        MAX_LABEL, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN, YES,
+        MAX_LABEL, MAX_RESULTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN,
+        YES,
     };
     use psibase::files_format::Cid;
     use psibase::services::accounts::{self, NewAccountMode};
@@ -520,8 +521,6 @@ pub mod service {
     const MAX_OPEN: usize = 32;
     /// A decision is open this many seconds.
     const LIFETIME: u32 = 604_800;
-    /// The results kept.
-    const MAX_RESULTS: usize = 32;
     /// The most decisions and named releases past their time that one
     /// action retires, together.
     const MAX_RETIRED_PER_ACTION: usize = 2;
