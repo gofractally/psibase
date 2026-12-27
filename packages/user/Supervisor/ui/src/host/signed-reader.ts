@@ -35,7 +35,7 @@ import type { SignedRow, SignedStore } from "./signed-rows";
 
 export type SignedCode = "another-account" | "refused" | "no-leave" | "unavailable";
 export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
-export type SignedChannel = { app: string; shell?: string; terminal?: boolean };
+export type SignedChannel = { app: string; shell?: string };
 export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string };
 export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
 
@@ -116,8 +116,6 @@ const time = (value: unknown): value is number => typeof value === "number" && N
 export const signedWhose = (sessionApp: string, channel: SignedChannel, user: string | undefined, request: SignedRequest, told?: string): SignedWhose => {
     const inRole = keysRefusal("reads the person's record", told === undefined ? undefined : { as: told });
     if (inRole !== undefined) return no("refused", `The log of what you sent is not read while acting as ${told ?? "another account"}`);
-    // (A channel marked a terminal's: none is made any more, frame.ts `open`. Nothing is read on one.)
-    if (channel.terminal === true) return no("refused", "the terminal page is not given the log");
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`.)
     if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
     const app = channel.shell === DOCK_APP ? channel.app : sessionApp;

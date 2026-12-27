@@ -154,7 +154,7 @@ const host = createClientPluginHost(
             // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
             // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
             const from = serviceFromOrigin(origin);
-            const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
+            const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP;
             // (An auth service of an account on the stack acts for the person: signed as ever, and nobody is asked.)
             const app = told === null ? undefined : carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
             const { whereItGoes } = await import("./host/acting");

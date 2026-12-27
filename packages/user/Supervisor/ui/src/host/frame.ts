@@ -153,7 +153,7 @@ export type Legacy = {
     /** The auth service of an account, as the chain says it now. */
     rolesAuthOf?(origin: string, account: string): Promise<string | undefined>;
     /**
-     * A page at its own address (not under the dock, not the terminal) is `account`'s from now: where this device
+     * A page at its own address (not under the dock) is `account`'s from now: where this device
      * keeps nothing of the account's preferences the frame's own page learns them (host-entry.ts), so that every
      * page of the network is drawn right from its first frame, WHATEVER LIBRARY THE APP WAS BUILT WITH. Optional.
      */
@@ -197,8 +197,8 @@ type Page = {
 /**
  * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `Open.reads`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
  * NOWHERE ELSE, where the channel is known: this frame made it, from the origin that posted.
- *   - ON THE DOCK'S OWN CHANNEL TO AN APP'S PLUGIN (`dock/<app>`: the dock's, no page of the app, not the terminal
- *     page's) the dock's page asks for itself, and the host takes it as that app's own view. THERE A LIVE QUERY
+ *   - ON THE DOCK'S OWN CHANNEL TO AN APP'S PLUGIN (`dock/<app>`: the dock's, no page of the app)
+ *     the dock's page asks for itself, and the host takes it as that app's own view. THERE A LIVE QUERY
  *     ONLY READS, whatever the message says; and A CALL ONLY READS UNLESS THE DOCK SAYS A PRESS OF THE PERSON IS
  *     BEHIND IT (`intent: true`, which only the dock's carrier's `intent` posts: Home ui/src/carry.ts). Anything
  *     but `true` says nothing. So what forgets the word, or is asked of an app the dock never named in its code
@@ -208,7 +208,7 @@ type Page = {
  * What comes back is the host's word for the call: `true`, or none.
  */
 const onlyReads = (channel: Channel, request: { action: string }): true | undefined => {
-    const docksOwn = channel.shell === DOCK_APP && channel.page !== true && channel.terminal !== true;
+    const docksOwn = channel.shell === DOCK_APP && channel.page !== true;
     if (!docksOwn) return undefined;
     return request.action === "live" || (request as { intent?: unknown }).intent !== true ? true : undefined;
 };
@@ -279,7 +279,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
-            ...(request.channel.terminal ? { terminal: true } : {}),
             ...(request.background ? { background: request.background } : {}),
         };
         // SENT IN THE BACKGROUND (host.ts `inBackground`): nobody asked for it, and it is signed through this page.
@@ -732,27 +731,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             return post({ kind: "switch-intent", id: request.id, noted: noteAsked(app, request.account, request.n) });
         }
         await entering.get(key);
-        if (request.action === "host-answer") {
-            // The terminal page's answer to what the host asked IT (the user's own files: host.ts, FILES). Taken
-            // only on a channel this frame made as the terminal page's; the host matches it to what it asked.
-            if (page.channel.shell !== undefined) page.host?.answered(page.channel, request.id, request.ok, request.json);
-            return;
-        }
-        if (request.action === "view-module" || request.action === "views") {
-            // THE TERMINAL PAGE'S (./shell.ts): asked of the host only for a channel this frame made as that page's.
-            if (page.channel.shell === undefined || !page.host)
-                return post(request.action === "views" ? { kind: "views", id: request.id, apps: [] } : { kind: "view-module", id: request.id, ok: false, message: "only the network's terminal page runs an app's terminal view" });
-            if (request.action === "views") page.host.views(page.channel, request.id, request.apps);
-            else page.host.viewModule(page.channel, request.id);
-            return;
-        }
+        // THREE REQUESTS THE PAGE LIBRARY STILL TYPES AND THIS FRAME SERVES TO NOBODY (they were a terminal page's, and
+        // no channel is one: ./shell.ts): dropped here, answered nothing, and no host hears of them. Without this line
+        // the last branch below would hand each on as a CALL. It leaves when the library's type loses the three.
+        if (request.action === "host-answer" || request.action === "view-module" || request.action === "views") return;
         if (request.action === "proceed") {
             page.host?.proceed(page.channel, request.hop);
             return;
         }
         if (request.action === "undecided") {
             // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
-            if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);
+            if (page.channel.shell === DOCK_APP) page.host?.undecided(page.channel, request.app, request.request);
             return;
         }
         if (request.action === "seal" || request.action === "unseal") {
@@ -810,7 +799,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // other, for the account it is signed in as. Every page this frame serves then follows: one whose plugin
             // is told another account than before is moved to that account's host (`changed`).
             const user = page.host ? page.user : undefined;
-            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true || !user || request.as !== user)
+            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || !user || request.as !== user)
                 return post({ kind: "roles", id: request.id, ok: false, code: "refused", message: "only the dock says which role is in use" });
             // WHICH SERVICES ARE A RUNG'S OWN IS READ HERE, FROM THE CHAIN, RUNG BY RUNG: the auth service of the
             // person and of each account on the stack, each asked NOW for the level of the one who entered it. The
@@ -881,7 +870,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to
             // (common-lib preferences.ts). Only what every page is told anyway (the dock's hello says the same), and
-            // only of the account this page's host runs as. Not for the terminal page.
+            // only of the account this page's host runs as. Not on a channel the dock opened as an app's view.
             const user = page.host && page.channel.shell === undefined ? page.user : undefined;
             const found = user && legacy.preferences ? await legacy.preferences(user, tokenOf(page.origin, user)).catch(() => undefined) : undefined;
             if (page.closed || page.user !== user) return;
@@ -961,7 +950,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
     const carriedPage = (page: Page): boolean => {
         const name = page.key.slice(page.origin.length + 1);
-        return page.channel.shell === DOCK_APP && page.channel.terminal !== true && name !== "dock" && !name.startsWith("dock/");
+        return page.channel.shell === DOCK_APP && name !== "dock" && !name.startsWith("dock/");
     };
     /** The questions "may this app read what you sent?" that are up (./signed-ask.ts). `session`: this frame's number. */
     const asks = signedAsks({

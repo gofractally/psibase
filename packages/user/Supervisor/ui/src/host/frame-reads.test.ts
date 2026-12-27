@@ -41,7 +41,9 @@ const until = async (there: () => boolean) => {
     for (let i = 0; i < 250 && !there(); ++i) await new Promise((r) => setTimeout(r, 20));
     expect(there()).toBe(true);
 };
-const pageWindow = () => ({ postMessage: () => undefined }) as unknown as Window;
+/** What this frame posted to a page's window, every window's in the order posted. */
+const told: { channel: string; payload: { kind: string; id?: number } }[] = [];
+const pageWindow = () => ({ postMessage: (message: (typeof told)[number]) => void told.push(message) }) as unknown as Window;
 
 let handle: (event: MessageEvent) => void;
 beforeAll(async () => {
@@ -166,5 +168,30 @@ describe("a channel that was refused at its `open` is no channel: a call on it r
         } finally {
             said.mockRestore();
         }
+    });
+});
+
+// The page library still types three requests that were a terminal page's (`view-module`, `views`, `host-answer`).
+// This frame serves none of them: no channel is a terminal's, and the host has nothing to hand out for one.
+describe("`view-module`, `views` and `host-answer` are no requests of this frame's, on a channel that is open", () => {
+    it("they reach no host and are answered nothing: from an app's page, from a page the dock carries, and on the dock's own channel to an app's plugin", async () => {
+        const asked: number[] = [];
+        for (const [origin, channel, open] of [
+            ["shop", "v", {}],
+            ["home", "8/v", { view: "shop" }],
+            ["home", "dock/shop", { view: "shop" }],
+        ] as const) {
+            const page = opened(origin, channel, open);
+            const post = (more: object) => handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel, ...more }, origin: `https://${origin}.${NETWORK}`, source: windows.get(origin) } as unknown as MessageEvent);
+            const ids = [++nextId, ++nextId, ++nextId];
+            post({ action: "view-module", id: ids[0] });
+            post({ action: "views", id: ids[1], apps: ["shop", "tokens"] });
+            post({ action: "host-answer", id: ids[2], ok: true, json: "[]" });
+            asked.push(...ids);
+            // (The call the same window makes next on that channel is handed over: the three before it were read by then.)
+            await page.call();
+        }
+        expect(callsOf().filter((c) => asked.includes(c.id))).toEqual([]);
+        expect(told.filter((m) => asked.includes(m.payload?.id as number))).toEqual([]);
     });
 });

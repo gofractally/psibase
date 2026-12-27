@@ -359,16 +359,3 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         expect(docked).toEqual([]);
     });
 });
-
-describe("an app's terminal view is given to no page in the dock", () => {
-    it("an app's page in the dock is told that no app has one, and is refused the file", () => {
-        const h = made();
-        const app: Payload[] = [];
-        h.host.views({ app: "tokens", shell: "home", send: (p) => void app.push(p) }, 2, ["tokens"]);
-        h.host.viewModule({ app: "tokens", shell: "home", send: (p) => void app.push(p) }, 3);
-        expect(app).toEqual([
-            { kind: "views", id: 2, apps: [] },
-            { kind: "view-module", id: 3, ok: false, message: "only the network's terminal page runs an app's terminal view" },
-        ]);
-    });
-});

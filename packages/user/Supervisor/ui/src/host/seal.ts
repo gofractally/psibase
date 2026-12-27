@@ -30,7 +30,7 @@ const HEX = /^(?:[0-9a-f]{2})*$/;
 
 export type SealCode = "locked" | "another-account" | "refused" | "unavailable";
 export type SealRequest = { action: "seal" | "unseal"; name: unknown; data: unknown; as: unknown };
-export type SealChannel = { app: string; shell?: string; terminal?: boolean };
+export type SealChannel = { app: string; shell?: string };
 export type SealWhose = { ok: true; op: "ks/seal" | "ks/open"; account: string; app: string; name: string; data: string } | { ok: false; code: SealCode; message: string };
 
 const no = (code: SealCode, message: string): SealWhose => ({ ok: false, code, message });
@@ -45,8 +45,6 @@ export const sealWhose = (sessionApp: string, channel: SealChannel, user: string
     // request is read: not by the request's `as` happening to name another account than the person.
     const inRole = keysRefusal("uses the person's secrets", told === undefined ? undefined : { as: told });
     if (inRole !== undefined) return no("refused", inRole);
-    // (A channel marked a terminal's: none is made any more, frame.ts `open`. Nothing is sealed or opened on one.)
-    if (channel.terminal === true) return no("refused", "the terminal page is given no app's sealed data");
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`. Anything else is not a state this frame makes.)
     if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
     const app = channel.shell === DOCK_APP ? channel.app : sessionApp;

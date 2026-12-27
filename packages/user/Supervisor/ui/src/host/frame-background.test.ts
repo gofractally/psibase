@@ -172,9 +172,9 @@ describe("WHICH CHANNELS ARE A PAGE OF THEIR APP (the frame's word, from the ori
             // (What each window opens next is the ONE channel made since, which `opened` holds on its own line:
             // nothing was kept for the ones refused.)
             const carried = await opened(DOCK, dock.window, "chat:2:main", { view: "chat" });
-            expect([carried.app, carried.shell, carried.terminal, carried.page]).toEqual(["chat", "home", undefined, true]);
+            expect([carried.app, carried.shell, carried.page]).toEqual(["chat", "home", true]);
             const own = await opened(`https://ex.${NETWORK}`, ex.window, "c2");
-            expect([own.app, own.shell, own.terminal, own.page]).toEqual(["ex", undefined, undefined, true]);
+            expect([own.app, own.shell, own.page]).toEqual(["ex", undefined, true]);
         } finally {
             said.mockRestore();
         }
@@ -188,7 +188,7 @@ describe("WHICH CHANNELS ARE A PAGE OF THEIR APP (the frame's word, from the ori
             expect(said.mock.calls.map((c) => c[0])).toEqual(["client host: a page of cli named the app it is a view of: refused (only the dock does)"]);
             // (The ONE channel made since, by `opened`'s own line: nothing was opened for the one refused.)
             const own = await opened(`https://cli.${NETWORK}`, held.window, "c");
-            expect([own.app, own.shell, own.terminal, own.page]).toEqual(["cli", undefined, undefined, true]);
+            expect([own.app, own.shell, own.page]).toEqual(["cli", undefined, true]);
         } finally {
             said.mockRestore();
         }

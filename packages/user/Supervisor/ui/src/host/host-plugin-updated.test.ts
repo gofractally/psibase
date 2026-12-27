@@ -89,7 +89,7 @@ const made = (user = "alice") => {
     // ------------------------------------------------------------ the node
     /** The file each app's site serves now: its version; "broken": bytes that are no module; absent: none. */
     const serves = new Map<string, number | "broken">();
-    const node = { head: 10, serves, asked: [] as string[], views: [] as string[], fails: undefined as string | undefined };
+    const node = { head: 10, serves, asked: [] as string[], fails: undefined as string | undefined };
     const tagOf = (version: number | "broken") => `"file-${version}"`;
     const fileOf = (version: number | "broken") =>
         new Response((version === "broken" ? Uint8Array.of(1, 2, 3) : pluginFile(version)) as BodyInit, { headers: { ETag: tagOf(version), "Psibase-Block": String(node.head) } });
@@ -171,7 +171,6 @@ const made = (user = "alice") => {
         subscribed: memorySubscribed([]),
         loadPlugin,
         pluginAgain,
-        loadView: async (app: string) => (node.views.push(app), pluginFile(1)),
         socket: {
             // (What is sent is kept as it was asked, and packed as ever.)
             codec: { ...socketCodec, pack: (asked: SocketRequest) => (connections.at(-1)!.sent.push(asked), socketCodec.pack(asked)) },
