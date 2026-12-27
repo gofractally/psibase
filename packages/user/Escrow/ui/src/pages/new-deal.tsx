@@ -1,13 +1,12 @@
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 
 import { AccountName } from "@/components/account-name";
 
-import { act, useAct, useAgents, useSetAside, useShown, useToken } from "@/hooks/use-escrow";
+import { act, useAct, useAgents, useOpened, useSetAside, useShown, useToken } from "@/hooks/use-escrow";
 import { durationText, memoBytes, newSeed, newestOpened, termSeconds, tokenLabel } from "@/lib/deal";
 import { escrow } from "@/lib/plugin";
-import { getOpened } from "@/lib/queries";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -91,18 +90,19 @@ export const NewDealPage = () => {
     const term = termSeconds(count, unit);
     // The escrow gives the ticket its number when the transaction runs;
     // the plugin answers the seed the deal was opened under. The new
-    // ticket is found by the buyer and that seed (asked a few times: the
-    // answer may be read a block before the ticket is there).
-    const { mutate, isPending } = useAct((seed) => {
-        void (async () => {
-            for (let attempt = 0; attempt < 5; attempt++) {
-                const found = newestOpened(await getOpened(user, Number(seed)).catch(() => []), user, Number(seed));
-                if (found) return navigate(`/ticket/${found.id}`);
-                await new Promise((resolve) => setTimeout(resolve, 1000));
-            }
-            navigate("/");
-        })();
-    });
+    // ticket is found by the buyer and that seed (`useOpened`): read when
+    // the plugin has answered, and again at each event of the escrow, at
+    // the event's block or after. No pause and no count of tries: the
+    // opening's own event is what says the ticket is there, and until the
+    // read has it the page says the deal is open and where it will show.
+    const [seed, setSeed] = useState<number | null>(null);
+    const opened = useOpened(seed);
+    const { mutate, isPending } = useAct((answer) => setSeed(Number(answer)));
+    const found = seed !== null && opened.data ? newestOpened(opened.data, user, seed) : null;
+    const foundId = found?.id;
+    useEffect(() => {
+        if (foundId !== undefined) navigate(`/ticket/${foundId}`);
+    }, [foundId, navigate]);
 
     const choices = (agents.data?.edges ?? []).map((e) => e.node).filter((a) => a.account !== user);
     const problems: string[] = [];
@@ -118,6 +118,14 @@ export const NewDealPage = () => {
     if (memoBytes(memo) > 80) problems.push(`The memo is ${memoBytes(memo)} bytes; at most 80.`);
     const ready = problems.length === 0 && !!token.data;
     const label = tokenId !== null ? tokenLabel(tokenId, token.data ?? null) : "";
+
+    if (seed !== null)
+        return (
+            <p data-testid="deal-opened">
+                The deal is open. Its ticket opens here when the node has it; it is also among{" "}
+                <Link to="/" className="underline">your deals</Link>.
+            </p>
+        );
 
     if (stated && ready && tokenId !== null && term !== null) {
         return (
