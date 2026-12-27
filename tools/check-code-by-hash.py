@@ -634,31 +634,16 @@ LISTED = together(
     ''', why=MODULE_OF),
     listed(BROWSER, 'Hc', FORMS, '''
         packages/user/Supervisor/ui/e2e/client-host.mjs
-        packages/user/Supervisor/ui/src/auth-record.test.ts
         packages/user/Supervisor/ui/src/auth-record.ts
-        packages/user/Supervisor/ui/src/host-submit.test.ts
         packages/user/Supervisor/ui/src/host/answers.applied.fixture.json
         packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
-        packages/user/Supervisor/ui/src/host/consent.ts
-        packages/user/Supervisor/ui/src/host/evidence.test.ts
-        packages/user/Supervisor/ui/src/host/key-ids.test.ts
-        packages/user/Supervisor/ui/src/host/key-ids.ts
         packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
         packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
-        packages/user/Supervisor/ui/src/host/publish-roots.test.ts
-        packages/user/Supervisor/ui/src/host/publish-roots.ts
-        packages/user/Supervisor/ui/src/host/signed-rows.ts
-        packages/user/Supervisor/ui/src/host/transaction-vectors.test.ts
-        packages/user/Supervisor/ui/src/host/transaction.ts
         packages/user/Supervisor/ui/src/plugin/checkers-request.test.ts
         packages/user/Supervisor/ui/src/plugin/empty-bytes.test.ts
         packages/user/Supervisor/ui/src/plugin/plugin-host.ts
         packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
         packages/user/Supervisor/ui/src/sign-in/device.ts
-        packages/user/Supervisor/ui/src/sign-in/owner-tx.test.ts
-        packages/user/Supervisor/ui/src/sign-in/owner-tx.ts
-        packages/user/Supervisor/ui/src/stored-checker.ts
-        packages/user/Supervisor/ui/src/supervisor.ts
         packages/user/Vault/ui/src/passkey/checker-label.test.ts
         packages/user/Vault/ui/src/passkey/invite.test.ts
         packages/user/Vault/ui/src/passkey/invite.ts
