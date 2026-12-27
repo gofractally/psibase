@@ -2106,15 +2106,42 @@ fn frozen(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
         .map(|row| row.authService)
 }
 
+/// Table 8: an account a decision of the producers froze, with the auth
+/// service that was taken from it.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Taken {
+    account: AccountNumber,
+    was: AccountNumber,
+}
+
+/// The auth service a decision took from `account`, if one froze it.
+fn taken_from(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
+    chain
+        .kv_get::<Taken, _>(DbId::Service, &(PRODUCERS, 8u16, 0u8, account))
+        .unwrap()
+        .map(|row| {
+            assert_eq!(row.account, account);
+            row.was
+        })
+}
+
 /// S26. AN ACCOUNT IS FROZEN AND UNFROZEN BY DECISION. The vote that
 /// carries `Freeze(account)` has the accounts service freeze it, asked
 /// as that service by the route S18 holds: the account's transactions
 /// are refused from then on, and were taken until that vote. `Unfreeze`
 /// gives it back the auth service it had.
 ///
+/// `Unfreeze` PUTS BACK WHAT A DECISION TOOK, and nothing else: this
+/// service keeps its own record of the account and of the auth service
+/// taken from it, written by the `Freeze` that is made and gone with the
+/// `Unfreeze` that is made. An account nobody can act as for another
+/// reason (it was made so) has no such record: to unfreeze it is
+/// refused, and to freeze it is refused in the words that are true of
+/// it.
+///
 /// Refused when proposed, in this service's words: an account that is
-/// none; one that is frozen already, and for `Unfreeze` one that is
-/// not; a producer in force or in a set that is decided and waiting
+/// none; one that is frozen already, and for `Unfreeze` one no decision
+/// froze; a producer in force or in a set that is decided and waiting
 /// (its vote is counted: it is removed first); and the accounts the
 /// road back runs through (`root`, the producers' joint account, this
 /// service's and the accounts service's): a decision that froze one of
@@ -2122,7 +2149,9 @@ fn frozen(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
 ///
 /// Faults it catches: a producer in force frozen (the rest need a vote
 /// nobody can cast until it is removed); the accounts service's own
-/// account frozen (no decision unfreezes anything after it).
+/// account frozen (no decision unfreezes anything after it); an
+/// `Unfreeze` taken for an account no decision froze (it is carried,
+/// recorded as made, and the account is what it was).
 #[psibase::test_case(packages("Producers"))]
 fn an_account_is_frozen_and_unfrozen_by_decision(
     chain: psibase::Chain,
@@ -2134,14 +2163,17 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     let was = auth_service_of(&chain, X);
     assert_ne!(was, AUTH_NONE);
     assert_eq!(frozen(&chain, X), None);
+    assert_eq!(taken_from(&chain, X), None);
 
     // Nothing until the vote that carries it: X's transactions are taken.
     let id = propose(&chain, A, Change::Freeze(X)).get()?;
     register(&chain, X, "x.example").get()?;
     assert_eq!(frozen(&chain, X), None);
+    assert_eq!(taken_from(&chain, X), None);
     vote(&chain, B, id, YES).get()?;
     assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
     assert_eq!(frozen(&chain, X), Some(was));
+    assert_eq!(taken_from(&chain, X), Some(was));
     assert_eq!(auth_service_of(&chain, X), AUTH_NONE);
     unregister(&chain, X).match_error(NOT_THE_SENDERS)?;
     assert!(candidate_row(&chain, X).is_some());
@@ -2151,11 +2183,22 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
 
     // What is refused when proposed.
     let refused = |change: Change, why: &str| propose(&chain, A, change).match_error(why);
+    const NO_DECISION_FROZE: &str = "was not frozen by a decision of the producers";
     refused(Change::Freeze(X), "xavier is frozen already")?;
-    refused(Change::Unfreeze(Y), "yolanda is not frozen")?;
+    refused(Change::Unfreeze(Y), &format!("yolanda {NO_DECISION_FROZE}"))?;
     let nobody = account!("nobodys");
     refused(Change::Freeze(nobody), "nobodys is not an account")?;
-    refused(Change::Unfreeze(nobody), "nobodys is not an account")?;
+    refused(Change::Unfreeze(nobody), &format!("nobodys {NO_DECISION_FROZE}"))?;
+    // An account MADE so that nobody can act as it: no decision froze
+    // it, so none unfreezes it, and none freezes what is so already.
+    let made = account!("madeso");
+    accounts::Wrapper::push(&chain)
+        .newAccount(made, AUTH_NONE, NewAccountMode::RequireNew)
+        .get()?;
+    assert_eq!(auth_service_of(&chain, made), AUTH_NONE);
+    refused(Change::Unfreeze(made), &format!("madeso {NO_DECISION_FROZE}"))?;
+    refused(Change::Freeze(made), "nobody can act as madeso already")?;
+    assert_eq!(taken_from(&chain, made), None);
     refused(Change::Freeze(B), "bob is a producer: it is removed first")?;
     for road in [ROOT, STRONG, PRODUCERS, ACCOUNTS] {
         refused(
@@ -2180,12 +2223,78 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     let id = propose(&chain, A, Change::Unfreeze(X)).get()?;
     vote(&chain, B, id, YES).get()?;
     assert_eq!(frozen(&chain, X), Some(was));
+    assert_eq!(taken_from(&chain, X), Some(was));
     vote(&chain, C, id, YES).get()?;
     assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
     assert_eq!(frozen(&chain, X), None);
+    assert_eq!(taken_from(&chain, X), None);
     assert_eq!(auth_service_of(&chain, X), was);
     unregister(&chain, X).get()?;
     assert_eq!(candidate_row(&chain, X), None);
+    // (unfrozen, it is not unfrozen again)
+    refused(Change::Unfreeze(X), &format!("xavier {NO_DECISION_FROZE}"))?;
+    Ok(())
+}
+
+/// S30. NO ACCOUNT NOBODY CAN ACT AS BECOMES A PRODUCER. A producer's
+/// account is asked whenever the producers act jointly, and one that
+/// cannot answer stops every such act (gofractally/psibase#3450); so a
+/// candidate whose account is frozen, or that nobody can act as for any
+/// other reason, is not admitted: alone or in a set, refused when it is
+/// proposed, in this service's words. An admission that was open when
+/// its candidate was frozen has nothing to decide: the vote that would
+/// have carried it ends it as void, and the set is what it was.
+/// Unfrozen, the candidate is admitted as any other.
+///
+/// (The other half is S26's: a producer in force, or one of a set that
+/// is decided and waiting, is not frozen.)
+///
+/// Fault it catches: the account not asked about (the admission of a
+/// frozen candidate is carried, and the set to come has a producer
+/// nobody can act as).
+#[psibase::test_case(packages("Producers"))]
+fn an_account_nobody_can_act_as_is_not_admitted(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const NOBODY_CAN: &str = "nobody can act as xavier";
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, X)?;
+    candidate(&chain, Y)?;
+
+    // An admission of X is open, with one yes, when X is frozen.
+    let admit = propose(&chain, A, Change::Admit(X)).get()?;
+    let freeze = propose(&chain, A, Change::Freeze(X)).get()?;
+    vote(&chain, B, freeze, YES).get()?;
+    assert_eq!(auth_service_of(&chain, X), AUTH_NONE);
+    assert!(decision(&chain, admit).is_some());
+    // The yes that would have carried it.
+    vote(&chain, B, admit, YES).get()?;
+    assert_eq!(ended(&chain, admit), Some((VOID, 2, 0)));
+    assert_eq!(decision(&chain, admit), None);
+    assert_eq!(pending(&chain), None);
+
+    // Proposed again, alone and in a set: refused, and nothing is open.
+    propose(&chain, A, Change::Admit(X)).match_error(NOBODY_CAN)?;
+    propose(&chain, A, set_of(false, &[A, B, C, X])).match_error(NOBODY_CAN)?;
+    propose(&chain, A, set_of(false, &[A, B, Y, X])).match_error(NOBODY_CAN)?;
+    assert_eq!(pending(&chain), None);
+    // (the refusal is of X: the other candidate is admitted)
+    let other = propose(&chain, A, Change::Admit(Y)).get()?;
+    vote(&chain, B, other, YES).get()?;
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, Y]);
+
+    // Unfrozen, X is admitted. (Four producers under CFT: three carry.)
+    let unfreeze = propose(&chain, A, Change::Unfreeze(X)).get()?;
+    vote(&chain, B, unfreeze, YES).get()?;
+    vote(&chain, C, unfreeze, YES).get()?;
+    assert_ne!(auth_service_of(&chain, X), AUTH_NONE);
+    let admit = propose(&chain, A, Change::Admit(X)).get()?;
+    vote(&chain, B, admit, YES).get()?;
+    vote(&chain, C, admit, YES).get()?;
+    assert_eq!(ended(&chain, admit), Some((APPLIED, 3, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, Y, X]);
     Ok(())
 }
 
