@@ -49,8 +49,12 @@ vi.mock("./passkey", () => ({ vaultSharesStorage: async () => true, vaultEnterAs
 /** What the page did that its round ends with here: posted the session to the app's host, left for another page, or told the page that opened it. */
 type End = { kind: "posted"; fields: Record<string, string> } | { kind: "left"; to: string } | { kind: "told"; message: unknown; to: string };
 let ended: (end: End) => void = () => undefined;
-/** THE NODE: every request it was sent. An app's host answers under its own name (it is the host that serves the app). */
-const node = { seen: [] as string[] };
+/**
+ * THE NODE: every request it was sent. An app's host answers under its own name (it is the host that serves the app),
+ * but where a test has the node answer for an address from another (`lands`: the address asked, to where its answer
+ * came from after the node's redirects).
+ */
+const node = { seen: [] as string[], lands: {} as Record<string, string> };
 const closed: number[] = [];
 
 /** A PAGE THAT OPENED THE WINDOW: it says who it is when greeted (its origin is the browser's word, the event's), and records what it is told. */
@@ -92,7 +96,7 @@ beforeAll(() => {
         node.seen.push(url);
         // (A post to any host's entering page ends the round here; WHICH host it went to is in what the node saw, `posts`.)
         if (url.endsWith("/common/enter")) ended({ kind: "posted", fields: Object.fromEntries(new URLSearchParams(init.body as string)) });
-        return { ok: true, url };
+        return { ok: true, url: node.lands[url] ?? url };
     });
 });
 afterAll(() => {
@@ -121,6 +125,7 @@ beforeEach(async () => {
     (await notes()).takeSignedOut();
     keep();
     node.seen.length = 0;
+    node.lands = {};
     device.logins.length = 0;
     closed.length = 0;
 });
@@ -214,6 +219,16 @@ describe("THE ADDRESS NAMES ONE OF THE NODE'S OWN SERVICES FOR THE APP (node-own
         // FAULT (the name the address gave taken for an app, destination.ts `readDestination`): red here: bob is logged in to `x-events` and the session posted to its host.
         // FAULT (the switching page leaves for the sign-in page without the name): red here: the address has no `app`, and the sign-in page says nothing.
         expect({ end, logins: device.logins, posts: posts() }).toEqual({ end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=x-events" }, logins: [], posts: [] });
+    });
+});
+
+describe("THE APP'S NAME ONLY REDIRECTS (destination.ts `servedAsAsked`): the node answers for its host from another app's, as for a renamed app's old name", () => {
+    it("nothing is switched under either name, though bob is in, his session has an hour left and \"Don't ask again\" is set: no log-in is made, nothing is posted to any host, and the round is the sign-in page's, which follows the name", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        node.lands[`${APP_ORIGIN}/common/rootdomain`] = `https://newname.${NETWORK}/common/rootdomain`;
+        const end = await load("a-name-that-only-redirects");
+        // FAULT (the switching page takes the origin that answered, whatever name serves it): red here: bob is logged in to `shop` and the session posted to the other app's host.
+        expect({ end, logins: device.logins, posts: posts() }).toEqual({ end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" }, logins: [], posts: [] });
     });
 });
 

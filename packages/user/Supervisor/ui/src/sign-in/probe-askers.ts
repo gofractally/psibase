@@ -14,10 +14,11 @@ import { DOCK_APP } from "../host/origin";
  * posts as it loads), so that "a window of any other origin is answered nothing" is a test (probe-askers.test.ts,
  * probe.test.ts).
  *
- * THE FRONT PAGE (`www`) WAS LISTED UNTIL gofractally/psibase#3405 AND NEVER ASKED: it is one static page, which
- * frames nothing and starts no round of its own (Www ui src/main.ts). A page that never asks is not in the list of
- * who may ask. (The terminal page does frame the probe, where the node names nobody for it, and is NOT listed: it is
- * answered nothing. A name added here changes who can learn "somebody is signed in on this device".)
+ * THE FRONT PAGE (`www`) WAS LISTED UNTIL gofractally/psibase#3405 AND NEVER ASKED: it was one static page, which
+ * framed nothing and started no round of its own (read at the time in the front page's own script, which is no part
+ * of this tree). A page that never asks is not in the list of who may ask. (The terminal page does frame the probe,
+ * where the node names nobody for it, and is NOT listed: it is answered nothing. A name added here changes who can
+ * learn "somebody is signed in on this device".)
  */
 export const ASKERS: readonly string[] = [DOCK_APP];
 
