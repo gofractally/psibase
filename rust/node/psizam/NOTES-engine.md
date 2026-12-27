@@ -518,6 +518,64 @@ not for others. All identical in both implementations (`host` group). Whether
 memory16 is meant to be available to chain services is the owner's question;
 nothing here turns it off because the C++ does not.
 
+**Since then (gofractally/psibase#3420): the profile stays allowed, for a
+claim's code as for a service's, and how such code is run is a rule that is
+written down:** `doc/consensus/claims.md`, section 7, with run cases in
+`doc/consensus/vectors/claim-code-run.json` (42 modules; the node's test
+`a_claims_code_is_run_as_the_run_vectors_say`). In short: the address of a load
+or a store is the address from the stack in its low 16 bits plus the operator's
+offset, which is not cut; the instance's memory is 131,086 bytes (65,535 +
+65,535 + 16), of which the 65,550 above the page are reached by loads and
+stores and by nothing else; bulk operators, data segments and calls to the node
+hold an address, whole, to the page's 65,536 bytes; `memory.grow` answers -1
+for a page or more and 1 for none; a span of no bytes handed to the node above
+65,536 fails the call for such a module alone.
+
+What a service's code meets and a claim's does not, since a claim's code holds
+no vector and no atomic operator
+(`a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+of `tests/sections_the_engine_reads.rs`, on the engine of a service's run):
+
+- an access of 16 bytes at the address 65,535 with the offset 65,535 writes the
+  bytes 131,070 to 131,085, the last of the instance's memory, and reads them
+  back. A claim's code reaches the byte 131,077 at the most;
+- an atomic access asks no alignment: an atomic load at the address 1 reads the
+  bytes 1 to 4, where the same code without the section ends its run
+  (misaligned);
+- `memory.atomic.notify` answers 0 at an address past the page, where the same
+  code without the section ends its run (out of bounds); a wait ends the run
+  both ways. By reading of the pinned engine and run for no more than that: a
+  read-and-write and an exchange are made as a plain load and a plain store,
+  the memory being shared with no one.
+
+**An offset above 65,535 in such code is admission's to refuse, for every
+operator that is written with one**
+(`an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`):
+fifteen operators (a load and a store of integers, seven vector operators, six
+atomic ones), each admitted with the offset 65,535 and refused with 65,536.
+The engine's compiler refuses such a module too, in words of its own, and it
+is admission's refusal that keeps those words from being a node's answer.
+
+**The engine's own document of the profile** (`docs/memory16.md` of psizam's
+source) says the same of all of it: the address rule; the 131,086 bytes, the
+padding "private writable state" whose stores "are observable by later scalar,
+SIMD or atomic accesses"; bulk operations, active data segments and validated
+host pointers that "retain explicit logical-memory bounds of 65536 bytes" and
+"do not wrap or expose padding"; "Empty ranges at the end are valid";
+"`memory.grow(0)` returns 1; positive growth returns -1"; unaligned atomic
+accesses with "the same byte semantics across backends", and waits that trap.
+Nothing that was run here differs from it. What it does not say and the code
+does: the node takes a span of no bytes at ANY address for a module without
+the section (the node's own rule for a span, not the profile's). The two forms
+of the profile are run alike here, the pointer's width being the toolchain's
+matter, which is how the document reads too; the engine's corpus compares the
+two node programs for the form with pointers of 32 bits alone
+(`tests/corpus/host-memory16.wat`), so for the form with pointers of 16 bits
+the other program's side of a call to the node is not compared by anything
+yet. This tree does not carry the document, and the revision of psizam that
+this tree pins could not be read where this was written, with no network: the
+copy read is of other revisions, and is the same text in each of them.
+
 ### 8.3 Admitted by psizam, refused by the engine
 
 Confirmed against the node's actual engine (the admission notes had it from

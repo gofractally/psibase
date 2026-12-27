@@ -6616,7 +6616,8 @@ x86-64 Linux, warnings denied:
     fifth, each in the compiler's words, and the unit test of 43.)
 45. In the node (`rust/node/psinode-native/tests/native_functions.rs`):
     `a_claims_code_is_run_as_the_run_vectors_say` holds the node to
-    `vectors/claim-code-run.json`, 27 modules: each is stored; a transaction with one
+    `vectors/claim-code-run.json`, whose first 27 modules are of this rule: each is
+    stored; a transaction with one
     claim that names it is checked and the claim accepted with the count the file
     states, the same as the code without the section (570; 572 where the start
     function is what accepts), having called no code and held one page; and the same
@@ -6637,6 +6638,93 @@ limits, the code version), in memory and in a store. Two modules that differ in 
 custom section alone are two codes and are compiled once each, to the same code: the
 rule changes no key. The number that keeps out what was compiled before a change of
 what the compiler is handed moves with it (`ARTIFACT_REVISION`: 4).
+
+THE RUN OF CODE THAT DECLARES THE ONE-PAGE PROFILE (`claims.md`, section 7, "`psizam.execution`
+ON A CLAIM'S CODE IS ALLOWED"; gofractally/psibase#3420). No source of a node changes
+for it: the rule is what the pinned engine and the node's check of a span do, written
+down and held by cases, so that neither can move without a test failing.
+
+46. `a_claims_code_is_run_as_the_run_vectors_say` (45) holds the node to 42 modules
+    more of `vectors/claim-code-run.json`, which has 69 with them, 47 accepted and 22
+    refused. Fifteen codes of one page that may never be more, each with the section
+    in its two forms (pointers of 16 bits, and of 32) and, for twelve of them, without
+    it:
+    - the byte at the address 65,536 read, and accepted if it is the byte at 0 (with
+      the section: accepted, 597; without: the run ends, out of bounds);
+    - a byte written at the address 4,294,967,295 and read at 65,535 (615; without:
+      out of bounds);
+    - a byte written at the address 65,535 with the offset 65,535, the byte 131,070,
+      read back there, and the byte 65,534 of the page still zero (642; without: out
+      of bounds);
+    - eight bytes written at the bytes 131,070 to 131,077, the last a claim's code
+      reaches, and read back (615; without: out of bounds);
+    - the byte 131,070 zero as a run begins, and then written (615, and the same at
+      the second check: what a run writes above the page the next run does not find);
+    - the byte 131,070 written and handed to the node as what the code returns (the
+      call fails: the span is outside the memory);
+    - the one byte at the address 65,536 handed to the node (the call fails, with the
+      section and without it: the node cuts no address);
+    - no bytes at the address 65,537 handed to the node (with the section the call
+      fails; without it the call is taken and the claim accepted, 1,136);
+    - no bytes at the address 65,536 handed to the node (taken, 1,136, all three);
+    - `memory.grow` of one page answering -1, of none answering 1, and `memory.size`
+      1 (667, all three);
+    - `memory.fill` of one byte at the address 65,536 (the run ends, all three: the
+      operator cuts no address);
+    - the byte 131,070 written and copied to the address 16 by `memory.copy` (the run
+      ends);
+    - `memory.fill` of no bytes at the address 65,536 (701, all three) and at 65,537
+      (the run ends, all three);
+    - a data segment of one byte at the address 65,536 (no instance is made, all
+      three: a segment is placed by its address whole).
+    (`memory.init`, which the rule names beside `memory.fill` and `memory.copy`, has
+    no case of its own here: the engine bounds the three in one place.)
+    The two forms of the profile come to the same in every case. Each count was stated
+    in the test's table by the rule's numbers before the code was run, and was what the
+    run counted (a load 16, a store 16, `if` 8, `memory.grow` 32, `memory.fill` 128,
+    `call` 64, the node's call 500). Every verdict was as the table said too. The
+    words of a refusal are the Rust node program's and no rule, and the table had the
+    words of one wrong before its first run: an access of eight bytes that is out of
+    bounds by its constant address and offset is refused without the address in the
+    words, where an access of one byte is refused with it. Every check is made twice
+    and comes to the same, and the
+    same code called as a service returns where the claim is accepted and fails in
+    the same words where the check fails: a claim's code and a service's are run
+    alike.
+47. `a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+    (`rust/node/psizam/tests/sections_the_engine_reads.rs`): what a service's code
+    meets and a claim's does not, on the engine of a service's run. A vector written
+    at the address 65,535 with the offset 65,535 fills the bytes 131,070 to 131,085,
+    the last of the instance's memory, and is read back; an atomic load at the
+    address 1 reads the bytes 1 to 4; `memory.atomic.notify` at an address past the
+    page answers 0; a wait ends the run. Without the section the first three end the
+    run (out of bounds, misaligned, out of bounds). No claim names such code: it
+    holds a vector and an atomic operator.
+48. `an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`
+    (the same file): fifteen operators that are written with an offset into memory
+    (a load and a store of integers; seven vector operators, a whole vector read and
+    written, a widening load, a splat, a load that fills with zero, a lane read and a
+    lane written; six atomic ones, a load, a store, one that reads and writes, the
+    exchange, notify and wait). In a module of the profile, each form, the offset
+    65,535 is admitted for a service and compiled without a pool, and 65,536 is
+    refused by admission for a service and for a claim, and by a cache of the engines
+    of each in admission's words. Handed the module past admission, the engine's
+    compiler refuses it in words of its own: admission's refusal is what keeps those
+    from being a node's answer. Without the section the offset 65,536 is admitted and
+    compiled.
+    PLANTED, each taken out again and the sources compared with what they were, on
+    x86-64 Linux, warnings denied: the profile's section left out where a module is
+    handed to the compiler, so that such code is run as code without it (46 at its
+    first case of the profile; 47; and the three tests that such code is compiled
+    without a pool and is run by the profile's rules); the node taking a span of no
+    bytes at any address for a module of the profile (46, at that case); the node
+    holding a span of no bytes to the page for every module (46, at the case without
+    the section); admission holding no load, no store and no vector operator of such
+    a module to the offset (48, at its first operator); admission holding no atomic
+    operator to it (48, at the first atomic one). WHAT NO PLANT HERE REACHES: the cut
+    of an address and the 131,086 bytes are the pinned engine's, which this tree does
+    not change; the cases hold them from outside, and an engine that did either
+    another way fails 46 and 47.
 
 ### 4.9 The other half
 
@@ -6824,15 +6912,37 @@ step, from this text and the vector files:
   id 0 is to be left out first, whatever its name, but `psizam.execution`; every other
   section stays as it is and in its place. In ONE place that every road to its compiler
   passes, for a claim's code and for a service's, with a test that no road goes round
-  it. Its cases: `vectors/claim-code-run.json`, 27 modules, each accepted with the
-  count the file states, and the Rust tests of 4.8, 43 to 45. TWO THINGS OF THAT PROGRAM
-  TO SETTLE WITH IT: its engines for the debugging of services read the names of
+  it. Its cases: the first 27 modules of `vectors/claim-code-run.json`, each accepted
+  with the count the file states, and the Rust tests of 4.8, 43 to 45. TWO THINGS OF THAT
+  PROGRAM TO SETTLE WITH IT: its engines for the debugging of services read the names of
   functions and debugging information out of those sections
   (`libraries/psibase/native/tests/psizam-debug-service.wasm` and
   `psizam-debug-dwarf-service.wasm` are its test modules for it), and under this rule
   they are handed none; the Rust node program has no such engine, so nothing is lost
   there. And its store of compiled code is to be keyed anew where the rule is built
   (the Rust node program's number is 4 with it);
+- THE RUN OF CODE THAT DECLARES THE ONE-PAGE PROFILE (`claims.md`, section 7; 4.8, 46 to
+  48; gofractally/psibase#3420). Nothing is known to differ between the two programs,
+  and nothing is asked to be built: the rule is what the engine both run does, and what
+  each program's check of a span does. NOT YET HELD in the native node program written
+  in C++: it reads no file of run cases. It is to be held to the 42 modules of the
+  profile in `vectors/claim-code-run.json`, a claim's code in both forms of the
+  profile, each accepted with the count the file states or refused. Three things that
+  nothing compares yet: (1) the engine's corpus records a service of the profile the
+  same in both programs for the form with pointers of 32 bits alone
+  (`rust/node/psizam/tests/corpus/host-memory16.wat`, the `host` group); the form with
+  pointers of 16 bits has no such record, and the engine's own document of the profile
+  speaks of conversions of a pointer of their own for a call to the host, so that
+  program's side of a call to the node is to be shown for that form: an address is
+  handed over whole, and the address 65,536 is no byte of the memory. (2) That
+  program's admission is shown to hold the offset of a load of integers and of an
+  atomic load to 65,535 in such a module (the probes), and is not shown for a vector
+  operator: 4.8, 48, has the fifteen operators, and such a module is to be refused by
+  admission there too, before its compiler says so in its own words. (3) Where that
+  program runs code on an engine of psizam's other than this one, each of the cases
+  holds there as well: the bytes above the page are state that a run writes and reads,
+  and an engine that kept fewer of them, or cut an address elsewhere, answers another
+  way;
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told

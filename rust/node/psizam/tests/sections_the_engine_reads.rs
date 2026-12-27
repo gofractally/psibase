@@ -614,6 +614,198 @@ fn code_that_declares_memory16_is_admitted_for_a_claim_and_compiled_without_a_po
     }
 }
 
+/// AN OFFSET ABOVE 65,535 IN CODE OF THE PROFILE IS REFUSED BY ADMISSION,
+/// WHATEVER THE OPERATOR: a load and a store of integers; the vector
+/// operators that read or write memory, in each of their forms (a whole
+/// vector, a widening load, a splat, a load that fills with zero, a lane
+/// read and a lane written); and the atomic operators (a load, a store,
+/// one that reads and writes, the exchange, notify and wait). The engine's
+/// compiler refuses such a module as well, in words of its own: handed
+/// one past admission it says so here, and admission's refusal is what
+/// keeps those words from being a node's answer. With the offset 65,535
+/// each is admitted for a service and compiled, without a pool; and
+/// without the section the offset 65,536 is admitted and compiled, as any
+/// offset is.
+#[test]
+fn an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator() {
+    const V: &str = "(v128.const i64x2 0 0)";
+    const AT: &str = "(i32.const 0)";
+    let operators: Vec<(&str, String)> = vec![
+        ("i32.load", format!("(drop (i32.load @ {AT}))")),
+        ("i64.store", format!("(i64.store @ {AT} (i64.const 0))")),
+        ("v128.load", format!("(drop (v128.load @ {AT}))")),
+        ("v128.load8x8_s", format!("(drop (v128.load8x8_s @ {AT}))")),
+        (
+            "v128.load8_splat",
+            format!("(drop (v128.load8_splat @ {AT}))"),
+        ),
+        (
+            "v128.load32_zero",
+            format!("(drop (v128.load32_zero @ {AT}))"),
+        ),
+        (
+            "v128.load8_lane",
+            format!("(drop (v128.load8_lane @ 0 {AT} {V}))"),
+        ),
+        ("v128.store", format!("(v128.store @ {AT} {V})")),
+        (
+            "v128.store8_lane",
+            format!("(v128.store8_lane @ 0 {AT} {V})"),
+        ),
+        (
+            "i32.atomic.load",
+            format!("(drop (i32.atomic.load @ {AT}))"),
+        ),
+        (
+            "i32.atomic.store",
+            format!("(i32.atomic.store @ {AT} (i32.const 0))"),
+        ),
+        (
+            "i32.atomic.rmw.add",
+            format!("(drop (i32.atomic.rmw.add @ {AT} (i32.const 0)))"),
+        ),
+        (
+            "i32.atomic.rmw.cmpxchg",
+            format!("(drop (i32.atomic.rmw.cmpxchg @ {AT} (i32.const 0) (i32.const 0)))"),
+        ),
+        (
+            "memory.atomic.notify",
+            format!("(drop (memory.atomic.notify @ {AT} (i32.const 0)))"),
+        ),
+        (
+            "memory.atomic.wait32",
+            format!("(drop (memory.atomic.wait32 @ {AT} (i32.const 0) (i64.const 0)))"),
+        ),
+    ];
+    let options = VmOptions::default();
+    let runtime =
+        Runtime::<()>::new(EngineOptions::unpooled(FloatProfile::Strict, false), &[]).unwrap();
+    for (name, body) in operators {
+        let with = |offset: u32| {
+            let body = body.replace('@', &format!("offset={offset}"));
+            service("1 1", &format!("(func {body})"))
+        };
+        let (within, past) = (with(65535), with(65536));
+        // (without the section: any offset)
+        let plain = seen(&past);
+        assert_eq!(
+            (&plain[0][..], &plain[2][..]),
+            (ADMITTED, COMPILED),
+            "{name}"
+        );
+        for pointer_bits in [16, 32] {
+            let what = format!("{name}, {pointer_bits}");
+            let taken = seen(&memory16(&within, pointer_bits));
+            assert_eq!(
+                (&taken[0][..], &taken[2][..]),
+                (ADMITTED, WITHOUT_A_POOL),
+                "{what}"
+            );
+            let refused = seen(&memory16(&past, pointer_bits));
+            for (said, by) in [
+                (&refused[0], "refused: "),
+                (&refused[1], "refused: "),
+                (&refused[2], "admission: "),
+                (&refused[3], "admission: "),
+            ] {
+                assert!(
+                    said.starts_with(by) && said.contains("offset too large"),
+                    "{what}: {said}"
+                );
+            }
+            // The compiler, handed the module past admission (the costs
+            // are those of the same code with the offset 65,535).
+            let costs = admit_with(&memory16(&within, pointer_bits), &options, 0, Scope::Chain)
+                .unwrap()
+                .costs;
+            let compiler = runtime
+                .engine()
+                .compile_metered(&memory16(&past, pointer_bits), &costs, None)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: the compiler took it"));
+            assert!(
+                compiler.to_string().contains("memory16"),
+                "{what}: {compiler}"
+            );
+        }
+    }
+}
+
+/// WHAT A SERVICE'S CODE WITH THE PROFILE MEETS AND A CLAIM'S DOES NOT, for
+/// a claim's code holds no vector and no atomic operator. On the engine of
+/// a service's run.
+///
+/// * An access of 16 bytes, a vector's, at the address 65,535 with the
+///   offset 65,535 writes the bytes 131,070 to 131,085, the last of the
+///   instance's memory, and reads them back. Without the section the
+///   access ends the run (out of bounds).
+/// * An atomic load at the address 1 reads the bytes 1 to 4: the profile
+///   asks no alignment of an atomic access. Without the section it ends
+///   the run (misaligned).
+/// * `memory.atomic.notify` at the address 65,540 answers 0. Without the
+///   section it ends the run (out of bounds).
+/// * A wait ends the run both ways: the memory is shared with no one.
+#[test]
+fn a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment()
+{
+    let code = service(
+        "1 1",
+        r#"(func (export "wide") (result i32)
+             (v128.store offset=65535 (i32.const 65535)
+               (v128.const i8x16 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))
+             (i8x16.extract_lane_u 15 (v128.load offset=65535 (i32.const 65535))))
+           (func (export "atomic") (result i32) (i32.atomic.load (i32.const 1)))
+           (func (export "notify") (result i32)
+             (memory.atomic.notify (i32.const 65540) (i32.const 1)))
+           (func (export "wait") (result i32)
+             (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 0)))"#,
+    );
+    let options = VmOptions::default();
+    let runtime =
+        Runtime::<()>::new(EngineOptions::unpooled(FloatProfile::Strict, false), &[]).unwrap();
+    let call = |wasm: &[u8], name: &str| -> Result<i32, Option<TrapKind>> {
+        let costs = admit_with(wasm, &options, 0, Scope::Chain).unwrap().costs;
+        let module = runtime
+            .engine()
+            .compile_metered(wasm, &costs, None)
+            .unwrap();
+        let mut instance = runtime
+            .instantiate(&module, (), InstanceLimits::of(&options))
+            .unwrap();
+        instance.init_without_start(1 << 16).unwrap();
+        match instance.call_dynamic(name, &[]) {
+            Ok(values) => match values[..] {
+                [Value::I32(value)] => Ok(value),
+                ref other => panic!("{other:?}"),
+            },
+            Err(ended) => Err(ended.trap_kind()),
+        }
+    };
+    // (no claim names it: it holds a vector and an atomic operator)
+    assert!(admit_for_a_claim(&code, &options, 0, Scope::Chain).is_err());
+    assert_eq!(call(&code, "wide"), Err(Some(TrapKind::MemoryOutOfBounds)));
+    assert_eq!(call(&code, "atomic"), Err(Some(TrapKind::HeapMisaligned)));
+    assert_eq!(
+        call(&code, "notify"),
+        Err(Some(TrapKind::MemoryOutOfBounds))
+    );
+    assert_eq!(
+        call(&code, "wait"),
+        Err(Some(TrapKind::AtomicWaitNonShared))
+    );
+    for pointer_bits in [16, 32] {
+        let declared = memory16(&code, pointer_bits);
+        assert_eq!(call(&declared, "wide"), Ok(16), "{pointer_bits}");
+        assert_eq!(call(&declared, "atomic"), Ok(0), "{pointer_bits}");
+        assert_eq!(call(&declared, "notify"), Ok(0), "{pointer_bits}");
+        assert_eq!(
+            call(&declared, "wait"),
+            Err(Some(TrapKind::AtomicWaitNonShared)),
+            "{pointer_bits}"
+        );
+    }
+}
+
 /// AND IT RUNS BY OTHER RULES THAN THE SAME CODE WITHOUT THE SECTION, on
 /// the engine of a claim's run (no pool, every operator counted). A load
 /// at address 65,536, one past the page: the module without the section

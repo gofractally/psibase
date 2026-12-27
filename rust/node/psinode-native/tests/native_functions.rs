@@ -13111,6 +13111,179 @@ struct RunCase {
 /// constant), and `called` is entered and accepts.
 const SMALL_ACCEPTS: u64 = (1 + 1) + (1 + ACCEPTS);
 
+/// `called` ends its run at once (`unreachable`) unless the i32 that
+/// `value` leaves is `expected`.
+fn holds(value: &str, expected: i32) -> String {
+    format!("(if (i32.ne {value} (i32.const {expected})) (then (unreachable)))")
+}
+
+/// What [`holds`] counts over what `value` counts: the constant, the
+/// comparison, `if`.
+const HOLDS: u64 = 1 + 1 + IF;
+/// What a store counts. The number is the rule (4.1, "THE WEIGHTS").
+const STORE: u64 = 16;
+
+/// What the check of a claim comes to: accepted, and what its run
+/// counted; or failed, in these words.
+type Outcome = Result<u64, &'static str>;
+
+/// The Rust node program's words where a data segment does not lie in the
+/// memory and no instance is made.
+const SEGMENT_OUTSIDE: &str = "wasm trap: out of bounds memory access";
+
+/// The two forms of the one-page profile as a module declares it in a
+/// section `psizam.execution` (pointers of 16 bits, and of 32), and no
+/// section.
+const FORMS: [(&str, Option<[u8; 4]>); 3] = [
+    (
+        "that declares the one-page profile, pointers of 16 bits,",
+        Some([0x01, 0x10, 0x10, 0x00]),
+    ),
+    (
+        "that declares the one-page profile, pointers of 32 bits,",
+        Some([0x01, 0x10, 0x20, 0x00]),
+    ),
+    ("that declares no profile", None),
+];
+
+/// THE RUN CASES OF THE ONE-PAGE PROFILE (`doc/consensus/claims.md`,
+/// section 7, "WHAT DIFFERS IN THE RUN"): what the code does, the body of
+/// its `called`, what the check of a claim that names it comes to where
+/// the module declares the profile (either form), and where it declares
+/// none (`None`: no such case). Every module has one page that may never
+/// be more, and the byte 01 at the address 0.
+fn one_page_cases() -> Vec<(&'static str, String, Outcome, Option<Outcome>)> {
+    const OUTSIDE: &str = "wasm trap: out of bounds memory access";
+    const AT_65536: &str = "memory fault at wasm address 0x10000 in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    const AT_THE_LAST: &str = "memory fault at wasm address 0xffffffff in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    const AT_131070: &str = "memory fault at wasm address 0x1fffe in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    const NO_SPAN: &str = "host span is outside linear memory";
+    // The byte at 65,535 + 65,535 = 131,070, above the page: the largest
+    // address in 16 bits, and the largest offset such a module may write.
+    const ABOVE: &str = "offset=65535 (i32.const 65535)";
+    const EIGHT: &str = "(i64.const 0x0807060504030201)";
+    // An empty span handed to the node: its two constants, the `call`,
+    // the node's call, and no byte.
+    const EMPTY_SPAN: u64 = 2 + CALL + NODE_CALL;
+    vec![
+        (
+            "accepts if the byte at the address 65,536 is 01, which the byte at the address 0 is",
+            holds("(i32.load8_u (i32.const 65536))", 1) + RETURNS_ONE,
+            Ok(SMALL_ACCEPTS + (1 + LOAD) + HOLDS),
+            Some(Err(AT_65536)),
+        ),
+        (
+            "writes a byte at the address 4,294,967,295 and accepts if the byte at 65,535 is it",
+            format!(
+                "(i32.store8 (i32.const -1) (i32.const 7)) {} {RETURNS_ONE}",
+                holds("(i32.load8_u (i32.const 65535))", 7)
+            ),
+            Ok(SMALL_ACCEPTS + (2 + STORE) + (1 + LOAD) + HOLDS),
+            Some(Err(AT_THE_LAST)),
+        ),
+        (
+            "writes a byte at the address 65,535 with the offset 65,535, which is the byte \
+             131,070, and accepts if it reads it back there and the byte at 65,534 is still 00",
+            format!(
+                "(i32.store8 {ABOVE} (i32.const 9)) {} {} {RETURNS_ONE}",
+                holds(&format!("(i32.load8_u {ABOVE})"), 9),
+                holds("(i32.load8_u (i32.const 65534))", 0)
+            ),
+            Ok(SMALL_ACCEPTS + (2 + STORE) + 2 * ((1 + LOAD) + HOLDS)),
+            Some(Err(AT_131070)),
+        ),
+        (
+            "writes eight bytes at the bytes 131,070 to 131,077, the last a claim's code \
+             reaches, and accepts if it reads them back",
+            format!(
+                "(i64.store {ABOVE} {EIGHT}) \
+                 (if (i64.ne (i64.load {ABOVE}) {EIGHT}) (then (unreachable))) {RETURNS_ONE}"
+            ),
+            Ok(SMALL_ACCEPTS + (2 + STORE) + (1 + LOAD) + HOLDS),
+            Some(Err(OUTSIDE)),
+        ),
+        (
+            "accepts if the byte 131,070 is 00 as its run begins, and then writes it",
+            format!(
+                "{} (i32.store8 {ABOVE} (i32.const 9)) {RETURNS_ONE}",
+                holds(&format!("(i32.load8_u {ABOVE})"), 0)
+            ),
+            Ok(SMALL_ACCEPTS + (1 + LOAD) + HOLDS + (2 + STORE)),
+            None,
+        ),
+        (
+            "writes 01 at the byte 131,070 and hands the node that one byte as what it returns",
+            format!(
+                "(i32.store8 {ABOVE} (i32.const 1)) \
+                 (call $setRetval (i32.const 131070) (i32.const 1))"
+            ),
+            Err(NO_SPAN),
+            None,
+        ),
+        (
+            "hands the node the one byte at the address 65,536 as what it returns",
+            "(call $setRetval (i32.const 65536) (i32.const 1))".to_string(),
+            Err(NO_SPAN),
+            Some(Err(NO_SPAN)),
+        ),
+        (
+            "hands the node no bytes at the address 65,537, and then accepts",
+            format!("(call $setRetval (i32.const 65537) (i32.const 0)) {RETURNS_ONE}"),
+            Err(NO_SPAN),
+            Some(Ok(SMALL_ACCEPTS + EMPTY_SPAN)),
+        ),
+        (
+            "hands the node no bytes at the address 65,536, and then accepts",
+            format!("(call $setRetval (i32.const 65536) (i32.const 0)) {RETURNS_ONE}"),
+            Ok(SMALL_ACCEPTS + EMPTY_SPAN),
+            Some(Ok(SMALL_ACCEPTS + EMPTY_SPAN)),
+        ),
+        (
+            "accepts if `memory.grow` answers -1 for one page and 1 for none, and \
+             `memory.size` 1",
+            format!(
+                "{} {} {} {RETURNS_ONE}",
+                holds("(memory.grow (i32.const 1))", -1),
+                holds("(memory.grow (i32.const 0))", 1),
+                holds("(memory.size)", 1)
+            ),
+            Ok(SMALL_ACCEPTS + 2 * (1 + 32 + HOLDS) + (1 + HOLDS)),
+            Some(Ok(SMALL_ACCEPTS + 2 * (1 + 32 + HOLDS) + (1 + HOLDS))),
+        ),
+        (
+            "fills one byte at the address 65,536 (`memory.fill`), and then accepts",
+            format!("(memory.fill (i32.const 65536) (i32.const 1) (i32.const 1)) {RETURNS_ONE}"),
+            Err(OUTSIDE),
+            Some(Err(OUTSIDE)),
+        ),
+        (
+            "writes the byte 131,070 and copies it to the address 16 (`memory.copy`), and \
+             then accepts",
+            format!(
+                "(i32.store8 {ABOVE} (i32.const 9)) \
+                 (memory.copy (i32.const 16) (i32.const 131070) (i32.const 1)) {RETURNS_ONE}"
+            ),
+            Err(OUTSIDE),
+            None,
+        ),
+        (
+            "fills no bytes at the address 65,536 (`memory.fill`), and then accepts",
+            format!("(memory.fill (i32.const 65536) (i32.const 1) (i32.const 0)) {RETURNS_ONE}"),
+            Ok(SMALL_ACCEPTS + 3 + 128),
+            Some(Ok(SMALL_ACCEPTS + 3 + 128)),
+        ),
+        (
+            "fills no bytes at the address 65,537 (`memory.fill`), and then accepts",
+            format!("(memory.fill (i32.const 65537) (i32.const 1) (i32.const 0)) {RETURNS_ONE}"),
+            Err(OUTSIDE),
+            Some(Err(OUTSIDE)),
+        ),
+    ]
+}
+
 /// THE RUN CASES (`doc/consensus/claims.md`, section 7).
 ///
 /// NOTHING AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER
@@ -13212,6 +13385,46 @@ fn run_cases() -> Vec<RunCase> {
             outcome: Ok(STARTS),
         });
     }
+    // The one-page profile: each code in its two forms, and with no
+    // section where that is a case.
+    for (what, body, declared, plain) in one_page_cases() {
+        let code = small_code("1 1", "", &body);
+        for (form, profile) in FORMS {
+            let (wasm, outcome) = match profile {
+                Some(profile) => (
+                    with_custom_section(&code, "psizam.execution", &profile),
+                    declared,
+                ),
+                None => match plain {
+                    Some(outcome) => (code.clone(), outcome),
+                    None => continue,
+                },
+            };
+            cases.push(RunCase {
+                name: format!("code of one page that may never be more, {form} and {what}"),
+                wasm,
+                outcome,
+            });
+        }
+    }
+    // A data segment is placed by its address whole as well: one byte at
+    // the address 65,536 is outside the memory, with the section and
+    // without it, and no instance is made.
+    let segment = small_code("1 1", r#"(data (i32.const 65536) "\01")"#, RETURNS_ONE);
+    for (form, profile) in FORMS {
+        let wasm = match profile {
+            Some(profile) => with_custom_section(&segment, "psizam.execution", &profile),
+            None => segment.clone(),
+        };
+        cases.push(RunCase {
+            name: format!(
+                "code of one page that may never be more, {form} and has a data segment of \
+                 one byte at the address 65,536, and accepts"
+            ),
+            wasm,
+            outcome: Err(SEGMENT_OUTSIDE),
+        });
+    }
     cases
 }
 
@@ -13220,9 +13433,10 @@ fn run_cases() -> Vec<RunCase> {
 /// program written in C++ is to be held to as well). Each case's code is
 /// stored; a transaction with one claim that names it is checked, and the
 /// claim is accepted with the count the case states, having called no code
-/// and held one page, or the check fails in the case's words. And the same
-/// code is given to an account and called as a service: it returns where
-/// the claim is accepted.
+/// and held one page, or the check fails in the case's words; and the
+/// check is made a second time, and comes to the same. And the same code
+/// is given to an account and called as a service: it returns where the
+/// claim is accepted, and fails in the same words where the check fails.
 ///
 /// The file is what the table of [`run_cases`] makes, and this test holds
 /// it to that (`PSIBASE_WRITE_CLAIM_RUN_VECTORS=1` writes it): a count is
@@ -13236,11 +13450,17 @@ fn a_claims_code_is_run_as_the_run_vectors_say() {
     for (at, case) in cases.iter().enumerate() {
         let name = &case.name;
         let row = store_code(&mut chain, &case.wasm, 0);
-        let checked = claim_checked(&chain, &row);
+        let checked = claim_checked(&chain, &row).map_err(|e| e.what());
+        // (the same again: no check leaves the next one another answer)
+        assert_eq!(
+            claim_checked(&chain, &row).map_err(|e| e.what()),
+            checked,
+            "{name}"
+        );
         let as_a_service = service_called(&mut chain, &format!("run{at}"), &row);
         match case.outcome {
             Ok(counted) => {
-                let run = checked.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                let run = checked.unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert_eq!(
                     (run.counted, run.called, run.pages),
                     (counted, 0, 1),
@@ -13255,8 +13475,13 @@ fn a_claims_code_is_run_as_the_run_vectors_say() {
                 }));
             }
             Err(words) => {
-                let refused = checked.expect_err(name);
-                assert_eq!(refused.what(), words, "{name}");
+                assert_eq!(checked, Err(words.to_string()), "{name}");
+                // (a call of it as a service fails as the check does)
+                assert_eq!(
+                    as_a_service.map(|(text, _)| text),
+                    Some(words.to_string()),
+                    "{name}"
+                );
                 listed.push(serde_json::json!({
                     "name": name,
                     "wasm": lower(&case.wasm),
@@ -13266,11 +13491,11 @@ fn a_claims_code_is_run_as_the_run_vectors_say() {
             }
         }
     }
-    // (a file of one verdict alone would hold a node to half of it; the
-    // refusals come with the cases of the one-page profile)
+    // (a file of one verdict alone would hold a node to half of it)
     assert!(cases.iter().any(|case| case.outcome.is_ok()));
+    assert!(cases.iter().any(|case| case.outcome.is_err()));
     let text = serde_json::to_string_pretty(&serde_json::json!({
-        "what": "gofractally/psibase#3420: what a node does with code a claim names where the code holds what admission does not judge (doc/consensus/claims.md, section 7). cases: `wasm` is a module, as its bytes in lower-case hex. It is stored as code of code version 0 on a chain with the default limits, and a transaction with one claim that names it by its id, whose proof is the 7 bytes `a proof`, has its proofs checked under the default pair. `verdict` accept: the claim is accepted; the run called no other code and its instance held one page; `counted` is what the run used but for what hangs on the pair, that is the engine's count and the node's charges for its calls (claims-build.md, 4.1). `verdict` refuse: the check fails; `text` is the Rust node program's words for it, which are no rule between nodes: the refusal is. THE RULE OF THE FIRST CASES: nothing an author writes in a custom section reaches the compiler, but `psizam.execution`, so code with such a section is accepted as the code without it is and counts the same. Written by the Rust node program's test a_claims_code_is_run_as_the_run_vectors_say from its own table (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1), which states each count by the rule's numbers.",
+        "what": "gofractally/psibase#3420: what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile (doc/consensus/claims.md, section 7). cases: `wasm` is a module, as its bytes in lower-case hex. It is stored as code of code version 0 on a chain with the default limits, and a transaction with one claim that names it by its id, whose proof is the 7 bytes `a proof`, has its proofs checked under the default pair. `verdict` accept: the claim is accepted; the run called no other code and its instance held one page; `counted` is what the run used but for what hangs on the pair, that is the engine's count and the node's charges for its calls (claims-build.md, 4.1). `verdict` refuse: the check fails; `text` is the Rust node program's words for it, which are no rule between nodes: the refusal is. THE RULE OF THE FIRST CASES: nothing an author writes in a custom section reaches the compiler, but `psizam.execution`, so code with such a section is accepted as the code without it is and counts the same. THE RULE OF THE CASES OF THE ONE-PAGE PROFILE (their names begin `code of one page`): a module that declares the profile in a section `psizam.execution` (two forms: pointers of 16 bits, the content 01 10 10 00, and of 32, 01 10 20 00) is run as the same module without the section but for this. The address of a load or a store is the address from the stack cut to its low 16 bits, plus the operator's offset, which is not cut: no load and no store ends a run for where it points. The instance's memory is 131,086 bytes: the 65,536 of the page, and 65,550 above it, zero when a run begins, which loads and stores reach and nothing else does. `memory.size` answers 1; `memory.fill`, `memory.copy`, a data segment and a call to the node take an address whole and hold it to the 65,536 bytes of the page. `memory.grow` answers -1 for a page or more and 1 for none. And a span of no bytes handed to the node at an address above 65,536 fails the call for such a module, and is taken for a module without the section. The check of every case is made twice and comes to the same. Written by the Rust node program's test a_claims_code_is_run_as_the_run_vectors_say from its own table (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1), which states each count by the rule's numbers.",
         "cases": listed,
     }))
     .unwrap()

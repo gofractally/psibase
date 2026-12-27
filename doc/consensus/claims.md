@@ -823,6 +823,59 @@ service's and a claim's alike, and this document does not state them:
 name), 3.3 and 4.2, and `NOTES-engine.md` beside it, 8.2, says how the engine runs such
 a module.
 
+`psizam.execution` ON A CLAIM'S CODE IS ALLOWED, AND THIS IS WHAT DIFFERS IN ITS RUN
+(gofractally/psibase#3420). The one profile a node knows is that of one page. A module
+declares it with the four bytes `01 10 10 00` (pointers of 16 bits) or `01 10 20 00`
+(pointers of 32), and a node runs the two forms alike. Code that declares it is run as
+the same code without the section is, a claim's as a service's, but for what follows.
+
+- THE ADDRESS OF A LOAD OR A STORE is the address the operator takes from the stack, cut
+  to its low 16 bits, plus the offset the operator is written with, which is not cut:
+  `(address AND 65,535) + offset`. So the address 65,536 is the byte 0 and the address
+  4,294,967,295 the byte 65,535, and no load and no store ends a run for where it
+  points. Without the section each of those ends the run.
+- THE BYTES ABOVE THE PAGE. The largest address in 16 bits is 65,535. The largest
+  offset admission lets such a module write is 65,535. The widest access is of 16
+  bytes. So an access ends at the byte 65,535 + 65,535 + 16 - 1 = 131,085 at the most,
+  and the memory of such an instance is 131,086 bytes: the 65,536 of the page, and
+  65,550 above it, the bytes 65,536 to 131,085. They are zero when an instance is made,
+  and an instance is made for each run of a claim's code. A load and a store reach them
+  as they reach the page: code writes them and reads them back. A claim's code holds no
+  vector operator, so its widest access is of 8 bytes and it reaches 65,542 of them, to
+  the byte 65,535 + 65,535 + 8 - 1 = 131,077; the 8 bytes after that are reached by an
+  access of 16 bytes alone, which a service's code may make. In everything else that is
+  said here a claim's code and a service's are run alike.
+- NOTHING BUT A LOAD AND A STORE REACHES THOSE BYTES, AND NOTHING ELSE CUTS AN ADDRESS.
+  The memory's size is one page: `memory.size` answers 1. `memory.fill`, `memory.copy`
+  and `memory.init` take their addresses whole and hold them to the 65,536 bytes of the
+  page, as for a module without the section: a range that passes the byte 65,535 ends
+  the run, a range of no bytes at 65,536 does not, and a range of no bytes that begins
+  beyond does. A data segment is placed the same way. And a call to the node hands over
+  an address whole: the bytes the node is to read or to write lie within the 65,536 of
+  the page, or the call fails, and the run with it. So the byte that a load reads at the
+  address 65,536 is, to a call of the node, no byte of the memory; and what code keeps
+  above the page it can give the node only by copying it into the page first, with
+  loads and stores.
+- `memory.grow` answers as it does for any memory of one page that may never be more:
+  -1 for one page or more, and 1, the size, for none. The profile changes nothing in
+  it; it is said here because the instance holds more bytes than a page.
+- A SPAN OF NO BYTES. Where code hands the node no bytes at an address above 65,536,
+  the call fails for a module with the section and is taken for a module without it:
+  for that one the node holds a span of no bytes to no address. No bytes at the address
+  65,536 itself are taken for both.
+- NO POOL. An instance of such a module is made outside the engine's pool of instances,
+  whose memories are not of this shape. No answer of a node hangs on it.
+
+(`vectors/claim-code-run.json`, the cases whose names begin `code of one page`: fifteen
+codes, each with the section in its two forms and, for twelve of them, without it, 42
+modules, each with what the check of a claim that names it comes to, and each count
+stated by the rule's numbers. A service's code may hold vector operators and atomic
+operators, which a claim's may not: what the profile changes for those, and how this
+text stands to the document of the profile that the engine's source keeps, is in
+`rust/node/psizam/NOTES-engine.md`, 8.2. As this is written, no checker and no service
+stored in this tree declares the profile; one test module of the native node program
+written in C++ does.)
+
 NOTHING ELSE THAT AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER
 (gofractally/psibase#3420). Code is judged before it is compiled, and no step of a
 compiler is to be part of the judgment: no answer of a node is to be a compiler's word
@@ -1175,7 +1228,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
-| `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge: 27 modules by their bytes, each accepted with what its run counts. Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
+| `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 69 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (47) or failed (22). Code with a custom section of its author's (27), and fifteen codes of one page with the profile in its two forms and without it (42). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

@@ -385,7 +385,18 @@ By admission's reason; counts are over the inputs above
     operator that is written with an offset into memory (every load and every
     store, those of the prefix 0xFD among them, and every operator of the
     prefix 0xFE but the fence), is refused
-    (`execution_profile.hpp`).
+    (`execution_profile.hpp`). WHAT "MATCHED" IS SHOWN FOR HERE: the probes of
+    the profile (`tests/support/mod.rs`, 17 of them) hold an `i32.load` and an
+    `i32.atomic.load` with an offset, and no operator of the prefix 0xFD. So
+    the match with the C++ admission is shown for a load of integers and for
+    an atomic load, and for the vector operators it is not shown by a probe:
+    for those the rule is held on this side alone, by
+    `an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`
+    of `tests/sections_the_engine_reads.rs` (fifteen operators: a load and a
+    store of integers, seven vector operators, six atomic ones). The check here
+    is the port of psizam's, one place for every load and every store, the
+    vector operators' among them, and one more for the atomic operators; no
+    probe compares the two programs for a vector operator.
 
 - **The node's own rule, which psizam's parser does not have** (3.3; the C++
   admission does not have it yet, so this one is NOT matched: section 6): a module
@@ -504,7 +515,9 @@ over every corpus and the 209,860 mutations.
   loaded. The kinds of node are alike there only in that none asks.
 - A module with a `psizam.execution` section (memory16) is admitted by the
   chain rule if its memory is 1 page fixed. Whether the node's wasmtime
-  configuration is meant to run such modules I did not check.
+  configuration is meant to run such modules I did not check. (Since
+  answered: it runs them, `NOTES-engine.md`, 8.2, and how is a rule,
+  `doc/consensus/claims.md`, section 7.)
 
 ## 6. What was compared, and the result
 
