@@ -751,7 +751,6 @@ LISTED = together(
     listed(BROWSER, 'Hc', FORMS, '''
     '''),
     listed(BROWSER, '5m', SHOWS, '''
-        packages/system/Accounts/ui/src/panels-mock.ts
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
     '''),

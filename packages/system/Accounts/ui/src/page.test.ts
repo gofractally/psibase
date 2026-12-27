@@ -1024,10 +1024,10 @@ describe("the Keys panel (the mock's sample of what the service draws)", () => {
         for (const format of KEY_FORMATS) {
             // The service is in the repository, and its package names the account the format says verifies it.
             const packages = ["Cargo.toml", "service-rs/Cargo.toml"].map((file) => path.join(root, format.source, file)).filter((file) => fs.existsSync(file));
-            expect(packages.some((file) => fs.readFileSync(file, "utf8").includes(`The \`${format.verifier}\` service`)), `${format.source} ${format.verifier}`).toBe(true);
+            expect(packages.some((file) => fs.readFileSync(file, "utf8").includes(`The \`${format.checkerAccount}\` service`)), `${format.source} ${format.checkerAccount}`).toBe(true);
         }
         const options = [...body("owner").querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')];
-        expect(options.map((option) => [option.dataset.format, option.dataset.verifier, option.querySelector("span")!.textContent])).toEqual(KEY_FORMATS.map((format) => [format.id, format.verifier, format.name]));
+        expect(options.map((option) => [option.dataset.format, option.dataset.checkerAccount, option.querySelector("span")!.textContent])).toEqual(KEY_FORMATS.map((format) => [format.id, format.checkerAccount, format.name]));
         expect(options.map((option) => option.querySelector(".tag")?.textContent ?? "")).toEqual(KEY_FORMATS.map((format) => (format.quantum ? QUANTUM_TAG : "")));
         expect(KEY_FORMATS.filter((format) => format.quantum).map((format) => format.name)).toEqual(["ML-DSA", "Falcon"]);
         expect(KEY_FORMATS.map((format) => format.name)).toEqual(expect.arrayContaining(["k1", "r1"]));
@@ -1039,7 +1039,7 @@ describe("the Keys panel (the mock's sample of what the service draws)", () => {
         vi.doMock(table, () => ({ verifierForKeyType: (type: string) => `verify-new-${type}` }));
         try {
             const fresh = await import("./panels-mock");
-            expect(fresh.KEY_FORMATS.map((format) => [format.id, format.verifier])).toEqual([
+            expect(fresh.KEY_FORMATS.map((format) => [format.id, format.checkerAccount])).toEqual([
                 ["k1", "verify-new-secp256k1"],
                 ["r1", "verify-new-secp256r1"],
                 ["p384", "verify-new-secp384r1"],
