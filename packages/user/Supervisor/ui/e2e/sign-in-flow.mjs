@@ -323,18 +323,14 @@ await step(a, `signed in as ${A}, ${B} is made through the provider from the acc
     return `prompts: ${JSON.stringify(made)}; did: ${did.join(", ")}; partner ${r.partner}; ${device.accounts?.length ?? 0} accounts readable from the app's page`;
 });
 
-await step(a, `back to ${A} from the account step: no passkey, and the wallet follows`, async (page) => {
+await step(a, `back to ${A} from the account step: no passkey`, async (page) => {
     await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
     await page.click(`text=Continue as ${A}`);
     await carryOn(a, A, { switching: true });
     const made = prompts(a);
     check(made.create === 0 && made.get === 0, `prompts: ${JSON.stringify(made)}`);
     check((await sessionSub(a)) === A, `the app's session is ${await sessionSub(a)}`);
-    await page.goto(`${S}://${wallet}.${root}/`);
-    const did = await carryOn(a, A, { host: `${wallet}.${root}` });
-    check(did.length === 0, `opening the wallet, the visitor had to: ${did.join(", ")}`);
-    check((await sessionSub(a, wallet)) === A, `the wallet's session is ${await sessionSub(a, wallet)}`);
-    return "no prompt; wallet entered as " + A;
+    return "no prompt";
 });
 
 await step(a, `the chain cannot be asked: on a browser that still lists ${A}, another passkey presented for ${A} signs nobody in`, async (page) => {

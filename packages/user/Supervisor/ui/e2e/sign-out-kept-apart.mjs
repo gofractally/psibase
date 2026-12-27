@@ -84,7 +84,8 @@
 //   (7.3 WAS STRUCK; the lines after it keep their numbers. It opened the wallet's own address after 7.1's "Log
 //        out" and Safari's restart, and held that its page never says B. NO FAULT TURNED IT: with the sign-in page
 //        taking an app that was left for one never chosen (sign-in/device.ts `accountFor`, below) and the walk let
-//        go on, 7.1 failed and 7.3 held all the same, the wallet's page saying that nobody is signed in.)
+//        go on, 7.1 failed and 7.3 held all the same, the wallet's page saying that nobody is signed in. What 7.1
+//        does under that fault now is NOT RUN: see the fault below.)
 //   7.4  Safari ends again, and THIS TIME THE ROUND INTO HOME IS ONE A PERSON PRESSED FOR (the sign-in page's
 //        address as a page's own "Sign in" writes it, `asked=1`). The sign-in page goes on as B with no press of
 //        its own, as before, and THE VAULT'S OWN PAGE ASKS before Home's pages are given B's keys: it gives again
@@ -353,6 +354,8 @@
 //     page shows no way to a new account; the lines of 8 and 9 that stand on its account fail after it.)
 //     NO FAULT WAS FOUND THAT TURNS 7.5 AND NOT 6.5. What 7.5 holds is held three deep: the sign-in pages' record,
 //     the key the vault's own pages forget, and the epoch.
+//     OF THE WALLET THAT IS NOT WHAT A RUN RECORDS NOW: under this fault only Home, the dock, is entered as whoever
+//     the browser is signed in as, and for the wallet the visitor is asked which account. What 7.1 does then: NOT RUN.
 //   Vault keystore.ts `keptStands`: a key kept before its account signed out stands, the epochs not compared. 6.2
 //     fails, and nothing else: 6.3, 6.5, 6.6 and 7.5 hold (the sign-in page's "Log in as" asks for the passkey
 //     whatever the vault's own pages keep).
