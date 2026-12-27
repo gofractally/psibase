@@ -771,7 +771,8 @@ export const makeFront = <Id>() => {
  * network without the Invite app has no way to make one here: no rule and no row.
  *
  * BEFORE BOTH, right under the accounts to switch to: the rows that make an account under an auth service (`make`:
- * roles-hooks.ts `makeAccountWays`, handed in), each the service's own page shown in the dock.
+ * those of roles-hooks.ts `makeAccountWays` whose page the dock would frame, `makeWaysDrawn`, handed in by
+ * account-ways.ts, where the rows are drawn), each the service's own page shown in the dock.
  */
 export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
 export const accountWays = (inviteListed: boolean, make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [
