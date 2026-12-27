@@ -1427,7 +1427,10 @@ await step(c, `the signing key is replaced on the other device again, so that th
 //   account; the Send form comes; the vault keeps the present key; nothing was sent on the way; and the transfer,
 //   pressed then, is sent with one transaction and no passkey.
 //   TOLD AS FOUND in the second, and held by nothing: every answer of the node with status 401 that this browser got
-//   in the step, in its order and by where in the step it came, each as method, host's first name and path.
+//   in the step, in its order and by where in the step it came, each as method, host's first name and path, with
+//   whether it carried the node's sign of a token it passed over (`PASSED_OVER`); the answers that carried that sign
+//   with another status; and, at the step's start, at the press and once the Send form was looked for, whether this
+//   browser holds the cookie named `__Secure-VISITOR` (that it is there; never its value).
 /**
  * Home's bar's account control (`#me`), read in the tab: what it says, whether it is the call to sign in, whether it
  * takes a press, and whether it is in view (drawn, its middle inside the window, and nothing over it there). Nothing
@@ -1507,22 +1510,75 @@ const placeSaid = (address) => {
 /** Every transaction the first browser pushed, by the host it was pushed at: listened for from the step below on. */
 const pushedByFirst = [];
 /**
- * EVERY ANSWER OF THE NODE WITH STATUS 401 THAT THE FIRST BROWSER GOT, in the order it came: its request's method,
- * the host's first name and the path, NEVER what an address asks. Listened for from the step below on. It is TOLD by
- * the two steps that read it (the way back; "Sign out of this browser"), and held by nothing.
+ * THE SIGN OF A TOKEN THE NODE PASSED OVER: what the node puts into the header `WWW-Authenticate` of its answer to a
+ * request whose token it did not take (packages/local/XHttp/src/XHttp.cpp, `passedOverHeader` and `passedOverValue`;
+ * where the answer has a challenge of its own the node adds this one to it). Of an answer's headers the walk reads
+ * WHETHER THIS IS THERE, and writes nothing else of any header.
  */
-const refusedOfFirst = [];
+const PASSED_OVER = 'Bearer error="invalid_token"';
+/** The cookie that says who is billed for a request (the same file): its NAME. The walk looks whether it is there, and never writes its value. */
+const VISITOR = "__Secure-VISITOR";
 /**
- * Those from the `from`th to the `to`th, as a told line: how many, and each in its order. One that came several
- * times running is written once, with how often.
+ * EVERY ANSWER THE FIRST BROWSER GOT, in the order it came: its request's method with the host's first name and the
+ * path (`what`; NEVER what an address asks), its status, and whether it carried the sign above (`sign`). Listened for
+ * from the step below on. TOLD of them, by the two steps that read them (the way back; "Sign out of this browser"),
+ * and held by nothing: those with status 401, and those with the sign and another status.
+ *   `sign` is read twice: at once, from the headers the browser library has when the answer comes, and again from
+ *   the headers as they came over the wire, which the library gives a little later (`signsBeingRead`: those still on
+ *   their way). The sign is there where either reading has it.
  */
-const refusedSaid = (from, to = refusedOfFirst.length) => {
-    const runs = [];
-    for (const one of refusedOfFirst.slice(from, to)) {
-        if (runs.at(-1)?.what === one) runs.at(-1).times += 1;
-        else runs.push({ what: one, times: 1 });
-    }
-    return `${to - from}${runs.length ? ` (${runs.map((run) => `${run.what}${run.times > 1 ? `, ${run.times} times running` : ""}`).join("; ")})` : ""}`;
+const answersOfFirst = [];
+const signsBeingRead = new Set();
+const hearAnswer = (answer) => {
+    const to = new URL(answer.url());
+    const one = { what: `${answer.request().method()} ${to.host.split(".")[0]}${to.pathname.slice(0, 120)}`, status: answer.status(), sign: (answer.headers()["www-authenticate"] ?? "").includes(PASSED_OVER) };
+    answersOfFirst.push(one);
+    const read = answer
+        .allHeaders()
+        .then(
+            (all) => void (one.sign ||= (all["www-authenticate"] ?? "").includes(PASSED_OVER)),
+            () => {},
+        )
+        .finally(() => signsBeingRead.delete(read));
+    signsBeingRead.add(read);
+};
+/** The headers still on their way are waited for, 3 s at the most: an answer whose headers have not come by then is told by the first reading. */
+const signsRead = async () => {
+    let bound;
+    await Promise.race([Promise.allSettled([...signsBeingRead]), new Promise((over) => (bound = setTimeout(over, 3000)))]);
+    clearTimeout(bound);
+};
+/**
+ * A MARK in a step: how many answers the first browser has got, and whether it holds a cookie NAMED `VISITOR` (that
+ * it is there, and for how many hosts where for more than one; never its value, and no other cookie's name).
+ */
+const markOfFirst = async () => {
+    const named = await c.context.cookies().then(
+        (all) => all.filter((one) => one.name === VISITOR),
+        () => null,
+    );
+    const hosts = new Set((named ?? []).filter((one) => one.value !== "").map((one) => one.domain.replace(/^\./, ""))).size;
+    return { at: answersOfFirst.length, visitor: !named ? "could not be read" : hosts ? `there${hosts > 1 ? `, for ${hosts} hosts` : ""}` : named.length ? "there with no value" : "not there" };
+};
+/**
+ * The answers from one mark's count to another's (to the last one, where no second is given), as a told line: those
+ * with status 401, how many and each in its order with whether it carried the sign; and those that carried the sign
+ * with another status, how many and each in its order with its status. One that came several times running is
+ * written once, with how often.
+ */
+const answersSaid = (from, to = answersOfFirst.length) => {
+    const inRuns = (list) => {
+        const runs = [];
+        for (const what of list) {
+            if (runs.at(-1)?.what === what) runs.at(-1).times += 1;
+            else runs.push({ what, times: 1 });
+        }
+        return `${list.length}${runs.length ? ` (${runs.map((run) => `${run.what}${run.times > 1 ? `, ${run.times} times running` : ""}`).join("; ")})` : ""}`;
+    };
+    const these = answersOfFirst.slice(from, to);
+    const refused = these.filter((one) => one.status === 401).map((one) => `${one.what} ${one.sign ? "with the sign" : "without the sign"}`);
+    const passedOver = these.filter((one) => one.status !== 401 && one.sign).map((one) => `${one.what} answered ${one.status}`);
+    return `with status 401, ${inRuns(refused)}; with the sign and another status, ${inRuns(passedOver)}`;
 };
 /**
  * THE CONSOLE'S LINES THAT SAY A CALL FAILED, BY THE CALL'S NAME ALONE (the node's library says "Call to <the call's
@@ -1548,11 +1604,7 @@ await step(c, `THE FIRST BROWSER IS SIGNED OUT by the other device's "Sign out o
     c.context.on("request", (r) => {
         if (r.method() === "POST" && new URL(r.url()).pathname.endsWith("/push_transaction")) pushedByFirst.push(new URL(r.url()).host.split(".")[0]);
     });
-    c.context.on("response", (answer) => {
-        if (answer.status() !== 401) return;
-        const to = new URL(answer.url());
-        refusedOfFirst.push(`${answer.request().method()} ${to.host.split(".")[0]}${to.pathname.slice(0, 120)}`);
-    });
+    c.context.on("response", hearAnswer);
     const page = appIn(tab, wallet, root).asPage();
     const before = `Home's host has ${(await sessionSub(c, "home")) ?? "nobody"}'s session cookie; ${(await keysOfFirst()).said}`;
     await page.goto(`${HOME}${SEND_PLACE}`);
@@ -1594,8 +1646,10 @@ await step(c, `THE FIRST BROWSER IS SIGNED OUT by the other device's "Sign out o
 
 await step(c, `THE WAY BACK A PERSON HAS, in the first browser: the "Log in" of the screen the sign-in page shows, pressed. The sign-in page asks the person nothing more; ${C}'s passkey is asked for once and none is made; the tab is brought back BY ITSELF to Home's own address of the wallet's Send page; the bar names ${C}; the Send form comes; the vault keeps the PRESENT key; no transaction left the browser on the way. Then the transfer is sent, with one transaction and no passkey`, async (tab) => {
     const page = appIn(tab, wallet, root).asPage();
-    // (TOLD, and held by nothing: the node's answers with status 401 in this step, by where in it they came.)
-    const refusedFrom = refusedOfFirst.length;
+    // (TOLD, and held by nothing: the node's answers with status 401 in this step and those that carried the sign of a
+    // token passed over, by where in the step they came; and at each of those marks whether this browser holds the
+    // cookie named `VISITOR`.)
+    const atStart = await markOfFirst();
     const offered = await signInScreenAtRest(tab);
     const pressable = await tab.waitForSelector("#view-welcome:not([hidden]) #btn-create:not([disabled])", { state: "visible", timeout: T }).then(
         () => true,
@@ -1605,7 +1659,7 @@ await step(c, `THE WAY BACK A PERSON HAS, in the first browser: the "Log in" of 
     c.log.length = 0;
     c.visited.length = 0;
     const pushedBefore = pushedByFirst.length;
-    const refusedAtPress = refusedOfFirst.length;
+    const atPress = await markOfFirst();
     await tab.click("#view-welcome:not([hidden]) #btn-create");
     // THE ROUND. The walk types the passkey's password where a page asks for it (this passkey gives no secret of its
     // own: the password IS the passkey's question, on the vault's page or on the sign-in page's own screen for it,
@@ -1655,8 +1709,11 @@ await step(c, `THE WAY BACK A PERSON HAS, in the first browser: the "Log in" of 
     const pushed = pushedByFirst.length - pushedBefore;
     await snap(c, "after-the-way-back", { fullPage: false });
     // (TOLD HERE, before the lines that hold: a way back that fails one of them loses nothing of it.)
-    const refusedAtForm = refusedOfFirst.length;
-    tell(`THE NODE'S ANSWERS WITH STATUS 401 in this step, each as method, host and path (held by nothing): before the press of "Log in" ${refusedSaid(refusedFrom, refusedAtPress)}; from that press until the Send form was looked for ${refusedSaid(refusedAtPress, refusedAtForm)}`);
+    const atForm = await markOfFirst();
+    await signsRead();
+    tell(
+        `THE NODE'S ANSWERS in this step, each as method, host and path, "the sign" being the node's sign of a token it passed over (held by nothing). BEFORE THE PRESS of "Log in": ${answersSaid(atStart.at, atPress.at)}. FROM THAT PRESS UNTIL THE SEND FORM WAS LOOKED FOR: ${answersSaid(atPress.at, atForm.at)}. THE COOKIE NAMED ${VISITOR} in this browser: at the step's start ${atStart.visitor}; at the press ${atPress.visitor}; once the Send form was looked for ${atForm.visitor}`,
+    );
     // (Wrong expectations, in turn: a screen of the sign-in page that asks whom to log in; the passkey asked for twice; the way
     // back ending at Home's front page, the place lost; the bar still the call to sign in; no Send form; the vault
     // keeping the old key; and a transaction sent on the way, which nobody pressed for.)
@@ -1687,7 +1744,8 @@ await step(c, `THE WAY BACK A PERSON HAS, in the first browser: the "Log in" of 
     hold(`what came of "Send" in Home after the way back`, came, "sent", "note");
     hold(`the transactions the first browser pushed for that transfer`, pushedByFirst.length - pushedThen, 1, 0);
     hold(`the passkey at that transfer: how often asked for, how often made`, { get: after.get, create: after.create }, { get: 0, create: 0 }, { get: 1, create: 0 });
-    return `"Log in" pressed on the sign-in page's screen; the page asked nothing more of the person and ended on "${ended}"; the passkey asked for ${did.get} time(s), made ${did.create}, its password typed ${passwordOnSignIn ? "on the sign-in page's own screen for it" : "where the vault's page asked for it"}; brought back to Home's ${SEND_PLACE} by way of ${way}; the bar says "${bar.says}"; the Send form was up ${took}; ${keys.said}; ${pushed} transaction(s) on the way; then the transfer: sent, with 1 transaction and no passkey. TOLD AS FOUND, and held by nothing: the node's answers with status 401 after the Send form was looked for, the transfer among them: ${refusedSaid(refusedAtForm)}`;
+    await signsRead();
+    return `"Log in" pressed on the sign-in page's screen; the page asked nothing more of the person and ended on "${ended}"; the passkey asked for ${did.get} time(s), made ${did.create}, its password typed ${passwordOnSignIn ? "on the sign-in page's own screen for it" : "where the vault's page asked for it"}; brought back to Home's ${SEND_PLACE} by way of ${way}; the bar says "${bar.says}"; the Send form was up ${took}; ${keys.said}; ${pushed} transaction(s) on the way; then the transfer: sent, with 1 transaction and no passkey. TOLD AS FOUND, and held by nothing: the node's answers after the Send form was looked for, the transfer among them: ${answersSaid(atForm.at)}`;
 });
 
 await terminalStep(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signing key`, async () => {
@@ -1969,14 +2027,19 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
 //   TOLD AS FOUND, and held by nothing: what the vault keeps after the press, read whether the first screen came or
 //   not (the page's sentence names the key first where the vault did not forget it); whether the accounts screen
 //   still lists ${C}; what a SECOND press does; every answer of the node with status 401 that this browser got in the
-//   step, in its order and by where in the step it came, each as method, host's first name and path; and the
-//   console's lines that say a call failed, by the call's name alone.
+//   step, in its order and by where in the step it came, each as method, host's first name and path, with whether it
+//   carried the node's sign of a token it passed over (`PASSED_OVER`); the answers that carried that sign with
+//   another status; at the step's start, at the press and at the first reading, whether this browser holds the
+//   cookie named `__Secure-VISITOR` (that it is there; never its value); and the console's lines that say a call
+//   failed, by the call's name alone.
 // NO LATER STEP LEANS ON THIS BROWSER: the steps after this one are in ${A}'s, which nobody signed out.
 /** How long the sign-in page is given to show its first screen after "Sign out of this browser". */
 const SIGN_OUT_BOUND = 10000;
 await step(c, `"Sign out of this browser", pressed on the accounts screen of the first browser, which the other device has signed out again and whose vault keeps an old key of ${C}'s. That the browser is then signed out (the page shows its first screen, and the vault keeps no key) is the walk's OPEN check (issue 3414). What the vault keeps after the press, whether ${C} is still listed and what a second press does are told as found`, async (page) => {
-    // (TOLD, and held by nothing: the node's answers with status 401 in this step, by where in it they came.)
-    const refusedFrom = refusedOfFirst.length;
+    // (TOLD, and held by nothing: the node's answers with status 401 in this step and those that carried the sign of a
+    // token passed over, by where in the step they came; and at each of those marks whether this browser holds the
+    // cookie named `VISITOR`.)
+    const atStart = await markOfFirst();
     const now = await chainKey(c, C);
     const before = await vaultKeys(c);
     check(before.length === 1 && xOf(before[0].id) !== xOf(now.key), `the first browser's vault keeps ${JSON.stringify(before)}`);
@@ -2014,7 +2077,7 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
     };
     const saidBefore = (await shows()).said;
     c.log.length = 0;
-    const refusedAtPress = refusedOfFirst.length;
+    const atPress = await markOfFirst();
     const first = await pressed();
     // (Read at once, whether the first screen came or not, FROM THE VAULT ITSELF: a new tab of this browser at the
     // vault's own address reads the key records of the vault's database. `left`: those of the vault's own pages, as
@@ -2024,9 +2087,10 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
     const [failed, refused] = [forgetFailures(), refusals()];
     const listed = first.first ? [] : await listedAccounts(page);
     // (TOLD HERE, before the open check: a check that is no longer open ends the step, and loses nothing of it.)
-    const refusedAtRead = refusedOfFirst.length;
+    const atRead = await markOfFirst();
+    await signsRead();
     tell(
-        `THE NODE'S ANSWERS WITH STATUS 401 in this step, each as method, host and path (held by nothing): before the press ${refusedSaid(refusedFrom, refusedAtPress)}; from the press until the vault and the accounts screen were read ${refusedSaid(refusedAtPress, refusedAtRead)}. THE CONSOLE'S LINES THAT SAY A CALL FAILED, from the press on, by the call's name alone: ${callsFailedSaid(c.log)}`,
+        `THE NODE'S ANSWERS in this step, each as method, host and path, "the sign" being the node's sign of a token it passed over (held by nothing). BEFORE THE PRESS: ${answersSaid(atStart.at, atPress.at)}. FROM THE PRESS UNTIL THE VAULT AND THE ACCOUNTS SCREEN WERE READ: ${answersSaid(atPress.at, atRead.at)}. THE COOKIE NAMED ${VISITOR} in this browser: at the step's start ${atStart.visitor}; at the press ${atPress.visitor}; once the vault and the accounts screen were read ${atRead.visitor}. THE CONSOLE'S LINES THAT SAY A CALL FAILED, from the press on, by the call's name alone: ${callsFailedSaid(c.log)}`,
     );
     // THE OPEN CHECK (issue 3414): the day the first screen comes and the vault keeps no key it holds, which is a
     // failure here ("NO LONGER OPEN"). Its words say what was found; the list holds the press's own words, the
@@ -2050,7 +2114,8 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
         const leftThen = await vaultKeys(c, { everyPlace: true });
         second = `A SECOND PRESS: ${again.first ? "the page shows its first screen" : `the accounts screen says "${again.said}"`}, read ${again.ms} ms after it; the console says ${forgetFailures() - failed} more time(s) that the plugins' forgetting failed; the vault's key store keeps ${keeps(leftThen)}; the accounts screen lists ${JSON.stringify(again.first ? [] : await listedAccounts(page))}`;
     }
-    return `signing key #${now.seq} on the chain; before the press the vault kept one key, an older one${saidBefore ? `, and the accounts screen already said "${saidBefore}"` : ""}. TOLD AS FOUND, and held by nothing: what the page shows was read ${first.ms} ms after the press; THE VAULT'S KEY STORE, read then in a new tab at the vault's own address from the vault's database, KEEPS ${keeps(left)} (in every place the vault has in this browser: ${keeps(everywhere)}); the accounts screen lists ${JSON.stringify(listed)}; ${second}; the node's answers with status 401 after the first reading, a second press among them: ${refusedSaid(refusedAtRead)}; the console's lines that say a call failed, from the first press to the step's end, by the call's name alone: ${callsFailedSaid(c.log)}`;
+    await signsRead();
+    return `signing key #${now.seq} on the chain; before the press the vault kept one key, an older one${saidBefore ? `, and the accounts screen already said "${saidBefore}"` : ""}. TOLD AS FOUND, and held by nothing: what the page shows was read ${first.ms} ms after the press; THE VAULT'S KEY STORE, read then in a new tab at the vault's own address from the vault's database, KEEPS ${keeps(left)} (in every place the vault has in this browser: ${keeps(everywhere)}); the accounts screen lists ${JSON.stringify(listed)}; ${second}; the node's answers after the first reading, a second press among them: ${answersSaid(atRead.at)}; the console's lines that say a call failed, from the first press to the step's end, by the call's name alone: ${callsFailedSaid(c.log)}`;
 });
 
 // "REMOVE FROM THIS BROWSER", on the sign-in page's accounts screen (Supervisor ui src/sign-in/manage.ts `remove`;
