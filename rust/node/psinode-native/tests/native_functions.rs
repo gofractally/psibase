@@ -4773,6 +4773,211 @@ fn the_code_a_service_asks_sees_no_sender_and_no_name() {
     }
 }
 
+/// A module that tells what it was entered with: the three words of
+/// `called`, the word its `start` was handed, the size of its arguments,
+/// and the arguments themselves.
+fn tells_its_entry() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (global $started (mut i64) (i64.const -1))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "start") (param $service i64) (global.set $started (local.get $service)))
+  (func (export "called") (param $sender i64) (param $service i64) (param $method i64)
+        (param $args i32) (param $len i32)
+    (local $i i32)
+    (i64.store (i32.const 0) (local.get $sender))
+    (i64.store (i32.const 8) (local.get $service))
+    (i64.store (i32.const 16) (local.get $method))
+    (i64.store (i32.const 24) (global.get $started))
+    (i32.store (i32.const 32) (local.get $len))
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+        (i32.store8 (i32.add (i32.const 36) (local.get $i))
+          (i32.load8_u (i32.add (local.get $args) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (call $setRetval (i32.const 0) (i32.add (i32.const 36) (local.get $len)))))"#,
+    )
+    .unwrap()
+}
+
+/// Test 7 of H.8 (doc/consensus/claims-build.md). CODE NAMED BY ITS HASH IS
+/// TOLD NO NAME AND NO CALLER. It is handed the three words 0, 0 and the
+/// method, its `start` was handed 0, and its arguments are the bytes after
+/// the 32 of the hash: the same answer where it is entered at the root of
+/// a verify run, where verify code calls it, and where a service asks it
+/// and names itself as sender. The trace keeps the action as it was
+/// entered: no sender, no service, and the hash before the arguments.
+///
+/// THE ROOT'S RULE: an action at the root of a verify run with a service
+/// other than 0, with a sender other than 0, or with less than a hash as
+/// its data is refused in its own words before anything runs. The code
+/// those actions name aborts where it starts, so an answer in the rule's
+/// words shows that nothing ran.
+#[test]
+fn code_named_by_its_hash_is_told_no_name_and_no_caller() {
+    let mut chain = Chain::new("by-hash-told-nothing");
+    admit_the_conformance_module_as_verify_code(&mut chain);
+    chain.set_privileged(true);
+    let told = hash_of(&store_code(&mut chain, &tells_its_entry(), 0));
+    let aborts_where_it_starts = hash_of(&store_code(
+        &mut chain,
+        &wat::parse_str(
+            r#"(module
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "ran")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "start") (param i64) (call $abort (i32.const 0) (i32.const 3)))
+  (func (export "called") (param i64 i64 i64) (param i32 i32)))"#,
+        )
+        .unwrap(),
+        0,
+    ));
+    // (the service that asks needs no privilege)
+    chain.set_privileged(false);
+    let verify_code = conf_hash(&chain);
+    let run = MethodNumber::from("run");
+    let method = MethodNumber::from("anything");
+    let args = b"the arguments".to_vec();
+    // What code that was told nothing answers
+    let expected: Vec<u8> = [
+        &0u64.to_le_bytes()[..],         // no caller
+        &0u64.to_le_bytes()[..],         // no name of its own
+        &method.value.to_le_bytes()[..], // the method
+        &0u64.to_le_bytes()[..],         // what `start` was handed
+        &(args.len() as u32).to_le_bytes()[..],
+        &args[..],
+    ]
+    .concat();
+    let size = expected.len();
+    let entry = psibase::action_by_hash(&told, method, &args);
+    assert_eq!((entry.sender.value, entry.service.value), (0, 0));
+    assert_eq!(entry.rawData[..32], told);
+    assert_eq!(entry.rawData[32..], args[..]);
+    // One action at the root of a verify run: what the run ended with,
+    // and its trace. The root of such a run is the code of a claim and
+    // accepts by the one byte 01; code that answers anything else ends
+    // the run as a claim not accepted, and what it returned is in the
+    // trace all the same.
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    let at_root = |chain: &Chain, action: Action| -> (Option<String>, TransactionTrace) {
+        let bc = chain.block();
+        let tc =
+            TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        count_by_hash(&tc);
+        let result = tc.exec_non_trx_action(0, action);
+        let trace = tc.take_trace();
+        if result.is_err() {
+            tc.set_failed();
+        }
+        (result.err().map(|e| e.what()), trace)
+    };
+    let calls_of = |action: &psibase::ActionTrace| -> Vec<Action> {
+        action
+            .inner_traces
+            .iter()
+            .filter_map(|inner| match &inner.inner {
+                psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.action.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // 1. Entered at the root, as a claim's code is
+    let (ended, trace) = at_root(&chain, entry.clone());
+    assert_eq!(ended.as_deref(), Some(NOT_ACCEPTED), "at the root");
+    assert_eq!(trace.action_traces[0].raw_retval, expected, "at the root");
+    assert_eq!(trace.action_traces[0].action, entry, "at the root");
+
+    // 2. Called by verify code: the conformance module, itself entered by
+    // its hash, calls with no flag
+    let calls = Ops::new()
+        .call_code(0, &told, method.value, &args, 0, size as u32)
+        .done();
+    let (ended, trace) = at_root(&chain, psibase::action_by_hash(&verify_code, run, &calls));
+    assert_eq!(
+        ended.as_deref(),
+        Some(NOT_ACCEPTED),
+        "called by verify code"
+    );
+    let root = &trace.action_traces[0];
+    assert_eq!(
+        call_answer(&root.raw_retval, 0, size),
+        (size as i64, expected.clone()),
+        "called by verify code"
+    );
+    assert_eq!(calls_of(root), [entry.clone()], "called by verify code");
+
+    // 3. Asked by a service that names itself as sender
+    let asks = Ops::new()
+        .call_code(
+            conf().value,
+            &told,
+            method.value,
+            &args,
+            RUN_MODE_VERIFY,
+            size as u32,
+        )
+        .done();
+    let trace = chain.run(asks);
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(
+        call_answer(&root.raw_retval, 0, size),
+        (size as i64, expected.clone()),
+        "asked by a service"
+    );
+    // (the caller wrote its own account as sender: the node hands on none
+    // of it and records none of it)
+    assert_eq!(calls_of(root), [entry.clone()], "asked by a service");
+
+    // THE ROOT'S RULE. Rightly formed, the code runs and says so
+    let rightly = psibase::action_by_hash(&aborts_where_it_starts, method, &args);
+    assert_eq!(at_root(&chain, rightly.clone()).0.as_deref(), Some("ran"));
+    for (what, action, words) in [
+        (
+            "a service other than 0",
+            Action {
+                service: conf(),
+                ..rightly.clone()
+            },
+            psibase::BY_HASH_HAS_SERVICE_0,
+        ),
+        (
+            "a sender other than 0",
+            Action {
+                sender: conf(),
+                ..rightly.clone()
+            },
+            psibase::VERIFY_RUN_HAS_SENDER_0,
+        ),
+        (
+            "31 bytes of data",
+            Action {
+                rawData: aborts_where_it_starts[..31].to_vec(),
+                ..rightly.clone()
+            },
+            psibase::BY_HASH_HAS_THE_HASH,
+        ),
+        (
+            "a service other than 0 and a sender other than 0",
+            Action {
+                sender: conf(),
+                service: conf(),
+                ..rightly.clone()
+            },
+            psibase::BY_HASH_HAS_SERVICE_0,
+        ),
+    ] {
+        assert_eq!(at_root(&chain, action).0.as_deref(), Some(words), "{what}");
+    }
+}
+
 /// A data segment for a module that calls code by its hash: the hash of
 /// `callee` at 2048, where [`CALLS_THE_HASH`] reads it.
 fn hash_at_2048(callee: &psibase::Checksum256) -> String {
