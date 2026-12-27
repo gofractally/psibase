@@ -3,6 +3,7 @@ import { accountNumberFromString } from "../../../../../shared-ui/lib/account-co
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form";
 
 export const sharedPrefix = "shared/v1/";
+export const handlerPrefix = "device-handler/v1/";
 export const maxSharedKey = 512;
 export const maxInlineValue = 40 * 1024;
 export const maxSharedValue = 2 * 1024 * 1024;
@@ -12,6 +13,9 @@ export const isSharedTable = (app: string, table: string) =>
     /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(table.slice(sharedPrefix.length));
 
 export const sharedValueLimit = (app: string, table: string) => isSharedTable(app, table) ? maxSharedValue : maxInlineValue;
+
+export const isLocalHandler = (app: string, table: string) =>
+    table.startsWith(handlerPrefix) && isSharedTable(app, sharedPrefix + table.slice(handlerPrefix.length));
 
 // Keep this wire schema and size checks in sync with Contacts' Kept and clean().
 const Kept = record("Kept", { account: utf8, nickname: utf8, note: utf8, added_at: u64 });

@@ -1,4 +1,4 @@
-// node test/home-device.mjs [chromium|webkit]. Local synthetic tickets and
+// node test/home-device.mjs [desktop-engine] [phone-engine]. Local synthetic tickets and
 // loopback XIntro. Browser contexts do not share storage, cookies or keys.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -11,9 +11,18 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const engine = process.argv[2] || "chromium";
+const mobile = process.argv[3] || engine;
+if (![engine, mobile].every((e) => e === "chromium" || e === "webkit")) throw Error("Expected chromium or webkit");
+const launch = (name) => engines[name].launch({ headless: true, ...(name === "chromium" ? { chromiumSandbox: true } : {}) });
 const compile = async (opts) => (await build({ absWorkingDir: dir, bundle: true, write: false, ...opts })).outputFiles[0].text;
 const local = createRequire(import.meta.url);
+// Test-only wasm for a per-key high-water mark. The receiving device
+// installs the reducer locally. Nothing executable crosses the peer link.
+const reducer =
+    "0061736d0100000001090160047f7f7f7f017f02100103656e76066d656d6f72790201404003020100070901056d6572676500000a55015301027f20034101470440417f0f0b200020016a2105200520024101716a2d000021042002410048044020052d000021040b200241014620052d000020044b71044020052d000021040b200020043a000041010b";
+const worker = await compile({ entryPoints: ["../src/host/device-reducer.worker.ts"], format: "esm", platform: "browser" });
 const js = await compile({
+    define: { "import.meta.url": "location.href" },
     plugins: [
         {
             name: "vault-deps",
@@ -51,6 +60,10 @@ const tickets = new Map(),
     deliveries = { alice: 0, carol: 0 };
 const http = createServer((r, res) => {
     res.setHeader("Cache-Control", "no-store");
+    if (r.url === "/device-reducer.worker.ts") {
+        res.setHeader("Content-Type", "text/javascript");
+        return res.end(worker);
+    }
     if (r.url === "/common/chainid") return res.end(JSON.stringify("07".repeat(32)));
     if (r.url === "/ticket" && r.method === "POST") {
         const user = /^Bearer fixture-(alice|carol)$/.exec(r.headers.authorization)?.[1];
@@ -105,13 +118,21 @@ ws.on("connection", (socket, request) => {
     });
     tell({ hello: { instance, account } });
 });
-let browser;
+let browser, phoneBrowser;
 const errors = [],
     sites = [];
 try {
-    browser = await engines[engine].launch({ headless: true, ...(engine === "chromium" ? { chromiumSandbox: true } : {}) });
-    async function device(user, secret = 42, context) {
-        const ctx = context || (await browser.newContext({ serviceWorkers: "block" }));
+    browser = await launch(engine);
+    phoneBrowser = mobile === engine ? browser : await launch(mobile);
+    async function device(user, secret = 42, context, install = false, handheld = false) {
+        const ctx =
+            context ||
+            (await (handheld ? phoneBrowser : browser).newContext({
+                serviceWorkers: "block",
+                ...(handheld
+                    ? { isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 }, deviceScaleFactor: 3 }
+                    : {}),
+            }));
         const page = await ctx.newPage();
         sites.push(page);
         page.on("pageerror", (e) => errors.push(e.message));
@@ -121,7 +142,10 @@ try {
         await page.route("**/*", (r) => (new URL(r.request().url()).origin === origin ? r.continue() : r.abort()));
         await page.goto(origin);
         await page.addScriptTag({ content: js });
-        await page.evaluate(async ([user, secret]) => (window.dev = await fixture.start(user, secret)), [user, secret]);
+        await page.evaluate(
+            async ([user, secret, wasm]) => (window.dev = await fixture.start(user, secret, wasm)),
+            [user, secret, install ? reducer : undefined],
+        );
         return page;
     }
     const wait = (page, phase) =>
@@ -132,7 +156,8 @@ try {
     assert.equal(await mac.evaluate(() => dev.write(true)), true);
     assert.equal(await mac.evaluate(() => dev.write(true, "Setting")), true);
     assert.equal(await mac.evaluate(() => dev.archive()), true);
-    const phone = await device("alice");
+    assert.equal(await mac.evaluate(() => dev.score("09")), true);
+    const phone = await device("alice", 42, undefined, true, true);
     await Promise.all([wait(mac, "synced"), wait(phone, "synced")]);
     assert.equal(await phone.evaluate(() => dev.read()), true);
     assert.equal(await phone.evaluate(() => dev.letter()), "616263");
@@ -143,7 +168,29 @@ try {
     assert.equal(await carol.getAttribute("#status", "data-peers"), "0");
     const text = await phone.locator("#status").innerText();
     assert.match(text, /1 other device connected/);
-    assert.match(text, /Contacts up to date/);
+    assert.match(text, /Shared data up to date/);
+    const best = async (clock, value) =>
+        phone.waitForFunction(
+            async ([c, v]) => {
+                const got = await dev.best();
+                return got && got[0] === c && got[1] === v;
+            },
+            [clock, value],
+            { timeout: 6000 },
+        );
+    await best(1, 9);
+    await mac.evaluate(() => dev.score("04"));
+    await best(2, 9);
+    await mac.evaluate(() => dev.score("0B"));
+    await best(3, 11);
+    assert.equal(await mac.evaluate(() => dev.best()), null);
+    assert.equal(await carol.evaluate(() => dev.best()), null);
+    await mac.evaluate(() => dev.score(null));
+    await best(4, null);
+    assert.equal(await phone.evaluate(() => dev.reply(true)), true);
+    await mac.waitForFunction(async () => await dev.reply(), undefined, { timeout: 12000 });
+    assert.equal(await carol.evaluate(() => dev.reply()), null);
+    await Promise.all([wait(mac, "synced"), wait(phone, "synced")]);
     const tab = await device("alice", 42, mac.context());
     await wait(tab, "synced");
     assert.equal(links.size, 3);
@@ -151,7 +198,7 @@ try {
     await phone.evaluate(() => dev.stop());
     await wait(mac, "waiting");
 
-    const wrong = await device("alice", 33);
+    const wrong = await device("alice", 33, undefined, false, true);
     await wait(wrong, "error");
     assert.equal(await wrong.getAttribute("#status", "data-peers"), "0");
     assert.equal(await wrong.evaluate(() => dev.read()), false);
@@ -171,6 +218,11 @@ try {
         JSON.stringify({
             engine,
             version: browser.version(),
+            phone: mobile,
+            phoneVersion: phoneBrowser.version(),
+            mobileEmulation: true,
+            replyBytes: 125789,
+            localReducer: true,
             deliveries,
             text,
             events: await mac.evaluate(() => dev.events),
@@ -184,6 +236,7 @@ try {
     console.error(errors);
     throw e;
 } finally {
+    if (phoneBrowser !== browser) await phoneBrowser?.close();
     await browser?.close();
     ws.close();
     http.close();

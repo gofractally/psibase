@@ -51,7 +51,7 @@ import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
-import { sharedTables } from "./device-policy";
+import { isSharedTable, sharedTables } from "./device-policy";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
@@ -1254,8 +1254,7 @@ export class ClientHost {
     async sharedChanged(app: string, tables: string[], keys: ReadonlyMap<string, string[]>) {
         if (this.ended || !(await this.plugins.get(app)) || this.ended) return;
         for (const table of tables) {
-            // Merely choosing shared storage does not grant a background call.
-            if (!Object.hasOwn(sharedTables, app) || !sharedTables[app].includes(table)) continue;
+            if (!isSharedTable(app, table) && !(Object.hasOwn(sharedTables, app) && sharedTables[app].includes(table))) continue;
             const changed = keys.get(table) ?? [];
             for (let offset = 0; offset < changed.length; offset += 64) {
                 await new Promise<void>((done) => {

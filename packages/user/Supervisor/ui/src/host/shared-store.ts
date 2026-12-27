@@ -1,7 +1,7 @@
 import { fromHex, toHex } from "../../../../../../external/psio/js/src/hex";
 import { boundedBytes, boundedList, boundedUtf8, fixedBytes, optional, record, u64 } from "../../../../../../external/psio/js/src/types";
 
-import { isSharedTable, maxInlineValue, maxSharedKey as maxKey, sharedPrefix, sharedValueLimit } from "./device-policy";
+import { isLocalHandler, isSharedTable, maxInlineValue, maxSharedKey as maxKey, sharedPrefix, sharedValueLimit } from "./device-policy";
 import { clientTable, createTableStore, webLocks, type indexedDbBackend, type memoryBackend, type Write } from "./tables";
 
 export type SharedTableOptions = {
@@ -22,8 +22,8 @@ export const Row = record("SharedRow", { key: keyType, stamp: Stamp, value: opti
 export type SharedRow = ReturnType<typeof Row.decode>;
 export type Changes = { app: string; table: string; keys: string[] };
 const Invalidate = record("SharedInvalidation", { app: nameType, table: nameType, keys: boundedList(keyType, pageSize) });
-const meta = (table: string) => "\0stamp:" + table;
-const dataTable = (app: string, table: string) => {
+export const meta = (table: string) => "\0stamp:" + table;
+export const dataTable = (app: string, table: string) => {
     if (!clientTable(table).startsWith(sharedPrefix)) return table;
     if (!isSharedTable(app, table)) throw new Error("invalid shared table name");
     // Keep unrelated, unstamped rows under old literal names private even after an app opts in.
@@ -82,12 +82,18 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
             for (let i = 0; i < keys.length; i += pageSize)
                 channel.postMessage(Invalidate.encodeChecked({ app, table, keys: keys.slice(i, i + pageSize).map(fromHex) }));
         }
-        send(change, source);
+        if (!isLocalHandler(app, table)) send(change, source);
         if (source || fromTab) changed?.(app, [table], new Map([[table, keys]]));
     };
     if (channel) channel.onmessage = ({ data }) => {
         if (!(data instanceof Uint8Array) || data.length > 48 * 1024 || !Invalidate.validate(data).ok) return;
         const { app, table, keys } = Invalidate.decode(data);
+        if (isLocalHandler(app, table)) {
+            // A device-local install invalidates only the elected tab. No
+            // definition, code or request crosses the WebRTC connection.
+            if (keys.length === 1 && hex(keys[0]) === "00") notify({ app, table, keys: ["00"] }, undefined, true);
+            return;
+        }
         if (!shares(app, table) || !keys.length || (validate && !keys.every((key) => validate(app, table, key, null)))) return;
         notify({ app, table, keys: keys.map(hex) }, undefined, true);
     };
@@ -109,9 +115,15 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
                 { ...page, after: page.after?.toUpperCase() ?? null, before: page.before?.toUpperCase() ?? null } : page);
         },
         async apply(app, writes) {
+            const handlers = new Set<string>();
+            const installed = () => {
+                for (const table of handlers) notify({ app, table, keys: ["00"] });
+                return true;
+            };
             const touched = new Map<string, Set<string>>();
             const rows = writes.map((w) => {
                 const table = dataTable(app, w.table);
+                if (isLocalHandler(app, w.table) && w.key === "00") handlers.add(w.table);
                 if (!shares(app, w.table)) {
                     if (w.table.startsWith(sharedPrefix)) throw new Error("backend does not support shared tables");
                     return w;
@@ -125,7 +137,10 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
                 touched.get(w.table)!.add(key);
                 return { ...w, table, key, value: w.value?.toUpperCase() ?? null, expect: w.expect?.toUpperCase() ?? null };
             });
-            if (!touched.size) return raw.apply(app, rows);
+            if (!touched.size) {
+                if (!handlers.size) return raw.apply(app, rows);
+                return (await raw.apply(app, rows)) && installed();
+            }
             const entries = Array.from(touched, ([table, keys]) => ({ app, table, keys: [...keys] }));
             const stamps = entries.flatMap(({ table, keys }) => keys.map((key) => ({ table: meta(table), key })));
             for (;;) {
@@ -135,6 +150,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
                     return write(table, key, toHex(Stamp.encodeChecked({ clock, writer })), old[i]);
                 });
                 if (await raw.apply(app, rows.concat(versions))) {
+                    installed();
                     entries.forEach((e) => notify(e));
                     return true;
                 }

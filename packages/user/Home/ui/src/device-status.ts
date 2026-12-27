@@ -1,11 +1,11 @@
 const detail = {
     connecting: "Looking for your other devices…",
-    waiting: "Open Home on another device to sync Contacts.",
-    syncing: "Syncing Contacts…",
-    synced: "Contacts up to date",
-    offline: "Contacts sync will resume when connected.",
-    locked: "Unlock Vault to sync Contacts.",
-    error: "Contacts sync paused. Retrying automatically.",
+    waiting: "Open Home on another device to sync shared data.",
+    syncing: "Syncing shared data…",
+    synced: "Shared data up to date",
+    offline: "Device sync will resume when connected.",
+    locked: "Unlock Vault to sync shared data.",
+    error: "Device sync paused. Retrying automatically.",
 };
 export type DeviceReport = { user: string; phase: keyof typeof detail; peers: number };
 

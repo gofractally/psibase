@@ -8,6 +8,7 @@ import { deviceLink, type Discover, type DeviceStatus, type Seal } from "./devic
 import { sharedTables, validateSharedRow } from "./device-policy";
 import { sealAnswer, type VaultSaid } from "./seal";
 import { createSharedTables } from "./shared-sync";
+import { deviceProjections } from "./device-projection";
 import { indexedDbBackend } from "./tables";
 
 // XIntro label only. Vault reserves "supervisor" and therefore uses a
@@ -116,10 +117,14 @@ export function homeDevices(opts: Home) {
     }
     async function run() {
         if (stop.signal.aborted) return;
+        const backend = indexedDbBackend(chain, user);
+        const projections = deviceProjections(user, backend);
+        stop.signal.addEventListener("abort", projections.stop, { once: true });
         const store = createSharedTables({
             chain,
             user,
-            backend: indexedDbBackend(chain, user),
+            backend,
+            changed: projections.changed,
             shared: sharedTables,
             validate: validateSharedRow,
         });
@@ -130,12 +135,19 @@ export function homeDevices(opts: Home) {
             if (checking || stop.signal.aborted) return;
             checking = true;
             try {
-                if (!navigator.onLine) return await link.online(false);
+                if (!navigator.onLine) {
+                    projections.stop();
+                    return await link.online(false);
+                }
                 // A locked device must stop sharing even when a WebRTC channel
                 // survives a Vault lock. Probe with no user data or prompts.
                 await seal("seal", new Uint8Array());
-                if (!stop.signal.aborted) await link.online(true);
+                if (!stop.signal.aborted && navigator.onLine) {
+                    void projections.start();
+                    await link.online(true);
+                }
             } catch (e) {
+                projections.stop();
                 await link.online(false);
                 show(idle(e instanceof Error && e.message === "locked" ? "locked" : "error"));
             } finally {
@@ -144,7 +156,10 @@ export function homeDevices(opts: Home) {
         }
         show(idle("connecting"));
         const timer = setInterval(() => void refresh(), 30000);
-        const offline = () => void link.online(false);
+        const offline = () => {
+            projections.stop();
+            void link.online(false);
+        };
         window.addEventListener("online", refresh);
         window.addEventListener("offline", offline);
         window.addEventListener("focus", refresh);
