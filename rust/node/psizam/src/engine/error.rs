@@ -163,9 +163,18 @@ pub enum CallError {
     Trap { kind: TrapKind, message: String },
     /// A host function failed; this is what it failed with.
     Host(HostError),
-    /// No instance could be created and no wasm ran: the module does not
-    /// link, or the engine's pool has no free slot or cannot hold it
-    /// (`psizam::wasmtime::instantiation_error`).
+    /// THE ENGINE'S POOL IS FULL: every slot of its instances, of its
+    /// memories or of its tables is in use ([`pool_is_full`]). No instance
+    /// was created and no wasm ran; the engine without a pool creates the
+    /// same instance, and [`crate::engine::ModuleCache::instantiate`] has
+    /// it from there. How many slots a node has never decides what code
+    /// does.
+    PoolFull(String),
+    /// No instance could be created and no wasm ran, for any other reason
+    /// (`psizam::wasmtime::instantiation_error`): the module does not link,
+    /// or the engine could not make what the instance needs. No other
+    /// engine is asked: of code that admission admitted it is the node's
+    /// failure.
     Instantiation(String),
     /// The export is missing or is not what was asked for
     /// (`psizam::wasmtime::error`, "no callable export named ...").
@@ -181,7 +190,7 @@ impl CallError {
         match self {
             CallError::Trap { kind, .. } => format!("trap:{}", kind.name()),
             CallError::Host(_) => "host".into(),
-            CallError::Instantiation(_) => "instantiation".into(),
+            CallError::PoolFull(_) | CallError::Instantiation(_) => "instantiation".into(),
             CallError::NoExport(_) => "no-export".into(),
             CallError::Engine(_) => "error".into(),
         }
@@ -200,9 +209,10 @@ impl fmt::Display for CallError {
         match self {
             CallError::Trap { message, .. } => f.write_str(message),
             CallError::Host(e) => fmt::Display::fmt(e, f),
-            CallError::Instantiation(m) | CallError::NoExport(m) | CallError::Engine(m) => {
-                f.write_str(m)
-            }
+            CallError::PoolFull(m)
+            | CallError::Instantiation(m)
+            | CallError::NoExport(m)
+            | CallError::Engine(m) => f.write_str(m),
         }
     }
 }
@@ -231,6 +241,43 @@ pub(crate) fn message(error: &wasmtime::Error) -> String {
         .filter(|part| Some(part) != frames.as_ref())
         .collect();
     parts.join(": ")
+}
+
+/// WHETHER AN ENGINE'S ERROR SAYS THAT ITS POOL IS FULL: every slot of its
+/// instances, of its memories or of its tables is in use. THE ONE PLACE
+/// that decides it.
+///
+/// The pinned engine has one type of error for every limit of a pool on how
+/// many of a thing are live at once (`PoolConcurrencyLimitError`), and says
+/// WHICH limit in the error's words alone, `maximum concurrent limit of
+/// <limit> for <kind> reached`: the type has no member to ask. The three
+/// kinds here are of the things a node's pool has one of for each of its
+/// slots. The engine's other kinds are no full pool: a pool of the node has
+/// no collected heap at all (`GC heaps`, with the limit 0), and nothing of a
+/// node asks a pool for a component instance or a fiber.
+///
+/// An engine that worded a kind anew would make this false of a full pool,
+/// and a node would then end a run for want of a slot. The test
+/// `a_full_pool_is_told_by_the_engines_error_and_its_words`, below, makes
+/// each of the three pools full and holds the words.
+pub(crate) fn pool_is_full(error: &wasmtime::Error) -> bool {
+    let Some(limit) = error.downcast_ref::<wasmtime::PoolConcurrencyLimitError>() else {
+        return false;
+    };
+    let words = limit.to_string();
+    let kind = words
+        .strip_prefix("maximum concurrent limit of ")
+        .and_then(|rest| rest.split_once(" for "))
+        .and_then(|(_, rest)| rest.strip_suffix(" reached"));
+    match kind {
+        Some("core instances" | "tables") => true,
+        // (a pool's memories are in stripes, one where the memories are not
+        // kept apart by protection keys, and the engine names the stripe)
+        Some(kind) => kind
+            .strip_prefix("memory stripe ")
+            .is_some_and(|stripe| stripe.parse::<u32>().is_ok()),
+        None => false,
+    }
 }
 
 /// The shim's `report` and `finish_call`, and the C++ wrapper's `fail`: a
@@ -267,5 +314,92 @@ pub fn classify<R>(result: &Result<R, CallError>, timed_out: bool) -> String {
         Ok(_) => "ok".into(),
         Err(_) if timed_out => "timeout".into(),
         Err(e) => e.class(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::{
+        Config, Engine, Instance, InstanceAllocationStrategy, Module, PoolingAllocationConfig,
+        Store,
+    };
+
+    /// What a pool of the pinned engine says where it is asked for one
+    /// instance more than it has of a thing: a pool with these totals of
+    /// instances, memories, tables and collected heaps, and instances of
+    /// the module made until one is refused.
+    fn refused_by_a_pool(totals: [u32; 4], module: &str) -> wasmtime::Error {
+        let mut pool = PoolingAllocationConfig::new();
+        pool.total_core_instances(totals[0])
+            .total_memories(totals[1])
+            .total_tables(totals[2])
+            .total_gc_heaps(totals[3])
+            .max_memory_size(1 << 16);
+        let mut config = Config::new();
+        config.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+        let engine = Engine::new(&config).unwrap();
+        let module = Module::new(&engine, module).unwrap();
+        let mut store = Store::new(&engine, ());
+        for _ in 0..8 {
+            if let Err(refused) = Instance::new(&mut store, &module, &[]) {
+                return refused;
+            }
+        }
+        panic!("a pool of {totals:?} made eight instances");
+    }
+
+    /// A FULL POOL IS TOLD BY THE ENGINE'S ERROR AND ITS WORDS. Each of the
+    /// three pools that a node has one slot of for every instance is made
+    /// full here, on the pinned engine, and what the engine then says is
+    /// held word for word: [`pool_is_full`] reads the kind out of those
+    /// words, and the node's cache goes to the engine without a pool for
+    /// those three and for nothing else. An engine that words one anew
+    /// fails this test, and does not end a node's run for want of a slot.
+    ///
+    /// The fourth is no full pool: a module with an `externref` global asks
+    /// for a collected heap, and a pool with none refuses it in the same
+    /// type of error, of another kind. (Admission refuses such a module:
+    /// `admission::module::no_externref`.) And an error that is no limit of
+    /// a pool is none, whatever its words.
+    #[test]
+    fn a_full_pool_is_told_by_the_engines_error_and_its_words() {
+        const PLAIN: &str = "(module)";
+        const MEMORY: &str = "(module (memory 1))";
+        const TABLE: &str = "(module (table 1 funcref))";
+        const HEAP: &str = "(module (global externref (ref.null extern)))";
+        for (totals, module, words, full) in [
+            (
+                [2, 8, 8, 8],
+                PLAIN,
+                "maximum concurrent limit of 2 for core instances reached",
+                true,
+            ),
+            (
+                [8, 2, 8, 8],
+                MEMORY,
+                "maximum concurrent limit of 2 for memory stripe 0 reached",
+                true,
+            ),
+            (
+                [8, 8, 2, 8],
+                TABLE,
+                "maximum concurrent limit of 2 for tables reached",
+                true,
+            ),
+            (
+                [8, 8, 8, 0],
+                HEAP,
+                "maximum concurrent limit of 0 for GC heaps reached",
+                false,
+            ),
+        ] {
+            let refused = refused_by_a_pool(totals, module);
+            assert_eq!(message(&refused), words);
+            assert_eq!(pool_is_full(&refused), full, "{words}");
+        }
+        // The words alone are no full pool: the engine's own error is.
+        let words = wasmtime::Error::msg("maximum concurrent limit of 2 for tables reached");
+        assert!(!pool_is_full(&words));
     }
 }

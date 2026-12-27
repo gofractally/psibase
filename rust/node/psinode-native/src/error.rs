@@ -287,9 +287,9 @@ impl From<CallError> for Error {
             CallError::Trap { .. } => Error::caused(Cause::Trap, e_text),
             CallError::NoExport(_) => Error::caused(Cause::Code, e_text),
             // What is left is the engine's own.
-            other @ (CallError::Instantiation(_) | CallError::Engine(_)) => {
-                Error::Engine(other.to_string())
-            }
+            other @ (CallError::PoolFull(_)
+            | CallError::Instantiation(_)
+            | CallError::Engine(_)) => Error::Engine(other.to_string()),
         }
     }
 }

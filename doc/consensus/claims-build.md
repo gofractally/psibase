@@ -1611,6 +1611,12 @@ code this chain does not hold`:
 - `rs-test-Bridge`, at
   `real_tests::a_lock_that_expires_is_voided_by_the_real_relay_and_refunded_from_the_vault_once`.
 
+(THE BUDGET IS ASKED FIRST: B2 of 4.3 is asked before any claim is looked at, so a sender
+of relay claims that states no budget is refused as `the budget is under the setup of its
+claims` and never comes to V2, which is what these two entries ended with for as long as
+the relay's test library stated none; it now states the figure by a count of its claims,
+as the relay's carrier does and through the same function of the library, 3.4.)
+
 What else would end the same way, BY READING and not by a run (an entry ends at its
 first red test). Of the 33 tests of `rs-test-Relay`, the 30 that call `register`, which
 sends a Descent proof itself, before their Checkpoint and Block proofs: every test but
@@ -7243,13 +7249,24 @@ list):
       a table of funcref, and a `select` that states no type and is given two references
       are each refused in admission's words, as code and for a claim, under each of its
       four rules; and the table of funcref, the same segment of funcref and the same
-      `select` with its type stated are each admitted for a claim. These three are no
-      cases of the vector file, whose every module admission admits, so that a refusal
-      in it is the rule's: they are admission's, for a service's code as for a claim's,
-      and this test is where they are held.
-    - `admission_for_a_claim_follows_the_vectors`: the 110 modules of
-      `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
-      refused in the file's words as the file says of it. The file is not this test's:
+      `select` with its type stated are each admitted for a claim. The segment is
+      refused for the type it states, where that is read, before it is compared with
+      its table's (39 below; it was refused for the comparison while externref was in
+      code). And two modules more, each refused in the words of externref: a global of
+      funcref whose value is the null of externref, and a segment of funcref with that
+      null as its item, beside the same global with the null of its own type. A module
+      that holds either is refused with the bound or without it, the null of one
+      reference type being no value of the other; the bound is asked before the two
+      types are compared, and decides the words alone. The `select`, the segment that
+      is put into a table and these two are no cases of the vector file. The table of
+      externref, and the segments of externref that are put into no table, are: among
+      the 16 that the file says admission refuses.
+    - `admission_for_a_claim_follows_the_vectors`: the 117 modules of
+      `vectors/claim-code.json`. 101 of them are admitted as code, and accepted for a
+      claim or refused in the file's words as the file says of each. The other 16 the
+      file says ADMISSION refuses (`"refused_by": "admission"`): each is refused as
+      code in the file's words, and for a claim in the same words and as the same
+      refusal, so it is no refusal of the rule's. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
       each verdict from the numbers of `claims.md`, so it is a reading of the rule that
       is not the Rust node program's. Each of f32, f64 and v128 as a parameter, a
@@ -7267,11 +7284,18 @@ list):
       an integer type as a parameter, a result, a local, a global and the result of a
       block; each of i32 and i64 in each of the other four places (8, accepted: the
       modules of the refused types in those places with the type alone changed, so what is
-      refused there is the type that is written and not the place); each of the two
-      reference types, funcref and externref, in each of the nine places (18, accepted:
-      the same modules again with the type alone changed and, in the global, its value,
-      the null of the type; a reading of the rule that let i32 and i64 alone be written
-      would refuse every one); funcref where no value type is written, and the operators
+      refused there is the type that is written and not the place); the reference type
+      funcref in each of the nine places (9, accepted: the same modules again with the
+      type alone changed and, in the global, its value, the null of the type; a reading
+      of the rule that let i32 and i64 alone be written would refuse every one); the
+      reference type externref wherever a module writes it (16, refused by admission:
+      the nine modules once more with the type alone changed; the type of a group of no
+      locals; a table of it, refused in the words of every table that is not of
+      funcref; an element segment that states it and is kept for the code to use, and
+      one that declares, the flags 5 and 7, each with one item, the null of the type,
+      and with no item; and `ref.null` of it in a function, between two `unreachable`.
+      Each of the 16 is a valid module of the format as it is with reference types);
+      funcref where no value type is written, and the operators
       of references (10, accepted: a table of funcref; an element segment that writes
       that type, with one item, its null, with the flags 5, 6 and 7; `ref.null` of
       funcref, `ref.is_null`, `ref.func`, `table.get` and `table.set`, each between two
@@ -7289,7 +7313,8 @@ list):
       `simd128` and that holds no vector operator and no vector type, which is accepted
       (`claims.md`, section 7: the rule takes nothing from a custom section, and of this
       one admission reads the name alone). The test names every case that differs, and
-      fails on a line of the file that it cannot read.
+      fails on a line of the file that it cannot read, and where the file's refusals
+      are none of them admission's or all of them.
 
     (Seen failing: the first five with the rule not built, each finding nothing. With
     one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
@@ -7310,7 +7335,10 @@ list):
     this item the file's cases alone hold a loop or an `if` that gives an integer. And
     with the rule made to refuse a reference type in one of the nine places, a run for
     each place: each run named the two accepted cases of its place, of funcref and of
-    externref, and no other case, and failed no other test of this item. And with the
+    externref, and no other case, and failed no other test of this item. (The file then
+    had each place's module of externref accepted too. Since externref is in no code,
+    such a run has the one case of funcref to name; those runs were not made again.)
+    And with the
     rule made to skip a group of 0 locals: it named the three cases of such a group and
     no other, and failed no other test. And with the rule made to refuse, a run for
     each: a table; an element segment that writes its type; `ref.null` in a function;
@@ -7334,7 +7362,31 @@ list):
     integers holds each, and no other test. That test: with the first
     pass made to admit a table of externref; with an element segment let be of another
     type than its table; with a `select` that states no type let take any two values of
-    one type: each run failed it at its case, and failed no other test.)
+    one type: each run failed it at its case, and failed no other test. (Of the second
+    of those three: since externref is in no code, a segment and its table are both of
+    funcref, and the comparison of their types has nothing left to refuse.) And for
+    externref (39 below), on x86-64 Linux, warnings denied. With the sixteen cases in
+    the file and admission as it was: the test of the vectors named the fifteen whose
+    refusal is new, each as admitted, and not the table's, which the first pass refused
+    before; and the test of what admission refuses of references failed at its segment,
+    refused in the words of the comparison. And with admission made to pass over the
+    type in one place, a run for each: a parameter (the test of the vectors named the
+    two cases of a parameter); a result (one); the type of a group of locals (two: the
+    local, and the group of no locals); the type of a block, a loop or an `if` (three);
+    the type a `select` states (one); the type an element segment states (the two
+    segments of no item: the two with an item are still refused, for the item; and the
+    test of what admission refuses of references failed at its segment, refused once
+    more in the words of the comparison); `ref.null` in a function (one); the type of
+    a global together with the null that is its value (one); the type of a segment
+    together with the null that is its item (the four segments, and the test of what
+    admission refuses of references). Each run named those cases and no other. And
+    with the null that is a global's value passed over alone, and with the null that
+    is a segment's item alone: each run failed the test of what admission refuses of
+    references at its module, the global of funcref and the segment of funcref, then
+    refused in the words of the comparison, and no other test. (Those two modules were
+    added for these two runs, which had failed nothing without them. The run of a
+    global's type together with its value was made before they were added, and would
+    fail that test now as well.))
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -7429,6 +7481,323 @@ BUILT, the bound on the elements of a claim's table (4.1, "Tables"):
     `tests/light_records.rs`. (Seen failing with the ceiling not built, each of them:
     8,193 was taken.)
 
+BUILT, externref is in no code, and what the engine without a pool stands in for
+(`claims.md`, section 7; gofractally/psibase#3420). Each "seen failing" of these four
+is of a run on x86-64 Linux, warnings denied:
+
+39. `code_that_holds_externref_is_refused_by_admission_for_a_service_and_for_a_claim`
+    (`rust/node/psizam/tests/sections_the_engine_reads.rs`): twelve modules of a
+    service's shape, each with the type in one place (a global that is read, one that
+    is not, one that changes; a local; a group of no locals; a parameter; a result;
+    the result of a block; a `select` that states it; an element segment; `ref.null`;
+    a table). Each is refused as a service's code and for a claim, and a cache of the
+    engines of a service's run and one of the engines of a claim's run each answer
+    with admission's refusal and compile nothing: in the words `externref not
+    enabled`, and the table in the words of every table that is not of funcref. The
+    module with the group of no locals is admitted and compiled where the type is
+    funcref. AND funcref STAYS: a global of it that is read, a local, `ref.null`, a
+    `select` that states it and `table.get` are each admitted, compiled, and run from
+    a pool, on an engine of a service's run and on one of a claim's. (Seen failing
+    with admission as it was: the first module is admitted and compiled. And in each
+    of the runs of 30 that failed with admission made to pass over the type in one
+    place.)
+40. `code_that_holds_externref_is_not_stored_and_code_of_funcref_is_run`
+    (`rust/node/psinode-native/tests/native_functions.rs`): in a node, a put of the
+    code row of a module with an externref global that is read, with one that is not,
+    with an externref local, and with `ref.null` of the type each ends in admission's
+    words and as the code's fault, and leaves no row: no claim names such code and no
+    service has it. A module with a funcref global that is read, a funcref local,
+    `ref.null` of funcref, and `table.get` from a table of funcref is each stored,
+    checked as a claim's code (it counts more than the module without, and a second
+    check answers as the first) and run as a service's. (Seen failing with admission
+    as it was: the first put is taken.)
+41. What the engine without a pool stands in for.
+    `the_engine_without_a_pool_stands_in_for_a_full_pool_and_for_nothing_else` (the
+    file of 39), on the engines of a service's run and on those of a claim's, each
+    with a pool of four slots. With four instances held the pool refuses a fifth as a
+    full pool (`maximum concurrent limit of 4 for core instances reached`), and the
+    cache makes the fifth on the engine without a pool, and the code runs in it. A
+    module with an externref global, compiled past admission as code that admission
+    had wrongly let through would be, gets no instance from the cache: the pool's
+    refusal (`maximum concurrent limit of 0 for GC heaps reached`) is handed on as it
+    is, and the engine without a pool, which would make the instance, is not asked.
+    (Seen failing with the cache as it was: `an instance was made, and not by the
+    pool`.) And `a_full_pool_is_told_by_the_engines_error_and_its_words` (the unit
+    test of `rust/node/psizam/src/engine/error.rs`), on engines of the pinned source
+    with a pool of chosen sizes: the error of a pool with no instance left, with no
+    memory left and with no table left is each a full pool, in the words `maximum
+    concurrent limit of 2 for core instances reached`, `... for memory stripe 0
+    reached` and `... for tables reached`; that of a pool with no heap for a
+    collector (`... of 0 for GC heaps reached`) is none; and an error of another type
+    that says the words of a full pool is none. THE ONE PLACE that tells a full pool
+    is `pool_is_full` of that file. The pinned engine gives every such limit of a
+    pool one type of error and says which limit in the error's words alone, so the
+    type is asked first and the kind is then read out of the words; an engine that
+    words one of the three anew fails this test, where it would otherwise end a
+    node's run of code for want of a slot. (Seen failing: with the kind of a pool's
+    heap taken for a full pool, at the heap, and the test above with it; with the
+    kind of the tables read by other words, at the tables.) A mapping or a change of
+    protection that the system refuses a pool ends the process, as it does when the
+    engine without a pool is refused one: it is among what is handed on, and is no
+    longer tried on the other engine first. NOT SHOWN by a test: that end of the
+    process, from a pool or without one.
+42. THE RECORDED FILES. What admission says of the modules of the comparison with the
+    C++ admission is held to recorded files (36 above), which that program's tool
+    printed. 559 of their lines, each one unit of the comparison (a module, or a
+    module and its 14 mutations), are now the Rust admission's word and were printed
+    by nothing of the C++ side: 161 of `ceilings.txt`, 237 of `mutations.txt`, 1 of
+    `probes.txt`, 13 of `spec.txt` and 147 of `structured.txt`, under
+    `rust/node/psizam/tests/admission-data/recorded/`. The tests wrote them from the
+    Rust rule (`PSINODE_ADMISSION_RECORD_RUST=1`, on arm64 macOS), and every one is
+    named in `recorded/NOT-YET-PRINTED-BY-CPP.txt` after the six of 36, which
+    `the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files` holds to the
+    files. EACH MOVED FOR externref AND FOR NOTHING ELSE. The 322 lines of one module
+    each now hold the one refusal, under both of their rules: 60 of those modules were
+    admitted, and 262 were refused for something admission comes to after it has read
+    the type. Of the 237 units of mutations every judgment was listed under admission
+    as it was and as it is: 1,728 judgments of 864 inputs differ, in those 237 units
+    and in no other, 174 of them admissions before and 1,554 refusals in other words,
+    and every one of the 1,728 is now the refusal of externref. The list of valid
+    modules that admission refuses (`recorded/wasmparser-accepts.txt`, held by
+    `tests/admission_wasmparser_differences.rs`) has the refusal as a line of its own,
+    of 138 inputs: 131 were admitted before, and 7 were refused for a `select` that
+    states a type. And the engine's corpus: the function of `tests/corpus/table.wat`
+    that held `ref.null` of externref is gone, with its one call
+    (`tests/corpus/cases.txt`), and `tests/engine-data/recorded/table.txt` was
+    recorded again from the Rust engine (`PSINODE_VM_RECORD_RUST=1`): the six cases
+    of that module state 16 functions where they stated 17, and the hash of their
+    stack costs is another; the call's line is gone; nothing else of the file moved.
+    (Seen failing with the rule built and the files as they were:
+    `recorded_spec_testsuite`, `recorded_limit_probes`, `recorded_structured_corpus`,
+    `recorded_at_ceilings`, `recorded_mutations`,
+    `differences_with_the_webassembly_validator` and `recorded_table`.)
+
+BUILT, nothing an author writes in a custom section reaches the compiler (`claims.md`,
+section 7; gofractally/psibase#3420). Each "seen failing" of these three is of a run on
+x86-64 Linux, warnings denied:
+
+43. THE ONE PLACE is `stack_meter::with_costs`
+    (`rust/node/psizam/src/engine/stack_meter.rs`), which `EngineHandle::compile_metered`
+    hands every module through, and its unit test
+    `no_custom_section_of_an_authors_is_handed_on_but_the_profile`: a module of two
+    functions with thirteen custom sections before, between and after its own (the two
+    of which the compiler refuses a module; an author's own costs and an author's own
+    word to hold the start function back; names; debugging information; branch hints;
+    a list of features; a section whose name only begins as the profile's does; one of
+    no name; the profile twice; and one whose name is of 100,001 bytes) comes out as
+    its own sections in their order, the profile where it stood each time, and the
+    node's two, byte for byte. The same module made ready for a tester program's own
+    use keeps every byte of it. THE SECTION OF THE LONG NAME: the engine's parser takes
+    a name of at most 100,000 bytes, and admission holds the name of a custom section
+    to the limit `max_symbol_bytes`, whose ceiling is that number, so no admitted
+    module has a longer one. The one place does not lean on the ceiling: it leaves the
+    sections out first and counts the module's functions in what is left, so that no
+    parser of the engine's is given a section that is left out, there or in a compiler.
+    `a_module_whose_sections_cannot_be_read_is_refused`: a section that says it is
+    longer than the module, and a custom section whose name is longer than the section,
+    are handed to no compiler. (Seen failing with the place as it was: the first, at
+    the first section that was to be left out.) BRANCH HINTS need no test of an
+    engine's setting: a section that is not handed on is read under no setting.
+    PLANTED IN THE ONE PLACE, each taken out again and the sources compared with what
+    they were, on x86-64 Linux, warnings denied: every custom section handed on, as
+    before the rule (the unit test, and of 44 the first, second, fourth and fifth); the
+    profile left out too (the unit test, the fifth of 44, and the two tests that a
+    module which declares the profile is compiled without a pool and is run by the
+    profile's rules); the two names of interface types left out and no other (the unit
+    test, and of 44 the second and the fourth); every section kept whose name begins as
+    the profile's does (the unit test alone); the functions counted in the module as
+    its author wrote it (the unit test alone, at the long name); and one more call that
+    hands an engine a module as it is, in the engine crate's sources (the last of 44
+    alone).
+44. `rust/node/psizam/tests/sections_the_engine_reads.rs`, where a module is asked of
+    admission for a service and for a claim, and of a cache of the engines of a
+    service's run and of a claim's, as a node asks one:
+    - `a_section_of_interface_types_never_reaches_the_compiler`: `webidl-bindings` and
+      `wasm-interface-types`, empty and not, after everything the module holds and
+      before it: admitted and compiled.
+    - `an_authors_stack_costs_never_reach_the_compiler`: an author's own costs of no
+      byte, of three bytes, of one cost too few, of one too many, of one byte too many,
+      and of the right length (2^30 bytes for each function, and nothing for each):
+      admitted and compiled, and the run enters 170 frames under a stack budget of
+      4,096 bytes and 2,730 under 65,536, as the module without the section does, so
+      the costs it runs under are the node's.
+    - `an_authors_defer_start_changes_nothing`: with an author's own, empty or not, a
+      module's start function is held back until a budget is set, as without it.
+    - `code_with_an_authors_section_runs_as_the_code_without_it`: each of eleven
+      sections, after and before: the same result and the same count on the engine of a
+      claim's run, the same frames on the engine of a service's.
+    - `every_engine_of_a_node_is_handed_the_module_without_its_authors_sections`: the
+      three sets of engines a node makes (a service's run, the index threads, a claim's
+      run), each code version, with a pool and, for a module that declares the profile
+      of one page, without one: a module with a section of interface types is compiled
+      by every one.
+    - `no_road_to_the_compiler_goes_round_the_one_place`: the sources of every crate
+      of the node's workspace (each folder of `rust/node` that has a `src`; the test
+      finds them itself and holds that the crates it knows to use the engine are
+      among them) are read for every way the engine has of
+      taking a module to compile, and there are four, each handed what it is known to
+      be handed: `compile_metered`; the
+      module of the node's own bytes with which it finds a pool's memories, through the
+      one place too; the unit test of 41; and the tester program's own test module,
+      which is neither a claim's code nor a service's and is compiled on an engine of
+      its own with the names of its functions, for the developer whose test it is. A
+      service inside the tester is compiled by the node's own cache, so by the first.
+      And for every way of handing an engine code that is compiled already
+      (`Module::deserialize` and its kin), of which there are two: the node's own load
+      of what its store of compiled code holds, whose key has the revision, and the
+      tester program's of its own test module. One more of either kind anywhere in
+      those sources fails the test. (It reads the text of the sources: a call through
+      another name for the engine's type is not found by it.)
+    (Seen failing with the place as it was: the first, the second, the fourth and the
+    fifth, each in the compiler's words, and the unit test of 43.)
+45. In the node (`rust/node/psinode-native/tests/native_functions.rs`):
+    `a_claims_code_is_run_as_the_run_vectors_say` holds the node to
+    `vectors/claim-code-run.json`, whose first 27 modules are of this rule: each is
+    stored; a transaction with one
+    claim that names it is checked and the claim accepted with the count the file
+    states, the same as the code without the section (570; 572 where the start
+    function is what accepts), having called no code and held one page; and the same
+    code given to an account and called as a service returns. The file is what the
+    test's table makes, the test holds it to that, and each count is stated by the
+    rule's numbers. WHAT EACH OF THE 27 HOLDS: two are the code alone, which has no
+    custom section at all (the test's text names nothing, so its assembler writes no
+    section `name`, and the test holds that). TEN HOLD THAT THE SECTION IS LEFT OUT,
+    since the compiler refuses the module if it is handed the section: `webidl-bindings`
+    (3), `wasm-interface-types` (2), an author's costs of no byte (3) and of one cost
+    for two functions (2). FIFTEEN HOLD THAT THE SECTION CHANGES NOTHING, and are
+    accepted with the same count on this engine where the section is handed on: a
+    `name` that is no list of names (2), `.debug_info` (2), the branch hints (2),
+    `target_features` (2), an author's `psizam.defer-start` (5) and an author's costs of
+    the right length (2). (Shown by a planted fault, on x86-64 Linux, warnings denied:
+    with every custom section handed on and the ten taken out of the test's table,
+    every other case of the file was as the table says.)
+    `a_block_whose_claim_names_code_with_an_authors_section_is_applied`:
+    a producer takes a transaction whose claim names code with a `webidl-bindings`, or
+    with an author's costs of no byte, and a node that checks a block which holds such
+    a claim applies it. `an_authors_stack_costs_and_defer_start_change_nothing_of_a_run_in_the_node`
+    stands as it was. (Seen failing with the place as it was, and again with every
+    custom section handed on by a planted fault: the first at its second
+    case and the second at its first, each in the compiler's words. Until this rule the
+    test in their place held what was found: such a claim was refused in the compiler's
+    words, and a block that held one was refused as the block's own fault.)
+
+THE KEY OF COMPILED CODE is of the bytes as they are stored (the hash of the code, the
+limits, the code version), in memory and in a store. Two modules that differ in a
+custom section alone are two codes and are compiled once each, to the same code: the
+rule changes no key. The number that keeps out what was compiled before a change of
+what the compiler is handed moves with it (`ARTIFACT_REVISION`: 4).
+
+THE RUN OF CODE THAT DECLARES THE ONE-PAGE PROFILE (`claims.md`, section 7, "`psizam.execution`
+ON A CLAIM'S CODE IS ALLOWED"; gofractally/psibase#3420). No source of a node changes
+for it: the rule is what the pinned engine and the node's check of a span do, written
+down and held by cases, so that neither can move without a test failing.
+
+46. `a_claims_code_is_run_as_the_run_vectors_say` (45) holds the node to 54 modules
+    more of `vectors/claim-code-run.json`, which has 81 with them, 53 accepted and 28
+    refused. Nineteen codes of one page that may never be more, each with the section
+    in its two forms (pointers of 16 bits, and of 32) and, for sixteen of them, without
+    it:
+    - the byte at the address 65,536 read, and accepted if it is the byte at 0 (with
+      the section: accepted, 597; without: the run ends, out of bounds);
+    - a byte written at the address 4,294,967,295 and read at 65,535 (615; without:
+      out of bounds);
+    - a byte written at the address 65,535 with the offset 65,535, the byte 131,070,
+      read back there, and the bytes 65,534 and 65,535 of the page still zero (669;
+      without: out of bounds). The byte 65,534 is the one a sum cut to 16 bits would
+      write, and the byte 65,535 the one a store that added no offset would;
+    - eight bytes written at the bytes 131,070 to 131,077, the last a claim's code
+      reaches, and read back (615; without: out of bounds);
+    - the byte 131,070 zero as a run begins, and then written (615, and the same at
+      the second check: what a run writes above the page the next run does not find);
+    - the byte 131,070 written and handed to the node as what the code returns (the
+      call fails: the span is outside the memory);
+    - the one byte at the address 65,536 handed to the node (the call fails, with the
+      section and without it: the node cuts no address);
+    - no bytes at the address 65,537 handed to the node (with the section the call
+      fails; without it the call is taken and the claim accepted, 1,136);
+    - no bytes at the address 65,536 handed to the node (taken, 1,136, all three);
+    - `memory.grow` of one page answering -1, of none answering 1, and `memory.size`
+      1 (667, all three);
+    - `memory.fill` of one byte at the address 65,536 (the run ends, all three: the
+      operator cuts no address);
+    - the byte 131,070 written and copied to the address 16 by `memory.copy` (the run
+      ends);
+    - `memory.fill` of no bytes at the address 65,536 (701, all three) and at 65,537
+      (the run ends, all three);
+    - `memory.init` of one byte of a data segment to the address 65,536 (the run
+      ends, all three) and of none (581, all three);
+    - `memory.copy` of the byte at the address 0 to the address 65,536 (the run ends,
+      all three) and of none (605, all three): where the operator writes, as the
+      case above is of where it reads;
+    - a data segment of one byte at the address 65,536 (no instance is made, all
+      three: a segment is placed by its address whole).
+    The two forms of the profile come to the same in every case. Each count was stated
+    in the test's table by the rule's numbers before the code was run, and was what the
+    run counted (a load 16, a store 16, `if` 8, `memory.grow` 32, `memory.fill` 128,
+    `memory.copy` 32, `memory.init` 8,
+    `call` 64, the node's call 500). Every verdict was as the table said too. The
+    words of a refusal are the Rust node program's and no rule, and the table had the
+    words of one wrong before its first run: an access of eight bytes that is out of
+    bounds by its constant address and offset is refused without the address in the
+    words, where an access of one byte is refused with it. Every check is made twice
+    and comes to the same, and the
+    same code called as a service returns where the claim is accepted and fails in
+    the same words where the check fails: a claim's code and a service's are run
+    alike.
+47. `a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+    (`rust/node/psizam/tests/sections_the_engine_reads.rs`): what a service's code
+    meets and a claim's does not, on the engine of a service's run. A vector written
+    at the address 65,535 with the offset 65,535 fills the bytes 131,070 to 131,085,
+    the last of the instance's memory, and is read back; an atomic load at the
+    address 1 reads the bytes 1 to 4; `memory.atomic.notify` at an address past the
+    page answers 0; a wait ends the run. Without the section the first three end the
+    run (out of bounds, misaligned, out of bounds). No claim names such code: it
+    holds a vector and an atomic operator.
+48. `an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`
+    (the same file): fifteen operators that are written with an offset into memory
+    (a load and a store of integers; seven vector operators, a whole vector read and
+    written, a widening load, a splat, a load that fills with zero, a lane read and a
+    lane written; six atomic ones, a load, a store, one that reads and writes, the
+    exchange, notify and wait). In a module of the profile, each form, the offset
+    65,535 is admitted for a service and compiled without a pool, and 65,536 is
+    refused by admission for a service and for a claim, and by a cache of the engines
+    of each in admission's words. Handed the module past admission, the engine's
+    compiler refuses it in words of its own: admission's refusal is what keeps those
+    from being a node's answer. Without the section the offset 65,536 is admitted and
+    compiled.
+    PLANTED, each taken out again and the sources compared with what they were, on
+    x86-64 Linux, warnings denied: the profile's section left out where a module is
+    handed to the compiler, so that such code is run as code without it (46 at its
+    first case of the profile; 47; and the three tests that such code is compiled
+    without a pool and is run by the profile's rules); the node taking a span of no
+    bytes at any address for a module of the profile (46, at that case); the node
+    holding a span of no bytes to the page for every module (46, at the case without
+    the section); admission holding no load, no store and no vector operator of such
+    a module to the offset (48, at its first operator); admission holding no atomic
+    operator to it (48, at the first atomic one). WHAT NO PLANT HERE REACHES: the cut
+    of an address, the offset added to it and the 131,086 bytes are the pinned
+    engine's, which this tree does not change; the cases hold them from outside, and
+    this is what each holds. THE CUT: the first two cases of 46. An engine that cut no
+    address, or cut to another width, fails them. THE SUM: the third case of 46, by
+    its two bytes of the page that are still zero. An engine that cut the sum to 16
+    bits fails it at the byte 65,534, and one that added no offset at the byte
+    65,535. THE BYTES ABOVE THE PAGE: the fourth case, to the byte 131,077, and 47,
+    to the byte 131,085; and the fifth, that they are zero as each run begins. Those
+    two and 47 write and read back through one address and one offset, so they hold
+    how far the memory reaches and not where an access lands: that is the third
+    case's alone. SHOWN OF THE THIRD CASE, on x86-64 Linux, warnings denied, with the
+    offset taken out of its store and out of the load that reads the byte back, which
+    is the module as an engine that added no offset would run it: the run ends at the
+    hold of the byte 65,535, and the claim is refused. With that hold taken out as
+    well, as the case stood before it was mended, the same module was accepted in
+    both forms of the profile with the count of the true one, 642: the case then held
+    the sum against a cut and against nothing else. AND OF THE FOUR CASES OF
+    `memory.init` AND OF WHERE `memory.copy` WRITES, that each stands at the bound:
+    with the address one lower the one byte is written and the claim accepted (582
+    and 606), and with the address one higher the range of no bytes ends the run.
+    No engine was built to leave the offset out or to bound those operators another
+    way: the plants are of the cases' modules, and of nothing else.
+
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
@@ -7440,9 +7809,11 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 110 of them by their bytes, for that program's test to
-  read as the Rust one does: every module of the file is admitted as code, and is then
-  accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
+  `vectors/claim-code.json` has 117 modules by their bytes, for that program's test to
+  read as the Rust one does: a module of which the file says that admission refuses it
+  (16, of externref: the bullet of that rule, below) is refused as code, and every
+  other is admitted as code and is then accepted or refused as the file says. The
+  rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
   them for a reader to see what was found. The file's maker
   (`vectors/claim_code_vectors.py`) is in the table of `tools/check-vector-makers.py`,
@@ -7565,6 +7936,88 @@ step, from this text and the vector files:
   of the six recorded lines that were set by hand to the Rust admission's word (4.3,
   "Where limits are held"). Until then those six lines are confirmed by nothing of the
   C++ side;
+- externref IS IN NO CODE, AND WHAT THE ENGINE WITHOUT A POOL STANDS IN FOR (`claims.md`,
+  section 7; 4.8, 39 to 42; gofractally/psibase#3420). NEITHER IS BUILT in the native
+  node program written in C++. (1) THE RULE: its admission is to refuse a module that
+  writes the type, for every code, a service's as a claim's, at each place the Rust
+  admission asks it (`no_externref` of `rust/node/psizam/src/admission/module.rs`,
+  whose text lists them), and at once where the type is read, so that both programs
+  refuse a module for the same thing where it holds something else to refuse after
+  the type. Its cases are the 16 of `vectors/claim-code.json` that the file says
+  admission refuses, and the tests of 4.8, 39 and 40. Until it is built that program
+  stores and runs code that the Rust node program refuses: a block with a put of such
+  code is taken by the one program and refused by the other. (2) THE RECORDED FILES,
+  IN THIS ORDER: build the rule; run every live test of
+  `rust/node/psizam/tests/admission_differential.rs` against the reference tool of
+  the C++ admission, which compares the two line by line; then take the 559 lines of
+  this rule out of `recorded/NOT-YET-PRINTED-BY-CPP.txt` (and delete the file where
+  the six of the table's ceiling are confirmed too). Until then those lines are
+  confirmed by nothing of the C++ side. The engine's corpus lost one function of
+  `table.wat` and its call, and its recorded file of that module is the Rust engine's
+  word (4.8, 42): it is to be compared again by `live_reference` of
+  `rust/node/psizam/tests/engine_differential.rs`. (3) THE POOL: where its pool makes
+  no instance that program asks its engine without a pool, whatever the pool said
+  (`init` of `ExecutionContextWasmtime.cpp`). It is to ask it for a full pool alone
+  (no instance, no memory or no table left), as `ModuleCache::instantiate` and
+  `pool_is_full` of the Rust node program do, and to hand on every other refusal of
+  a pool as the node's own failure. Among those is a mapping or a change of
+  protection that the system refuses a pool: BEFORE, both programs tried once more on
+  the engine without a pool and ended the process only if that was refused too; NOW
+  the Rust node program makes no second try and ends the process at once, as the
+  node's failure, with the engine's words for the system's refusal. A second try
+  would be a quiet way round for a machine that is out of mappings or of memory, and
+  such a thing is to be said and not worked around: that program is to be narrowed to
+  the same, and not to the Rust node program's old shape. With (1) built, no module
+  that admission admits
+  is known to be refused by a pool for another reason, so (3) changes no answer that
+  is known: it is so that such a module, if there is one, is seen and is not run
+  outside the pool every time without a word. (4) COMPILED CODE STORED BEFORE THE RULE
+  is kept out as of the rule for a claim's code (below): the Rust node program's
+  number is 3 with this rule;
+- NOTHING AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER (`claims.md`,
+  section 7; 4.8, 43 to 45; gofractally/psibase#3420). NOT BUILT in the native node
+  program written in C++, which hands its compiler a module as its author wrote it,
+  with the node's two sections after it. So that program refuses, in its compiler's
+  words, a claim whose code has a section named `webidl-bindings` or
+  `wasm-interface-types`, or an author's own `psizam.stack-costs` of another length
+  than one cost for each function, where the Rust node program accepts the claim; and a
+  block that holds such a claim is taken by the one program and refused by the other.
+  The piece: where that program makes a module ready for its compiler (the costs and
+  the word to hold the start function back are put after it there), every section of
+  id 0 is to be left out first, whatever its name, but `psizam.execution`; every other
+  section stays as it is and in its place. In ONE place that every road to its compiler
+  passes, for a claim's code and for a service's, with a test that no road goes round
+  it. Its cases: the first 27 modules of `vectors/claim-code-run.json`, each accepted
+  with the count the file states, and the Rust tests of 4.8, 43 to 45. TWO THINGS OF THAT
+  PROGRAM TO SETTLE WITH IT: its engines for the debugging of services read the names of
+  functions and debugging information out of those sections
+  (`libraries/psibase/native/tests/psizam-debug-service.wasm` and
+  `psizam-debug-dwarf-service.wasm` are its test modules for it), and under this rule
+  they are handed none; the Rust node program has no such engine, so nothing is lost
+  there. And its store of compiled code is to be keyed anew where the rule is built
+  (the Rust node program's number is 4 with it);
+- THE RUN OF CODE THAT DECLARES THE ONE-PAGE PROFILE (`claims.md`, section 7; 4.8, 46 to
+  48; gofractally/psibase#3420). Nothing is known to differ between the two programs,
+  and nothing is asked to be built: the rule is what the engine both run does, and what
+  each program's check of a span does. NOT YET HELD in the native node program written
+  in C++: it reads no file of run cases. It is to be held to the 54 modules of the
+  profile in `vectors/claim-code-run.json`, a claim's code in both forms of the
+  profile, each accepted with the count the file states or refused. Three things that
+  nothing compares yet: (1) the engine's corpus records a service of the profile the
+  same in both programs for the form with pointers of 32 bits alone
+  (`rust/node/psizam/tests/corpus/host-memory16.wat`, the `host` group); the form with
+  pointers of 16 bits has no such record, and the engine's own document of the profile
+  speaks of conversions of a pointer of their own for a call to the host, so that
+  program's side of a call to the node is to be shown for that form: an address is
+  handed over whole, and the address 65,536 is no byte of the memory. (2) That
+  program's admission is shown to hold the offset of a load of integers and of an
+  atomic load to 65,535 in such a module (the probes), and is not shown for a vector
+  operator: 4.8, 48, has the fifteen operators, and such a module is to be refused by
+  admission there too, before its compiler says so in its own words. (3) Where that
+  program runs code on an engine of psizam's other than this one, each of the cases
+  holds there as well: the bytes above the page are state that a run writes and reads,
+  and an engine that kept fewer of them, or cut an address elsewhere, answers another
+  way;
 - `Transact::signingHead` (4.2, "The head a signer reads"): the C++ build reads the row
   (no row: the default record) and answers the pair in force for the block its answer
   names, chosen after the block is, as the Rust build does. The tester's test
@@ -7604,7 +8057,9 @@ step, from this text and the vector files:
   is loaded without being judged again, so a store filled before the rule can hand a node
   the compiled code of a module the rule refuses. The Rust node program keeps it out by a
   number in the key of everything it stores, moved where what is admitted changes
-  (`ARTIFACT_REVISION` of `rust/node/psizam/src/engine/config.rs`: 2 with the rule). NOT
+  (`ARTIFACT_REVISION` of `rust/node/psizam/src/engine/config.rs`: 2 with the rule, 3
+  since no code holds externref, and 4 since the compiler is handed a module without
+  its author's custom sections). NOT
   BUILT in the native node program written in C++: where it builds the rule, it is to
   move the part of its own key that says what it admits, or begin with an empty store, so
   that nothing compiled before the rule is loaded after it.

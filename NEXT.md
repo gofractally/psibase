@@ -11,14 +11,19 @@ of consensus can be built against them now, while the long test runs for landing
   request, with the whole test set.
 - A chain booted from this branch is thrown away at the next change of bytes. Nothing migrates.
 
-The text below was last brought up to date at `08a7c2b956`. Five things it says are no longer
-so in the tree it is in. The budget is metered and billed on this line (merge `439f1ff9d4`),
-where the text says "not yet". The eighteen stored test modules were stored again
-(`e8b50d8d76`). The Files page's own publish is here (merge `0308fba1a0`). The six Rust tests
-that the text calls red carry `#[should_panic]` and pass while they wait (merge `1b05a5a655`).
-The conformance case "native: code entries row format" is on its test's list `lacking[]`
-(merge `5192c4ed91`), so that test passes while the case differs. What the node program
-written in C++ lacks is listed whole, line by line against the tree, in
+The text below was last brought up to date at `08a7c2b956`; what it says of native table 34
+in the node program written in C++ is of `e6860c3895`. Six things it says are no longer so in
+the tree it is in. The budget is metered and billed on this line (merge `439f1ff9d4`), where
+the text says "not yet". The eighteen stored test modules were stored again (`e8b50d8d76`).
+The Files page's own publish is here (merge `0308fba1a0`). The six Rust tests that the text
+calls red carry `#[should_panic]` and pass while they wait (merge `1b05a5a655`). The
+conformance case "native: code entries row format", which the text calls red, is compared
+like every other and passes: the node program written in C++ has the row (merge
+`2a1bdfbd3c`), and its test's list of the cases that are not compared is empty
+(`libraries/psibase/native/tests/HostApiConformanceTests.cpp:253-258`). A chain has been
+started on the node program written in C++ (`psinode_test_connect`; see "Since every header
+carries `deploymentRoot`" below), where the text says that none has been run on it. What the
+node program written in C++ lacks is listed whole, line by line against the tree, in
 `doc/consensus/cpp-follows.md`.
 
 ## What a builder assumes
@@ -217,12 +222,37 @@ only for a run that meets 128 MiB of native stack before its budget ends, which 
 frames beyond the margin of #2279. Tracked in #2260.
 
 Since every header carries `deploymentRoot` (this tip): the C++ libraries pack and read the
-member (its header tests pass), and NOTHING ELSE of the rule is in the node program written
-in C++. It builds no tree, does not check a block's root, has no native table 34 and its
-`setcode` has no `setEntry` or `authEntry`. It can neither make nor follow a chain of this
-tip. Its tests have a boot that publishes each site by its entry, written and not yet
-compiled; started with the tester written in C++ (`PSIBASE_TESTER=cpp`) that boot fails,
-because that program has no table 34 and refuses `setEntry`. Compiled on the Linux build
+member (its header tests pass). Of the rest of the rule the node program written in C++ has
+ONE PART, since merge `2a1bdfbd3c`: native table 34, the row of an account's code entries,
+as the Rust node program has it. It has the table's number, the row and its key
+(`libraries/psibase/common/include/psibase/nativeTables.hpp:63`, `:509-522`, `:492`) and the
+one check of the row's canonical form, `codeEntriesRowRefusal`
+(`libraries/psibase/common/src/nativeTables.cpp:60-88`). The check refuses, in this order:
+bytes longer than the longest row or not exactly a packed row; a key that is not the key of
+the row's account; an account whose number is 0 to 255; a row with no entry; then, entry by
+entry, a kind 0, a hash of zeros, a kind not above the one before. It is made where a
+service puts a row (`verifyWriteConstrained`,
+`libraries/psibase/native/src/NativeFunctions.cpp:809-810`) and of a row in a state delta
+(`:1146-1147`), and a service's removal of a row is taken (`:994-1001`). The tests of it
+passed on an x86_64 Linux machine at `e6860c3895`: `n-psibase-common-tests`, `PsizamTests`,
+`PsitriDatabaseTests`, and `HostApiConformanceTests` with all its 162 cases compared. THAT
+PROGRAM STARTS A CHAIN AGAIN: `psinode_test_connect` passed there, 4 tests. The other 33 of
+the 34 entries `psinode_test_...` (`programs/psinode/CMakeLists.txt:126-178`) had not been
+run at that commit when this was written. STILL NOT in it: it builds no tree (of native
+table 33 it has the number, `nativeTables.hpp:59`, and nothing else), puts no root in a
+header and does not check a block's root (nothing of that program but the header's codec
+names the member, `libraries/psibase/common/include/psibase/block.hpp:547`); and the C++
+declaration of `setcode` has no `setEntry` or `authEntry`
+(`packages/system/SetCode/include/services/system/SetCode.hpp:244-254`). A header it makes
+has no root, and the Rust node program refuses a header without one wherever it takes a
+header (`doc/consensus/deployment-directory.md`, section 2). Whether it follows a chain that
+the Rust node program makes is NOT SHOWN: no run has put the two on one chain. Table 34
+changes nothing of the paragraph on a claim's code above, by which the two programs cannot
+run one chain. Its tests have a boot that publishes each site by its entry, written and not
+yet compiled; started with the tester written in C++ (`PSIBASE_TESTER=cpp`) that boot failed
+while that program had no table 34. The tester links the library that has the table now
+(`programs/psitest/CMakeLists.txt:9-21`, the node program's native functions), and no run
+under that tester is reported since. Compiled on the Linux build
 machine at the tip before this one (no error, no warning in C++); the C++ lines added since
 (the refusal of a code row for accounts 0 to 255 with its conformance case, the tools'
 publish, one test of a callback's dropped failure brought to this branch's forms) are
@@ -463,9 +493,11 @@ a claim names code.
 
 Red on this tip, and known:
 
-- `rs-test-Relay` and `rs-test-Bridge`: "the budget is under the setup of its claims" (the
-  relay's test library states the old budget; the relay's own checker comes to claims by
-  code id in a step of its own).
+- `rs-test-Relay` and `rs-test-Bridge`: "the claim names code this chain does not hold" (a
+  relay claim names its checker's account; the relay's own checker comes to claims by code
+  id in a step of its own). The relay's test library states a budget for its claims as the
+  relay's carrier does, by a count of them; while it stated none the two ended earlier, as
+  "the budget is under the setup of its claims".
 - No longer red: `rs-test-Ipfs` (the stale test of a consent's version is mended; the
   package's 72 tests passed on macOS at the file store's own tip). `schema-docs-unit`: four
   line numbers of its source list were stale at the tip before this one, where it was not
@@ -635,9 +667,9 @@ own tests pass; that merge is made on the project lead's word, not before.
 | Claims by code id: both libraries, the Rust node program, the key services, the signers | to come | #3275 | whole in Rust; the node program written in C++ builds, its native rows differ (above) |
 | A record read by a prepared query at `/pql`: the browser's host, the terminal client, the key service's plugins | to come | #3275 | whole for one account's record and for a partner's two lists; the refusal of a list as an answer to come |
 | The tester tells a test chain of a refused proof check | to come | #3275 | whole (Rust tester) |
-| The deployment root in every block header: rule text, vectors, the Rust node program, `setcode`'s entries, the browser's reader | to come | #3374 | whole in the Rust node program and the Rust `setcode`; not in the node program written in C++ |
+| The deployment root in every block header: rule text, vectors, the Rust node program, `setcode`'s entries, the browser's reader | to come | #3374 | whole in the Rust node program and the Rust `setcode`; in the node program written in C++ the row of code entries alone (native table 34, merge `2a1bdfbd3c`): no tree, no root in a header, no check of a root |
 | The file store serves the folder an account's entry names; every tool publishes by the entry | to come | #3374 | whole in Rust; the C++ tools' side written, compiled first by this tip's build; the Files page's own publish to come (it waits for #3385) |
-| Code rows and code entries refused for accounts 0 to 255; a node's own damaged state is the store's failure | to come | #3374, #3379, #3397 | whole in the Rust node program; the C++ lines compiled first by this tip's build |
+| Code rows and code entries refused for accounts 0 to 255; a node's own damaged state is the store's failure | to come | #3374, #3379, #3397 | whole in the Rust node program. In the node program written in C++ both refusals are there, at a service's put and in a state delta: a code row's, and since merge `2a1bdfbd3c` a row of code entries', whose tests passed on an x86_64 Linux machine at `e6860c3895` (`PsizamTests`, `PsitriDatabaseTests`). Not there: the refusal by `setcode`'s two actions, which the C++ declaration does not have, and the store's failure, which is about the tree |
 | The command-line tools read a signer's stored keys as a guest where the node asks a sign-in | to come | #3391 | whole |
 | A client plugin is handed `login` from the host alone | to come | #3385 | whole |
 | The Ex pages and plugin; the terminal client's quiet renewal; the sign-in pages' refusal of node-service names, the recorded prepared query, key roots' askers, the Accounts plugin's `set_entry`, a replaced key said in words | to come | #2599 | whole, each at its builder's tip |

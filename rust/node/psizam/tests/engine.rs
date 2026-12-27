@@ -429,8 +429,8 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
     // running anything.
     let pooled = runtimes.pooled(0).unwrap();
     match pooled.instantiate(&compiled.module, Double::default(), limits()) {
-        Err(CallError::Instantiation(_)) => {}
-        Err(other) => panic!("not an instantiation error: {other:?}"),
+        Err(CallError::PoolFull(_)) => {}
+        Err(other) => panic!("not a full pool: {other:?}"),
         Ok(_) => panic!("the pool had one slot, and it was taken"),
     }
     drop(instances);
