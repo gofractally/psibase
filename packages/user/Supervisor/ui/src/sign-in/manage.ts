@@ -20,14 +20,17 @@ import {
     noteTerminal,
     rememberOnDevice,
     removeDoors,
+    replaceKeyHere,
     sameKey,
+    wayBackHere,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
-import { CONFIRM_TITLE, accountsLede, notTheOwner, signedOutOthers } from "./manage-words";
+import { CONFIRM_TITLE, accountsLede, logInAgainLink, notTheOwner, signedOutOthers } from "./manage-words";
 import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
+import { waysOut } from "./ways-out";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -147,11 +150,17 @@ export const runManageStep = async (ctx: PageContext) => {
         asOwner(name, "Replacing the key your devices sign with.", async (unlocked, keys, record) => {
             const seq = record.active.seq + 1n;
             const next = await accountKeys(unlocked, name, record.owner.seq, seq);
-            await owner(name, keys, record, "setActive", { active: spec(next.active) });
-            await new Promise((r) => setTimeout(r, 1200));
-            const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
-            await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
-            rememberOnDevice(entry, false);
+            // THE ORDER IS ONE RULE, held by a test away from the page (device.ts `replaceKeyHere`;
+            // gofractally/psibase#3411): this browser's record is told as soon as the network took the new key, and
+            // only then come the wait and the vault's frame. This line hands it the page's doings.
+            await replaceKeyHere(
+                { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() },
+                {
+                    push: () => owner(name, keys, record, "setActive", { active: spec(next.active) }),
+                    settled: () => new Promise((r) => setTimeout(r, 1200)),
+                    adopt: () => adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active }),
+                },
+            );
             return signedOutOthers(name);
         }, "rotate");
 
@@ -363,7 +372,8 @@ export const runManageStep = async (ctx: PageContext) => {
                         class: "si-hint",
                         text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
                     }),
-                    linkButton(`Log in to ${name} with its passkey`, () => {
+                    // (The link names the log-in it leads to, by the account's way back in here: its key file, its secret key, or its passkey. manage-words.ts.)
+                    linkButton(logInAgainLink(name, wayBackHere(name)), () => {
                         leave(
                             `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                         );
@@ -663,17 +673,10 @@ export const runManageStep = async (ctx: PageContext) => {
         // The way out comes first: back to the app this page was opened
         // from, and home to the network.
         const home = `${window.location.protocol}//${window.location.host.split(".").slice(1).join(".")}/`;
-        const toApp = () => window.location.assign(net.siblingOrigin(ctx.app) + ctx.path);
+        const leads = { app: () => window.location.assign(net.siblingOrigin(ctx.app) + ctx.path), home: () => window.location.assign(home) };
         setLinks($("mg-below"), [
-            // (In the dock's frame the dock's bar is the way back and the way home: nothing of it is drawn here.)
-            ...(inDock
-                ? []
-                : ctx.app === "www"
-                ? [{ label: `Home (${ctx.rootName})`, run: toApp }]
-                : [
-                      { label: `Return to ${ctx.app}`, run: toApp },
-                      { label: `Home (${ctx.rootName})`, run: () => window.location.assign(home) },
-                  ]),
+            // (Which of the two are shown, and in what words: ways-out.ts.)
+            ...waysOut(ctx.app, ctx.rootName, inDock).map((way) => ({ label: way.label, run: leads[way.to] })),
             { label: "Choose an account", run: () => ctx.go("account") },
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
         ]);

@@ -164,6 +164,104 @@ describe("where an account stands (roles-hooks standingAsked, standingOf): the p
     });
 });
 
+describe("a node that takes a request and never answers (roles-hooks): each request has a time of its own, and then it could not be asked", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+    /**
+     * THE TIME IS THE TEST'S: it stands in for `AbortSignal.timeout`, notes what each was asked for, and hands a signal
+     * that only the test runs out. The real one is never called, so no timer is started here.
+     */
+    const time = () => {
+        const given: number[] = [];
+        const clocks: AbortController[] = [];
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+            given.push(ms);
+            const clock = new AbortController();
+            clocks.push(clock);
+            return clock.signal;
+        });
+        return { given, signal: (n: number) => clocks[n]?.signal, runOut: (n: number) => clocks[n]?.abort(new DOMException("The operation timed out.", "TimeoutError")) };
+    };
+    /** What a query service answered, as far as the dock reads a reply (nothing of it waits for anything but the promises' own turns). */
+    const said = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ data }) }) as unknown as Response;
+    /**
+     * THE NODE IS THE TEST'S: the first requests are answered with `answers`, in order; every one after is TAKEN AND
+     * NEVER ANSWERED, and fails only when the signal it was handed runs out, as a browser's does. One handed a signal
+     * that has already run out fails at once; one handed none never ends. The signals handed, in order, are returned.
+     */
+    const silentAfter = (...answers: Response[]) => {
+        const signals: (AbortSignal | undefined)[] = [];
+        vi.stubGlobal("fetch", (...asked: [string, { signal?: AbortSignal }]) => {
+            const signal = asked[1].signal;
+            signals.push(signal);
+            if (signal?.aborted) return Promise.reject(signal.reason);
+            const answer = answers[signals.length - 1];
+            if (answer) return Promise.resolve(answer);
+            return new Promise<Response>((_, fail) => signal?.addEventListener("abort", () => fail(signal.reason)));
+        });
+        return signals;
+    };
+    /** How an asking stands now, read without waiting for it: nothing here waits for a promise that may never end. */
+    const watched = <A>(asking: Promise<A>) => {
+        let now: "waiting" | "failed" | { answered: A } = "waiting";
+        asking.then(
+            (answer) => (now = { answered: answer }),
+            () => (now = "failed"),
+        );
+        return () => now;
+    };
+    /** The promises' own turns, and no clock. */
+    const turns = async () => {
+        for (let n = 0; n < 40; n++) await Promise.resolve();
+    };
+
+    it("EVERY REQUEST HAS A TIME OF ITS OWN, of the figure the dock gives the node elsewhere: three requests, three times of 10 s, each handed to its own request", async () => {
+        const t = time();
+        const signals = silentAfter(said({ getAccount: { authService: "auth-delg" } }), said({ owner: { owner: "root" }, ownerAuth: "auth-delg" }), said({ owner: { owner: "producers+3" }, ownerAuth: "producers" }));
+        connectRoles(registry(noPlugin), () => "alice");
+        await roles.standingOf("accounts").catch(() => undefined);
+        expect(t.given).toEqual([10_000, 10_000, 10_000]);
+        expect(signals.map((signal, n) => signal !== undefined && signal === t.signal(n))).toEqual([true, true, true]);
+    });
+    it("THE FIRST REQUEST IS TAKEN AND NEVER ANSWERED: the question waits while its time runs and FAILS when it has run out; it is never an answer", async () => {
+        const t = time();
+        silentAfter();
+        connectRoles(registry(noPlugin), () => "alice");
+        const now = watched(roles.standingOf("accounts"));
+        await turns();
+        const whileItRuns = now();
+        t.runOut(0);
+        await turns();
+        expect({ whileItRuns, whenItRanOut: now() }).toEqual({ whileItRuns: "waiting", whenItRanOut: "failed" });
+    });
+    it("A LATER REQUEST (an owner's) IS TAKEN AND NEVER ANSWERED: the time of the request before it ends nothing, its own does; the answers before it conclude nothing", async () => {
+        const t = time();
+        silentAfter(said({ getAccount: { authService: "auth-delg" } }));
+        connectRoles(registry(noPlugin), () => "alice");
+        const now = watched(roles.standingOf("accounts"));
+        await turns();
+        t.runOut(0);
+        await turns();
+        const afterTheTimeOfTheFirst = now();
+        t.runOut(1);
+        await turns();
+        expect({ afterTheTimeOfTheFirst, afterItsOwn: now() }).toEqual({ afterTheTimeOfTheFirst: "waiting", afterItsOwn: "failed" });
+    });
+    it("WHICH SERVICE IS AN ACCOUNT'S OWN, ASKED BY ITSELF (authServiceOf), taken and never answered: the same; it does not answer 'none'", async () => {
+        const t = time();
+        silentAfter();
+        connectRoles(registry(noPlugin), () => "alice");
+        const now = watched(roles.authServiceOf("alice"));
+        await turns();
+        const whileItRuns = now();
+        t.runOut(0);
+        await turns();
+        expect({ whileItRuns, whenItRanOut: now(), times: t.given }).toEqual({ whileItRuns: "waiting", whenItRanOut: "failed", times: [10_000] });
+    });
+});
+
 describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
     it("are two, each the auth service's own page that makes one: an owned account, then a shared one", () => {
         expect(makeAccountWays()).toEqual([
@@ -215,7 +313,6 @@ describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
         const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
         expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
         expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
-        expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
     });
 });
 

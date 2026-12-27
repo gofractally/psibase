@@ -111,6 +111,9 @@ export type AskingPages = {
 /** An app that is always trusted to publish an account's pages (the plugin's `TrustedPages`). `kind` is the plugin's: what taking the trust back names. */
 export type TrustedPages = { account: string; app: string; kind: number; since: number };
 
+/** A request that waits, whichever of the plugin's two tables it is a row of. */
+export type Waiting = { about: "program"; request: Asking } | { about: "pages"; request: AskingPages };
+
 // ------------------------------------------------- the account itself
 //
 // WHAT CANNOT BE SAID IS LEFT OUT. Every part below that a set of hooks
@@ -229,6 +232,12 @@ export interface AccountsHooks {
     watchPageRequests(onItem: (item: Live<AskingPages[]>) => void): Stop;
     /** The apps the signed-in person always trusts to publish an account's pages: a trust of its own, not the one of `watchTrusted`. */
     watchTrustedPages(onItem: (item: Live<TrustedPages[]>) => void): Stop;
+    /**
+     * ONE request that waits for the signed-in person's decision, by its id, whichever it is about (the approval
+     * page, approve.html: the id is in its address); null: none waits under that id (it was answered, it waited
+     * too long, or it is no request's id). Nothing of any other request is handed over.
+     */
+    watchRequest(id: string, onItem: (item: Live<Waiting | null>) => void): Stop;
 
     // ---- what the person does: intents ----
 
@@ -269,6 +278,22 @@ export interface AccountsHooks {
         signIn(): string;
         /** Where an account's service is listed in the App Store; "": that cannot be offered here. */
         listInStore(account: string): string;
+    };
+
+    /**
+     * THE APPROVAL PAGE ON A PAGE OF ITS OWN (approve.html at the top of a tab: where an app at its own address
+     * sent the person to answer). It is the one page of Accounts that stays at its own address, and only there
+     * does it draw a way on: in a frame (Home's window) it draws none, and Home takes the window away.
+     */
+    own: {
+        /** The page is the top of its tab. */
+        tab(): boolean;
+        /** The person pressed "Sign in": to the sign-in page, and back to this same address. */
+        signIn(): void;
+        /** The person pressed "Choose the account": to the sign-in page's accounts, and back to this same address. */
+        chooseAccount(): void;
+        /** The address of an app's own site, by the app's account: where "Back to @app" leads. */
+        siteOf(app: string): string;
     };
 }
 

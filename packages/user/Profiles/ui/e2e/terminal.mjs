@@ -73,7 +73,7 @@ const until = async (what, fn, ms = T, every = 150) => { for (const end = Date.n
 
 // 1. a new account, in the browser
 await page.goto(`${HOME}/`);
-await page.getByText("Sign up / Sign in", { exact: true }).first().click();
+await page.getByText("Sign in", { exact: true }).first().click();
 await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
 await page.click("#view-welcome:not([hidden]) #start-providers button >> nth=0");
 await page.waitForURL((u) => u.host === `x-signup.${root}`, { timeout: T });

@@ -127,7 +127,8 @@ const OWN = [
     { name: "visitor-gets-panel: a visitor's asking opens the bar's panel", file: RULE, find: GETS, put: '(who === undefined ? "nothing" : "panel")' },
     { name: "account-gets-round: an account's asking is ruled as a visitor's", file: RULE, find: GETS, put: '(who === undefined ? "nothing" : "round")' },
     { name: "record-outlives-line: the record of having taken them is kept when the line is shown", file: RULE, find: '            keeper.removeItem(SENT_KEY);\n            return "line";', put: '            return "line";' },
-    { name: "line-names-no-call: the dock's line does not point to the bar's call", file: RULE, find: 'hint: `"${SIGN_CALL}", at the top, opens it as you.`,', put: "hint: `Sign in to open it as you.`," },
+    // (The planted words must not be the call's own: with the call named "Sign in", "Sign in to open it as you." would hold them.)
+    { name: "line-names-no-call: the dock's line does not point to the bar's call", file: RULE, find: 'hint: `"${SIGN_CALL}", at the top, opens it as you.`,', put: "hint: `Log in to open it as you.`," },
 ];
 const FAULTS = STAND ? JSON.parse(readFileSync(path.join(STAND, "faults.json"), "utf8")) : OWN;
 const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;

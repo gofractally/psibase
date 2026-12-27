@@ -14,8 +14,8 @@
 // to say: an app whose own host answers nobody (it made itself public, `http.setPublic`) comes up; any other is sent
 // to the sign-in page by the node and stays covered; that page, framed by the dock, asks the dock for the tab, and
 // the dock then takes the tab to the network's sign-in page itself, once for a place (`sendVisitor`, `signInAsked`).
-// Silence alone starts no round. The bar's account control is, with nobody signed in, THE CALL TO SIGN UP OR SIGN IN,
-// in the same place, and the only one.
+// Silence alone starts no round. The bar's account control is, with nobody signed in, THE CALL TO SIGN IN, in the
+// same place, and the only one.
 //
 //   the welcome            its way to the apps: the store's page, framed, greeted, told nobody; the store draws
 //                          its own cards; Home asks nothing through its own host (/proxy/) for a visitor
@@ -55,7 +55,7 @@ const LISTED = process.env.LISTED_APP ?? "tokens";
 const PUBLIC_PAGE = process.env.PUBLIC_PAGE ?? `/app/${LISTED}`;
 const GATED_APP = process.env.GATED_APP ?? "tokens";
 const MUTE = "/page/mute";
-const CALL = "Sign up / Sign in";
+const CALL = "Sign in";
 
 // THE GATE, LOOKED AT BEFORE ANYTHING: a browser with no cookie asks for the page of an app that is not public.
 // A node with the gate on sends it to the network's sign-in page (or refuses it); one with the gate off serves the page.
@@ -290,7 +290,7 @@ await step(p, `A VISITOR, WITH NO COOKIE, AT THE DOCK: the welcome, with "Sign i
     check((await page.locator('#welcome [data-do="sign-in"]:visible').count()) === 1 && (await page.locator('#welcome [data-do="welcome-store"]:visible').count()) === 1, "the welcome does not offer Sign in and the way to the apps");
     const c = await control();
     // FAULT CAUGHT: a visitor is shown the account's menu.
-    check(c.visible && c.text === CALL && c.label === CALL && !c.menu, `a visitor's account control is not the call to sign up or sign in: ${JSON.stringify(c)}`);
+    check(c.visible && c.text === CALL && c.label === CALL && !c.menu, `a visitor's account control is not the call to sign in: ${JSON.stringify(c)}`);
     check((await page.locator("#stage iframe").count()) === 0, "a frame was made at the welcome");
     askedNothing("at the welcome");
     await shot("1-welcome");
@@ -587,7 +587,7 @@ await step(p, `THE BAR'S CALL, WITH A PUBLIC APP IN FRONT, wide and narrow, ligh
 // walk (which needs a new account) cannot be walked here; what a visitor is told instead is held, and the walk ends.
 const signUp = await signUpStatus();
 
-await step(p, `THE SIGN-UP SERVICE CANNOT BE ASKED (its answer is cut, in a tab beside this one): the sign-in page says that it could not be asked and offers to try again; it does NOT say that this host gives no invitations, and offers no "Create an account"; asked again once the service answers, it shows what the service says (${signUp.creates ? "the way to create an account" : "that this host gives no invitations"})`, async () => {
+await step(p, `THE SIGN-UP SERVICE CANNOT BE ASKED (its answer is cut, in a tab beside this one): the sign-in page says that it could not be asked and offers to try again; it does NOT say whom to ask for an account, and offers no "Create an account"; asked again once the service answers, it shows what the service says (${signUp.creates ? "the way to create an account" : "whom to ask for an account"})`, async () => {
     const cut = (route) => route.abort("connectionrefused");
     const tab = await context.newPage();
     // (Cut for that tab alone: the visitor's own tab is at the sign-in page too, and is asked nothing of this.)
@@ -598,7 +598,7 @@ await step(p, `THE SIGN-UP SERVICE CANNOT BE ASKED (its answer is cut, in a tab 
         await tab.waitForFunction(() => document.getElementById("start-new")?.dataset.state === "unasked", null, { timeout: T });
         const words = (await tab.locator("#start-said").innerText()).trim();
         check(await block.isVisible(), "the page does not show its words");
-        check(/could not be asked/.test(words) && !/invitation/.test(words) && !/x-signup/.test(words), `with no answer the page says: "${words}"`);
+        check(/could not be asked/.test(words) && !/administrator/.test(words) && !/x-signup/.test(words), `with no answer the page says: "${words}"`);
         check((await tab.locator("#start-providers button").count()) === 0, "with no answer the page offers a way to create an account");
         const again = tab.locator("#start-again button");
         check((await again.count()) === 1 && (await again.innerText()).trim() === "Try again", `the page's press to ask again: ${await again.allInnerTexts()}`);
@@ -607,14 +607,14 @@ await step(p, `THE SIGN-UP SERVICE CANNOT BE ASKED (its answer is cut, in a tab 
         const want = signUp.creates ? "offered" : "closed";
         await tab.waitForFunction((state) => document.getElementById("start-new")?.dataset.state === state, want, { timeout: T }).catch(() => undefined);
         const now = await tab.evaluate(() => ({ state: document.getElementById("start-new").dataset.state, said: document.getElementById("start-said").textContent, ways: [...document.querySelectorAll("#start-providers button")].map((b) => b.textContent), again: document.querySelectorAll("#start-again button").length }));
-        check(now.state === want && now.again === 0 && (signUp.creates ? now.ways.join() === "Create an account" && now.said === "" : now.ways.length === 0 && /is not giving invitations/.test(now.said)), `asked again, the page has ${JSON.stringify(now)}`);
+        check(now.state === want && now.again === 0 && (signUp.creates ? now.ways.join() === "Create an account" && now.said === "" : now.ways.length === 0 && /ask its administrator/.test(now.said)), `asked again, the page has ${JSON.stringify(now)}`);
         return `"${words}"; asked again: ${now.state}`;
     } finally {
         await tab.close();
     }
 });
 if (!signUp.creates) {
-    await step(p, `SIGN-UP IS CLOSED ON THIS NODE (its sign-up service says ${JSON.stringify({ open: signUp.open, providers: signUp.providers })}): the bar's call led to the sign-in page, which SAYS that new accounts are made by invitation and that this host gives none, offers no button to make one, and still has its Log in form; nobody was signed up`, async () => {
+    await step(p, `SIGN-UP IS CLOSED ON THIS NODE (its sign-up service says ${JSON.stringify({ open: signUp.open, providers: signUp.providers })}): the bar's call led to the sign-in page, which SAYS whom to ask for an account (the network's administrator) and nothing of how accounts are made, offers no button to make one, and still has its Log in form; nobody was signed up`, async () => {
         const stopped = await carryOn(p, A, async () => false, 60000).then(
             () => undefined,
             (e) => e,
@@ -622,7 +622,7 @@ if (!signUp.creates) {
         check(stopped?.signUpClosed === true, `the round did not end at the page's sentence: ${stopped?.message}`);
         // (This node's own host, said once: no service's address on it, "x-signup.…", is on a person's screen.)
         const host = root.split(":")[0];
-        check(stopped.words === `New accounts on ${host} are made by invitation, and this host is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`, `the sign-in page says: "${stopped.words}"`);
+        check(stopped.words === `To get an account on ${host}, ask its administrator.`, `the sign-in page says: "${stopped.words}"`);
         check(!/x-signup/.test(stopped.words), `the sentence names a service's address: "${stopped.words}"`);
         check(new URL(page.url()).host === `supervisor.${root}`, `the tab is at ${page.url().slice(0, 100)}`);
         check((await page.locator("#start-providers button").count()) === 0 && (await page.locator("#start-again button").count()) === 0, "the page offers a press under its sentence");

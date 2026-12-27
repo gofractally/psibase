@@ -135,8 +135,10 @@ the dock, a question that was closed without an answer leaves: "Not published: t
 
 At its own address every app is signed in by itself. Where the Accounts app is not signed in as
 the person in this browser, the transaction is not signed and nothing is sent; the line says:
-"This browser is not signed in to accounts as alice, so nothing was sent. Sign in to accounts as
-alice, then try again."
+"Not sent: this browser is not signed in to Accounts as alice. Sign in to Accounts as alice and
+publish again, or publish from Files inside Home." The host names the app and the account in
+fields of its reply, and the page reads those: it reads no name out of a sentence. Inside Home
+one sign-in is every app's, so the line is not met there.
 
 Somebody else's files (section 4) show the same lines with nothing to press: state 1 is
 "Nothing is published: bob.<network> shows no pages.", state 2 as above, and state 3 is

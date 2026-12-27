@@ -35,8 +35,8 @@ export class FakePlugin implements FilesPlugin {
     /** `<account>:<path>` of every file and folder. */
     nodes = new Map<string, Node>();
     uploadsById = new Map<string, Upload & { bytes: Uint8Array[]; data?: Uint8Array }>();
-    /** A method that fails once with this text. */
-    failing = new Map<string, string>();
+    /** A method that fails once: with this text, as a plugin's failure; or with this error as it is (a reply the library made, with its fields). */
+    failing = new Map<string, string | Error>();
     billed = false;
     /** The bytes one `upload_next` asks for. */
     step = 2 << 20;
@@ -230,6 +230,7 @@ export class FakePlugin implements FilesPlugin {
         const failure = this.failing.get(method);
         if (failure) {
             this.failing.delete(method);
+            if (typeof failure !== "string") throw failure;
             const upload = this.uploadsById.get((args as { id?: string }).id ?? "");
             if (upload && (method === "upload_send" || method === "upload_next")) {
                 upload.error = failure;

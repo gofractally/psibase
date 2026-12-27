@@ -1,7 +1,7 @@
 // THE LIVE HOOKS (hooks-live.ts), with the supervisor's answers given by the test: what each value asks of which
 // app's plugin (the questions the dock's page asked before it had hooks, word for word; for a value its plugin
-// answers live, the one query that is opened), what it makes of the answer, when it asks again (the plugin's event;
-// another account), and what the person's presses come back as.
+// answers live, the one query that is opened), what it makes of the answer, when it asks again (another account),
+// what it hands on of a plugin's event, and what the person's presses come back as.
 import fs from "fs";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -147,15 +147,12 @@ const WATCHED: [name: string, open: (hooks: HomeHooks) => Watch<unknown>, asks: 
     ["changedKeys", (h) => h.changedKeys, [["key-roots", "changed_keys", undefined]]],
     ["rolesOf", (h) => h.rolesOf("alice1"), [["roles", "roles_of", { who: "alice1" }]]],
     ["settingsFile", (h) => h.settingsFile, [["home", "settings_read", undefined]]],
-    // (Contacts' own call for the dock, `contact(account)`: its published schema has no `isContact` and no `user`.)
-    ["isContact", (h) => h.isContact("bob22"), [["contacts", "contact", { account: "bob22" }]]],
 ];
 /** What is read once, and what the person does (`PRESSED`: those, by name): the same. */
 const PRESSED = ["addApp", "removeApp", "adoptKey", "dismissKey", "writeSettings"];
 const CALLED: [name: string, call: (hooks: HomeHooks) => Promise<unknown>, asks: Asked][] = [
     ["claimants", (h) => h.claimants("files.example"), ["hosts", "claimants", { domain: "files.example" }]],
     ["myHosts", (h) => h.myHosts(), ["hosts", "hosts_of", { account: "" }]],
-    ["madeMe", (h) => h.madeMe(7), ["invite", "made_me", { id: 7 }]],
     ["addApp", (h) => h.addApp("chat"), ["appstore", "add", { account: "chat" }]],
     ["removeApp", (h) => h.removeApp("chat"), ["appstore", "remove", { account: "chat" }]],
     ["adoptKey", (h) => h.adoptKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "adopt_key", KEY]],
@@ -203,7 +200,7 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
         const keys = watching(hooks.changedKeys);
         await turn();
         expect(keys.items.map((item) => [item.data, item.error?.reason])).toEqual([[undefined, "no supervisor yet"]]);
-        await expect(hooks.madeMe(7)).rejects.toThrow("no supervisor yet");
+        await expect(hooks.myHosts()).rejects.toThrow("no supervisor yet");
         expect(await hooks.addApp("chat")).toEqual({ state: "refused", refused: "no supervisor yet" });
         const plugins = door();
         plugins.answers(() => ({ keys: [], more: true, full: [] }));
@@ -212,6 +209,54 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
         await turn();
         expect(plugins.asked).toEqual([["key-roots", "changed_keys", undefined]]);
         expect(keys.items.slice(1).map((item) => item.data?.more)).toEqual([undefined, true]);
+    });
+});
+
+describe("the dock's hooks ask no app but the ones it names", () => {
+    /** EVERYTHING ANSWERED LIVE BY A PLUGIN'S ONE QUERY, and the one channel kept open for a plugin's events: each used once. */
+    const LIVELY: [name: string, use: (hooks: HomeHooks) => unknown][] = [
+        ["fuel", (h) => watching(h.fuel)],
+        ["money", (h) => watching(h.money(1))],
+        ["myApps", (h) => watching(h.myApps)],
+        ["apps", (h) => watching(h.apps("", ""))],
+        ["featured", (h) => watching(h.featured)],
+        ["app", (h) => watching(h.app("chat"))],
+        ["categories", (h) => void h.categories()],
+        ["provider", (h) => watching(h.provider("bob22"))],
+        // (The auth service is the one handed in: the registry's rows name it, the dock does not.)
+        ["members", (h) => watching(h.members("auth-multi"))],
+    ];
+    /** WHAT GOES TO THE SUPERVISOR'S OWN FRAME, and to no app's plugin (carry.ts): each used once. */
+    const OF_THE_FRAME: [name: string, use: (hooks: HomeHooks) => unknown][] = [
+        ["backgroundAsks", (h) => h.backgroundAsks(() => undefined)],
+        ["backgroundActs", (h) => h.backgroundActs(() => undefined)],
+        ["backgroundAnswer", (h) => h.backgroundAnswer({ session: 4, ask: 1 }, "allow", 1500)],
+        ["backgroundSet", (h) => h.backgroundSet("exchange", false)],
+        ["backgroundList", (h) => h.backgroundList(() => undefined)],
+        ["signedAsks", (h) => h.signedAsks(() => undefined)],
+        ["signedElsewhere", (h) => h.signedElsewhere(() => undefined)],
+        ["signedAnswer", (h) => h.signedAnswer({ session: 4, ask: 1 }, "allow", 1500)],
+        ["signedSet", (h) => h.signedSet("activity", true, 2100)],
+        ["signedList", (h) => h.signedList(() => undefined)],
+        ["signedMissed", (h) => void h.signedMissed()],
+        ["signedTold", (h) => h.signedTold(["cd".repeat(32)])],
+        ["eraseTaken", (h) => h.eraseTaken(() => undefined)],
+        ["eraseKept", (h) => void h.eraseKept()],
+    ];
+    /** What the dock's page tells its hooks (`made` does both): the way to the plugins, and who is signed in. */
+    const TOLD = ["connect", "began"];
+    it("EVERY HOOK THERE IS has its row in a table of this file: none can ask where no test looks", () => {
+        const { hooks } = made();
+        expect(Object.keys(hooks).sort()).toEqual([...WATCHED, ...CALLED, ...LIVELY, ...OF_THE_FRAME].map(([name]) => name).concat(TOLD).sort());
+    });
+    it("WITH EVERY ONE OF THEM USED, the plugins that were asked, pressed, listened to or opened a live query of are the dock's own, the store's, the fuel's, the wallet's, profiles', the key directory's, the hosts registry's, the role registry's, and the auth service handed in; no other", async () => {
+        const { hooks, asked, pressed, listened, lives, heard } = made();
+        for (const [, open] of WATCHED) watching(open(hooks));
+        for (const [, use] of [...LIVELY, ...OF_THE_FRAME]) void use(hooks);
+        for (const [, call] of CALLED) await call(hooks);
+        await turn();
+        const apps = [...asked, ...pressed].map(([app]) => app).concat(listened, lives.map((one) => one.app), [...heard.keys()].map((key) => key.split(" ")[0]));
+        expect([...new Set(apps)].sort()).toEqual(["appstore", "auth-multi", "home", "hosts", "key-roots", "profiles", "roles", "tokens", "vserver"]);
     });
 });
 
@@ -260,42 +305,27 @@ describe("what the live hooks make of a plugin's answer", () => {
         for (const none of [null, undefined, 7]) expect((await first((h) => h.settingsFile, none)).data).toBeNull();
         for (const not of ["0", "zz", "00 ff"]) expect((await first((h) => h.settingsFile, not)).error?.reason, not).toBe("not bytes");
     });
-    it("A CONTACT: yes only where the plugin answers a contact that is that very account; none, another account's, or anything else is no", async () => {
-        expect(await first((h) => h.isContact("bob22"), { account: "bob22", nickname: "Bob", note: "", addedAt: 7, displayName: "", bio: "", picture: "", pictureBlock: 0 })).toEqual(answered(true));
-        for (const not of [null, undefined, {}, { account: "carol3" }, { isContact: true }, { user: "alice1", isContact: true }, true, "bob22"]) expect((await first((h) => h.isContact("bob22"), not)).data, JSON.stringify(not)).toBe(false);
-    });
-    it("a contact that could not be asked is a failure in the plugin's words, never 'not a contact'", async () => {
-        const failed = await first((h) => h.isContact("bob22"), () => {
-            throw new Error("not-signed-in");
-        });
-        expect([failed.data, failed.error?.reason]).toEqual([undefined, "not-signed-in"]);
-    });
-    it("THE CONTACT IS ASKED WITHOUT THE DOCK'S LIVE QUERIES: none of them is of Contacts, none is fetched for it, and no live query is opened", async () => {
+    it("THE KEYS THAT CHANGED ARE ASKED WITHOUT THE DOCK'S LIVE QUERIES: none is fetched for them, and no live query is opened; the dock's live queries are these eight", async () => {
         let fetched = 0;
         const plugins = door();
-        plugins.answers(() => ({ account: "bob22" }));
+        plugins.answers(() => ({ keys: [], more: true, full: [] }));
         const hooks = hooksLive(() => (fetched++, Promise.reject(new Error("not fetched"))));
         hooks.connect(plugins.way);
         hooks.began("alice1");
-        const bob = watching(hooks.isContact("bob22"));
+        const keys = watching(hooks.changedKeys);
         await turn();
-        expect([bob.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered(true)], 0, 0, ["app", "apps", "categories", "featured", "fuel", "money", "myApps", "provider"]]);
+        expect([keys.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered({ keys: [], more: true, full: [] })], 0, 0, ["app", "apps", "categories", "featured", "fuel", "money", "myApps", "provider"]]);
     });
-    it("what is read once: the accounts of a host's registry, and an invitation's yes only where the plugin says `true`", async () => {
+    it("what is read once: the accounts of a host's registry", async () => {
         const { hooks, answers } = made();
         answers(() => ["files4", "files4", "alice1"]);
         expect([await hooks.claimants("files.example"), await hooks.myHosts()]).toEqual([["files4", "alice1"], ["files4", "alice1"]]);
         answers(() => ["files4", "Not A Name"]);
         expect([await hooks.claimants("files.example"), await hooks.myHosts()]).toEqual([[], []]);
-        for (const [said, made_] of [[true, true], [false, false], ["true", false], [1, false], [null, false]] as const) {
-            answers(() => said);
-            expect(await hooks.madeMe(7), String(said)).toBe(made_);
-        }
         answers(() => {
             throw new Error("no answer");
         });
         await expect(hooks.claimants("files.example")).rejects.toThrow("no answer");
-        await expect(hooks.madeMe(7)).rejects.toThrow("no answer");
     });
     it("A QUESTION THAT FAILED is said with the plugin's own words and nothing is asked again by itself; `retry` asks again, and the answer is handed to the same watch", async () => {
         vi.useFakeTimers();
@@ -322,47 +352,7 @@ describe("what the live hooks make of a plugin's answer", () => {
     });
 });
 
-describe("when the live hooks ask again by themselves: a plugin's event, and nothing else", () => {
-    it("A CONTACT, when the plugin says the contacts changed: FIRST that the answer handed before holds no longer, then the answer now; no other event of any plugin asks", async () => {
-        const { hooks, asked, answers, tells, heard } = made();
-        let contacts = ["bob22"];
-        answers((_app, _method, args) => (contacts.includes((args as { account: string }).account) ? args : null));
-        const bob = watching(hooks.isContact("bob22"));
-        await turn();
-        contacts = [];
-        tells("appstore", "changed");
-        tells("contacts", "changed");
-        expect(bob.items).toEqual([answered(true)]);
-        tells("contacts", "contacts_changed");
-        // (At once, before anything is answered: whoever keeps the old answer lets go of it now.)
-        expect(bob.items).toEqual([answered(true), { pending: false, followed: false }]);
-        await turn();
-        expect(bob.items[2]).toEqual(answered(false));
-        expect([asked, [...heard.keys()]]).toEqual([[["contacts", "contact", { account: "bob22" }], ["contacts", "contact", { account: "bob22" }]], ["contacts contacts_changed"]]);
-    });
-    it("a contact's watch that is stopped when it is told so is not asked for again", async () => {
-        const { hooks, asked, tells } = made();
-        const stop: (() => void)[] = [];
-        const items: Live<boolean>[] = [];
-        stop.push(hooks.isContact("bob22")((now) => void (items.push(now), now.data === undefined && !now.error && stop[0]())));
-        await turn();
-        tells("contacts", "contacts_changed");
-        await turn();
-        expect([asked, items]).toEqual([[["contacts", "contact", { account: "bob22" }]], [answered(false), { pending: false, followed: false }]]);
-    });
-    it("the contacts change while NOBODY IS SIGNED IN: nothing is asked and nothing more is said; asked again for whoever signs in next", async () => {
-        const { hooks, asked, tells } = made();
-        const once: Asked = ["contacts", "contact", { account: "bob22" }];
-        const bob = watching(hooks.isContact("bob22"));
-        await turn();
-        hooks.began(null);
-        const said = bob.items.length;
-        tells("contacts", "contacts_changed");
-        await turn();
-        expect([asked, bob.items.length - said]).toEqual([[once], 0]);
-        hooks.began("carol3");
-        expect(asked).toEqual([once, once]);
-    });
+describe("a plugin's event: handed on to whoever listens, and nothing is asked for it", () => {
     it("A CHANGE OF MEMBERS is handed on with the block the plugin says it is of (read at that block or after), and only to whoever listens to that service", async () => {
         const { hooks, asked, tells } = made();
         const multi = watching(hooks.members("auth-multi"));
@@ -385,7 +375,7 @@ describe("another account (the dock closed its channels): every watch that is op
         watching(hooks.members("auth-multi"));
         const stopped = watching(hooks.rolesOf("carol3"));
         stopped.stop();
-        await hooks.madeMe(7);
+        await hooks.myHosts();
         await turn();
         const before = asked.length;
         const first = open.map((watch) => watch.items[0]);
@@ -431,22 +421,6 @@ describe("another account (the dock closed its channels): every watch that is op
         // (Somebody signs in again: asked for them.)
         hooks.began("carol3");
         expect(asked).toEqual([once, once, once, once]);
-    });
-    it("A CONTACT IS OF WHO IS SIGNED IN, AND THE ANSWER NAMES NOBODY: one on its way when another account signs in is nobody's (never the list of the one before under this one's name), and it is asked again for the account now signed in", async () => {
-        const { hooks, asked, answers } = made();
-        const late: ((said: unknown) => void)[] = [];
-        answers(() => new Promise((said) => late.push(said)));
-        const bob = watching(hooks.isContact("bob22"));
-        const once: Asked = ["contacts", "contact", { account: "bob22" }];
-        hooks.began("carol3");
-        // (alice1's list had bob22: said after carol3 signed in.)
-        late[0]({ account: "bob22" });
-        await turn();
-        const meanwhile = bob.items.map((item) => item.data);
-        // (carol3's has not.)
-        late[1](null);
-        await turn();
-        expect([meanwhile, bob.items.map((item) => item.data), asked]).toEqual([[undefined], [undefined, false], [once, once]]);
     });
     it("the same supervisor given again is not listened to twice; another one is listened to anew", async () => {
         const { hooks, way, tells } = made();

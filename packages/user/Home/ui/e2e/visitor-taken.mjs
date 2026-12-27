@@ -41,7 +41,7 @@ import { ENGINE, HOME, T, browser, check, dockEars, done, originOf, root, shots,
 const PUBLIC_APP = process.env.PUBLIC_APP ?? "appstore";
 const GATED_APP = process.env.GATED_APP ?? "tokens";
 const MUTE = "/page/mute";
-const CALL = "Sign up / Sign in";
+const CALL = "Sign in";
 const PLACE = `/@${GATED_APP}/`;
 const SIGN_IN_ORIGIN = `https://supervisor.${root}`;
 const SIGN_IN = (u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html";

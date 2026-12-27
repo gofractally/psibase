@@ -37,13 +37,15 @@ describe("which names are the node's own services", () => {
 });
 
 describe("THE NAME THE ADDRESS GIVES (destination.ts `readDestination`)", () => {
-    it("`app=x-events` is taken for NO APP: the destination is the front door, as for any name that is not taken, and the name is kept apart for the page to say", () => {
+    it("`app=x-events` is taken for NO APP: nothing of the link goes on, the name is kept apart for the page to say, and THIS destination alone is one the page does not act for (not explicit)", () => {
         // FAULT (the node's-own branch taken out of `readDestination`): red here: the app is `x-events`, at the path the link wrote, and explicit.
+        // FAULT (a refused name made explicit, as an address with no name is): red here.
+        // FAULT (the app beside a refused name another than the dock): red here.
         for (const [query, name] of [
             ["app=x-events&path=/subscribe", "x-events"],
             ["app=x-admin", "x-admin"],
         ])
-            expect(readDestination(new URLSearchParams(query)), query).toStrictEqual({ app: "www", path: "/", explicit: false, refused: name });
+            expect(readDestination(new URLSearchParams(query)), query).toStrictEqual({ app: "home", path: "/", explicit: false, refused: name });
     });
 
     it("a name that is an app's is taken as before, whatever `x` is in it, and nothing is refused", () => {
@@ -51,9 +53,13 @@ describe("THE NAME THE ADDRESS GIVES (destination.ts `readDestination`)", () => 
         for (const app of ["ax-b", "xevents", "tokens"]) expect(readDestination(new URLSearchParams({ app, path: "/p" })), app).toStrictEqual({ app, path: "/p", explicit: true });
     });
 
-    it("no name, a text that is no name, and this host's own name: the front door as before, AND NO NAME IS SAID TO BE REFUSED (the page is its ordinary self there)", () => {
-        // FAULT (every name that is not taken is kept as `refused`): red here at each of the three.
-        for (const query of ["", "app=Not%20A%20Name", "app=supervisor&path=/x"]) expect(readDestination(new URLSearchParams(query)), query).toStrictEqual({ app: "www", path: "/", explicit: false });
+    it("NO NAME IN THE ADDRESS IS THE DOCK'S ADDRESS: no name, a text that is no name, and this host's own name are each `app=home&path=/`, AND NO NAME IS SAID TO BE REFUSED", () => {
+        for (const query of ["", "app=Not%20A%20Name", "app=supervisor&path=/x"]) {
+            // FAULT (the default not explicit; the default at another path; the default another app than the dock; every name that is not taken kept as `refused`): red here at each of the three.
+            expect(readDestination(new URLSearchParams(query)), query).toStrictEqual({ app: "home", path: "/", explicit: true });
+            // FAULT (a NAMED app's destination no longer explicit: the dock named and the dock by default differ): red here.
+            expect(readDestination(new URLSearchParams(query)), query).toStrictEqual(readDestination(new URLSearchParams("app=home&path=/")));
+        }
     });
 });
 
@@ -107,8 +113,8 @@ describe("THE NAME THE PAGE REFUSES, AND WHICH ONE IT SAYS (`refusedName`)", () 
     };
 
     it("THE LINK'S NAME IS A NODE'S OWN SERVICE, whoever answers for it: THE LINK'S name is refused, and the node is asked nothing", async () => {
-        const n = node({ "x-events": "x-other", www: "x-other" });
-        // FAULT (`refused` not looked at): red here: nothing is refused, the destination having fallen to the front door.
+        const n = node({ "x-events": "x-other", home: "x-other" });
+        // FAULT (`refused` not looked at): red here: nothing is refused, the destination being one the page does not act for.
         expect(await refusedName(readDestination(new URLSearchParams("app=x-events&path=/")), n.ask)).toBe("x-events");
         // FAULT (the node asked first, and its answer said): red here, and above (`x-other`).
         expect(n.asked).toEqual([]);
@@ -126,11 +132,14 @@ describe("THE NAME THE PAGE REFUSES, AND WHICH ONE IT SAYS (`refusedName`)", () 
         expect(await refusedName(readDestination(new URLSearchParams("app=tokens&path=/")), n.ask)).toBeUndefined();
     });
 
-    it("NO NAME IN THE ADDRESS (the front door): the node is not asked about a name nobody gave, and nothing is refused", async () => {
-        const n = node({ www: "x-events" });
-        // FAULT (the node asked whether or not the address gave the name): red at both lines.
-        expect(await refusedName(readDestination(new URLSearchParams("")), n.ask)).toBeUndefined();
-        expect(n.asked).toEqual([]);
+    it("NO NAME IN THE ADDRESS: THE NODE IS ASKED WHO ANSWERS FOR THE DOCK, once; a node's own service that answers for it is refused, and where an app's host answers nothing is", async () => {
+        const own = node({ home: "x-events" });
+        // FAULT (the node not asked about a destination the address did not name): red here: nothing is refused.
+        expect(await refusedName(readDestination(new URLSearchParams("")), own.ask)).toBe("x-events");
+        // FAULT (the node asked twice at one start of the page): red here.
+        expect(own.asked).toEqual(["home"]);
+        // FAULT (the destination's own name refused where the node names none): red here.
+        expect(await refusedName(readDestination(new URLSearchParams("")), node({}).ask)).toBeUndefined();
     });
 
     it("what the page says, and its one press", () => {

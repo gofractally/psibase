@@ -54,9 +54,9 @@
 //   4. a Send from the wallet: one transaction, taken; the balance is one less.
 //   1b. THE INVITATION the node's own sign-up goes through is A HOST'S: its page said a welcome gift from the host,
 //      by the host's name, named no account and spoke of no favor; and Home's welcome after it is Profile's page
-//      alone (nobody invited: no Contacts step, no Favor step).
+//      alone, naming nobody (no Contacts step, no Favor step).
 //   6. (INVITE_LINKS) A PERSON'S INVITE: its page names who invites and the favor that comes of it; the person who
-//      takes it is in Home as themselves, and the welcome has all three pages, Contacts and Favor about the inviter.
+//      takes it is in Home as themselves, and the welcome is Profile's page alone here too, naming nobody.
 //      A sign-up that STARTS AT THE INVITE'S LINK never passed a page of Home before the account was made: the
 //      person presses nothing after making the passkey, the passkey is asked for once, and the only thing the node
 //      is asked that it has not got is whether a request of Home's waits (one 404, the question itself).
@@ -461,7 +461,7 @@ const walk = async (view) => {
             const gives = new RegExp(`A welcome gift from ${name.replace(/\./g, "\\.")}: [\\d.]+ psi, and [\\d.]+ psi of fuel to get started\\.`).exec(invitation.words);
             check(gives, `the invitation's page does not say what the host gives, by the host's name: "${invitation.words.slice(0, 300)}"`);
             const welcome = await welcomeOf(page);
-            check(welcome?.step?.app === "profiles" && welcome.inviter === "" && welcome.at === 0, `Home's welcome after a host's sign-up: ${JSON.stringify(welcome)}`);
+            check(welcome?.step?.app === "profiles" && !("inviter" in welcome) && !("invite" in welcome) && welcome.at === 0, `Home's welcome after a host's sign-up: ${JSON.stringify(welcome)}`);
             // "Not now" on Profile's page: the welcome is over, with no page of Contacts or of Favor after it.
             await notNow("profiles");
             await page.waitForTimeout(2500);
@@ -750,7 +750,7 @@ const walk = async (view) => {
             const wentFrom = went.length;
             try {
                 await step(
-                    `A PERSON'S INVITE (made by ${maker})${stale ? ", IN A BROWSER THAT KEPT ANOTHER NETWORK'S RECORDS" : ""}: its page names @${maker} and "Favor from @${maker}"; a second new person takes it with a passkey, is in Home as themselves with nothing more to press and no second use of the passkey, and the welcome has all three pages, Contacts and Favor about @${maker}`,
+                    `A PERSON'S INVITE (made by ${maker})${stale ? ", IN A BROWSER THAT KEPT ANOTHER NETWORK'S RECORDS" : ""}: its page names @${maker} and "Favor from @${maker}"; a second new person takes it with a passkey, is in Home as themselves with nothing more to press and no second use of the passkey, and the welcome is Profile's page alone, naming nobody`,
                     async () => {
                         await page.goto(/^https?:/.test(link) ? link : `https://${link}`);
                         const { invitation: words, did, took } = await through(B);
@@ -764,14 +764,12 @@ const walk = async (view) => {
                         check(!deviceB.asked.some((a) => a.op === "get"), `the passkey was asked for again after it was made: ${deviceB.asked.map((a) => `${a.op} at ${new URL(a.top).host}`).join(", ")}`);
                         check(!(await visible(page, "[data-continue]")), `Home offers "${(await page.locator("[data-continue]").first().innerText().catch(() => "")).trim()}": this browser cannot act as ${B} there`);
                         const welcome = await welcomeOf(page);
-                        check(welcome?.inviter === maker && welcome.at === 0 && welcome.step?.app === "profiles", `Home's welcome after ${maker}'s invite: ${JSON.stringify(welcome)}; Home is at ${page.url().slice(0, 120)}`);
+                        check(welcome && !("inviter" in welcome) && !("invite" in welcome) && welcome.at === 0 && welcome.step?.app === "profiles", `Home's welcome after ${maker}'s invite: ${JSON.stringify(welcome)}; Home is at ${page.url().slice(0, 120)}`);
+                        // "Not now" on Profile's page: the welcome is over, with no page of Contacts or of Favor after it.
                         await notNow("profiles");
-                        const contacts = await notNow("contacts", `@${maker}`);
-                        check(contacts.includes(`Add @${maker} as a contact?`), `Contacts' welcome page says: "${contacts.slice(0, 200)}"`);
-                        const favor = await notNow("favor", `@${maker}`);
-                        check(favor.includes(`@${maker}`) && !/Nobody was named/.test(favor), `Favor's welcome page says: "${favor.slice(0, 200)}"`);
                         await page.waitForTimeout(1500);
-                        check(!(await welcomeOf(page, 0)), "the welcome goes on after Favor's page");
+                        const after = await welcomeOf(page, 0);
+                        check(!after && !page.frames().some((f) => ["contacts", "favor"].some((app) => f.url().startsWith(originOf(app)))), `after Profile's page the welcome goes on: ${JSON.stringify(after)}`);
                         // WHAT THE NODE WAS ASKED THAT IT HAD NOT GOT, of what the vault's documents hand each other: only
                         // whether a request of Home's waited (none does: no page of Home was passed before the account).
                         const empty = said.slice(heard).filter((line) => /^404 POST vault\/common\/transit\//.test(line));
@@ -796,7 +794,7 @@ const walk = async (view) => {
                             complained.length ? `on the way in the pages' consoles said ${complained.length} time(s) that a login could not be signed or a plugin not fetched: ${[...new Set(complained.map((line) => line.replace(/[A-Za-z0-9_:#]{10,}/g, "…").slice(0, 80)))].join(" | ")}` : "",
                         ].filter(Boolean);
                         check(unasked.length === 0, unasked.join("; AND "));
-                        return `${B}: "${words.words.slice(0, 120)}"; Home made no round by itself and never held its apps back; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}; in Home ${(took / 1000).toFixed(1)} s after their last press`;
+                        return `${B}: "${words.words.slice(0, 120)}"; Home made no round by itself and never held its apps back; the welcome: Profile's page alone; the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}; in Home ${(took / 1000).toFixed(1)} s after their last press`;
                     },
                 );
             } finally {

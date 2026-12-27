@@ -4,8 +4,8 @@
 // draws them everywhere, and AT THE ROW'S END A CLOSE that is always drawn (a phone has no hover). A press on the row
 // brings the app to the front; a press on the close takes its frame away. The one in front is marked. WITH NO APP
 // OPEN THAT PART IS NOT THERE: no list, no rule, no sentence.
-// THEN, always: Home (the home screen, where the person's apps are and are arranged), "Get more apps" (the store),
-// and the network's website (website.ts). Before all of it, where there are any, the rows of pwa.ts.
+// THEN, always: Home (the home screen, where the person's apps are and are arranged) and "Get more apps" (the
+// store), the panel's last row. Before all of it, where there are any, the rows of pwa.ts.
 //
 // WIDE: a list. A PHONE: the same apps as a grid with Home first, and each cell carries its close in its corner; the
 // close is a control of 44 x 44 there, as every control of a phone's is (dock.css).
@@ -26,8 +26,6 @@ export type NetPanel = {
     open: readonly PanelApp[];
     /** The app in front; undefined: the dock's own page. */
     front: string | undefined;
-    /** The network's website: its row's words and its address. */
-    website: { label: string; href: string };
 };
 
 /** What a close is pressed by: this attribute names the app. A row and a cell are pressed by `data-open`, as every row of the dock's that opens an app. */
@@ -52,8 +50,5 @@ export const netPanel = (el: El, mark: (app: string, name: string) => Node, pane
         ...apps,
         // (More apps are in the store: its own page, like any app's. While that page is open it is one of the rows above, and marked there.)
         el("button", { class: "item", type: "button", id: "net-store", "data-do": "net-store", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps")),
-        el("div", { class: "rule" }),
-        // (A link, in this tab: the network's front page takes Home's place, and Back returns here.)
-        el("a", { class: "item dim", id: "net-website", href: panel.website.href, target: "_top" }, panel.website.label),
     ];
 };

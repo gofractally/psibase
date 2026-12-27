@@ -53,6 +53,36 @@ export const adopting = async (adopt: () => Promise<unknown>, keyPutHere: boolea
     }
 };
 
+/** What signing an account in with a key the person brought as a key file asks, each for the account and the key the caller has. */
+export type BroughtDoors<T> = {
+    /** The vault keeps the key under the account's name (passkey.ts `keepBroughtInVault`): the name it keeps the key under. */
+    keep: () => Promise<string>;
+    /** The plugins are told of the account with its key (`adoptAccountFor`, by `adopting`): they check both and sign the account's login. */
+    adopt: () => Promise<T>;
+    /** The vault takes the account's name off that key again (passkey.ts `dropBroughtInVault`). */
+    drop: (publicKey: string) => Promise<void>;
+    /** Told what failed where the name could not be taken off. */
+    warn: (failure: unknown) => void;
+};
+
+/**
+ * SIGNS AN ACCOUNT IN WITH A KEY THE PERSON BROUGHT AS A KEY FILE: THE VAULT FIRST, THE PLUGINS AFTER
+ * (gofractally/psibase#3409). The vault is handed the key WITH THE ACCOUNT'S NAME before the plugins see it, so that
+ * at no moment the account is signed in with its key kept under no name, which no sign-out would take. Where the
+ * vault does not keep it, the plugins are not told and the vault's own words are the failure. Where the plugins then
+ * refuse the account, the name comes off the key again and the plugins' failure is the one that is said, whatever
+ * became of the taking off (a key that stays is still named: its account's sign-out takes it).
+ */
+export const bringing = async <T>(doors: BroughtDoors<T>): Promise<T> => {
+    const publicKey = await doors.keep();
+    try {
+        return await doors.adopt();
+    } catch (e) {
+        await doors.drop(publicKey).catch(doors.warn);
+        throw e;
+    }
+};
+
 /** The two things asked of host:login on the way into an app, each for the app and the account the caller has. */
 export type LoginWays = {
     /** `loginFor`: an account the plugins know is logged in. */

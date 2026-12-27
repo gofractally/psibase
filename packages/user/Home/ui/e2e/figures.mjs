@@ -471,7 +471,7 @@ const signUp = async (tab, name, toSignIn, not) => {
 await step(`1. ${A} signs up by the host's invitation and is in Home`, async () => {
     await page.goto(`${HOME}/`);
     const first = page;
-    page = await signUp(first, A, () => press(first, first.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out"));
+    page = await signUp(first, A, () => press(first, first.getByText("Sign in", { exact: true }).first(), "Home, signed out"));
     return `in Home as ${A}`;
 });
 

@@ -1,5 +1,5 @@
 // HOW THE DOCK'S PAGE (main.ts) USES THE OPEN APPS, THE PANEL AND THE STARS OF BEFORE. main.ts is the page itself and
-// is not loaded here: it is read, as website.test.ts and own-address.test.ts read it. What open-apps.ts, net-panel.ts
+// is not loaded here: it is read, as own-address.test.ts reads it. What open-apps.ts, net-panel.ts
 // and starred.ts do is held by their own tests; here, that the page hands them what is its own and goes through them.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

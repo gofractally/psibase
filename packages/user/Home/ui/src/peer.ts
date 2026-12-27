@@ -11,8 +11,8 @@
 //   - a blob for app Y is handed to Y's pages only, and only to those that said `present`;
 //   - the node, for its part, passes what (A, X) sent to (B, X) and to no other label of B.
 //
-// WHO MAY REACH THE ACCOUNT. The account's contacts are on its device (the Contacts app's plugin), which the node
-// cannot see: so the gate is HERE, in the dock of the account that is asked.
+// WHO MAY REACH THE ACCOUNT. The account's contacts are on its device (kept by an app of the account's), which the
+// node cannot see: so the gate is HERE, in the dock of the account that is asked.
 //   - "Are you there for this app?" is answered (yes) only to an account that is one of this account's contacts,
 //     and only for an app that is reachable now. To anybody else nothing is said, as when nobody is here.
 //   - A blob from a contact, from the account's own other devices, or in answer to something this account's app

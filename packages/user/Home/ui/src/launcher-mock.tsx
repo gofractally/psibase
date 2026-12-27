@@ -95,7 +95,6 @@ import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
-import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
 /** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
@@ -190,9 +189,8 @@ const ACT_WORDS: Record<string, string> = {
     teams: "Kept you in the call",
 };
 const ACT_FUEL = "40000";
-/** The network, as the bar's picture names it; and where its website would be. */
+/** The network, as the bar's picture names it. */
 const NETWORK = "Psibase";
-const SITE = { protocol: "https:", host: "home.psibase.example" };
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN_AT_START = ["mail", "forum", "tokens"];
 /** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the store's order. */
@@ -324,7 +322,6 @@ const fillPanel = () => {
             first: [],
             open: open.list().map((app) => ({ app, name: nameOf(app), about: lineOf(app) })),
             front: front(),
-            website: websiteRow(NETWORK, SITE),
         }),
     );
     const section = $("panel-net");
@@ -610,10 +607,8 @@ document.addEventListener("click", (event) => {
         }
         return;
     }
-    const row = inPanel ? target.closest<HTMLElement>("[data-open], [data-do], a") : null;
+    const row = inPanel ? target.closest<HTMLElement>("[data-open], [data-do]") : null;
     if (row) {
-        // (The mock has no website of the network's to go to: the row is drawn, and leads nowhere.)
-        if (row.tagName === "A") return event.preventDefault();
         closePanel();
         if (row.dataset.open) {
             show(row.dataset.open);

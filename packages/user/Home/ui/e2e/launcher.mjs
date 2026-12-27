@@ -422,7 +422,7 @@ let mine = [];
 await step(`1. ${A} signs up by the host's invitation and is in Home: the home screen shows the account's apps as the store says them, and the App Store`, async () => {
     await page.goto(`${HOME}/`);
     const first = page;
-    page = await signUp(first, A, () => press(first, first.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out"));
+    page = await signUp(first, A, () => press(first, first.getByText("Sign in", { exact: true }).first(), "Home, signed out"));
     await toFront();
     listed = (await storeSays('{ apps(first: 64, category: "", search: "") { edges { node { account name line } } } }')).apps.edges.map((edge) => edge.node);
     need(listed.length > 3, `the store's service lists ${listed.length} app(s): the walk needs more`);
@@ -705,7 +705,7 @@ await step(`6. ${A} signs out and in again: the layout is as it was left`, async
     need(copy.length === 1, `signed out, the device's copies of settings that hold a layout: ${copy.join(", ") || "none"} (sign-out removes keys, not data)`);
     lastOpened = undefined;
     const asked = soft.asked.length;
-    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     const back = await backAs(page, A);
     page = back.home;
     await toFront();

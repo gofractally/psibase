@@ -10,12 +10,7 @@ const fields = new Map([
         "user", "issuer", "creditor", "debitor", "custodian", "trustee", "beneficiary", "asker", "sender",
         "from_holder", "from_owner", "to_holder", "to_owner", "by", "app", "asked_of", "account", "keeper", "party",
     ])],
-    ["exchange", new Set(["user", "issuer"])],
-    ["favor", new Set(["account", "peer", "from", "to", "payee"])],
-    ["contacts", new Set(["account", "app"])],
     ["profiles", new Set(["account", "app"])],
-    ["chat", new Set(["account", "user", "admin", "peer", "from", "to", "last_from"])],
-    ["invite", new Set(["account"])],
     ["ipfs", new Set(["account"])],
 ]);
 

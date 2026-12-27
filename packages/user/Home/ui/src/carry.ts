@@ -1239,7 +1239,7 @@ export const carrier = (deps: {
                 // records as it answers), and the state of the host the dock's own channel is attached to.
                 // `unavailable`: THE FRAME CANNOT SAY, AND THAT IS NOTHING SAID YET. It is not "nobody": the frame
                 // could not read its record (WebKit, where the key of that record is not there yet: an account that
-                // has just arrived by an invite's link), and the host it starts all the same says who it runs as a
+                // has just arrived by the link that made it), and the host it starts all the same says who it runs as a
                 // moment later, an account or nobody. Taken for "nobody", the dock set out on a round through the
                 // sign-in page that nobody needed (gofractally/psibase#3208). The wait goes on as it was (`deviceWait`).
                 const answer = m.payload as { kind?: unknown; user?: unknown; unavailable?: unknown };

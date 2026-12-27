@@ -96,10 +96,13 @@ export const terminalNote = (account: string): Promise<TerminalNote> =>
     ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
 /**
- * Whether the vault keeps a signing key for the account at all. (When a
- * transaction found no key the network takes and the vault does keep one,
- * the one it keeps is from before the account's key was replaced.)
- * Undefined if the vault could not be asked.
+ * Whether the vault's frame in this page keeps a signing key for the account
+ * THAT STILL STANDS: one kept since the account last left this browser, by
+ * the account's epoch as the frame reads it now (Vault ui keystore.ts
+ * `keepsAccountKey`). A key from before that signs nothing, and is not said
+ * to be kept. (When a transaction found no key the network takes and the
+ * vault does keep one, the one it keeps is from before the account's key was
+ * replaced.) Undefined if the vault could not be asked.
  */
 export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
     ask<{ kept?: boolean }>({ op: "pk/keeps-account-key", account }).then(
@@ -116,6 +119,23 @@ export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
  * console, and the page went on to its signed-out screen.
  */
 export const forgetVaultKey = (account: string): Promise<void> => ask<unknown>({ op: "pk/forget-account", account }).then(() => undefined);
+
+/**
+ * A KEY THE PERSON BROUGHT AS A KEY FILE IS HANDED TO THE VAULT WITH THE NAME OF THE ACCOUNT IT IS FOR
+ * (gofractally/psibase#3409; Vault ui passkey/ops.ts `pk/keep-brought`): the vault keeps it under that name, so that
+ * it goes when the account is signed out of this browser. The plugins hand the vault the same key afterwards and name
+ * nobody; kept by them alone, no sign-out reached it. The name the vault keeps the key under, as it answers it.
+ * REJECTS, IN THE VAULT'S OWN WORDS, where the vault did not keep it (the browser does not keep what the vault has to
+ * remember about the account; the frame gave no answer): the plugins are then not told (adopt-tries.ts `bringing`).
+ */
+export const keepBroughtInVault = (account: string, privateKey: string): Promise<string> =>
+    ask<{ publicKey?: unknown }>({ op: "pk/keep-brought", account, privateKey }).then((answer) => {
+        if (typeof answer.publicKey !== "string") throw new Error("The vault did not say which key it kept.");
+        return answer.publicKey;
+    });
+
+/** The plugins refused the account that key was brought in for: the vault takes the account's name off it again, and deletes a key that then names nobody (`pk/drop-brought`). */
+export const dropBroughtInVault = (account: string, publicKey: string): Promise<void> => ask<unknown>({ op: "pk/drop-brought", account, publicKey }).then(() => undefined);
 
 /**
  * Whether the vault's frame in this page sees the vault's own storage. Where
@@ -191,9 +211,13 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
  * unread, in the address of the vault's page (enter.ts `signer`). Nothing
  * where the frame shares the vault's storage, keeps a key, or could not be
  * asked: the visit is then as it always was.
+ * `refused`: THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY (main.ts
+ * `enterApp`, and nowhere else). The frame is told so with this request: a
+ * key it keeps is then not the one the network takes, and does not hold its
+ * request back.
  */
-export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
-    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+export const vaultKeyRequest = (account: string, refused = false): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account, ...(refused ? { refused: true } : {}) }).then(
         (answer) => (typeof answer.request === "string" ? answer.request : undefined),
         () => undefined,
     );
@@ -382,8 +406,11 @@ export type Resume =
     /**
      * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
      * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     * `pressed`: the log-in was A PERSON'S PRESS ON THIS PAGE (once-more.ts `pressedLogIn`): only after such a log-in
+     * is the vault's own page told that the account is their choice for the app. The tab's own word, kept as
+     * `renewed` is; a log-in the page asks for by itself leaves it out.
      */
-    | { kind: "signin"; name: string; renewed?: true }
+    | { kind: "signin"; name: string; renewed?: true; pressed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }
@@ -403,20 +430,6 @@ export interface Carried {
 interface Hop {
     state: string;
     resume: Resume;
-    /** The app and the new account the vault's page was asked to make keys ready for (`makePasskey`). */
-    grantFor?: { app: string; account: string };
-}
-
-/**
- * A new account's keys for an app's pages, sealed by the vault's passkey
- * page to the vault's frame in that app's entering page. This page cannot
- * read it. It is good for this account entering this app and nothing else,
- * and is held by the one page load that came back with it: never stored.
- */
-export interface SealedGrant {
-    app: string;
-    account: string;
-    sealed: string;
 }
 
 // THE VISITOR CHOSE "OTHER OPTIONS" ON THIS PAGE: the vault's page is told so with the address it is sent
@@ -463,7 +476,7 @@ const wayWord = (): { other?: "1" | "0" } => (way === "key" ? { other: "1" } : w
  * was doing is kept for this tab, under a value the return must carry: a
  * link from elsewhere cannot make this page carry anything on.
  */
-const toVaultPage = async (params: Record<string, string>, resume: Resume, grantFor?: Hop["grantFor"]): Promise<never> => {
+const toVaultPage = async (params: Record<string, string>, resume: Resume): Promise<never> => {
     // Where the vault's frame in this page does not share the storage of
     // the vault's own page (a browser that keeps a framed origin's storage
     // apart), what the passkey unlocks there is carried back sealed to the
@@ -486,7 +499,7 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
         throw new VaultSilent();
     });
     if (typeof carry.request === "string") params = { ...params, to: carry.request };
-    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
+    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume } satisfies Hop));
     // (In place of this page: the vault's page has its own way back, and Back from the app is not to land here.)
     leave(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`, true);
     return new Promise<never>(() => undefined);
@@ -495,8 +508,6 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
 export interface Returned {
     resume: Resume;
     unlocked?: Unlocked;
-    /** The vault's page made the new account's keys ready for the app, as it was asked to. */
-    grant?: SealedGrant;
     /** Why there is nothing unlocked: Cancelled, Unsupported or another error. */
     error?: Error;
 }
@@ -517,11 +528,10 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     // What the vault's page sealed for the vault's frame in this page, if
     // it had to (`toVaultPage`): the fragment is the vault's, passed on
     // unread and taken out of the address with the rest.
+    // (ONE FIELD OF IT IS TAKEN, `pkg`. Any other goes out of the address with the rest and to nobody: the vault's
+    // page of before could write a `vg` beside it, and a return that carries one is the return it is without it.)
     const fragment = new URLSearchParams(here.hash.slice(1));
     const sealed = fragment.get("pkg");
-    // And the new account's keys for the app's pages, where the vault's
-    // page was asked for them: sealed to the vault's frame under the app.
-    const sealedGrant = fragment.get("vg");
     here.hash = "";
     window.history.replaceState(window.history.state, "", here.href);
     if (!state) {
@@ -546,9 +556,7 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     if (handle) {
         if (sealed) await ask<unknown>({ op: "pk/hop-finish", handle, sealed }).catch((e) => console.warn("What the passkey unlocked did not arrive:", e));
         const unlocked = await unlockedByHandle(handle);
-        return unlocked
-            ? { resume: hop.resume, unlocked, ...(sealedGrant && hop.grantFor ? { grant: { ...hop.grantFor, sealed: sealedGrant } } : {}) }
-            : { resume: hop.resume, error: new Error("The passkey has to be used again.") };
+        return unlocked ? { resume: hop.resume, unlocked } : { resume: hop.resume, error: new Error("The passkey has to be used again.") };
     }
     return {
         resume: hop.resume,
@@ -593,29 +601,21 @@ export const canDiscardPasskey = async () => (await caps()).discard;
  * and `resume` says what to carry on with when the visitor is back.
  * `isNew`: the account does not exist yet; the vault makes its vault and
  * says its public keys. `fresh`: a passkey to take an account over.
- * `entering`: the new account is on its way into an app from the app's
- * entering page (enter.ts `newAccountParams`); the vault makes the app's
- * pages their keys in the same visit, and what comes back says so
- * (`Returned.grant`).
+ *
+ * NO APP IS NAMED TO THE VAULT'S PAGE, and it makes nothing for one on this
+ * road. A change that ever names an app here must stand behind this page's
+ * own gate on its destination (main.ts `begin`).
  */
-export const makePasskey = (
-    account: string,
-    options: { isNew: boolean; fresh: boolean; entering?: Record<string, string> },
-    resume: Resume,
-): Promise<never> => {
-    const entering = options.isNew && options.entering?.app && options.entering.enter ? options.entering : undefined;
-    return toVaultPage(
+export const makePasskey = (account: string, options: { isNew: boolean; fresh: boolean }, resume: Resume): Promise<never> =>
+    toVaultPage(
         {
             do: "create",
             account,
             ...(options.isNew ? { new: "1" } : {}),
             ...(options.fresh ? { fresh: "1" } : {}),
-            ...(entering ? { app: entering.app, enter: entering.enter } : {}),
         },
         resume,
-        entering ? { app: entering.app, account } : undefined,
     );
-};
 
 /**
  * Uses a passkey the visitor already has: `credentialId` if it is known,

@@ -12,11 +12,14 @@ import { appMayLeave, dockAddress, keepsOwnAddress, leaveInDock, linkWay, tabAdd
 const where = { protocol: "https:", host: "home.example.net:8443" };
 
 describe("the hosts of the network that keep an address of their own (`keepsOwnAddress`)", () => {
-    it("the dock, the sign-in page's host, the vault, the front page, an invitation's page, and a node's own services", () => {
-        for (const own of ["home", "supervisor", "vault", "www", "invite", "x-admin", "x-signup", "x-files"]) expect(keepsOwnAddress(own), own).toBe(true);
+    it("the dock, the sign-in page's host, the vault, and a node's own services", () => {
+        for (const own of ["home", "supervisor", "vault", "x-admin", "x-signup", "x-files"]) expect(keepsOwnAddress(own), own).toBe(true);
     });
     it("no app does, whatever it is called", () => {
         for (const app of ["teams", "forum", "accounts", "tokens", "appstore", "auth-sig", "x", "x-", "xadmin", "homes", "vault2", "", "www.evil"]) expect(keepsOwnAddress(app), app).toBe(false);
+    });
+    it("`www` AND `invite` ARE APPS LIKE ANY OTHER: a name gives neither an address of its own", () => {
+        for (const app of ["www", "invite"]) expect(keepsOwnAddress(app), app).toBe(false);
     });
 });
 
@@ -33,10 +36,16 @@ describe("a link that asks for a tab of its own (`linkWay`, `tabAddress`)", () =
         expect(linkWay("https://home.example.net:8443/ways.html", where)).toEqual({ way: "tab", href: "https://home.example.net:8443/ways.html" });
     });
     it("A HOST THAT KEEPS ITS OWN ADDRESS, and any ordinary web address, is a tab as it is: it is not made a place in the dock", () => {
-        for (const own of ["https://www.example.net:8443/", "https://vault.example.net:8443/passkey.html", "https://supervisor.example.net:8443/sign-in.html?step=manage", "https://invite.example.net:8443/i/abc#k", "https://x-admin.example.net:8443/", "https://example.org/page", "https://example.net:8443/", "https://a.teams.example.net:8443/"]) {
+        for (const own of ["https://vault.example.net:8443/passkey.html", "https://supervisor.example.net:8443/sign-in.html?step=manage", "https://x-admin.example.net:8443/", "https://example.org/page", "https://example.net:8443/", "https://a.teams.example.net:8443/"]) {
             expect(linkWay(own, where), own).toEqual({ way: "tab", href: own });
             expect(tabAddress(own, where), own).toBe(own);
         }
+    });
+    it("A LINK TO AN APP CALLED `www` OR `invite` is a place in the dock, as a link to any app is: never a tab at that host", () => {
+        expect(linkWay("https://www.example.net:8443/", where)).toEqual({ way: "dock", app: "www", path: "/" });
+        expect(tabAddress("https://www.example.net:8443/", where)).toBe("https://home.example.net:8443/@www/");
+        expect(linkWay("https://invite.example.net:8443/i/abc#k", where)).toEqual({ way: "dock", app: "invite", path: "/i/abc#k" });
+        expect(tabAddress("https://invite.example.net:8443/i/abc#k", where)).toBe("https://home.example.net:8443/@invite/i/abc#k");
     });
     it("what is not an address, or is of another scheme, opens nothing", () => {
         for (const no of ["javascript:alert(1)", "data:text/html,x", "/c/meta", "", 7, undefined, null, "ftp://example.org/x", `https://example.org/${"a".repeat(5000)}`]) {
@@ -48,16 +57,22 @@ describe("a link that asks for a tab of its own (`linkWay`, `tabAddress`)", () =
 
 describe("the app in front asks for the tab (`appMayLeave`, `leaveInDock`)", () => {
     it("ONLY AN APP WHOSE HOST KEEPS ITS OWN ADDRESS takes the tab, to a page of its own host", () => {
-        expect(appMayLeave("invite", "https://invite.example.net:8443/i/abc#secret", where)).toBe(true);
-        expect(leaveInDock("invite", "https://invite.example.net:8443/i/abc#secret", where)).toBeUndefined();
+        expect(appMayLeave("vault", "https://vault.example.net:8443/passkey.html#secret", where)).toBe(true);
+        expect(leaveInDock("vault", "https://vault.example.net:8443/passkey.html#secret", where)).toBeUndefined();
     });
     it("ANY OTHER APP DOES NOT: the page of its own host that it names is a place in the dock", () => {
         expect(appMayLeave("teams", "https://teams.example.net:8443/join/abc", where)).toBe(false);
         expect(leaveInDock("teams", "https://teams.example.net:8443/join/abc?x=1#k", where)).toEqual({ app: "teams", path: "/join/abc?x=1#k" });
         expect(appMayLeave("accounts", "https://accounts.example.net:8443/", where)).toBe(false);
     });
+    it("NOR AN APP CALLED `invite` OR `www`: its own page is a place in the dock, under the dock's bar", () => {
+        expect(appMayLeave("invite", "https://invite.example.net:8443/i/abc#secret", where)).toBe(false);
+        expect(leaveInDock("invite", "https://invite.example.net:8443/i/abc#secret", where)).toEqual({ app: "invite", path: "/i/abc#secret" });
+        expect(appMayLeave("www", "https://www.example.net:8443/", where)).toBe(false);
+        expect(leaveInDock("www", "https://www.example.net:8443/", where)).toEqual({ app: "www", path: "/" });
+    });
     it("another host is neither: not another app's, not a host that keeps its address, not another site", () => {
-        for (const no of ["https://forum.example.net:8443/x", "https://invite.example.net:8443/i/abc", "https://www.example.net:8443/", "https://example.org/", "javascript:alert(1)", "", 7, undefined]) {
+        for (const no of ["https://forum.example.net:8443/x", "https://invite.example.net:8443/i/abc", "https://www.example.net:8443/", "https://vault.example.net:8443/passkey.html", "https://example.org/", "javascript:alert(1)", "", 7, undefined]) {
             expect(appMayLeave("teams", no, where)).toBe(false);
             expect(leaveInDock("teams", no, where)).toBeUndefined();
         }

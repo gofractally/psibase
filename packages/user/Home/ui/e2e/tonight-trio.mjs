@@ -281,7 +281,7 @@ const recorded = (p = page) => p.evaluate(() => ({ looks: window.__trio?.looks ?
 
 await step(`3. ${NAME} SIGNS UP BY THE HOST'S INVITATION and arrives in Home: between "signed in" and Profile's welcome page NOTHING OF HOME'S LANDING PAGE IS DRAWN, not for one frame`, async () => {
     await page.goto(`${HOME}/`);
-    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
     await page.waitForURL((u) => u.host === `x-signup.${root}`, { timeout: T });

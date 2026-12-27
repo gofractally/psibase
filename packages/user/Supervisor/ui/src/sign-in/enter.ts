@@ -90,8 +90,8 @@ export const readReturn = (href: string): { here: string; sealed: string | undef
  * THE ADDRESS IS WHAT IS COMPARED, AND NOT THE APP'S NAME BESIDE IT IN THE RECORD. The address has the app and the
  * path the visitor asked for in it. The record's `app` is the name the round signed the account in under, which is
  * found after the address is read and is not always the name in it: a name whose host the node redirects to another
- * app's is signed in under that app's, and the network's own name is `www` for the plugins (main.ts `start`,
- * `nameForPlugins`). Compared with the name in the address, such a round's own return was taken for nobody's.
+ * app's is signed in under that app's (main.ts `start`). Compared with the name in the address, such a round's own
+ * return was taken for nobody's.
  *
  * AND NEVER A RECORD OF A ROUND INTO ONE OF THE NODE'S OWN SERVICES (node-own.ts `forNodeOwn`; gofractally/
  * psibase#3386): by the name it has for the app, or by where its last step posts. This page keeps none; one that is
@@ -143,6 +143,41 @@ export const owesLogin = (round: { quiet: boolean; apart: boolean; keyFile: bool
  * posted only after both. `kept`: this tab's record of the visit.
  */
 export const finishedByThePage = (kept: { keyAsked?: unknown; loginOwed?: unknown }): boolean => kept.keyAsked === true || kept.loginOwed === true;
+
+/**
+ * BACK FROM THE VAULT'S OWN PAGE AS AN ACCOUNT THE DOCK HAS SIGNED OUT SINCE THE TAB LEFT (gofractally/psibase#3409):
+ * WHAT THE RETURN IS READ AS. An account the dock signed out is in again only by its own log-in on the sign-in page.
+ * Not by what the vault's page carries back: this page cannot tell whether the account's passkey was asked for there
+ * (where the vault's own storage still keeps a key of the account, nothing is asked), and the app's login made with
+ * the key it sealed, and the session posted after it, would let the account in on the vault's word.
+ *
+ * So such a return is read as ONE THAT BROUGHT NO KEY, WITH THE APP'S LOGIN OWED: the address without its fragment
+ * (nothing sealed for the vault's frame here, and no grant for the app's pages), and the tab's record with
+ * `loginOwed`. main.ts `resumeHandOver` is handed that before it reads either, and its own "no key came" branch does
+ * the rest, as for any return that brought none: the frame's waiting request is dropped (`requestOnReturn`), nothing
+ * is handed to the frame, no login is made, NOTHING IS POSTED, and the first screen's log-in for that name follows.
+ *
+ * Nothing (the return is read as it stands) where the record is not this tab's own for this very address
+ * (`returnsTo`), or cannot be read, or names nobody; where the vault's page reports a refusal (that return posts
+ * nothing, and is the refusal's branch to end); and where the round's account is not signed out (`out`: sign-in/
+ * device.ts `signedOutHere`, asked of the record's own account and of nothing an address says).
+ *
+ * `tab`: the page's address as it came, its record of the round as kept (the text; null: none), and the time.
+ */
+export const refusedReturn = (tab: { href: string; kept: string | null; now: number }, out: (account: string) => boolean): { href: string; kept: string } | undefined => {
+    let kept: { back?: unknown; at?: unknown; app?: unknown; action?: unknown; account?: unknown } | null;
+    try {
+        kept = JSON.parse(tab.kept ?? "null") as typeof kept;
+    } catch {
+        return undefined;
+    }
+    const { here, error } = readReturn(tab.href);
+    if (!kept || !returnsTo(kept, here, tab.now) || error) return undefined;
+    if (typeof kept.account !== "string" || kept.account === "" || !out(kept.account)) return undefined;
+    const read = new URL(tab.href);
+    read.hash = "";
+    return { href: read.href, kept: JSON.stringify({ ...kept, loginOwed: true }) };
+};
 
 /** Whether this page was opened from an app's entering page. */
 export const fromEnteringPage = (): boolean => query.has("enter");
@@ -201,17 +236,4 @@ export const vaultPageAddress = (
         ...(to.byKey ? { other: "1" } : {}),
         return: to.back,
     })}`;
-};
-
-/**
- * What the vault's passkey page is told when a NEW account's passkey is made
- * on the way into `app` from its entering page: the app and the request, as
- * it came. The vault then makes the app's pages their keys in that visit
- * (the sealed grant comes back in the fragment: passkey.ts `takeReturn`),
- * and its own page is not visited after the account is created. Nothing
- * where this page was not opened from an entering page.
- */
-export const newAccountParams = (from: URLSearchParams, app: string): Record<string, string> => {
-    const enter = from.get("enter");
-    return enter ? { app, enter } : {};
 };

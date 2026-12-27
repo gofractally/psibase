@@ -161,12 +161,12 @@ describe("back from the vault's own page: what its address is believed for", () 
             expect(returnsTo(kept(), here, AT + 5000), here.slice(-40)).toBe(false);
     });
 
-    it("THE NAME THE ROUND SIGNED IN UNDER NEED NOT BE THE NAME IN THE ADDRESS (the network's own name is `www` for the plugins; a name whose host is redirected is signed in under the app that serves it): the record of such a round is the round's, by its address", async () => {
+    it("THE NAME THE ROUND SIGNED IN UNDER NEED NOT BE THE NAME IN THE ADDRESS (a name whose host is redirected is signed in under the app that serves it): the record of such a round is the round's, by its address", async () => {
         const { returnsTo } = await import("./enter");
-        const asked = BACK.replace("app=tokens", "app=psibase");
-        expect(returnsTo(kept({ app: "www", back: asked }), asked, AT + 5000)).toBe(true);
+        const asked = BACK.replace("app=tokens", "app=store");
+        expect(returnsTo(kept({ app: "shop", back: asked }), asked, AT + 5000)).toBe(true);
         // (And not another address's, though it names the app the record has.)
-        expect(returnsTo(kept({ app: "www", back: asked }), BACK.replace("app=tokens", "app=www"), AT + 5000)).toBe(false);
+        expect(returnsTo(kept({ app: "shop", back: asked }), BACK.replace("app=tokens", "app=shop"), AT + 5000)).toBe(false);
     });
 
     it("nor without a record, with one that names no address, or with one older than ten minutes", async () => {
@@ -214,5 +214,72 @@ describe("the vault frame's waiting request does not outlive the round it was ma
             expect(requestOnReturn(kept, came), JSON.stringify(kept)).toBe("none");
             expect(requestOnReturn(kept, { carried: undefined, error: "declined" }), JSON.stringify(kept)).toBe("none");
         }
+    });
+});
+
+// BACK FROM THE VAULT'S OWN PAGE AS AN ACCOUNT THE DOCK HAS SIGNED OUT SINCE THE TAB LEFT (gofractally/psibase#3409). An
+// account the dock signed out is in again only by its own log-in on the sign-in page, and by nothing the vault's page
+// carries back: this page cannot tell whether the passkey was asked for there. The rule says WHAT SUCH A RETURN IS READ
+// AS: one that brought no key, with the app's login owed. main.ts `resumeHandOver` is handed that before it reads the
+// address or the tab's record, and its own "no key came" branch does the rest: nothing is handed to the vault's frame,
+// no login is made, nothing is posted, and the first screen's log-in for that name follows.
+describe("back from the vault's own page as an account the dock signed out (`refusedReturn`): what the return is read as", () => {
+    const BACK = `https://supervisor.psibase.localhost/sign-in.html?app=tokens&path=%2F&enter=${REQUEST}&via=enter`;
+    const AT = 1_700_000_000_000;
+    const kept = (over: Record<string, unknown> = {}) => ({ token: "t", exp: 1_700_000_600, visitorOnly: false, app: "tokens", path: "/", back: BACK, at: AT, account: "alice", keyAsked: true, loginOwed: true, ...over });
+    /** The tab as it is back: its address with the two things the vault's page sealed in the fragment, and its record of the round. */
+    const tab = (record: unknown = kept(), href = `${BACK}&vg=1#vg=AbC-_09.s1&vk=AbC-_09x`) => ({ href, kept: typeof record === "string" ? record : JSON.stringify(record), now: AT + 5000 });
+    /** alice is the account the dock signed out. */
+    const out = (account: string) => account === "alice";
+
+    it("A SIGNED-OUT ACCOUNT WITH A KEY CARRIED: the address is read WITHOUT ITS FRAGMENT (no sealed key for the frame, no grant for the app's pages) and still as a return from the vault's page; the record is the round's own, with the login owed", async () => {
+        const { readReturn, refusedReturn } = await import("./enter");
+        const read = refusedReturn(tab(), out);
+        expect({ href: read?.href, as: read && readReturn(read.href), kept: read && JSON.parse(read.kept) }).toEqual({
+            href: `${BACK}&vg=1`,
+            as: { here: BACK, sealed: undefined, carried: undefined, error: null },
+            kept: kept(),
+        });
+    });
+
+    it("A ROUND THAT ASKED FOR THE KEY AND OWED NO LOGIN (the session would be posted with nothing more asked): read as one whose login is owed, so that nothing is posted", async () => {
+        const { refusedReturn } = await import("./enter");
+        const asked = kept({ loginOwed: undefined });
+        expect(JSON.parse(refusedReturn(tab(asked), out)!.kept)).toEqual({ ...JSON.parse(JSON.stringify(asked)), loginOwed: true });
+    });
+
+    it("AN ACCOUNT THAT IS NOT SIGNED OUT: untouched, and the rule is asked of the round's own account", async () => {
+        const { refusedReturn } = await import("./enter");
+        const asked: string[] = [];
+        const read = refusedReturn(tab(kept({ account: "bob" })), (account) => {
+            asked.push(account);
+            return out(account);
+        });
+        expect({ read, asked }).toEqual({ read: undefined, asked: ["bob"] });
+    });
+
+    it("A REFUSAL REPORTED BY THE VAULT'S PAGE: untouched (that return is the refusal's, and posts nothing)", async () => {
+        const { refusedReturn } = await import("./enter");
+        expect([refusedReturn(tab(kept(), `${BACK}&vg=1&vg_error=declined`), out), refusedReturn(tab(kept(), `${BACK}&vg=1&vg_error=quiet#vk=AbC-_09x`), out)]).toEqual([undefined, undefined]);
+    });
+
+    it("A ROUND THAT IS NOT THIS TAB'S OWN: untouched. Another address than the record was kept for, a record older than ten minutes, no record, and one that cannot be read", async () => {
+        const { refusedReturn } = await import("./enter");
+        expect([
+            refusedReturn(tab(kept(), `${BACK}&quiet=1&vg=1#vk=AbC-_09x`), out),
+            refusedReturn({ ...tab(), now: AT + 10 * 60 * 1000 }, out),
+            refusedReturn({ ...tab(), kept: null }, out),
+            refusedReturn(tab("{not a record"), out),
+        ]).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
+    it("A RECORD THAT NAMES NOBODY: untouched, and nobody is asked about", async () => {
+        const { refusedReturn } = await import("./enter");
+        const asked: unknown[] = [];
+        const anyone = (account: string) => {
+            asked.push(account);
+            return true;
+        };
+        expect({ read: [undefined, "", 7].map((account) => refusedReturn(tab(kept({ account })), anyone)), asked }).toEqual({ read: [undefined, undefined, undefined], asked: [] });
     });
 });
