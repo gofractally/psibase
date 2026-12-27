@@ -121,6 +121,23 @@ export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
 export const forgetVaultKey = (account: string): Promise<void> => ask<unknown>({ op: "pk/forget-account", account }).then(() => undefined);
 
 /**
+ * A KEY THE PERSON BROUGHT AS A KEY FILE IS HANDED TO THE VAULT WITH THE NAME OF THE ACCOUNT IT IS FOR
+ * (gofractally/psibase#3409; Vault ui passkey/ops.ts `pk/keep-brought`): the vault keeps it under that name, so that
+ * it goes when the account is signed out of this browser. The plugins hand the vault the same key afterwards and name
+ * nobody; kept by them alone, no sign-out reached it. The name the vault keeps the key under, as it answers it.
+ * REJECTS, IN THE VAULT'S OWN WORDS, where the vault did not keep it (the browser does not keep what the vault has to
+ * remember about the account; the frame gave no answer): the plugins are then not told (adopt-tries.ts `bringing`).
+ */
+export const keepBroughtInVault = (account: string, privateKey: string): Promise<string> =>
+    ask<{ publicKey?: unknown }>({ op: "pk/keep-brought", account, privateKey }).then((answer) => {
+        if (typeof answer.publicKey !== "string") throw new Error("The vault did not say which key it kept.");
+        return answer.publicKey;
+    });
+
+/** The plugins refused the account that key was brought in for: the vault takes the account's name off it again, and deletes a key that then names nobody (`pk/drop-brought`). */
+export const dropBroughtInVault = (account: string, publicKey: string): Promise<void> => ask<unknown>({ op: "pk/drop-brought", account, publicKey }).then(() => undefined);
+
+/**
  * Whether the vault's frame in this page sees the vault's own storage. Where
  * it does not (or does not answer), the visitor goes through the vault's
  * own page on the way into an app (main.ts `handOver`).

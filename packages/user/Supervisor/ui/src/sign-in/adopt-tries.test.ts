@@ -2,7 +2,7 @@
 // How often the plugins are told of an account before their refusal is believed (adopt-tries.ts; gofractally/psibase#3208).
 import { describe, expect, it } from "vitest";
 
-import { APART_MS, TRIES, adopting, loggingIn, triedAgain } from "./adopt-tries";
+import { APART_MS, TRIES, adopting, bringing, loggingIn, triedAgain } from "./adopt-tries";
 import { goesOnWithoutLogin } from "./quiet-entry";
 
 /** What the supervisor says where the vault's frame holds no key to sign with (supervisor.ts). */
@@ -162,5 +162,61 @@ describe("logging an account in to an app on this browser", () => {
         expect(await failureOf(loggingIn(host.ways, host.wait))).toBeUndefined();
         expect([host.logins(), host.tellings()]).toEqual([1, 3]);
         expect(host.waits).toEqual([APART_MS, APART_MS]);
+    });
+});
+
+// A KEY THE PERSON BROUGHT AS A KEY FILE (gofractally/psibase#3409). The plugins hand the vault the key and name
+// nobody, so a key that reached the vault by them alone was nobody's to it, and stayed when its account was signed out
+// of this browser. The vault is handed the key with the account's name FIRST.
+describe("signing an account in with a key the person brought as a key file (`bringing`): the vault first, the plugins after", () => {
+    /** The three doors, each answering what it is given (a failure is thrown), and what was asked of them, in order. */
+    const doors = (answers: { keep?: unknown; adopt?: unknown; drop?: unknown } = {}) => {
+        const order: string[] = [];
+        const warned: unknown[] = [];
+        const door = (name: string, answer: unknown) => async (given?: unknown) => {
+            order.push(given === undefined ? name : `${name} ${String(given)}`);
+            if (answer instanceof Error) throw answer;
+            return answer;
+        };
+        return {
+            order,
+            warned,
+            asked: {
+                keep: door("keep", "keep" in answers ? answers.keep : "k1:02aa") as () => Promise<string>,
+                adopt: door("adopt", answers.adopt) as () => Promise<unknown>,
+                drop: door("drop", answers.drop) as (publicKey: string) => Promise<void>,
+                warn: (failure: unknown) => void warned.push(failure),
+            },
+        };
+    };
+
+    it("THE VAULT IS ASKED BEFORE THE PLUGINS, and where the plugins take the account nothing is taken off again: their answer is the answer", async () => {
+        const told = doors({ adopt: "taken" });
+        expect(await bringing(told.asked)).toBe("taken");
+        expect(told.order).toEqual(["keep", "adopt"]);
+    });
+
+    it("THE VAULT DID NOT KEEP THE KEY: the plugins are NOT told, and the vault's own failure is the one that is said", async () => {
+        const refusal = new Error("This browser did not keep what the vault has to remember about carol7, so the key was not kept here.");
+        const told = doors({ keep: refusal, adopt: "taken" });
+        expect(await failureOf(bringing(told.asked))).toBe(refusal);
+        expect(told.order).toEqual(["keep"]);
+    });
+
+    it("THE PLUGINS REFUSE THE ACCOUNT: the vault is asked to take the name off, BY THE NAME IT GAVE THE KEY, and the plugins' failure is the one that is said", async () => {
+        const refusal = wrongKey();
+        const told = doors({ keep: "r1:03bb", adopt: refusal });
+        expect(await failureOf(bringing(told.asked))).toBe(refusal);
+        expect(told.order).toEqual(["keep", "adopt", "drop r1:03bb"]);
+        expect(told.warned).toEqual([]);
+    });
+
+    it("AND WHERE THE TAKING OFF FAILS TOO, the plugins' failure is still the one that is said, and the other is noted", async () => {
+        const refusal = wrongKey();
+        const silent = new Error("The vault did not answer.");
+        const told = doors({ adopt: refusal, drop: silent });
+        expect(await failureOf(bringing(told.asked))).toBe(refusal);
+        expect(told.order).toEqual(["keep", "adopt", "drop k1:02aa"]);
+        expect(told.warned).toEqual([silent]);
     });
 });

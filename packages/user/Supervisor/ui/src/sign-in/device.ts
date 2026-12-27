@@ -15,7 +15,7 @@ import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { adopting, loggingIn } from "./adopt-tries";
+import { adopting, bringing, loggingIn } from "./adopt-tries";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { type RemoveDoors } from "./remove-here";
 import {
@@ -32,6 +32,8 @@ import {
     accountKeys,
     adoptInVault,
     chooseOtherWay,
+    dropBroughtInVault,
+    keepBroughtInVault,
     leaveWayToVault,
     noteFor,
     notesOnChain,
@@ -643,11 +645,20 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
 /**
  * Signs an account in to `app` with a key the visitor brought as a key
  * file (imported-key.ts). The key is theirs and was pasted into this page;
- * `host:crypto` hands it to the vault, which keeps it from then on and
- * signs with it.
+ * the vault keeps it from then on and signs with it.
+ *
+ * THE VAULT IS HANDED THE KEY WITH THE ACCOUNT'S NAME FIRST, AND THE PLUGINS ARE TOLD AFTER (adopt-tries.ts `bringing`;
+ * gofractally/psibase#3409). `host:crypto` hands the vault the same key once the plugins have checked the name and
+ * the key, and names nobody: kept by that alone, the key was nobody's to the vault, and stayed when the account was
+ * signed out of this browser. Where the plugins refuse the account, the vault takes the name off again.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true);
+    bringing({
+        keep: () => keepBroughtInVault(account, activePem),
+        adopt: () => adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true),
+        drop: (publicKey) => dropBroughtInVault(account, publicKey),
+        warn: (e) => console.warn(`sign-in: the vault did not take ${account}'s name off the key the plugins refused:`, e),
+    });
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
