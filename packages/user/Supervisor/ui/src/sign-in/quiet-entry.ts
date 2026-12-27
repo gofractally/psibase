@@ -88,8 +88,15 @@
 //      log-in nobody asked for.
 //    THE QUIET ROUND IS OVER where the screen is shown: its note for the tab goes (quiet.ts), so the log-in pressed
 //    on that screen is a round a person pressed for.
-//    NOT REACHED in a browser that keeps the vault's storage apart: there rule 2 goes first, and the round goes on
-//    by the vault's own page.
+//    IT IS ASKED BEFORE RULE 2 (`goesOnUnlessReplaced`). In a browser that keeps the vault's storage apart rule 2
+//    took such a round first: it went on by the vault's own page, which forgot its own stale key, answered that
+//    nobody had asked, and the visitor was back at the dock as nobody, as before this rule. But rule 2 stands on a
+//    login the app's host has kept, and where the account's key was replaced the node takes no sign-in made before
+//    that: there is nothing to go on with. So in rule 6's own state, and in no other, the round does not go on, and
+//    it ends on the screen as anywhere. Every other quiet round there goes on as rule 2 says.
+//    WHAT THE VAULT'S FRAME UNDER THIS PAGE SAYS THERE is said of itself alone, not of the vault. While the browser
+//    has not ended it still keeps the key from before, says so, and the rule holds. Once the browser ended it keeps
+//    nothing and says so: that round goes on by rule 2 and comes back as nobody, as it did.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { DOCK_APP } from "../host/origin";
 import { QUIET_KEY } from "./quiet";
@@ -196,6 +203,20 @@ export const asksOfKeptKey = (round: QuietEntry, going: Going, failure: unknown)
  * `keptKeyReplaced`, which is false wherever one of its facts is missing).
  */
 export const staysForReplaced = (round: QuietEntry, going: Going, failure: unknown, replaced: boolean): boolean => asksOfKeptKey(round, going, failure) && replaced;
+
+/**
+ * RULE 6 IS ASKED BEFORE RULE 2 (main.ts `enterApp`): whether the round goes on although the app's login could not
+ * be made. AS RULE 2 SAYS, EXCEPT IN RULE 6'S OWN STATE: there the round does not go on, the failure is the caller's,
+ * and the caller's rule (`afterFailedEntry`) ends on the screen, as in a browser with no vault's own page to go by.
+ * `keptKey`: what the vault's frame under this page keeps for the account (main.ts `keptKey`). It is asked only where
+ * rule 2 holds and all of rule 6 but the key does; where it cannot be asked, the round goes on as it did.
+ */
+export const goesOnUnlessReplaced = async (round: QuietEntry, going: Going, apart: boolean, failure: unknown, keptKey: () => Promise<{ replaced: boolean }>): Promise<boolean> => {
+    if (!goesOnWithoutLogin(round, apart, failure)) return false;
+    if (!asksOfKeptKey(round, going, failure)) return true;
+    const kept = await keptKey().catch(() => ({ replaced: false }));
+    return !staysForReplaced(round, going, failure, kept.replaced);
+};
 
 /**
  * THE ADDRESS THE PAGE SENDS ITSELF TO FOR THAT SCREEN: its own (`pathname`), for the same app and the same path,

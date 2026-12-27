@@ -10,7 +10,7 @@ import { parse } from "../../../../Home/ui/src/desk";
 import { type DeviceEntry, type KeysNow, keptKeyReplaced } from "./device";
 import { retry } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { type EntryPage, type FailedEntry, afterFailedEntry, appPlaceInDock, asksOfKeptKey, forWantOfKey, replacedAddress, staysForReplaced } from "./quiet-entry";
+import { type EntryPage, type FailedEntry, afterFailedEntry, appPlaceInDock, asksOfKeptKey, forWantOfKey, goesOnUnlessReplaced, goesOnWithoutLogin, replacedAddress, staysForReplaced } from "./quiet-entry";
 import { RELOGIN_STATE, reloginParams, takeRelogin } from "./switch-sent";
 
 /** Nobody pressed for the round, and this page's record has the dock entered as the account. */
@@ -284,5 +284,88 @@ describe("the address the page sends itself to, and its arrival there", () => {
         expect(isQuietRound(to, kept, "home", 2)).toBe(false);
         const again = await played({ round: { quiet: isQuietRound(to, kept, "home", 2), entered: true } });
         expect([again.does, again.did]).toEqual(["key-again", ["key again for alice: No key"]]);
+    });
+});
+
+// A BROWSER THAT KEEPS THE VAULT'S STORAGE APART (Safari). There the round that could not make its login for want of
+// the key goes on without one, by the vault's own page (rule 2, gofractally/psibase#3208). Rule 6 is asked before it.
+//
+// NOT HELD HERE: the page's own line that asks it (main.ts `enterApp`'s catch). No test loads that page's main module.
+describe("RULE 6 IS ASKED BEFORE RULE 2 where the vault's storage is kept apart (`goesOnUnlessReplaced`)", () => {
+    /** What `enterApp` is answered, and how often the vault's frame was asked for it. `apart`: there is a vault's own page to go by. */
+    const answered = async (facts: Partial<Facts> & { apart?: boolean } = {}) => {
+        const is = { ...all, apart: true, ...facts };
+        let asks = 0;
+        const goesOn = await goesOnUnlessReplaced(is.round, is.going, is.apart, is.failure, async () => {
+            asks += 1;
+            if (is.vault === "fails") throw new Error("the vault's frame did not answer");
+            return { replaced: keptKeyReplaced(is.vault, accounts, is.account, is.now) };
+        });
+        return { goesOn, asks };
+    };
+    /** The round goes on by the vault's own page, as rule 2 says. */
+    const onAsked = { goesOn: true, asks: 1 };
+    const onUnasked = { goesOn: true, asks: 0 };
+    /** The failure is the caller's, as where rule 2 never held; the vault's frame is not asked for that. */
+    const notOn = { goesOn: false, asks: 0 };
+
+    it("ALL OF RULE 6 HOLDS: the round does NOT go on without a login. The failure is the caller's, and its rule ends on the screen", async () => {
+        expect(await answered()).toEqual({ goesOn: false, asks: 1 });
+        expect((await played()).does).toBe("replaced");
+    });
+
+    it("THE ORDINARY RETURN AFTER THE BROWSER ENDED STILL GOES ON (gofractally/psibase#3208): the frame here keeps nothing of the account", async () => {
+        expect(await answered({ vault: false })).toEqual(onAsked);
+    });
+
+    it("and it goes on where the frame does not say, where the key kept is the account's still, where it was brought in, where the network does not say, where the record has not the account", async () => {
+        expect(await answered({ vault: undefined })).toEqual(onAsked);
+        expect(await answered({ now: record(0n, 0n) })).toEqual(onAsked);
+        expect(await answered({ account: "carol" })).toEqual(onAsked);
+        expect(await answered({ now: undefined })).toEqual(onAsked);
+        expect(await answered({ account: "bob" })).toEqual(onAsked);
+    });
+
+    it("THE VAULT'S FRAME CANNOT BE ASKED AT ALL: the round goes on, as it did", async () => {
+        expect(await answered({ vault: "fails" })).toEqual(onAsked);
+    });
+
+    it("ANOTHER APP, THE DOCK'S OWN PAGE: the round goes on as rule 2 says and the vault's frame is not asked, although the key kept was replaced", async () => {
+        expect(await answered({ going: { app: "tokens", path: "/@tokens/send" } })).toEqual(onUnasked);
+        expect(await answered({ going: { app: "www", path: "/" } })).toEqual(onUnasked);
+        for (const path of ["/", "/?from=mail", "/tokens/send"]) expect(await answered({ going: { app: "home", path } }), path).toEqual(onUnasked);
+    });
+
+    it("WHERE RULE 2 DOES NOT HOLD NOTHING IS CHANGED AND NOTHING IS ASKED: a round a person pressed for, a record that has not the app entered, another failure", async () => {
+        for (const vault of [true, false] as const) {
+            expect(await answered({ vault, round: { quiet: false, entered: true } })).toEqual(notOn);
+            expect(await answered({ vault, round: { quiet: true, entered: false } })).toEqual(notOn);
+            expect(await answered({ vault, failure: new Error("The account is frozen.") })).toEqual(notOn);
+            expect(await answered({ vault, failure: undefined })).toEqual(notOn);
+        }
+    });
+
+    it("A BROWSER WHERE THE VAULT'S FRAME SEES THE VAULT'S OWN STORAGE has no vault's own page to go by: not on, whatever is kept, and nothing asked here", async () => {
+        expect(await answered({ apart: false })).toEqual(notOn);
+        expect(await answered({ apart: false, vault: false })).toEqual(notOn);
+    });
+
+    it("OVER EVERY STATE: the round goes on exactly where rule 2 says so and the caller's rule would not end on the screen; rule 2 is given up for ONE state alone", async () => {
+        const givenUp: unknown[][] = [];
+        for (const quietRound of [true, false])
+            for (const entered of [true, false])
+                for (const apart of [true, false])
+                    for (const app of ["home", "tokens"])
+                        for (const path of ["/@tokens/send", "/"])
+                            for (const failure of [noKey, new Error("The account is frozen."), undefined])
+                                for (const vault of [true, false, undefined, "fails"] as const)
+                                    for (const now of [elsewhere, record(0n, 0n), undefined]) {
+                                        const facts = { round: { quiet: quietRound, entered }, going: { app, path }, failure, vault, now };
+                                        const rule2 = goesOnWithoutLogin(facts.round, apart, failure);
+                                        const screen = (await played(facts)).does === "replaced";
+                                        expect((await answered({ ...facts, apart })).goesOn, JSON.stringify([quietRound, entered, apart, app, path, String(failure), vault, String(now?.active.seq)])).toBe(rule2 && !screen);
+                                        if (rule2 && screen) givenUp.push([quietRound, entered, apart, app, path, failure, vault, now]);
+                                    }
+        expect(givenUp).toEqual([[true, true, true, "home", "/@tokens/send", noKey, true, elsewhere]]);
     });
 });

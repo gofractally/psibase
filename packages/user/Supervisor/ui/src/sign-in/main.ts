@@ -62,7 +62,7 @@ import { keysFacts } from "./keys-here";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { type Login, type QuietEntry, afterFailedEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
+import { type Login, type QuietEntry, afterFailedEntry, forWantOfKey, goesOnUnlessReplaced, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
 import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 import { notSignedOutWords, signOutAll } from "./remove-here";
 import type { GuestSigner } from "./signup";
@@ -1142,7 +1142,12 @@ const enterApp = async (
         // pages are given. (Whether there is a vault's own page to go by is asked only for such a round.)
         // (And for a login that failed for want of the key, in any round: see below.)
         const apart = (tellsVault(round) || forWantOfKey(e)) && window.top === window && !(await vaultSharesStorage());
-        if (!goesOnWithoutLogin(round, apart, e)) {
+        // NOT WHERE THE KEY KEPT HERE WAS REPLACED ELSEWHERE, in the dock's round at an app's place
+        // (gofractally/psibase#3411; quiet-entry.ts rule 6, asked before this one: `goesOnUnlessReplaced`). The node
+        // takes no sign-in made before the key was replaced, so there is no kept login to go on with: the failure is
+        // the caller's below, as in a browser with no vault's own page to go by, and `goToDestination` ends on this
+        // page's screen for that state. (`keptKey` is asked only for such a round, and once more by the caller's rule.)
+        if (!(await goesOnUnlessReplaced(round, { app: destination.app, path: destination.path }, apart, e, () => keptKey(account)))) {
             // NO KEY HERE, IN A ROUND A PERSON PRESSED FOR (gofractally/psibase#3252): the account was made on the
             // vault's own page, which no sign-up reaches by this one, so the vault's frame in this page never had
             // its key. The passkey is not asked for that. THE LOGIN IS OWED (enter.ts `owesLogin`): the visitor
