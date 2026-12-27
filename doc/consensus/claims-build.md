@@ -1611,6 +1611,12 @@ code this chain does not hold`:
 - `rs-test-Bridge`, at
   `real_tests::a_lock_that_expires_is_voided_by_the_real_relay_and_refunded_from_the_vault_once`.
 
+(THE BUDGET IS ASKED FIRST: B2 of 4.3 is asked before any claim is looked at, so a sender
+of relay claims that states no budget is refused as `the budget is under the setup of its
+claims` and never comes to V2, which is what these two entries ended with for as long as
+the relay's test library stated none; it now states the figure by a count of its claims,
+as the relay's carrier does and through the same function of the library, 3.4.)
+
 What else would end the same way, BY READING and not by a run (an entry ends at its
 first red test). Of the 33 tests of `rs-test-Relay`, the 30 that call `register`, which
 sends a Descent proof itself, before their Checkpoint and Block proofs: every test but
