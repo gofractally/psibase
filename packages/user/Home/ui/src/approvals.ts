@@ -152,3 +152,76 @@ export const notAsked = (name: string, came: string): RoleRefusal => {
 export const refusedPlainly = (title: string): RoleRefusal => ({ title, told: title });
 /** THE REASON THAT WAS GIVEN, as it is drawn under the title: the dock's line of who gave it, and the reason set apart as theirs. */
 export const refusalSaid = (el: El, said: NonNullable<RoleRefusal["said"]>): Node => el("div", { id: "ask-said" }, el("small", { id: "ask-said-by" }, said.by), el("blockquote", { class: "app-said", id: "ask-said-text" }, said.text));
+
+// ---------------------------------------------------------------------
+// THE DOCK'S BAR: ITS OTHER LINES
+//
+// What the bar is filled with where it is not the question about a host (main.ts `fillBar`), each as the bar's
+// children. The page and the dummy-hooks page's pictures (approvals-mock.ts) both make them here: a picture that put
+// one together itself would be a copy, and would go on showing what the page no longer draws. The words are the
+// dock's own (arrive.ts); what a press does is the page's (its one listener reads `data-do`, and `data-open` with
+// `data-path` opens an app's page as any is opened).
+
+/**
+ * AN APP ASKS FOR A WINDOW OF ANOTHER NETWORK: who asks, by its account first (arrive.ts `outsideWords`), and which
+ * host; what that means, behind its press; and the two answers.
+ */
+export const outsideQuestion = (el: El, words: { who: string; opens: string }, host: string): Node[] => [
+    el("span", { class: "grow" }, el("b", {}, words.who), words.opens, el("b", {}, host), ` in a new window.`),
+    el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
+    el("button", { class: "press", "data-do": "outside-open" }, "Open"),
+    el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
+];
+
+/**
+ * THE OFFER TO BLOCK AN APP THAT ASKED AGAIN AT ONCE (arrive.ts `blockWords`, which has the short sentence for a
+ * phone too). `narrow`: a phone has no room for "Not now" beside the sentence: it is a close control of 44 there.
+ */
+export const blockOffer = (el: El, words: { said: string; then: string; block: string; no: string }, narrow: boolean): Node[] => [
+    el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
+    el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
+    narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
+];
+
+/**
+ * AN APPROVAL THAT WAS REFUSED, or that the dock could not check (arrive.ts `refusedWords`). `store`: where the
+ * press to the app's page in the store leads (the store's account, and the page's path), drawn ONLY where the words
+ * have that press: the person's own press, for an app they may add.
+ */
+export const refusedLine = (el: El, words: { said: string; then: string; store?: string; ok: string }, store: { app: string; path: string }): Node[] => [
+    el("span", { class: "grow", id: "refused" }, el("b", {}, words.said), " ", words.then),
+    ...(words.store ? [el("button", { class: "press", type: "button", "data-open": store.app, "data-path": store.path }, words.store)] : []),
+    el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
+];
+
+// ---------------------------------------------------------------------
+// WHERE THE DOCK'S BAR STANDS (issue 3421)
+//
+// The bar is fixed under the dock's own top bar, over the stage. A REQUEST WINDOW comes down from the same edge: with
+// both up, the bar lay over the window's head: who asks, why, and the "×" that closes it. So WHILE A WINDOW IS UP
+// THE BAR STANDS IN THE WINDOW'S OWN COLUMN, OVER ITS HEAD: bar, head, body, each under the other (dock.css
+// `#ask > #bar`: not fixed there, and as wide as the window). It takes the room its own lines need (it wraps on a
+// phone) and the head begins where it ends: neither covers the other, and no figure for its height is written
+// anywhere. Nothing here is counted in time. Its presses are heard where it stands as they were: the page's one
+// listener is on the document and reads `data-do`, and a press on its way is heard on the bar's own element.
+
+/** Where the bar stands: in a request window's own column ("window"), or in the page's body, fixed ("body"). */
+export type BarPlace = "window" | "body";
+/** THE RULE: in the window's column while a request window is up, and only then. */
+export const barPlace = (windowUp: boolean): BarPlace => (windowUp ? "window" : "body");
+
+/** One of the two places: the element that holds the bar there, and the child of it the bar stands before (null: after its last). */
+export interface BarStand<N> {
+    in: { insertBefore(node: N, before: N | null): unknown };
+    before: N | null;
+}
+/**
+ * THE BAR, PUT WHERE IT STANDS: MOVED ONLY WHERE ITS PLACE DIFFERS from where it is. It is drawn at every draw of
+ * the page, and an element put anew where it already is loses the press that is on its way in it and the caret: so
+ * where it stands already, nothing is touched.
+ */
+export const putBar = <N>(bar: N & { readonly parentNode: unknown }, place: BarPlace, stands: Record<BarPlace, BarStand<N>>): void => {
+    const to = stands[place];
+    if (bar.parentNode === to.in) return;
+    to.in.insertBefore(bar, to.before);
+};
