@@ -214,6 +214,7 @@ in it reads a build from a fixed path.
 | Variable | What it names | Who makes it |
 |---|---|---|
 | `PSINODE_REQUIRE=1` | strict mode: a test that would print SKIPPED and pass because an input is missing panics instead, naming the input and its variable. Unset: as before. | set by the ctest entries |
+| `PSINODE_NO_CPP_PROGRAMS=1` | the build holds no program written in C++ (CMake: `PSIBASE_BUILD_CPP_NODE` is OFF). The parts of `psinode-native/tests/cpp_database.rs` and `psinode/tests/create_snapshot.rs` that run the C++ `psitest` are not run, under `PSINODE_REQUIRE=1` too; each writes one line `NOT RUN in <test>: ...` to standard error, which is seen also when the test passes. | set by the ctest entries of a build without that option |
 | `PSINODE_CPP_BUILD` | the C++ build directory: `psinode`, `psitest`, `*.wasm`, `share/psibase/packages`, `test-packages/`, `rust/release/psibase`. The one name for it: `PSINODE_HTTP_PREFIX` defaults to it, the scripts' `--build` defaults to it, `cpp-reference/build.sh` reads `CMakeCache.txt`, simdjson and the shim library from it. No script or test has another default; without it a script says what to pass and exits non-zero. | `${CMAKE_BINARY_DIR}` |
 | `PSINODE_DIFFTEST_CORPUS` | the full capture of `capture_chain.py`, scenarios `single` and `cluster` | `rust_node_ci.py corpus` |
 | `PSINODE_STORAGE_CPP_CAPTURE` | a `single` capture that kept its two C++ node directories, with every database dumped by the build's tester (`--tester`: `state-dump.wasm` under `PSIBASE_TESTER_EXECUTABLE`) | `rust_node_ci.py kept` |
