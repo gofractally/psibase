@@ -507,10 +507,9 @@ describe("FRAMES KEPT APART: the frame that is told of a sign-out does not reach
     }
 });
 
-// THE SAME, WHERE NO SIGNING KEY OF THE ACCOUNT'S OWN IS KEPT BESIDE ITS VAULT (gofractally/psibase#3475). The page's
-// sweep locked a vault only beside the account's own key that no longer stood, and nothing else in the vault's own
-// storage said that the account was signed out: the vault's own unlock (passkey/page.ts `openVault`) opens or makes a
-// vault and keeps no key, and such a vault stayed open. AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF: the unlock
+// THE SAME, WHERE NO SIGNING KEY OF THE ACCOUNT'S OWN IS KEPT BESIDE ITS VAULT (gofractally/psibase#3475). The vault's
+// own unlock (passkey/page.ts `openVault`) opens or makes a vault and keeps no key: no key's fall then says, in the
+// vault's own storage, that the account was signed out. AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF: the unlock
 // that opens it stamps the opening with the epoch it read where it began (passkey/ops.ts `stampOf`, the one rule a key
 // it keeps is stamped by), and a page of the vault that starts locks every open vault whose stamp no longer stands
 // (keystore.ts `forgetStaleKeys`, store.ts `lockOpenedBefore`), before it looks at any key.

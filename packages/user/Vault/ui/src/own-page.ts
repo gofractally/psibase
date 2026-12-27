@@ -11,8 +11,8 @@
 // there. Now the first page of the vault that is opened, for any account and for any purpose, removes it.
 //
 // AND A VAULT WITH NO KEY OF ITS ACCOUNT'S BESIDE IT (gofractally/psibase#3475): the vault's own unlock opens a vault
-// and keeps no key, and nothing here then said that the account was signed out since. An open vault is held to its
-// account's epoch itself (store.ts `Cache.epoch`), and the same first page locks it.
+// and keeps no key, so no key's fall says here that the account was signed out since. An open vault is held to its
+// account's epoch itself (store.ts `Cache.epoch`): the stamp of its opening says it, and the same first page locks it.
 //
 // A page is not stopped by a sweep that could not be made (the chain's id not read, the storage refused): no key is
 // forgotten then, and the page that hands keys on makes the same comparison again at the moment it does. The vaults

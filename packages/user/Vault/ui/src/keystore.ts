@@ -287,12 +287,13 @@ export const keptStands = (keptAt: number | undefined, now: number | undefined):
  *
  * THE VAULTS FIRST, BY THEIR STAMPS ALONE (store.ts `lockOpenedBefore`; gofractally/psibase#3475), whatever chain each
  * was made for and WHETHER OR NOT A KEY IS KEPT BESIDE IT: an account whose vault was opened by the vault's own unlock
- * has no key here, and its vault stayed open after a sign-out that did not reach this storage. That part asks nothing
- * of the network, and it is done whatever becomes of the keys' part after it: a sign-out's lock does not wait for the
- * network. A vault with no stamp (open since before one was kept) does not stand, as a key with none does not; nor
- * does one whose account's epoch is not read now (its cookie is gone). THEN THE KEYS: a key that fell locks its
- * account's vault as before, whatever that vault's stamp says; where the vault was locked a moment ago for its stamp,
- * that lock finds it locked and only its count goes up once more (store.ts `lock`).
+ * has no key here, and nothing but the stamp of its opening says here that the account was signed out where this
+ * storage is not reached. That part asks nothing of the network, and it is done whatever becomes of the keys' part
+ * after it: a sign-out's lock does not wait for the network. A vault with no stamp (open since before one was kept)
+ * does not stand, as a key with none does not; nor does one whose account's epoch is not read now (its cookie is
+ * gone). THEN THE KEYS: a key that fell locks its account's vault as before, whatever that vault's stamp says; where
+ * the vault was locked a moment ago for its stamp, that lock finds it locked and only its count goes up once more
+ * (store.ts `lock`).
  *
  * FOR EVERY PAGE OF THE VAULT, AS IT STARTS (own-page.ts), and for the page that hands an account's keys on, at the
  * moment it does (enter/page.ts). Why every page (gofractally/psibase#3190): where a browser keeps the vault's frames

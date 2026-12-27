@@ -52,9 +52,9 @@ interface Cache {
     /**
      * THE ACCOUNT'S EPOCH THIS OPENING IS HELD TO (enter/epoch.ts; gofractally/psibase#3475): the stamp of the unlock
      * that opened the vault (`Opens.stamp`). A sign-out made where this storage is not reached raises the account's
-     * epoch and nothing else, and a vault with no signing key of the account's beside it stayed open here: now every
-     * open vault whose stamp no longer stands is locked by the first page of the vault that starts
-     * (`lockOpenedBefore`), as a kept key that no longer stands is taken away.
+     * epoch and nothing else, and where no signing key of the account's is kept beside its vault nothing but this
+     * stamp says here that it was signed out: every open vault whose stamp no longer stands is locked by the first
+     * page of the vault that starts (`lockOpenedBefore`), as a kept key that no longer stands is taken away.
      *
      * IT IS PART OF THE OPENING AND LEAVES WITH IT: a lock takes the whole of this away (`lock`), and what is made of
      * a record to be kept elsewhere (a backup file, `WrapperUnit`) reads nothing of this. Absent: the vault is open

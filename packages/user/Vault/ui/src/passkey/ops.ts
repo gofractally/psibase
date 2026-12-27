@@ -314,8 +314,8 @@ export const beginUnlock = async (account: string) => {
  * AND THE OPENING ITSELF IS HELD TO THAT EPOCH FROM THEN ON (`stampOf`; gofractally/psibase#3475): it is written with
  * the epoch read where the unlock began, and a sign-out that comes LATER and does not reach this storage is seen by
  * the first page of the vault that starts, which locks every open vault whose stamp no longer stands (keystore.ts
- * `forgetStaleKeys`). Before, only a signing key of the account's own kept beside its vault said so, and the vault's
- * own unlock keeps none.
+ * `forgetStaleKeys`). The stamp is what says so: a signing key of the account's own kept beside its vault says it
+ * too, and the vault's own unlock keeps none.
  *
  * SO NO OPENING IS WRITTEN WHERE THERE IS NO EPOCH TO HOLD IT TO: in a browser that does not keep the epoch's cookie
  * this fails with the sentence that says so (`notKept`), at the moment the opening would be written (session.ts
