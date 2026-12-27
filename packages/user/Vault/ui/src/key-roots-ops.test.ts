@@ -15,6 +15,7 @@ import { accountNumber, serviceSecret } from "./derive";
 import { GRANT_VERSION, encodeGrant } from "./enter/grant";
 import { type AppScope, appNumber, appPrivate, boxOpen, publicOf, rootPrivate, sealTo, verifyFor } from "./key-roots";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -51,7 +52,7 @@ const load = async (own: boolean) => {
 };
 beforeEach(() => load(true));
 
-const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => session.openWith(account, k.key, k.credentialId, false, false, false, legacy ? undefined : k.p);
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p });
 const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => answer(as, account, request as never) as Promise<T>;
 type Roots = { enc: string; sig: string };
 const rootsOf = (account: string) => ks<Roots>({ op: "ks/roots", account });

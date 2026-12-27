@@ -229,6 +229,42 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
     throw new LockedMeanwhile();
 };
 
+/**
+ * THE EPOCH AN UNLOCK STAMPS WHAT IT LEAVES HERE WITH: the account's signing key it keeps (`keepActiveKey`) and the
+ * opening of the account's vault (`openVaultWith`; gofractally/psibase#3475). ONE RULE FOR BOTH, and both are judged by
+ * the one question (keystore.ts `keptStands`).
+ *
+ * THE EPOCH READ WHERE THE UNLOCK BEGAN (none then: 1, what a first reader makes it), NEVER ONE READ HERE: a raise that
+ * lands between an ask and the write after it leaves a stamp that does not stand, whatever else becomes of the write.
+ *
+ * THE COOKIE IS WRITTEN HERE, where a key is kept or an opening is written, and not where the unlock began: made 1
+ * where the account has none, and read back (`presentEpoch`). Only once a passkey opened or made the account's vault
+ * or made its key: a page's address alone leaves no cookie for the name in it, nor does a passkey that opened
+ * nothing (store.ts `Opens.stamp`).
+ *
+ * A BROWSER THAT DOES NOT KEEP THE COOKIE HAS NO EPOCH TO STAMP WITH: the answer is none. NO OPENING OF A VAULT IS
+ * WRITTEN THEN (`openVaultWith` refuses, in words: `notKept`). A key is still kept with no stamp, and does not stand
+ * at the next page's start (the vault's own page hands no such key on: enter/page.ts).
+ */
+const stampOf = (account: string, begun: UnlockBegun): number | undefined => {
+    try {
+        presentEpoch(account);
+    } catch {
+        return undefined;
+    }
+    return begun.epoch ?? 1;
+};
+
+/**
+ * WHAT A PERSON IS TOLD WHERE THIS BROWSER DID NOT KEEP WHAT THE VAULT WROTE OF THE ACCOUNT (its epoch, a cookie:
+ * enter/epoch.ts), and what follows from that as each case has it: a sign-out that did not reach the copies kept under
+ * other pages, a key file's key that was not kept, a vault that was not opened. ONE PLACE, so that the same thing is
+ * not said in two ways.
+ */
+const notKept = (account: string, then: string) => `This browser did not keep what the vault has to remember about ${account}${then}`;
+/** The same, for what was therefore not left here: `what` names it and what did not happen to it. */
+const notKeptSo = (account: string, what: "the key was not kept" | "the vault was not opened") => notKept(account, `, so ${what} here.`);
+
 /** The account's vault record as it is where an unlock of it begins, and what that unlock holds itself to. */
 const begins = async (account: string): Promise<{ record: VaultRecord | undefined; begun: UnlockBegun }> => {
     // (The epoch FIRST: a sign-out that lands while the rest is read has moved it.)
@@ -274,6 +310,18 @@ export const beginUnlock = async (account: string) => {
  * `Begun`). A sign-out that does not reach this storage is seen by the account's epoch, ASKED RIGHT BEFORE (moved:
  * nothing is opened and nothing is made) AND RIGHT AFTER (moved: what was just opened or made is locked,
  * `givesUpSignedOut`). Either way it fails with the one sentence (store.ts `LockedMeanwhile`).
+ *
+ * AND THE OPENING ITSELF IS HELD TO THAT EPOCH FROM THEN ON (`stampOf`; gofractally/psibase#3475): it is written with
+ * the epoch read where the unlock began, and a sign-out that comes LATER and does not reach this storage is seen by
+ * the first page of the vault that starts, which locks every open vault whose stamp no longer stands (keystore.ts
+ * `forgetStaleKeys`). The stamp is what says so: a signing key of the account's own kept beside its vault says it
+ * too, and the vault's own unlock keeps none.
+ *
+ * SO NO OPENING IS WRITTEN WHERE THERE IS NO EPOCH TO HOLD IT TO: in a browser that does not keep the epoch's cookie
+ * this fails with the sentence that says so (`notKept`), at the moment the opening would be written (session.ts
+ * `openWith`). What is not an opening is written by then: a vault that was to be made is made, one read from its backup
+ * file is restored, and each is LEFT LOCKED; it opens at the next unlock once the browser keeps the cookie. (An opening
+ * with no stamp would be locked by the very page the person comes back to, with no word of why.)
  */
 export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, begun: UnlockBegun, forNewAccount = false, startAgain = forNewAccount) => {
     if (signedOutSince(account, begun)) throw new LockedMeanwhile();
@@ -282,8 +330,16 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
     const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
     let outcome: Awaited<ReturnType<typeof openWith>>;
     try {
-        // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey.)
-        outcome = await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept), begun);
+        // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey. THE
+        // OPENING IS STAMPED with the account's epoch as this unlock read it where it began, as a key it keeps is.)
+        outcome = await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept), {
+            ...begun,
+            stamp: () => {
+                const stamp = stampOf(account, begun);
+                if (stamp === undefined) throw new Error(notKeptSo(account, "the vault was not opened"));
+                return stamp;
+            },
+        });
     } finally {
         key.fill(0);
         derived.fill(0);
@@ -305,8 +361,8 @@ export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, a
  * THE ACCOUNT'S EPOCH AS IT READ THEN (gofractally/psibase#3462): a sign-out removes keys, and one made in a place
  * whose storage is kept apart from this one removes nothing here and raises the epoch.
  *   - ASKED BEFORE THE KEY IS KEPT: the epoch moved since the unlock began, and no key is kept.
- *   - THE KEY IS STAMPED WITH THE EPOCH READ THEN (none then: 1, what a first reader makes it), NEVER WITH ONE READ
- *     HERE: a raise that lands between this ask and the write leaves a key that does not stand (keystore.ts
+ *   - THE KEY IS STAMPED WITH THE EPOCH READ THEN (`stampOf`: none then: 1, what a first reader makes it), NEVER WITH
+ *     ONE READ HERE: a raise that lands between this ask and the write leaves a key that does not stand (keystore.ts
  *     `keptStands`), whatever else becomes of it.
  *   - ASKED AGAIN RIGHT AFTER THE WRITE: the epoch moved meanwhile, and the key just kept is taken away again.
  * Where it moved, the unlock gives up (`givesUpSignedOut`: the vault it opened here is locked as well).
@@ -315,16 +371,7 @@ export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: b
     if (signedOutSince(account, begun)) return givesUpSignedOut(account);
     const active = activeKeyOf(kept, account, ownerSeq, activeSeq);
     try {
-        let stamp: number | undefined = begun.epoch ?? 1;
-        // (The cookie is written HERE, where a key is kept, and not where the unlock began: made 1 where the account
-        // has none, and read back. A browser that does not keep it has no epoch to stamp with: the key is kept with
-        // none, as before, and the vault's own page hands no such key on: enter/page.ts.)
-        try {
-            presentEpoch(account);
-        } catch {
-            stamp = undefined;
-        }
-        await keepAccountKey(account, { curve: "k1", secret: active }, stamp, apart);
+        await keepAccountKey(account, { curve: "k1", secret: active }, stampOf(account, begun), apart);
     } finally {
         active.fill(0);
     }
@@ -569,7 +616,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
                 if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === account) await deleteRecord(KEY_REQUEST);
             });
             // (The raise, made first above: where the browser did not keep it, that is said here.)
-            if (!raised) failures.push(new Error(`This browser did not keep what the vault has to remember about ${account}: copies of its keys under other pages still stand.`));
+            if (!raised) failures.push(new Error(notKept(account, ": copies of its keys under other pages still stand.")));
             // And whatever is in transit for this host (transit.ts) goes
             // now, not when its two minutes are up: the node clears a
             // host's transit values where that host's session is ended.
@@ -594,7 +641,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             try {
                 epoch = presentEpoch(account);
             } catch {
-                throw new Error(`This browser did not keep what the vault has to remember about ${account}, so the key was not kept here.`);
+                throw new Error(notKeptSo(account, "the key was not kept"));
             }
             // NO FAILURE'S WORDS HOLD ANY OF THE KEY: whatever is wrong with what was handed in (not text, no armor,
             // not base64, not a private key of a curve the vault signs with), ONE sentence says it. What the readers

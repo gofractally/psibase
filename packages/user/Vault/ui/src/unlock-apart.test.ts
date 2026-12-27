@@ -343,6 +343,9 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
 
     it("HER EPOCH IS FIRST WRITTEN WHILE HER PASSKEY QUESTION IS OPEN (she had none, and a reader of it makes it 1: enter/epoch.ts `presentEpoch`): that is no sign-out, and her vault opens", async () => {
         await vaultLocked();
+        // (She has none: the cookie that the making of her vault left is gone. An unlock that opens or makes a vault
+        // writes it, passkey/ops.ts `stampOf`.)
+        jar.remove(EPOCH);
         const opening = await own.ops.beginUnlock("alice");
         expect(jar.value(EPOCH)).toBeUndefined();
         expect(own.epoch.presentEpoch("alice")).toBe(1);
@@ -359,12 +362,12 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
         expect(await isOpen()).toBe(true);
     });
 
-    it("A BROWSER THAT KEEPS NO COOKIE OF THE VAULT'S has no epoch to go by, and her vault is made and opened as before", async () => {
+    it("A BROWSER THAT KEEPS NO COOKIE OF THE VAULT'S has no epoch to go by, and it is still not the look at her epoch that refuses (that would say she was signed out): her unlock ends with the sentence that says what the browser did not keep, where her vault is made and where it is there. Nothing is opened, and no cookie is there", async () => {
+        const NOT_OPENED = "This browser did not keep what the vault has to remember about alice, so the vault was not opened here.";
         jar.refuses = "writes";
-        expect(await (await own.ops.beginUnlock("alice")).open(await used(own), false)).toBe("created");
-        await own.store.lock(ID, false);
-        expect(await (await own.ops.beginUnlock("alice")).open(await used(own), true)).toBe("unlocked");
-        expect({ open: await isOpen(), cookies: jar.names() }).toEqual({ open: true, cookies: [] });
+        expect(await ending((await own.ops.beginUnlock("alice")).open(await used(own), false))).toBe(NOT_OPENED);
+        expect(await ending((await own.ops.beginUnlock("alice")).open(await used(own), true))).toBe(NOT_OPENED);
+        expect({ made: vault() !== undefined, open: await isOpen(), cookies: jar.names() }).toEqual({ made: true, open: false, cookies: [] });
     });
 
     it("SHE SIGNS IN ON THE VAULT'S OWN PAGE (`adopt`), the first time in this browser: her vault is open, and her signing key is kept and STANDS by her epoch", async () => {
@@ -426,7 +429,7 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
         return { landed, ended, then, lay };
     };
 
-    it("THE KEY THAT IS WRITTEN IS STAMPED WITH HER EPOCH AS IT READ WHERE THE UNLOCK BEGAN, never as it reads at the write: signed out between the keep's look and its write, the key that was written does not stand (keystore.ts `keptStands`)", async () => {
+    it("THE KEY THAT IS WRITTEN IS NOT STAMPED WITH HER EPOCH AS IT READS AT THE WRITE INSIDE THE KEEP: signed out between the keep's look and its write, the key that was written carries her epoch from before the sign-out and does not stand (keystore.ts `keptStands`)", async () => {
         const { landed, then, lay } = await signedOutBeforeTheKeysWrite(signIn, elsewhere);
         expect({ landed, lay, epochNow: jar.value(EPOCH) }).toEqual({ landed: true, lay: { stamp: then, stood: false }, epochNow: String(then + 1) });
     });
@@ -462,6 +465,32 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
             { where: "the vault's own page, signed out apart", landed: true, ended: LOCKED_MEANWHILE, keys: 0, open: false },
             { where: "the vault's own page, signed out in shared storage", landed: true, ended: LOCKED_MEANWHILE, keys: 0, open: false },
         ]);
+    });
+});
+
+describe("THE OPENING OF ALICE'S VAULT IS STAMPED BY THE RULE HER KEY IS STAMPED BY (passkey/ops.ts `stampOf`; gofractally/psibase#3475)", () => {
+    it("THE OPENING THAT IS WRITTEN IS STAMPED WITH HER EPOCH AS IT READ WHERE THE UNLOCK BEGAN, never as it reads at the write: she is signed out in a frame kept apart right before the opening is written, and the store fails where the vault just opened is to be locked again. The unlock ends with the sentence; the vault that still lies open does not stand, and the first page of the vault that starts locks it", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        await vaultLocked();
+        const then = own.epoch.presentEpoch("alice");
+        const opening = await own.ops.beginUnlock("alice");
+        const kept = await used(own);
+        let landed = false;
+        meanwhile = async (who, step, id) => {
+            if (who !== own || id !== ID) return;
+            // (The last step the opening takes before it writes: its look at her epoch is behind it.)
+            if (step === "noteOpenedBy" && !landed) {
+                landed = true;
+                await signOut(elsewhere);
+            }
+            if (step === "lock" && landed) throw new Error("the store failed");
+        };
+        const ended = await ending(opening.open(kept, true));
+        meanwhile = undefined;
+        const { cache: lies } = vault()!;
+        expect({ landed, ended, open: await isOpen(), stamp: lies?.epoch, epochNow: jar.value(EPOCH) }).toEqual({ landed: true, ended: LOCKED_MEANWHILE, open: true, stamp: then, epochNow: String(then + 1) });
+        expect(await inPlace(own, () => own.keystore.forgetStaleKeys(own.epoch.epochs()))).toEqual(["alice"]);
+        expect(await isOpen()).toBe(false);
     });
 });
 

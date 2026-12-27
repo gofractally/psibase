@@ -18,7 +18,7 @@ import { fromB64Url, toB64Url } from "../passkey/labels";
 // question of the design; this is the one place that would change.
 const NAME = accountNamePattern;
 const cookieOf = (account: string) => `__Host-VE-${account}`;
-/** 400 days: as long as a browser keeps a cookie. Renewed whenever it is read by the vault's own page. */
+/** 400 days: as long as a browser keeps a cookie. Written again, with its whole life, by whoever asks the present epoch (`presentEpoch`: a grant made, a key file's key kept, a vault opened, a key an unlock keeps) and by a raise; a reading alone (`epochs`) writes nothing. */
 const KEEP_S = 400 * 24 * 60 * 60;
 /** What every cookie of the vault's is written with: for this host alone, over https, and sent with no request another site starts. */
 const ATTRIBUTES = "Path=/; Secure; SameSite=Strict";

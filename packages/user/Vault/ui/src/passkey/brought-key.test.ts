@@ -21,6 +21,7 @@ import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { leftDockAs } from "../enter/dock";
 import { type PrivateKey, idOfPrivate, publicSpki, signedBy } from "../keystore-codec";
+import { openVault } from "../vault.testkit";
 import { exportedKeyPem, privateKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -37,6 +38,7 @@ interface Place {
     answer: typeof import("../answer");
     keystore: typeof import("../keystore");
     session: typeof import("../session");
+    store: typeof import("../store");
     epoch: typeof import("../enter/epoch");
 }
 
@@ -74,6 +76,7 @@ const open = async (kind: "own" | "shared" | "apart"): Promise<Place> => {
     place.answer = await import("../answer");
     place.keystore = await import("../keystore");
     place.session = await import("../session");
+    place.store = await import("../store");
     place.epoch = await import("../enter/epoch");
     return place;
 };
@@ -139,8 +142,10 @@ const ownKey = async (place: Place, account: string, secret: number, key: Privat
     at(place);
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
-    await place.session.openWith(account, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(secret), false, false, false, vaultSecretOf(CHAIN, root, n));
-    await place.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, place.epoch.presentEpoch(account));
+    // (Both at the account's present epoch, as the unlock that signs an account in stamps both.)
+    const epoch = place.epoch.presentEpoch(account);
+    await openVault(place.session, place.store, account, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(CHAIN, root, n), stamp: epoch });
+    await place.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, epoch);
 };
 
 describe("A KEY BROUGHT IN FOR AN ACCOUNT (`pk/keep-brought`) is kept under that account's name, at the account's present epoch", () => {

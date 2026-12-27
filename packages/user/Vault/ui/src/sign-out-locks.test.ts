@@ -39,6 +39,7 @@ import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
 import { activeSecret, exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
 import type { VaultRecord } from "./store";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 /** Another chain's id: the host was moved to a new chain, and what the browser kept for the old one is still in it. */
@@ -216,7 +217,7 @@ const vaultOfOtherChain = async (own: Place): Promise<Place> => {
     const moved = await open("own", own.kept);
     const n = accountNumber(ACCOUNT);
     const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
-    await moved.session.openWith(ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), false, false, false, vaultSecretOf(OTHER_CHAIN, root, n));
+    await openVault(moved.session, moved.store, ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(OTHER_CHAIN, root, n) });
     node = CHAIN;
     return moved;
 };
@@ -504,4 +505,197 @@ describe("FRAMES KEPT APART: the frame that is told of a sign-out does not reach
             expect(await vault(own)).toBe("locked");
         });
     }
+});
+
+// THE SAME, WHERE NO SIGNING KEY OF THE ACCOUNT'S OWN IS KEPT BESIDE ITS VAULT (gofractally/psibase#3475). The vault's
+// own unlock (passkey/page.ts `openVault`) opens or makes a vault and keeps no key: no key's fall then says, in the
+// vault's own storage, that the account was signed out. AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF: the unlock
+// that opens it stamps the opening with the epoch it read where it began (passkey/ops.ts `stampOf`, the one rule a key
+// it keeps is stamped by), and a page of the vault that starts locks every open vault whose stamp no longer stands
+// (keystore.ts `forgetStaleKeys`, store.ts `lockOpenedBefore`), before it looks at any key.
+describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF, a signing key of the account's own kept beside it or none", () => {
+    /** What a use of the passkey `secret` is, as the vault's passkey page has it. */
+    const usedOf = (secret: number) => ({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" as const });
+    /** The vault's own unlock, as the vault's passkey page does it (`beginUnlock`, then the opening): the vault is opened or made, and no key is kept. */
+    const opensOnly = async (own: Place, secret = PASSKEY) => {
+        at(own);
+        return (await own.ops.beginUnlock(ACCOUNT)).open(await own.passkey.unlockWith(usedOf(secret)), true);
+    };
+    /** How many signing keys `place` keeps. */
+    const keys = (place: Place) => [...rows(place).keys()].filter((id) => id.startsWith("key:")).length;
+    /** Whether `account`'s vault on this chain is open, read from the storage itself (it asks nothing of the network). */
+    const openInStorage = (place: Place, account: string) => {
+        const { cache } = rows(place).get(`${bytesToHex(CHAIN)}:${account}`) as VaultRecord;
+        return cache !== undefined;
+    };
+    /** A phrase the vault takes in (the standard's first test phrase). */
+    const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    /** What the vault's own unlock ends with where the browser did not keep the account's epoch (passkey/ops.ts `notKept`). */
+    const NOT_OPENED = `This browser did not keep what the vault has to remember about ${ACCOUNT}, so the vault was not opened here.`;
+
+    for (const [name, out] of SIGN_OUTS) {
+        it(`${name}; THE ACCOUNT IS SIGNED IN UNDER THE SIGN-IN PAGE (its key is kept in that frame's own storage) AND ITS VAULT WAS OPENED ON THE VAULT'S OWN PAGE BY ITS PASSKEY (no key is kept there): the first page of the vault that starts locks the vault and names the account; not its holder's lock`, async () => {
+            const own = await open("own");
+            const under = await open("frame");
+            await signIn(under, PASSKEY);
+            expect(await opensOnly(own)).toBe("created");
+            expect({ keysUnder: keys(under), keysOwn: keys(own), vault: await vault(own) }, "before the sign-out").toEqual({ keysUnder: 1, keysOwn: 0, vault: "unlocked" });
+            await out(await open("frame"));
+            expect(await vault(own), "the sign-out does not reach the vault's own storage").toBe("unlocked");
+            expect(await pageStarts(own)).toEqual([ACCOUNT]);
+            expect({ vault: await vault(own), lockedByHolder: record(own).lockedAt !== undefined }).toEqual({ vault: "locked", lockedByHolder: false });
+        });
+
+        // (NO BROWSER IS KNOWN TO MAKE THIS STATE: a frame that is handed the vault's own storage brought the key in,
+        // and the frame that is told of the sign-out is kept apart. Held because the sweep's two parts meet in it: the
+        // key that was brought in goes by its own stamp, which locks no vault, and the vault is locked by its own.)
+        it(`${name}; A KEY OF THE ACCOUNT'S FROM A KEY FILE IS KEPT BESIDE ITS VAULT (brought in by a frame that is handed the vault's own storage; a state no browser is known to make) and the vault was opened by its passkey: the first page of the vault that starts takes the key away AND locks the vault`, async () => {
+            const own = await open("own");
+            await at(await open("frame", own.kept)).ops.passkeyOp({ op: "pk/keep-brought", account: ACCOUNT, privateKey: exportedKeyPem(new Uint8Array(32).fill(9)) });
+            expect(await opensOnly(own)).toBe("created");
+            expect({ keys: keys(own), vault: await vault(own) }, "before the sign-out").toEqual({ keys: 1, vault: "unlocked" });
+            await out(await open("frame"));
+            expect(await pageStarts(own)).toEqual([ACCOUNT]);
+            expect({ keys: keys(own), vault: await vault(own) }).toEqual({ keys: 0, vault: "locked" });
+        });
+    }
+
+    it("NOBODY SIGNED OUT: a page of the vault that starts locks nothing and names nobody, in the document that opened the vault and in one loaded after it", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        expect([await pageStarts(own), await pageStarts(await open("own", own.kept))]).toEqual([[], []]);
+        expect(await vault(own)).toBe("unlocked");
+    });
+
+    it("THE ACCOUNT'S OWN KEY IS KEPT BESIDE ITS VAULT (signed in on the vault's own page) and neither stands after the sign-out: the vault is locked for its stamp, and the key's part, which takes the key away and locks its account's vault, finds that vault locked. The account is named once, the lock is not its holder's, and the vault's count is two", async () => {
+        const own = await open("own");
+        await signIn(own, PASSKEY);
+        await pageSignOut(await open("frame"));
+        expect({ named: await pageStarts(own), keys: keys(own), vault: await vault(own), locks: record(own).locks, lockedByHolder: record(own).lockedAt !== undefined }).toEqual({
+            named: [ACCOUNT],
+            keys: 0,
+            vault: "locked",
+            locks: 2,
+            lockedByHolder: false,
+        });
+    });
+
+    /**
+     * THE STAMP IS TAKEN OUT OF THE ACCOUNT'S OPENING AS THE STORAGE KEEPS IT, BY HAND. No door of the vault writes an
+     * opening with no stamp, and a vault that is open since before an opening was stamped has one: so the row of such
+     * a vault is made here, from an opening the tests' door wrote, with nothing else of it changed.
+     */
+    const stampTakenOut = (place: Place) => {
+        const { cache, ...rest } = record(place);
+        if (!cache) throw new Error("the vault is not open");
+        rows(place).set(`${bytesToHex(CHAIN)}:${ACCOUNT}`, { ...rest, cache: { key: cache.key, iv: cache.iv, data: cache.data } });
+    };
+
+    it("A VAULT THAT IS OPEN SINCE BEFORE AN OPENING WAS STAMPED (its record has no stamp) does not stand, though nobody signed out: the first page of the vault that starts locks it, ONCE. The passkey opens it again, and it then stays open", async () => {
+        const own = await open("own");
+        const n = accountNumber(ACCOUNT);
+        const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n) });
+        stampTakenOut(own);
+        // (The account's epoch reads 1, as its first reader makes it.)
+        own.epoch.presentEpoch(ACCOUNT);
+        expect(await vault(own)).toBe("unlocked");
+        expect(await pageStarts(own)).toEqual([ACCOUNT]);
+        expect(await vault(own)).toBe("locked");
+        expect(await opensOnly(own)).toBe("unlocked");
+        expect([await pageStarts(own), await vault(own)]).toEqual([[], "unlocked"]);
+    });
+
+    for (const refuses of ["writes", "throws"] as const) {
+        it(`THE BROWSER KEEPS NO COOKIE OF THE VAULT'S (a script's write ${refuses === "writes" ? "changes nothing" : "is refused with an error"}): THE VAULT'S OWN UNLOCK OPENS NOTHING AND ENDS WITH THE SENTENCE THAT SAYS WHY, where the vault is made and at an unlock of the vault that is there. No opening is written: the vault is made and left locked, and a page that starts finds nothing to lock. ONCE THE BROWSER KEEPS COOKIES the same unlock opens it, and it stays open across a page's start`, async () => {
+            const own = await open("own");
+            jar.refuses = refuses;
+            expect({ ended: await ending(opensOnly(own)), vault: await vault(own), open: openInStorage(own, ACCOUNT) }, "where the vault is made").toEqual({ ended: NOT_OPENED, vault: "locked", open: false });
+            expect({ ended: await ending(opensOnly(own)), vault: await vault(own), open: openInStorage(own, ACCOUNT) }, "at an unlock of the vault that is there").toEqual({ ended: NOT_OPENED, vault: "locked", open: false });
+            expect([await pageStarts(own), record(own).locks ?? 0]).toEqual([[], 0]);
+            jar.refuses = "nothing";
+            expect(await opensOnly(own)).toBe("unlocked");
+            expect([await pageStarts(await open("own", own.kept)), await vault(own)]).toEqual([[], "unlocked"]);
+        });
+    }
+
+    it("AN OPENING WITH NO STAMP IS NOT WRITTEN AGAIN (it was written before an opening was stamped, and no page's start has locked it yet): a phrase is brought in, which keeps the vault's opening again. The phrase is kept, and the opening that is there stays byte for byte as it was, for the next page's start to lock", async () => {
+        const own = await open("own");
+        const n = accountNumber(ACCOUNT);
+        const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { fresh: true, derived: vaultSecretOf(CHAIN, root, n) });
+        stampTakenOut(own);
+        /** The opening as the record keeps it: its nonce and its sealed bytes (a new sealing has a new nonce), and its stamp. */
+        const opening = () => {
+            const { cache } = record(own);
+            return cache && { nonce: bytesToHex(new Uint8Array(cache.iv)), sealed: bytesToHex(new Uint8Array(cache.data)), stamp: cache.epoch };
+        };
+        const before = opening();
+        expect({ open: before !== undefined, stamp: before?.stamp, phrases: record(own).state !== undefined }, "before the phrase").toEqual({ open: true, stamp: undefined, phrases: false });
+        await at(own).session.importPhrase(ACCOUNT, "notes", "imported/one", PHRASE);
+        expect({ phrases: record(own).state !== undefined, opening: opening() }).toEqual({ phrases: true, opening: before });
+        expect([await pageStarts(own), await vault(own)]).toEqual([[ACCOUNT], "locked"]);
+    });
+
+    it("THE EPOCH'S COOKIE IS GONE SINCE THE VAULT WAS OPENED (the browser dropped it, or the cookies were cleared and what the vault stores was not): an epoch that cannot be read counts as behind for an opening as for a key, and the first page of the vault that starts locks the vault. The passkey opens it again and leaves the cookie again: it then stays open", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        jar.remove(`__Host-VE-${ACCOUNT}`);
+        expect(own.epoch.epochs(), "no epoch is read for the account").toEqual({});
+        expect([await pageStarts(own), await vault(own)]).toEqual([[ACCOUNT], "locked"]);
+        expect(await opensOnly(own)).toBe("unlocked");
+        expect([own.epoch.epochs(), await pageStarts(own), await vault(own)]).toEqual([{ [ACCOUNT]: 1 }, [], "unlocked"]);
+    });
+
+    it("THE SAME NAME HAS AN OPEN VAULT FOR ANOTHER CHAIN HERE (the host was moved to a new chain), each opened by its passkey: nobody signed out, and neither is locked; after the sign-out both are, whatever chain each was made for, and the account is named once", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        node = OTHER_CHAIN;
+        const moved = await open("own", own.kept);
+        expect(await opensOnly(moved)).toBe("created");
+        node = CHAIN;
+        expect({ named: await pageStarts(own), thisChains: await vault(own), otherChains: await vault(moved) }, "before the sign-out").toEqual({ named: [], thisChains: "unlocked", otherChains: "unlocked" });
+        await dockSignOut(await open("frame"));
+        expect({ named: await pageStarts(own), thisChains: await vault(own), otherChains: await vault(moved) }).toEqual({ named: [ACCOUNT], thisChains: "locked", otherChains: "locked" });
+    });
+
+    it("WITH NO NETWORK (the chain's id is not answered) AND KEYS KEPT HERE: the vault whose opening no longer stands is locked all the same, another account's, whose opening stands, is not; the keys' part ends with the network's failure and takes no key. With the network back the key goes", async () => {
+        const own = await open("own");
+        await signIn(own, PASSKEY);
+        await signIn(own, NEW_PASSKEY, "bob");
+        await dockSignOut(await open("frame"));
+        // (A page of the vault that is loaded with no network: its document has not asked which chain this is.)
+        const page = await open("own", own.kept);
+        offline = true;
+        const ended = await ending(pageStarts(page));
+        offline = false;
+        expect({ ended, alice: openInStorage(own, ACCOUNT), bob: openInStorage(own, "bob"), keys: keys(own) }).toEqual({ ended: "Failed to fetch", alice: false, bob: true, keys: 2 });
+        expect([await pageStarts(own), keys(own), await vault(own, "bob")]).toEqual([[ACCOUNT], 1, "unlocked"]);
+    });
+
+    it("A PHRASE IS BROUGHT IN (session.ts `importPhrase`, which keeps the same opening again): the opening is stamped as it was, and a page of the vault that starts locks nothing", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        await at(own).session.importPhrase(ACCOUNT, "notes", "imported/one", PHRASE);
+        expect([await pageStarts(own), await vault(own)]).toEqual([[], "unlocked"]);
+    });
+
+    it("THE EPOCH'S COOKIE IS WRITTEN WHERE A VAULT IS OPENED OR MADE, AND NOT BEFORE: a page that only begins an unlock (all it has is an address with a name in it) leaves no cookie for the name; the passkey that makes the vault leaves it, at 1", async () => {
+        const own = await open("own");
+        const begun = await own.ops.beginUnlock(ACCOUNT);
+        await own.ops.unlockBegins(ACCOUNT);
+        expect(own.epoch.epochs(), "begun, and the passkey not yet answered").toEqual({});
+        expect(await begun.open(await own.passkey.unlockWith(usedOf(PASSKEY)), true)).toBe("created");
+        expect(own.epoch.epochs()).toEqual({ [ACCOUNT]: 1 });
+    });
+
+    it("NOR DOES A PASSKEY THAT OPENS NOTHING LEAVE THE COOKIE: the account has a locked vault here and no epoch, and a passkey that is not the vault's is used for it; the vault's own passkey then opens it and leaves the cookie", async () => {
+        const own = await open("own");
+        // (A locked vault and no cookie: it was made while the browser kept none, and so was not opened.)
+        jar.refuses = "writes";
+        expect(await ending(opensOnly(own))).toBe(NOT_OPENED);
+        jar.refuses = "nothing";
+        expect({ ended: await ending(opensOnly(own, NEW_PASSKEY)), epochs: own.epoch.epochs(), vault: await vault(own) }).toEqual({ ended: "wrong-passkey", epochs: {}, vault: "locked" });
+        expect({ ended: await opensOnly(own), epochs: own.epoch.epochs() }).toEqual({ ended: "unlocked", epochs: { [ACCOUNT]: 1 } });
+    });
 });

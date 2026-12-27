@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const H = 0x80000000;
@@ -49,7 +50,7 @@ beforeEach(async () => {
     answer = (await import("./answer")).answer;
     browser().use();
     const k = passkey(0x2a, "bob");
-    await session.openWith("bob", k.key, k.credentialId, false, false, false, k.p);
+    await openVault(session, await import("./store"), "bob", k.key, k.credentialId, { derived: k.p });
 });
 
 /** What the vault answers the APP ITSELF (the way before this one: Supervisor says `service` is calling). */

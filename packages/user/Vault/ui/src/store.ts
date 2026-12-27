@@ -49,6 +49,19 @@ interface Cache {
     key: CryptoKey;
     iv: Uint8Array;
     data: ArrayBuffer;
+    /**
+     * THE ACCOUNT'S EPOCH THIS OPENING IS HELD TO (enter/epoch.ts; gofractally/psibase#3475): the stamp of the unlock
+     * that opened the vault (`Opens.stamp`). A sign-out made where this storage is not reached raises the account's
+     * epoch and nothing else, and where no signing key of the account's is kept beside its vault nothing but this
+     * stamp says here that it was signed out: every open vault whose stamp no longer stands is locked by the first
+     * page of the vault that starts (`lockOpenedBefore`), as a kept key that no longer stands is taken away.
+     *
+     * IT IS PART OF THE OPENING AND LEAVES WITH IT: a lock takes the whole of this away (`lock`), and what is made of
+     * a record to be kept elsewhere (a backup file, `WrapperUnit`) reads nothing of this. Absent: the vault is open
+     * since before a stamp was kept. It does not stand, and it is never written again so (`rememberAgain`). The
+     * vault's unlock writes no opening where it has no epoch to stamp with (passkey/ops.ts `openVaultWith`).
+     */
+    epoch?: number;
 }
 
 export interface VaultRecord {
@@ -146,6 +159,20 @@ export interface Begun {
      * own transaction (`create`).
      */
     beside?: Beside;
+}
+/**
+ * WHAT AN UNLOCK THAT OPENS THE VAULT HOLDS ITSELF TO, AND THE STAMP OF ITS OPENING (session.ts `openWith`). AN
+ * OPENING IS WRITTEN WITH A STAMP OR NOT AT ALL (`remember`): whoever opens a vault hands one.
+ */
+export interface Opens extends Begun {
+    /**
+     * THE ACCOUNT'S EPOCH THE VAULT IS OPENED AT, written with the opening (`Cache.epoch`): made by the one who opens
+     * the vault, from the epoch it read where the unlock began (passkey/ops.ts `stampOf`). ASKED FOR ONLY ONCE THE
+     * VAULT WAS OPENED OR MADE, right before the opening is written: what opened nothing is asked for no stamp. IT
+     * ANSWERS AN EPOCH OR IT FAILS: where there is none to stamp with (the browser kept no cookie) the one who opens
+     * the vault refuses here, in words, and no opening is written.
+     */
+    stamp: () => number;
 }
 /** Other things kept in this store, by id, and whether they still stand as they were first read: `now` is each of them as it is read again, in the order of `ids`. */
 export interface Beside {
@@ -278,12 +305,15 @@ export const deleteRecord = (id: string) => run("readwrite", (s) => s.delete(id)
 export const idsWith = async (prefix: string) =>
     (await run<IDBValidKey[]>("readonly", (s) => s.getAllKeys())).map(String).filter((id) => id.startsWith(prefix));
 /**
- * The ids of every vault kept here under `account`'s name, WHATEVER CHAIN EACH WAS MADE FOR, found by the id's own
- * form (`vaultId`: a chain's id in hex, then the name). Nothing else kept here has that form: the id of every other
- * kind of record begins with its kind's own word. The network is not asked which chain this is.
+ * The account a vault's id names, found by the id's own form (`vaultId`: a chain's id in hex, then the name); nothing
+ * for the id of anything else kept here: the id of every other kind of record begins with its kind's own word.
  */
-export const vaultIdsOf = async (account: string) =>
-    (await idsWith("")).filter((id) => /^(?:[0-9a-f]{2})+:/.test(id) && id.slice(id.indexOf(":") + 1) === account);
+const accountOfVault = (id: string): string | undefined => (/^(?:[0-9a-f]{2})+:/.test(id) ? id.slice(id.indexOf(":") + 1) : undefined);
+/**
+ * The ids of every vault kept here under `account`'s name, WHATEVER CHAIN EACH WAS MADE FOR (`accountOfVault`). The
+ * network is not asked which chain this is.
+ */
+export const vaultIdsOf = async (account: string) => (await idsWith("")).filter((id) => accountOfVault(id) === account);
 
 const aad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}`);
 const aes = (raw: Uint8Array, usage: KeyUsage[]) =>
@@ -522,11 +552,34 @@ const PROVED_MS = 5 * 60 * 1000;
  * `since`: the vault's count of locks where this unlock began (`Begun`). V IS KEPT ONLY WHERE THE VAULT WAS NOT LOCKED
  * SINCE: an unlock that was begun before a lock does not land after it (`LockedMeanwhile`), and the vault stays
  * locked. `fresh`: the passkey was used just now for the vault's own page, which may then do the one thing it asked
- * for (`takeProved`); said in the same write, so that it is never said of a vault this unlock did not open.
+ * for (`takeProved`); said in the same write, so that it is never said of a vault this unlock did not open. `stamp`:
+ * the account's epoch this opening is held to (`Opens.stamp`), written with it. AN OPENING IS WRITTEN WITH A STAMP OR
+ * NOT AT ALL: handed none, this writes nothing.
  *
  * (The key V is kept under is made and V sealed BEFORE the write: `update` waits for nothing.)
  */
-export const remember = async (id: string, v: Uint8Array, since: number, fresh = false) => {
+export const remember = (id: string, v: Uint8Array, since: number, fresh: boolean, stamp: number) => keep(id, v, since, fresh, () => stamp);
+
+/**
+ * THE SAME OPENING, KEPT AGAIN: V was read from the open vault and is sealed anew (session.ts `importPhrase`). Held to
+ * the count as `remember` is, and STAMPED AS THE OPENING IS, read inside the write: nothing of an opening is carried
+ * across the sealing to be written back.
+ *
+ * AN OPENING THAT HAS NO STAMP IS NOT WRITTEN AGAIN: nothing is written, and the opening that is there stays as it is
+ * until a page's start locks it (`lockOpenedBefore`). Nor where there is no opening.
+ */
+export const rememberAgain = (id: string, v: Uint8Array, since: number) =>
+    keep(id, v, since, false, (record) => {
+        const { cache } = record;
+        return cache?.epoch;
+    });
+
+/**
+ * What `remember` and `rememberAgain` do. `stampOf`: the stamp the opening is written with, asked of the record as it
+ * is inside the write. NO STAMP, NO OPENING: where it answers no number nothing is written, and the record stays as it
+ * is.
+ */
+const keep = async (id: string, v: Uint8Array, since: number, fresh: boolean, stampOf: (record: VaultRecord) => number | undefined) => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
         "encrypt",
         "decrypt",
@@ -536,7 +589,9 @@ export const remember = async (id: string, v: Uint8Array, since: number, fresh =
     await update(id, (record) => {
         if (!record) throw new Error("No vault to unlock.");
         if (locksOf(record) !== since) throw new LockedMeanwhile();
-        return { ...record, cache: { key, iv, data }, ...(fresh ? { proved: Date.now() + PROVED_MS } : {}) };
+        const stamp = stampOf(record);
+        if (typeof stamp !== "number") return undefined;
+        return { ...record, cache: { key, iv, data, epoch: stamp }, ...(fresh ? { proved: Date.now() + PROVED_MS } : {}) };
     });
 };
 
@@ -602,6 +657,12 @@ export interface TerminalRecord {
 
 export const terminalNoteId = (chainIdHex: string, account: string) => `terminal:${chainIdHex}:${account}`;
 
+/** `record` as a lock leaves it (`lock`): what kept it open is gone, the stamp of its opening with it, and its count is one more. */
+const locked = (record: VaultRecord, byHolder: boolean): VaultRecord => {
+    const { cache, proved: _proved, ...rest } = record;
+    return { ...rest, locks: locksOf(record) + 1, ...(cache && byHolder ? { lockedAt: Date.now() } : {}) };
+};
+
 /**
  * Locks the vault. `byHolder`: its holder pressed the lock, and what a
  * passkey unlocked before now does not open it again. Not so where a vault
@@ -617,11 +678,34 @@ export const terminalNoteId = (chainIdHex: string, account: string) => `terminal
  * (`lockedAt` is said as before: only where the vault was open and its holder locked it.)
  */
 export const lock = async (id: string, byHolder = true) => {
-    await update(id, (record) => {
-        if (!record) return undefined;
-        const { cache, proved: _proved, ...rest } = record;
-        return { ...rest, locks: locksOf(record) + 1, ...(cache && byHolder ? { lockedAt: Date.now() } : {}) };
-    });
+    await update(id, (record) => record && locked(record, byHolder));
+};
+
+/**
+ * LOCKS EVERY VAULT KEPT HERE THAT IS OPEN AND WHOSE OPENING NO LONGER STANDS (gofractally/psibase#3475), whatever
+ * chain each was made for, and answers their accounts' names (one for each vault that was locked). `stands`: whether
+ * an opening stamped with `openedAt` (`Cache.epoch`; none where it has no stamp) still stands for `account`: the
+ * caller's one rule for everything kept at an epoch (keystore.ts `keptStands`). Not its holder's lock: the passkey
+ * that signs the account in again is what opens it.
+ *
+ * EACH VAULT IS LOOKED AT WITH NO WRITE FIRST, AND AGAIN INSIDE THE WRITE THAT LOCKS IT: one that an unlock in another
+ * tab opened anew between the two is judged by that opening, and not locked for the one read before it.
+ *
+ * WHAT IT READS: the ids of everything kept in this storage, and the record of each vault among them, which are a
+ * person's own accounts in this browser. Nothing that grows with the chain's users, and nothing of the network.
+ */
+export const lockOpenedBefore = async (stands: (account: string, openedAt: number | undefined) => boolean): Promise<string[]> => {
+    const accounts: string[] = [];
+    for (const id of await idsWith("")) {
+        const account = accountOfVault(id);
+        if (account === undefined) continue;
+        const fell = (record: VaultRecord | undefined): record is VaultRecord => {
+            const { cache } = record ?? {};
+            return !!cache && !stands(account, cache.epoch);
+        };
+        if (fell(await load(id)) && (await update(id, (record) => (fell(record) ? locked(record, false) : undefined)))) accounts.push(account);
+    }
+    return accounts;
 };
 
 export const isProved = async (id: string) => ((await load(id))?.proved ?? 0) > Date.now();

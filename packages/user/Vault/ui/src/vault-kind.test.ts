@@ -2,14 +2,18 @@
 // typed in a passkey's place, or a passkey. The vault's pages read it while the vault is locked, and ask for the key
 // at once where it says key. Written where the vault is made and at every unlock, from what was just used.
 //
-// The store is the real one over a stand-in for the browser's database; the keys are made by the real functions.
+// The store is the real one over a stand-in for the browser's database; the keys are made by the real functions. The
+// browser keeps the vault's cookies (the kit's jar): an unlock opens no vault where it does not (passkey/ops.ts
+// `openVaultWith`).
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeJar } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { fakeDatabase } from "./fake-database";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { inPlaceOfPasskey } from "./passkey/secret-key";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
@@ -27,6 +31,7 @@ let passkey: typeof import("./passkey/passkey");
 beforeEach(async () => {
     vi.resetModules();
     vi.stubGlobal("indexedDB", fakeDatabase());
+    vi.stubGlobal("document", fakeJar().document());
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(bytesToHex(CHAIN))));
     session = await import("./session");
     store = await import("./store");
@@ -36,7 +41,7 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 const id = (account: string) => `${bytesToHex(CHAIN)}:${account}`;
-const open = (o: ReturnType<typeof opener>, account: string, byKey: boolean) => session.openWith(account, o.key, o.credentialId, false, false, false, o.p, byKey);
+const open = (o: ReturnType<typeof opener>, account: string, byKey: boolean) => openVault(session, store, account, o.key, o.credentialId, { derived: o.p, byKey });
 const marked = async (account: string) => store.opensByKey(await store.load(id(account)));
 
 describe("the vault's record of what opens it, written where the vault is made and at every unlock (session.ts `openWith`)", () => {
