@@ -1,21 +1,28 @@
 //! An app as a folder of its account's files, and its deploy in one
 //! transaction (gofractally/psibase#2482; `packages/user/Ipfs/APP.md`).
 //!
-//! The folder is laid out by where each wasm runs:
+//! The folder is laid out by where each wasm runs (here the folder of a
+//! project named `forum`):
 //!
 //! ```text
-//! psibase.json            the manifest ([`AppManifest`])
-//! profile.json            the app's profile (not read here)
-//! appstore/               the store's listing (not read here)
-//! server/service.wasm     the account's service        + service.schema.json
-//! server/query.wasm       its query service, +1        + query.schema.json
-//! server/index1.wasm …    index services, +2 …         + index1.schema.json
-//! server/validate.wasm    a validator, +255            + validate.schema.json
-//! server/nodelocal.wasm   runs on a node; never deployed
+//! psibase.json                the manifest ([`AppManifest`])
+//! profile.json                the app's profile (not read here)
+//! appstore/                   the store's listing (not read here)
+//! server/forum.wasm           the account's service  + forum.schema.json
+//! server/forum-query.wasm     its query service, +1  + forum-query.schema.json
+//! server/forum-index1.wasm …  index services, +2 …   + forum-index1.schema.json
+//! server/forum-validate.wasm  a validator, +255      + forum-validate.schema.json
+//! server/nodelocal.wasm       runs on a node; never deployed
 //! client/client-plugin.wasm[.br]
-//! cli/cli.wasm[.br]       the terminal view
-//! site/                   pages (and the site's settings, `_spa`, `_csp`)
+//! cli/cli.wasm[.br]           the terminal view
+//! site/                       pages (and the site's settings, `_spa`, `_csp`)
 //! ```
+//!
+//! A code file is named for the PROJECT it is built from, then its kind.
+//! The project's name is the account's, unless the project says another
+//! (a second implementation of one account's service does). The names are
+//! for people: `psibase.json` alone says which file is the code of which
+//! account ([`AppManifest::code`]).
 //!
 //! The CLIENT reads the manifest; the chain is told what it says as the
 //! arguments of the Files action `deploy`, and parses no JSON.
@@ -42,41 +49,50 @@ pub const VALIDATOR_SUB: u8 = 255;
 /// The node-local service: carried by the folder, installed by a node's
 /// operator, never by a deploy.
 pub const NODE_LOCAL_FILE: &str = "server/nodelocal.wasm";
-pub const VALIDATOR_FILE: &str = "server/validate.wasm";
 /// The files of the pages folder that are the site's settings (SITES.md).
 pub const SPA_FILE: &str = "_spa";
 pub const CSP_FILE: &str = "_csp";
 
-/// THE RULE OF `server/`: the account each code file is the code of is
-/// said by its name. `service.wasm`: the app's account (0);
-/// `query.wasm`: its query service, `+1`; `index<N>.wasm` (N from 1 to
-/// 252): an index service, `+<N+1>`; `validate.wasm`: a validator, `+255`.
-/// None: the name is not a code file's (`nodelocal.wasm`, anything else).
-pub fn code_sub(path: &str) -> Option<u8> {
+/// How a code file is named, as the words of a refusal say it.
+const NAMED: &str = "server/<project>.wasm, server/<project>-query.wasm, server/<project>-index<N>.wasm, server/<project>-validate.wasm";
+
+/// THE RULE OF `server/`: a code file is a `.wasm` file directly in
+/// `server/`, and the account it is the code of is said by `psibase.json`
+/// alone ([`AppManifest::code`]), never by the file's name.
+///
+/// The name of the code file at `path` (`forum-query` of
+/// `server/forum-query.wasm`). None: the path is not a code file's place.
+fn code_name(path: &str) -> Option<&str> {
     let name = path.strip_prefix("server/")?.strip_suffix(".wasm")?;
-    match name {
-        "service" => Some(0),
-        "query" => Some(1),
-        "validate" => Some(VALIDATOR_SUB),
-        _ => {
-            let digits = name.strip_prefix("index")?;
-            if digits.is_empty()
-                || digits.starts_with('0')
-                || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
-                return None;
-            }
-            digits
-                .parse::<u8>()
-                .ok()
-                .filter(|n| (1..=252).contains(n))
-                .map(|n| n + 1)
-        }
-    }
+    (!name.is_empty() && !name.contains('/')).then_some(name)
 }
 
-/// The schema of a wasm is the file beside it: `server/service.wasm` has
-/// `server/service.schema.json`. (A `.br` after `.wasm` is left out.)
+/// A kind alone is no name: `service`, `query`, `validate`, `index<N>`.
+/// A file so named does not say which project it was built from, and two
+/// projects of one account would both write it.
+fn kind_alone(name: &str) -> bool {
+    matches!(name, "service" | "query" | "validate")
+        || name
+            .strip_prefix("index")
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The sub-account a value of `code` says: `""` is the app's account (0),
+/// `"+N"` its sub-account N, from 1 to 255 and written plainly (`"+1"`,
+/// not `"+01"`). None: the value is no account of the app.
+fn sub_of(target: &str) -> Option<u8> {
+    if target.is_empty() {
+        return Some(0);
+    }
+    let number = target.strip_prefix('+')?;
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u8>().ok()
+}
+
+/// The schema of a wasm is the file beside it: `server/forum.wasm` has
+/// `server/forum.schema.json`. (A `.br` after `.wasm` is left out.)
 pub fn schema_file(wasm: &str) -> String {
     let stem = wasm.strip_suffix(".br").unwrap_or(wasm);
     format!("{}.schema.json", stem.strip_suffix(".wasm").unwrap_or(stem))
@@ -92,8 +108,8 @@ pub struct AppDependency {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The schema of that service the app was built against: the sha-256,
-    /// in hex, of the bytes of that service's schema file
-    /// (`server/service.schema.json` of ITS folder).
+    /// in hex, of the bytes of that service's schema file (the one beside
+    /// its service's code file, in ITS folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
 }
@@ -131,9 +147,10 @@ pub struct AppManifest {
     pub account: Option<String>,
     /// The code files, by their path in the folder, and the account each
     /// is the code of: `""` the app's account, `"+1"` its query service,
-    /// and so on. What is said must be what the file's name says
-    /// ([`code_sub`]): the map is the folder's own statement of what a
-    /// deploy sets, checked against the rule and against the folder.
+    /// `"+2"` and up its index services, `"+255"` a validator. THIS MAP
+    /// ALONE says whose code a file is; the file's name does not. It is
+    /// the folder's own statement of what a deploy sets, checked against
+    /// the folder ([`AppManifest::check_folder`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub code: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,14 +158,6 @@ pub struct AppManifest {
     /// The services the app was built against, by account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, AppDependency>,
-}
-
-fn target_of(sub: u8) -> String {
-    if sub == 0 {
-        String::new()
-    } else {
-        format!("+{sub}")
-    }
 }
 
 impl AppManifest {
@@ -164,6 +173,8 @@ impl AppManifest {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: account: the app's account is a primary account, not {account}"));
             }
         }
+        // (the file that is said to be each account's code, so far)
+        let mut said: BTreeMap<u8, &String> = BTreeMap::new();
         for (path, target) in &manifest.code {
             if path.ends_with(".wasm.br") {
                 return Err(anyhow::anyhow!(
@@ -174,13 +185,25 @@ impl AppManifest {
             if path == NODE_LOCAL_FILE {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: code: {path} runs on a node, not on the chain: a node's operator installs it, and a deploy never does. Take it out of \"code\""));
             }
-            let Some(sub) = code_sub(path) else {
+            let Some(name) = code_name(path) else {
                 return Err(anyhow::anyhow!(
-                    "{APP_MANIFEST}: code: {path:?} is not a code file's place: server/service.wasm, server/query.wasm, server/index1.wasm (and up), server/validate.wasm"
+                    "{APP_MANIFEST}: code: {path:?} is not a code file's place: a code file is a .wasm file directly in server/, named for its project ({NAMED})"
                 ));
             };
-            if *target != target_of(sub) {
-                return Err(anyhow::anyhow!("{APP_MANIFEST}: code: {path} is the code of {:?} (its name says so), not of {target:?}", target_of(sub)));
+            if kind_alone(name) {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: code: {path} is named for its kind alone. A code file is named for its project, then its kind: {NAMED}. Which account each is the code of is said by its value here (\"\", \"+1\", ...), not by its name"
+                ));
+            }
+            let Some(sub) = sub_of(target) else {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: code: {path} is said to be the code of {target:?}, which is no account of the app: \"\" is the app's own account, \"+N\" its sub-account N (1 to 255, written plainly: \"+1\")"
+                ));
+            };
+            if let Some(other) = said.insert(sub, path) {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: code: {other} and {path} are both said to be the code of {target:?}: an account runs one"
+                ));
             }
         }
         if manifest.account.is_none() && !manifest.code.is_empty() {
@@ -206,11 +229,12 @@ impl AppManifest {
     /// The code files: the sub-account number (0: the account itself; 1:
     /// its query service; 2 and up: its index services; 255: a validator)
     /// and the file's path in the folder, in the order of the numbers.
+    /// The number is the one the map's VALUE says.
     pub fn code_files(&self) -> Vec<(u8, String)> {
         let mut out: Vec<(u8, String)> = self
             .code
-            .keys()
-            .filter_map(|path| Some((code_sub(path)?, path.clone())))
+            .iter()
+            .filter_map(|(path, target)| Some((sub_of(target)?, path.clone())))
             .collect();
         out.sort();
         out
@@ -254,7 +278,8 @@ impl AppManifest {
                 return Err(anyhow::anyhow!("the code file {path} has no schema beside it: the folder must hold {schema}, extracted from that wasm when it was built"));
             }
         }
-        // What is under server/ and is not said.
+        // What is under server/, could be code, and is not said. (The
+        // node-local service is nobody's code: it is carried.)
         for (name, _) in files {
             let Some(path) = name.strip_prefix('/') else {
                 continue;
@@ -268,7 +293,7 @@ impl AppManifest {
                     path.trim_end_matches(".br")
                 ));
             }
-            if code_sub(path).is_some() && !self.code.contains_key(path) {
+            if path.ends_with(".wasm") && path != NODE_LOCAL_FILE && !self.code.contains_key(path) {
                 return Err(anyhow::anyhow!("the folder holds the code file {path}, and {APP_MANIFEST} does not name it in \"code\""));
             }
         }
