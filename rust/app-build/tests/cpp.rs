@@ -1,6 +1,6 @@
 //! What builds a C++ part: where its compiler comes from, the commands
-//! that are run, every word of them, how one is run, and what a part may
-//! ask for.
+//! that are run, every word of them, how one is run, what a part may ask
+//! for, and which optimiser is one.
 //!
 //! No compiler is run by these tests, and none is looked for: the
 //! commands are read, and where one is run its program is a small script
@@ -10,8 +10,8 @@
 //! their test ends.
 
 use app_build::cpp::{
-    self, asks_for_the_base_only, commands, run, shown, toolchain, Command, Does, Kit, Library,
-    Linked, TOOLCHAIN_VARIABLE,
+    self, asks_for_the_base_only, commands, optimiser_is, run, shown, toolchain, Command, Does,
+    Kit, Library, Linked, TOOLCHAIN_VARIABLE,
 };
 use app_build::{kit, read, App, Language, Role};
 use std::ffi::OsStr;
@@ -64,7 +64,8 @@ fn the_toolchain_is_the_one_that_is_named() {
 fn a_toolchain_that_is_not_named() {
     const SAID: &str = "no toolchain is named: a C++ part is compiled by the clang++ of a WASI \
                         SDK, and nothing says where that SDK is. Name its folder (the one that \
-                        holds bin/clang++) in WASI_SDK_PREFIX. No other place is tried";
+                        holds bin/clang++) with --toolchain or in WASI_SDK_PREFIX. No other \
+                        place is tried";
     assert_eq!(toolchain(None, None).unwrap_err(), SAID);
     assert_eq!(toolchain(None, name("")).unwrap_err(), SAID);
     assert_eq!(
@@ -164,7 +165,18 @@ fn kit() -> Kit {
                 "/psibase/include/psio/external".into(),
             ],
             compiled: "/psibase/lib".into(),
+            made_by: "made for a test".into(),
         },
+        // (the choice to stop after the link; `optimised` names one)
+        optimiser: None,
+    }
+}
+
+/// The same, with an optimiser named.
+fn optimised() -> Kit {
+    Kit {
+        optimiser: Some("/binaryen/bin/wasm-opt".into()),
+        ..kit()
     }
 }
 
@@ -278,6 +290,52 @@ fn auth_any_in_cpp_is_one_compile_and_one_link() {
     );
 }
 
+/// WITH AN OPTIMISER NAMED THERE IS A THIRD COMMAND, by that program and
+/// no other: what the link left in, the module out, with the
+/// instructions a service may hold and the level of the tree's own
+/// build. With none named there are the two, and no `service.wasm`.
+#[test]
+fn a_named_optimiser_is_the_third_command() {
+    let project = in_cpp(
+        "auth-any-optimised",
+        AUTH_ANY_IN_CPP,
+        "packages/system/AuthAny",
+    );
+    let app = project.read();
+    let two = commands(&project.0, &app, Path::new("/built"), &kit()).unwrap();
+    let all = commands(&project.0, &app, Path::new("/built"), &optimised()).unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[..2], two);
+    assert!(two
+        .iter()
+        .all(|c| c.makes != Path::new("/built/service.wasm")));
+    let args = words(
+        "--enable-sign-ext --enable-nontrapping-float-to-int --enable-simd
+         --enable-bulk-memory --enable-wide-arithmetic --enable-multivalue
+         /built/service.not-optimised.wasm -O3 -o /built/service.wasm",
+        &project.0,
+    );
+    assert_eq!(
+        all[2],
+        Command {
+            role: Role::Service,
+            does: Does::Optimise,
+            program: "/binaryen/bin/wasm-opt".into(),
+            args: args.clone(),
+            makes: "/built/service.wasm".into(),
+        }
+    );
+    assert_eq!(
+        all[2].to_string(),
+        format!(
+            "[service] optimise: /binaryen/bin/wasm-opt {}",
+            args.join(" ")
+        )
+    );
+    // (what is optimised is what the link made)
+    assert_eq!(all[1].makes, Path::new("/built/service.not-optimised.wasm"));
+}
+
 /// Each of the block's lines that names something, without `${suffix}`.
 fn block(text: &str, begins: &str) -> Vec<String> {
     let rest = text
@@ -347,9 +405,27 @@ fn the_flags_are_a_copy_of_the_trees_own() {
     assert_eq!(cpp::LINK, ["-Wl,--strip-all"]);
     assert!(wasm.contains(&format!(
         "target_link_options(wasm-base INTERFACE ${{WASM_FEATURES}} \
-         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/psibase- {} -O3 \
+         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/psibase- {} {} \
          -L${{ROOT_BINARY_DIR}}/wasm/deps/lib)",
-        cpp::LINK.join(" ")
+        cpp::LINK.join(" "),
+        cpp::OPTIMISED
+    )));
+    // The third command is given what the tree's script gives the
+    // wasm-opt it runs, and the oldest that will do is the tree's.
+    assert!(
+        text_of("libraries/psibase/sdk/psibase-wasm-opt").contains(&format!(
+            "\nfeatures=\"{}\"\n",
+            cpp::OPTIMISER_FEATURES.join(" ")
+        ))
+    );
+    assert_eq!(cpp::OPTIMISED, "-O3");
+    assert!(wasm.contains(&format!(
+        "\"wasm-opt (binaryen {} or newer) must be on PATH to build the services\"",
+        cpp::OPTIMISER_AT_LEAST
+    )));
+    assert!(wasm.contains(&format!(
+        "if(NOT CMAKE_MATCH_1 OR CMAKE_MATCH_1 LESS {})",
+        cpp::OPTIMISER_AT_LEAST
     )));
     // (what the compiler tells the linker besides when it has found one,
     // which the tree's modules therefore have; the map is this build's)
@@ -769,6 +845,63 @@ fn a_command_that_fails_says_what_was_said() {
             "[query] link: {} could not be run (",
             gone.program.display()
         )) && said.ends_with("). Nothing was made"),
+        "{said}"
+    );
+}
+
+// ---- which optimiser is one ------------------------------------------------------
+
+/// THE OPTIMISER IS ASKED WHAT IT IS before it is given a module: a
+/// Binaryen older than the tree's own build takes cannot read a service,
+/// and is refused in words. So is a program that is not there, or is not
+/// one.
+#[test]
+fn an_optimiser_is_one_that_is_new_enough() {
+    let project = Project::new("optimiser", &[("app.toml", "")]);
+    let says = |text: &str| {
+        program(
+            &project,
+            "wasm-opt",
+            &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo '{text}'\n"),
+        )
+    };
+    let refused = |program: &Path, why: &str| {
+        format!(
+            "{} is not an optimiser this build can use: {why}. Name Binaryen's wasm-opt (133 \
+             or newer), the program itself, with --wasm-opt or in APP_BUILD_WASM_OPT",
+            program.display()
+        )
+    };
+    let old = "older versions cannot read the wide-arithmetic instructions services are \
+               compiled with";
+
+    for good in ["wasm-opt version 133 (version_133)", "wasm-opt version 140"] {
+        assert_eq!(optimiser_is(&says(good)).unwrap(), good);
+    }
+    for bad in [
+        "wasm-opt version 132 (version_132)",
+        "wasm-opt version 99",
+        "hello",
+    ] {
+        let program = says(bad);
+        assert_eq!(
+            optimiser_is(&program).unwrap_err(),
+            refused(
+                &program,
+                &format!(
+                    "asked for its version it says '{bad}', and Binaryen 133 or newer is \
+                     required: {old}"
+                )
+            )
+        );
+    }
+    let gone = project.0.join("no-such-program");
+    let said = optimiser_is(&gone).unwrap_err();
+    assert!(
+        said.starts_with(&format!(
+            "{} is not an optimiser this build can use: it could not be run (",
+            gone.display()
+        )),
         "{said}"
     );
 }

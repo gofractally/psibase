@@ -2,234 +2,22 @@
 //! planned, what names an entry of the cache, what is made and what is
 //! kept, and when the build stops.
 //!
-//! No compiler is run by these tests, and none is looked for. The
-//! toolchain is a folder the test writes: its compilers are a small
-//! script that writes down who it was and the source it was given, and
-//! its `llvm-ar` keeps a library as lines of text, a member a line. The
-//! psibase tree is as small: a kit of four libraries. Each test has a
-//! folder of its own under the build's scratch folder, the cache with it,
-//! and removes it when it ends. (tests/real.rs runs the real toolchain on
-//! the real tree.)
+//! No compiler is run by these tests, and none is looked for: the
+//! toolchain and the psibase tree are the small ones of tests/fake. Each
+//! test has a folder of its own under the build's scratch folder, the
+//! cache with it, and removes it when it ends. (tests/real.rs runs the
+//! real toolchain on the real tree.)
 
-use app_build::kit;
-use app_build::library::{make, plan, version_of, Changed, Done, Plan};
+mod fake;
+
+use app_build::library::{make, version_of, Changed, Done, Plan};
+use fake::{is_a_key, names, Set, KIT, LIBC, SOURCES};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 fn text_of(file: &str) -> String {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::read_to_string(tree.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
-}
-
-/// A library of two sources that is given the kit's headers, one more
-/// such, one that is given nothing, and one that is a changed copy of a
-/// library of the toolchain.
-const KIT: &str = "\
-headers = [\"lib/include\"]
-services = [\"services/one/include\"]
-
-[psio]
-folder = \"psio\"
-commit = \"0123456789abcdef0123456789abcdef01234567\"
-headers = [\"include\"]
-
-[boost]
-version = \"1.81\"
-
-[[library]]
-name = \"one\"
-headers = true
-defines = [\"TOLD\"]
-sources = [\"lib/src/a.cpp\", \"lib/src/b.c\"]
-
-[[library]]
-name = \"two\"
-headers = true
-sources = [\"two/t.cpp\"]
-
-[[library]]
-name = \"plain\"
-sources = [\"plain/p.cpp\"]
-
-[[library]]
-name = \"c-changed\"
-changes = \"libc.a\"
-without = \"dlmalloc.o\"
-sources = [\"other/m.cpp\"]
-";
-
-const SOURCES: [&str; 5] = [
-    "lib/src/a.cpp",
-    "lib/src/b.c",
-    "two/t.cpp",
-    "plain/p.cpp",
-    "other/m.cpp",
-];
-
-/// Both compilers. Asked for its version it says what the file `says`
-/// holds. Else it notes the source in `compiled.log` and writes, to the
-/// file after `-o`, its own name and the source's text.
-const COMPILER: &str = "#!/bin/sh
-here=$(dirname \"$0\")
-if [ \"$1\" = --version ]; then cat \"$here/../says\"; exit 0; fi
-out=
-src=
-prev=
-for word in \"$@\"; do
-  [ \"$prev\" = -o ] && out=$word
-  [ \"$prev\" = -c ] && src=$word
-  prev=$word
-done
-echo \"$src\" >> \"$here/../compiled.log\"
-if grep -q 'DOES NOT COMPILE' \"$src\"; then echo \"$src:1:1: error: no\" >&2; exit 1; fi
-if grep -q 'LEAVES NOTHING' \"$src\"; then exit 0; fi
-{ echo \"by $(basename \"$0\")\"; cat \"$src\"; } > \"$out\"
-";
-
-/// A library is a text file here: a line for each member, its name and
-/// what it holds. `t` lists the names, `d` takes the first member of a
-/// name out, `rcs` and `rs` put files in.
-const ARCHIVER: &str = "#!/bin/sh
-op=$1; lib=$2; shift 2
-case $op in
-t) cut -d' ' -f1 \"$lib\" ;;
-d) awk -v gone=\"$1\" '!done && $1 == gone { done = 1; next } { print }' \"$lib\" > \"$lib.tmp\" &&
-   mv \"$lib.tmp\" \"$lib\" ;;
-rcs|rs) for file in \"$@\"; do
-     echo \"$(basename \"$file\") $(tr '\\n' '|' < \"$file\")\" >> \"$lib\"
-   done ;;
-*) echo \"llvm-ar: $op?\" >&2; exit 2 ;;
-esac
-";
-
-const LIBC: &str = "toolchain/share/wasi-sysroot/lib/wasm32-wasip1/libc.a";
-
-/// Everything one test builds with, in a folder of its own: `tree`,
-/// `boost`, `toolchain`, and the place of the `cache`.
-struct Set(PathBuf);
-
-impl Set {
-    fn new(name: &str) -> Set {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("library-{name}"));
-        if dir.exists() {
-            fs::remove_dir_all(&dir).unwrap();
-        }
-        // (the paths are words of commands: as the system names them)
-        fs::create_dir_all(&dir).unwrap();
-        let set = Set(dir.canonicalize().unwrap());
-        for (path, text) in [
-            ("tree/libraries/psibase/kit.toml", KIT),
-            ("tree/lib/include/one.hpp", "// one\n"),
-            ("tree/services/one/include/services/One.hpp", "// One\n"),
-            ("tree/psio/include/psio/x.hpp", "// x\n"),
-            ("tree/lib/src/a.cpp", "// a\n"),
-            ("tree/lib/src/a.hpp", "// beside a\n"),
-            ("tree/lib/src/b.c", "// b\n"),
-            ("tree/two/t.cpp", "// t\n"),
-            ("tree/plain/p.cpp", "// p\n"),
-            ("tree/other/m.cpp", "// m\n"),
-            (
-                "boost/boost/version.hpp",
-                "#define BOOST_LIB_VERSION \"1_81\"\n",
-            ),
-            ("boost/boost/any.hpp", "// any\n"),
-            ("toolchain/says", "clang version 1 (made for a test)\n"),
-            ("toolchain/VERSION", "1.0\n"),
-            (LIBC, "dlmalloc.o theirs\nmemcpy.o theirs\n"),
-        ] {
-            set.write(path, text);
-        }
-        for (program, text) in [
-            ("clang++", COMPILER),
-            ("clang", COMPILER),
-            ("llvm-ar", ARCHIVER),
-        ] {
-            use std::os::unix::fs::PermissionsExt;
-            let path = format!("toolchain/bin/{program}");
-            set.write(&path, text);
-            fs::set_permissions(set.at(&path), fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        set
-    }
-
-    fn at(&self, path: &str) -> PathBuf {
-        self.0.join(path)
-    }
-
-    fn write(&self, path: &str, text: &str) {
-        let path = self.at(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    fn read(&self, path: &str) -> String {
-        fs::read_to_string(self.at(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
-
-    fn planned(&self) -> Result<Plan, String> {
-        let (tree, toolchain) = (self.at("tree"), self.at("toolchain"));
-        plan(
-            &tree,
-            &kit::read(&tree)?,
-            &self.at("boost"),
-            &toolchain,
-            &version_of(&toolchain)?,
-            &self.at("cache"),
-        )
-    }
-
-    fn plan(&self) -> Plan {
-        self.planned().unwrap_or_else(|said| panic!("{said}"))
-    }
-
-    /// The words of `text`, with this set's folders where `<tree>`,
-    /// `<boost>`, `<toolchain>` and `<cache>` are written.
-    fn words(&self, text: &str) -> Vec<String> {
-        text.split_whitespace()
-            .map(|word| {
-                ["tree", "boost", "toolchain", "cache"].iter().fold(
-                    word.to_string(),
-                    |word, folder| {
-                        word.replace(
-                            &format!("<{folder}>"),
-                            &self.at(folder).display().to_string(),
-                        )
-                    },
-                )
-            })
-            .collect()
-    }
-
-    /// The sources the compilers were given, in the order they were run.
-    fn compiled(&self) -> Vec<String> {
-        let tree = format!("{}/", self.at("tree").display());
-        match fs::read_to_string(self.at("toolchain/compiled.log")) {
-            Ok(log) => log.lines().map(|line| line.replace(&tree, "")).collect(),
-            Err(_) => Vec::new(),
-        }
-    }
-}
-
-impl Drop for Set {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The names in a folder, in order; none where there is no folder.
-fn names(folder: &Path) -> Vec<String> {
-    let mut all: Vec<String> = match fs::read_dir(folder) {
-        Ok(entries) => entries
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    all.sort();
-    all
-}
-
-fn is_a_key(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // ---- what is planned ------------------------------------------------------------
@@ -368,6 +156,15 @@ fn the_library_is_planned_from_the_kit() {
     );
     assert!(is_a_key(&plan.key));
     assert_eq!(plan.folder, set.at("cache").join("library").join(&plan.key));
+    // and one line that says what made them
+    assert_eq!(
+        plan.made_by(),
+        format!(
+            "compiled by app-build, cache entry {}: every source's bytes, the words the \
+             compiler was given, and the toolchain `clang version 1 (made for a test)`",
+            plan.key
+        )
+    );
 
     // nothing was made, and nothing was run but the question
     assert!(!set.at("cache").exists());

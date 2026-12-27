@@ -7,9 +7,10 @@
 //! for:
 //!
 //! ```text
-//! WASI_SDK_PREFIX   the toolchain's folder (the one that holds bin/clang++)
-//! APP_BUILD_BOOST   the folder of an unpacked Boost 1.81 that holds `boost`
-//! APP_BUILD_JOBS    how many compilers may run at one time (unsaid: 1)
+//! WASI_SDK_PREFIX      the toolchain's folder (the one that holds bin/clang++)
+//! APP_BUILD_BOOST      the folder of an unpacked Boost 1.81 that holds `boost`
+//! APP_BUILD_WASM_OPT   Binaryen's wasm-opt (133 or newer), the program itself
+//! APP_BUILD_JOBS       how many compilers may run at one time (unsaid: 1)
 //! ```
 //!
 //! The psibase source tree is the tree this crate is in, with PSIO in
@@ -26,7 +27,8 @@
 //! under the build's scratch folder and is removed when the test ends.
 
 use app_build::cpp::{self, asks_for_the_base_only, commands, run, Does, Kit, Library};
-use app_build::{kit, library, read};
+use app_build::cpp_build::{self, Given, Made, Places};
+use app_build::{kit, library, read, Role};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -193,7 +195,9 @@ fn auth_any_in_cpp_is_really_compiled() {
             headers: kit.header_folders(&psibase, &boost),
             // (the link is not run here)
             compiled: scratch.0.join("no-library"),
+            made_by: "nothing: there is none".into(),
         },
+        optimiser: None,
     };
     let all = commands(&project, &app, &built, &with).unwrap();
     assert_eq!(all.len(), 2);
@@ -283,7 +287,10 @@ fn auth_any_in_cpp_is_linked_with_the_library_this_build_compiled() {
         library: Library {
             headers: kit.header_folders(&psibase, &boost),
             compiled: plan.folder.clone(),
+            made_by: plan.made_by(),
         },
+        // (stopped after the link: the whole build is the next test)
+        optimiser: None,
     };
     let all = commands(&project, &app, &built, &with).unwrap();
     for command in &all {
@@ -315,4 +322,102 @@ fn auth_any_in_cpp_is_linked_with_the_library_this_build_compiled() {
     }
     assert!(!map.contains("dlmalloc"));
     println!("{link}\n{}  {} bytes", module.display(), bytes.len());
+}
+
+/// THE WHOLE BUILD, BY THE REAL THREE PROGRAMS, from places that are each
+/// named: the library into a cache this test makes, auth-any's compile
+/// and link, and Binaryen's wasm-opt on what the link left. The module
+/// asks a node for the same and gives the same as before it was
+/// optimised, is smaller, and still says which instructions it holds.
+///
+/// Then the plain choice to stop after the link, with the same cache:
+/// nothing of the library is compiled again, the module of the build
+/// before does not stay, and what is left is said to be not optimised.
+#[test]
+#[ignore = "runs the real compiler and wasm-opt: name them (see the top), pass --ignored"]
+fn auth_any_in_cpp_is_built_whole() {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|held| held.into_inner());
+    let scratch = Scratch::new("whole");
+    let project = auth_any_in_cpp(&scratch);
+    let app = read(&project).unwrap_or_else(|fault| panic!("{fault}"));
+    let built = scratch.0.join("built");
+
+    // the tree is this one and the cache this test's; the rest is named
+    // by the variables, and a place that is not named is the fault
+    let given = Given {
+        psibase: Some(tree().into()),
+        cache: Some(scratch.0.join("cache").into()),
+        ..Given::default()
+    };
+    let places =
+        cpp_build::places(&given, &cpp_build::environment).unwrap_or_else(|said| panic!("{said}"));
+
+    let mut said: Vec<String> = Vec::new();
+    let made = cpp_build::build(&project, &app, &built, &places, jobs(), &mut |line| {
+        said.push(line.to_string())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+    let module = built.join("service.wasm");
+    assert_eq!(
+        made,
+        [Made {
+            role: Role::Service,
+            module: module.clone(),
+            optimised: true
+        }]
+    );
+    // 49 compiles of the library, 7 commands for its libraries and the
+    // line that sums it up, then the part's three
+    assert_eq!(said.len(), 49 + 2 + 4 + 2 * 4 + 1 + 3, "{said:#?}");
+    let optimise = said.last().unwrap();
+    assert!(optimise.starts_with("[service] optimise: "), "{optimise}");
+
+    let linked = fs::read(built.join("service.not-optimised.wasm")).unwrap();
+    let bytes = fs::read(&module).unwrap();
+    assert_eq!(bytes[..8], *b"\0asm\x01\0\0\0");
+    assert!(bytes.len() < linked.len());
+    assert_eq!(asks_and_gives(&bytes), asks_and_gives(&linked));
+    assert_eq!(
+        asks_and_gives(&bytes).0,
+        ["env.abortMessage", "env.kvClose", "env.setRetval"]
+    );
+    for module in [&linked, &bytes] {
+        assert!(String::from_utf8_lossy(module).contains("target_features"));
+    }
+    println!(
+        "{}\n{optimise}\n{}  {} bytes (linked: {} bytes)",
+        said[said.len() - 4],
+        made[0],
+        bytes.len(),
+        linked.len()
+    );
+
+    // THE PLAIN CHOICE to stop after the link
+    let places = Places {
+        optimiser: None,
+        ..places
+    };
+    let mut said: Vec<String> = Vec::new();
+    let made = cpp_build::build(&project, &app, &built, &places, jobs(), &mut |line| {
+        said.push(line.to_string())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(
+        made,
+        [Made {
+            role: Role::Service,
+            module: built.join("service.not-optimised.wasm"),
+            optimised: false
+        }]
+    );
+    assert!(made[0]
+        .to_string()
+        .ends_with("NOT OPTIMISED: not what a deploy takes"));
+    assert!(!module.exists());
+    // the library was kept: its line, the compile and the link
+    assert_eq!(said.len(), 3, "{said:#?}");
+    assert!(said[0].ends_with(": 0 of 49 sources compiled now, the others kept"));
+    println!("{}", made[0]);
 }
