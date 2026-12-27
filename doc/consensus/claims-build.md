@@ -5262,7 +5262,11 @@ node asks them is below ("What a check costs a node").
     `a_first_blocks_service_does_not_write_the_consensus_in_office`). The put is held
     to the row as it was before the put, which the node wrote: so a service does not
     remove the status row, and a put that finds none is refused ("The row before is
-    always there", below). What a service asks is a change (`consensus.next`), and a
+    always there", below). And OF THE ROW A SERVICE WRITES TWO THINGS AND NO OTHER, the
+    change it asks for and the root of events: every other member is the node's, a
+    change is numbered for the block it is asked in, and the block's number is the
+    node's own ("A service writes the change and the root of events", below). What a
+    service asks is a change (`consensus.next`), and a
     change a service asks for is of the producers' side alone: its verify services and
     its limits are those in office (`header-v2.md`, L5, which the same check of the put
     asks). BUILT in the Rust node program; the native node program written in C++ takes
@@ -5299,9 +5303,12 @@ node asks them is below ("What a check costs a node").
       producers in office the block is final by itself, however many producers it
       names, so the block after it begins with the change in office. A first block's
       put is asked what the put of any block is, in the same order and the same
-      words, with two differences and no other: the row's debug status is not asked
-      there (it is held to the genesis record where the block ends), and nothing is
-      asked of the claims of the change it asks for (the next point).
+      words, with ONE DIFFERENCE AND NO OTHER: nothing is asked of the claims of the
+      change it asks for (the next point). (The row's debug status is asked there as
+      in any block: the row before a first block's put has the node's copy of the
+      genesis record's, written when the node read that record, before any service of
+      the block ran. Where the block ends the node holds the row to the record once
+      more.)
       SHOWN BY RUNS, before the rule was built, of a node made to refuse every put of
       a first block that changes `consensus.current`: the boots of the tests of the
       stored system services; the chains the tests of a service boot from the package
@@ -5342,8 +5349,8 @@ node asks them is below ("What a check costs a node").
       for a header, and for a put that asks for other producers in the block that
       announces the verify services. NOT ASKED of a first block's change: its claims
       (`header-v2.md`, L5, 2), which name verify services that the state has and the
-      consensus in office does not have yet. With the row's debug status (the point
-      above) that is all a first block's put is spared. A boot's keyed producers
+      consensus in office does not have yet. That is all a first block's put is
+      spared. A boot's keyed producers
       pass: the two producers of the test above are both under keys of `verify-k1`,
       which the
       genesis transaction stores, and `Producers` hands the services' side of the
@@ -5388,6 +5395,72 @@ node asks them is below ("What a check costs a node").
       not the status row: no put makes a row there (`StatusRow has incorrect key`),
       and of its removal nothing more is asked than before. The native node program
       written in C++ has neither refusal (4.9).
+    - A SERVICE WRITES THE CHANGE AND THE ROOT OF EVENTS, AND NOTHING ELSE
+      (gofractally/psibase#3430). The put was held in what it wrote as in office and
+      in the services' side of its change, and in nothing else of the row; and of
+      what it was not held in the node reads two numbers. SEEN BY TWO RUNS before the
+      rule (x86-64 Linux):
+      A CHANGE NUMBERED FOR ANOTHER BLOCK. The block's end announces a change whose
+      number (`consensus.next.blockNum`) is the block's, and a block's start makes a
+      change current once its number is no later than what the head commits. The put
+      was not asked the number. With nothing pending, block 3 took a change of the
+      producers numbered 2. Its header announced nothing; block 4 began with those
+      producers in office in the state's row, and announced nothing; and a node that
+      followed the headers held the producers of before. A consensus was in office
+      in the state that no header had announced.
+      THE NUMBER OF THE BLOCK BEING BUILT, WRITTEN BY THE PUT. Whether a change is
+      pending was told by the put's own `current.blockNum`, and the block's end reads
+      the same member of the stored row. With a change pending from block 3, a put
+      of block 4 with another change was refused as pending with the row's number as
+      it was, and TAKEN with the number written as 3. The block's end then announced
+      that change in block 4's header, which no node takes while a change is pending
+      (`header-v2.md`, L6): the fork database refused the block its own node had
+      made, and the store's head had by then moved to it (gofractally/psibase#3434).
+      THE RULE, in every block, a chain's first too:
+      (1) OF THE STATUS ROW A SERVICE WRITES the change it asks for
+      (`consensus.next`) and the root of events of the header being built
+      (`current.eventMerkleRoot`), and nothing else. Every other member is the
+      node's: the chain's id, the head, the debug status, the consensus in office,
+      and the rest of the header being built, from which the block's end forms the
+      block's own header. The row as it may be is THE ROW BEFORE WITH THOSE TWO TAKEN
+      FROM THE PUT, and the put is compared with it whole, so that a member the row
+      gains later is the node's until this rule names it. A put that differs is
+      refused, as `a service writes only the pending change and the root of events of
+      the status row: the rest is the node's` (`native_functions::verify_status_change`).
+      The debug status and the consensus in office are asked before it and keep
+      their own words. A put that says `false` for a debug status that the row does
+      not have differs from the row before, and is refused in these words: the node
+      writes that member absent or true, never false.
+      (2) A CHANGE IS NUMBERED FOR THE BLOCK IT IS ASKED IN. A change that is not the
+      row's as it was has the block's number, or the put is refused as `a change of
+      consensus is numbered for the block it is asked in`.
+      (3) THE BLOCK'S NUMBER IS THE NODE'S OWN, that of the header the node is
+      building. With it (2) is asked, and whether a change is pending: not with the
+      row's number and not with the put's.
+      WHO WRITES THE ROOT OF EVENTS: `Transact`, on a chain that has an event
+      indexer, after a transaction is settled, with the root the indexer reports
+      (`save_event_merkle_root` of `packages/system/Transact/service-rs/src/state.rs`;
+      `saveEventMerkleRoot` of `packages/system/Transact/src/Transact.cpp`). It reads
+      the row, sets that one member and puts the row. That is by reading. SEEN BY A
+      RUN of the tests of `psizam` and `psinode-native` with the rule in and the root
+      NOT allowed: nothing failed but two tests whose own scripts write the root. No
+      chain of those tests has an event indexer, so the stored `Transact` wrote no
+      root there; and no service of those tests, the stored system services among
+      them, writes any member of the row but the change (`Producers`).
+      Tests (`tests/replaced_change.rs`):
+      `a_service_writes_only_the_change_and_the_event_root_of_the_status_row` (one
+      put for each member of the node's, alone and with the two a service writes
+      changed too, in a first block and in a later one; the two taken, and the
+      block's header with the root);
+      `a_change_is_numbered_for_the_block_it_is_asked_in` (numbers of the past and of
+      the future, in a first block and in a later one; block for block the producers
+      in office in the state are those of a node that followed the headers);
+      `a_service_does_not_write_the_number_of_the_block_being_built` (the second run
+      above: refused, and block 4 is made and taken);
+      `a_put_is_asked_with_the_nodes_own_number_of_the_block` (the row's number made
+      to differ by the test's own hand, since no service can: the put is asked with
+      the node's number all the same). The native node program written in C++ has
+      none of the three (4.9).
     - No service of the repository makes such a put, in any block, and none removes
       the row. `Producers` writes
       the change (`consensus.next`), `Transact` the root of events of the header being
@@ -5399,12 +5472,16 @@ node asks them is below ("What a check costs a node").
     - WHAT A NODE THAT LOADS A STATE HOLDS AS IN OFFICE
       (`BlockAuthState::load_current`, which takes `consensus.current` and asks
       nothing of it) is therefore what a node that followed the chain's headers
-      holds: no put of any block changes it, and no service takes the row away to put
-      another. Before, this was the one place where two
-      Rust nodes could hold different limits as in force. It is this rule that keeps
-      it so, not a check where the state is loaded; each of the two tests above
-      asserts the two equal for the block its puts were tried in (a later block, and
-      a first block).
+      holds: no put of any block changes it, no service takes the row away to put
+      another, and a change comes into office only after the header of the block it
+      was asked in has announced it. Before, this was the one place where two Rust
+      nodes could hold different limits, or different producers, as in force. It is
+      these rules that keep it so, not a check where the state is loaded. The tests
+      `a_service_does_not_write_the_consensus_in_office` and
+      `a_first_blocks_service_does_not_write_the_consensus_in_office` assert the two
+      equal in the verify services and the limits, for the block their puts were
+      tried in (a later block, and a first block), and
+      `a_change_is_numbered_for_the_block_it_is_asked_in` in the producers.
     - A row of a state delta is not held to the row before it: the status row of a
       delta is the node's own write of the block that made it, where the consensus in
       office may have changed. It is held to its form and its key, as before.
@@ -7655,8 +7732,9 @@ step, from this text and the vector files:
   the words of 4.3 ("The status row is not a way in"), where the put's change is
   checked, after the chain's debug status and before anything is asked of the change;
   and IN A CHAIN'S FIRST BLOCK TOO, whose put is asked what any block's is, in the
-  same order, but for the row's debug status and the claims of its change (4.3; that
-  program's check of the put returns at once in a first block, as the Rust one did);
+  same order, with one difference: nothing is asked of the claims of its change (4.3;
+  that program's check of the put returns at once in a first block, as the Rust one
+  did);
   that the put's change has the verify services and their limits as in office ASKED
   ONCE, after whether a change is pending, and refused IN ONE TEXT IN EVERY BLOCK, `a
   service does not write the verify services of a change: the node announces them from
@@ -7669,7 +7747,16 @@ step, from this text and the vector files:
   always there"): that program's check of a removal asks nothing of the status row
   (`verifyRemoveConstrained`), its check of the put passes with no row before it
   (`verifyStatusChange`) and its check of a claim's verify service returns with no
-  status row (`checkNoClaimNames`);
+  status row (`checkNoClaimNames`); and THE HOLD OF THE WHOLE ROW (4.3, "A service
+  writes the change and the root of events"): a put that differs from the row before
+  in anything but the change it asks for and the root of events refused, in every
+  block; a change that is not the row's as it was numbered for the block it is asked
+  in; and the block's number, for that and for whether a change is pending, the
+  node's own. That program has none of the three: its check asks whether a change is
+  pending with the number the put wrote (`oldNext->blockNum != status.current.blockNum`
+  in `verifyStatusChange`), asks nothing of the number of a change, and holds no
+  member of the row but the debug status to the row before. Until it does, it takes
+  the two puts of 4.3's runs, which the Rust node program refuses;
 - the limits (4.3, "B2a to B2d" and "Where limits are held"). THE FLOOR OF THE STACK AT
   THE WRITE of a row of limits is WRITTEN in the native node program written in C++ and
   NOT COMPILED (`verifyWasmConfigRow`, `checkStackFloor`, the two floors as the numbers

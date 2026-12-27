@@ -54,6 +54,23 @@ pub const STATUS_ROW_NOT_REMOVED: &str = "a service does not remove the status r
 /// such a state, and nothing is passed on it.
 pub const NO_STATUS_ROW: &str =
     "the state has no status row: the node writes one before any service runs";
+/// A service's put of the status row differs from the row before it in a
+/// member that is the node's. Of the row a service writes two things: the
+/// change it asks for (`consensus.next`) and the root of events of the
+/// header being built (`current.eventMerkleRoot`). Every other member is
+/// the node's, which wrote it before any service of the block ran and
+/// forms the block's own header from it where the block ends
+/// (doc/consensus/claims-build.md, 4.3, "The status row is not a way
+/// in").
+pub const REST_NOT_WRITTEN: &str =
+    "a service writes only the pending change and the root of events of the status row: the rest is the node's";
+/// A service's put of the status row asks for a change whose number
+/// (`consensus.next.blockNum`) is not that of the block the put is in.
+/// The block's end announces a change that has the block's number, and a
+/// block's start makes a change current by its number: one of another
+/// number came into office with no header having announced it.
+pub const CHANGE_OF_ANOTHER_BLOCK: &str =
+    "a change of consensus is numbered for the block it is asked in";
 /// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).
 pub const SERVICE_OF_A_CLAIM: &str = "a producer's claim names this verify service";
 
