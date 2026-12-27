@@ -1398,6 +1398,23 @@ sent it was dropped, for a failure that was the node's.) Test:
 places `signature-arrival` and `signature-settle` with the kinds
 `!engine`, `!timeout`, `!deferred`, and `signature-arrival!full`).
 
+**A block the node finishes** (`ForkDb::finish_block`;
+[issue 3434](https://github.com/gofractally/psibase/issues/3434)).
+Everything that can fail for the block comes before the store's head
+moves: the block's end, the state of its header (the producers and the
+verify services in force after it, which every node that is sent the
+block makes of it too), and the read of its proof. A block that fails at
+one of them is this node's head nowhere: the fork database stays on the
+block before, and so does the store, which is what a node that is
+started again reads. What the node then does is what it does for any
+failure under the block it is making (above); nothing of that changes.
+(The store's head used to move before the header's state was made: a
+block that failed there was the head of the store and not of the fork
+database, and a node started again on that store took it for its head.)
+Test: `psinode-native/tests/store_head.rs` (feature `test-faults`; the
+fault place `produce-state`, as `!full` and as the store's other
+failure).
+
 **Under the check of a block's consensus data** (the `BlockConfirm` a
 block arrives with, and the row stored under a block's id;
 `psinode/SNAPSHOT-AND-BLOCKLOG.md`, "The consensus data stored under a
