@@ -886,7 +886,7 @@ psibase_package(
         SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
         SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -2376,7 +2376,7 @@ psibase_package(
         # Let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
         #   packages/system/AuthSig/plugin/src/lib.rs:205
-        #   packages/system/Transact/plugin/admin/src/lib.rs:57
+        #   packages/system/Transact/plugin/admin/src/lib.rs:56
         #   packages/system/VirtualServer/plugin/src/lib.rs:295
         #   packages/user/Host/plugin/login/src/lib.rs:36
         #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32

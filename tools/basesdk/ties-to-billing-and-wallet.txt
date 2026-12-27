@@ -2,7 +2,7 @@
 # billing service (VirtualServer: `vserver`), the wallet (Tokens: `tokens`, `terms`), Nft
 # (`nft`) and the store (AppStore: `appstore`). A list, not a design. Lines are of the tree
 # this file entered with; a commit that cuts a tie changes its line here.
-#   cut now  a package or plugin tie: cut in this branch
+#   cut now  a package or plugin tie, to be cut in this branch; `cut` once it is
 #   service  needs a change in a service's own code (Transact's is on another branch)
 #   browser  the browser side's files
 #   stays    psinet's content living in this tree until it has a home; not of the smallest set
@@ -11,7 +11,7 @@
 
 PACKAGE LINES (CMakeLists.txt unless a file is named)
 cut now  :2396 Minimal names VirtualServer
-cut now  :889 Transact names VirtualServer (for its plugin's import, below)
+cut      Transact named VirtualServer (for its plugin's import, below)
 cut now  :1543 AuthSig names VirtualServer (for its plugin's import, below). AuthSig is in
          Minimal's closure through Host and Producers: the closure reaches billing by it too
 cut now  :1906 Supervisor names Nft. The package is site files only: no service and no
@@ -26,8 +26,8 @@ With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Toke
 package of the closure names AppStore.
 
 PLUGIN IMPORTS (the plugins built as components; an import is linked through the package line)
-cut now  packages/system/Transact/plugin/admin: wit/impl.wit:21, Cargo.toml:35, src/lib.rs:29
-         and :145. `virtual-server:plugin/transact`: `auto-fill-gas-tank`, called in
+cut      packages/system/Transact/plugin/admin (wit/impl.wit, Cargo.toml, src/lib.rs)
+         imported `virtual-server:plugin/transact` for `auto-fill-gas-tank`, called in
          `finish-tx`. The helper adds nothing (it answers Ok and no more, at
          packages/system/VirtualServer/plugin/src/lib.rs:311). A person loses nothing
 cut now  packages/system/AuthSig/plugin: wit/impl.wit:9, Cargo.toml:39, src/lib.rs:217.

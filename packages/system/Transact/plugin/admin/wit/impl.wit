@@ -18,8 +18,6 @@ world impl {
     include host:accounts/imports;
     include permissions:plugin/imports;
 
-    import virtual-server:plugin/transact;
-
     import hook-handlers;
 
     export admin;
