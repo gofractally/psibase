@@ -1,0 +1,20 @@
+{
+ "about": "gofractally/psibase#2712: the UI event auth-sig emits when what is stored of an account changed (`Changed { account }`, bit 0 of the service's events), as a subscriber is sent it. A reader is held to these bytes, not to its own reading of the declaration.",
+ "rule": [
+  "`account` is the account the event names, as it is spelled; the second case's is an account whose number is a hash of its spelling",
+  "`body` is the whole body a subscriber is sent for the event, in hex: the emitting service, the event's type as the node holds it (the UI kind's bit and the event's own bit), and the event's data, which is the record of one member, the account",
+  "the event carries nothing of the account's record: a reader that holds the account reads it again",
+  "`body` is written by the service's own test, from the running service (packages/system/AuthSig/test/src/AuthSig-events-test.cpp, run with PSIO_WRITE_FIXTURES=1), and by nothing else; a case without it has not been run yet",
+  "both builds of the service emit these bytes: the Rust node's test of the Rust build is held to this file too (rust/node/psinode-native/tests/system_services.rs)"
+ ],
+ "cases": [
+  {
+   "name": "an account with a short name",
+   "account": "keyholder"
+  },
+  {
+   "name": "an account whose number is a hash of its spelling",
+   "account": "abcdefghijklmnopqrstuvwx"
+  }
+ ]
+}

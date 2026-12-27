@@ -317,8 +317,11 @@ fn told_of(account: String, record: &Value, sets: Option<u32>) -> Status {
 #[test]
 fn an_accounts_status_is_what_the_vectors_answer_says() {
     let cases = cases();
-    assert_eq!(cases.len(), 3);
-    for case in &cases {
+    // Every case of the file is held: three here, the fourth by its own
+    // test.
+    let accounts: Vec<&str> = cases.iter().map(|case| text(case, "account")).collect();
+    assert_eq!(accounts, ["nobody", "heidi", "frank", PENDING]);
+    for case in cases.iter().filter(|case| case["account"] != PENDING) {
         let account = text(case, "account");
         let answer = unhex(text(case, "answer"));
         let (status, asked) = status("zoe", account, Service::Answers(&answer));
@@ -378,6 +381,51 @@ fn an_accounts_status_is_what_the_vectors_answer_says() {
         ("frozen", "pat", 5, "RkZGRkZA", 4, "RUVFRUVA")
     );
     assert_eq!(frank.recovery_requests, Some(2));
+}
+
+/// The case of the file that a test of its own holds
+/// ([`an_accounts_status_tells_a_pending_change_as_the_vectors_answer_says`]):
+/// a paused account with a change that is pending.
+const PENDING: &str = "grace";
+
+/// THE FAULT THIS CATCHES: a change that is pending not told, or told
+/// otherwise than the record has it (another kind, the record's own waits
+/// in place of the ones asked for, another time), where `status` reads
+/// the record with the ids of its sets: the three cases above have no
+/// change pending.
+#[test]
+#[ignore = "needs the case's bytes from the Linux run"]
+fn an_accounts_status_tells_a_pending_change_as_the_vectors_answer_says() {
+    let grace = case(PENDING);
+    let answer = unhex(text(&grace, "answer"));
+    let (status, asked) = status("zoe", PENDING, Service::Answers(&answer));
+    assert_eq!(status.as_ref().ok(), Some(&told(&grace)));
+    assert_eq!(asked, [the_request(&grace), Asked::Checkers]);
+    // In so many words: paused, no set waits (the number 0, read), and
+    // the waits that were asked for are not the record's own.
+    let status = status.unwrap();
+    assert_eq!(
+        (
+            status.state.as_str(),
+            status.until.as_str(),
+            status.recovery_requests
+        ),
+        ("paused", "2100-01-01T00:00:00Z", Some(0))
+    );
+    let pending = status.pending.expect("what is pending");
+    assert_eq!(
+        (
+            pending.kind.as_str(),
+            pending.pause_seconds,
+            pending.freeze_seconds,
+            pending.requested.as_str()
+        ),
+        ("delays", 172800, 1209600, "2099-12-31T00:00:00Z")
+    );
+    assert_ne!(
+        (pending.pause_seconds, pending.freeze_seconds),
+        (status.pause_seconds, status.freeze_seconds)
+    );
 }
 
 /// THE FAULT THIS CATCHES: the signed-in account's own status asked under

@@ -5894,6 +5894,24 @@ fn run_naming(
     act: Action,
     keys: &[&Key],
 ) -> (Result<(), String>, Result<Vec<u8>, String>) {
+    let (proofs, answer, _) = run_emitting(chain, now, nonce, named, act, keys);
+    (proofs, answer)
+}
+
+/// [`run_naming`], and the events of that block, each whole as the node
+/// holds it (a refused transaction leaves none).
+fn run_emitting(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    named: AccountNumber,
+    act: Action,
+    keys: &[&Key],
+) -> (
+    Result<(), String>,
+    Result<Vec<u8>, String>,
+    Vec<psinode_native::block_context::EmittedEvent>,
+) {
     *now += 1;
     *nonce += 1;
     let bc = chain.block_at(*now);
@@ -5917,8 +5935,9 @@ fn run_naming(
         };
         results.into_iter().next().unwrap_or_default()
     });
+    let events = bc.events.borrow().clone();
     chain.finish(bc);
-    (proofs, answer)
+    (proofs, answer, events)
 }
 
 // A KEY IS STORED WITH THE ID OF ITS CHECKER'S CODE, and a claim counts for
@@ -7212,6 +7231,598 @@ fn auth_sig_keys_and_the_states_of_an_account() {
         ),
         refused("account has no keys")
     );
+}
+
+// AUTH-SIG SAYS THAT WHAT IS STORED OF AN ACCOUNT CHANGED, AND TO WHOM
+// (gofractally/psibase#2712; the C++ build's case is "auth-sig says what
+// changed: ..." in packages/system/AuthSig/test/src/AuthSig-events-test.cpp,
+// the same story with the same accounts). One UI event, bit 0, `Changed
+// { account }`: emitted once by an action that changed what is stored of
+// the account and by none that is refused; sent to the account and, where
+// the table at `changed` in the service says so, to its recovery partner;
+// not public; nothing of the record in it. Each row of that table is a
+// step below, with the action's name.
+//
+// FAULTS: an action that says nothing (the partner's lists and the
+// account's own page keep what they read before); one that leaves the
+// partner untold of a new active key (its list shows a key that is no
+// longer the account's); one that leaves the partner before untold when
+// another account becomes the partner (its list keeps an account that is
+// no longer its to act on); one that tells a partner of what no list
+// shows; an event for a refused action; an event to everybody.
+//
+// RED UNTIL THE STORED MODULE IS REBUILT (tests/data/auth-sig-service.wasm:
+// once, where this work and the work on sign-ins are joined): the module
+// stored today emits nothing. Its last step holds the body a subscriber is
+// sent to packages/system/AuthSig/test/vectors/ui-changed.json, which the
+// C++ build's test writes on the Linux build machine: until that run the
+// file has no bytes, and the step says so.
+//
+// AFTER IT, THE FIVE ACTIONS OF A RECOVERY PARTNER are held to
+// packages/system/AuthSig/test/vectors/partner-actions.json, which the same
+// run writes: an action with each case's name and packed arguments was
+// applied in the story. A fault there: the two builds of the service take
+// different bytes for one action, and a client that builds it for one is
+// refused by the other.
+#[test]
+fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
+    use psinode_native::block_context::EmittedEvent;
+    const USER: &str = "keyholder";
+    const ALONE: &str = "nopartner";
+    // (its number is a hash of its spelling)
+    const HASHED: &str = "abcdefghijklmnopqrstuvwx";
+    assert!(account(HASHED).is_hashed());
+    let key = |seed: u8| k1_key(seed);
+    let (owner, active, active2, active3) = (key(41), key(42), key(43), key(44));
+    let (owner2, owner3, owner4, owner5) = (key(45), key(46), key(47), key(48));
+    let (lone_owner, lone_active, hashed_key, bobs) = (key(49), key(50), key(51), key(52));
+    let mut chain = Chain::with_transact("auth-sig-tells", TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let made = |name: &str| {
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(name),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            )
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                made("alice"),
+                made("bob"),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let mut nonce = 0u32;
+
+    // Every event auth-sig emitted in this test, by the account its data
+    // names: whole, as the node holds it (for the last step)
+    let seen: std::cell::RefCell<Vec<(AccountNumber, Vec<u8>)>> = Default::default();
+    // What auth-sig emitted in a block: of each event the account its data
+    // names and who is sent it, in the order they are named. Every one of
+    // them is the service's one UI event: bit 0 as the node holds a UI
+    // event's type, readers that are named, and as its data the record of
+    // one account (the record's size in one byte, then the account) and
+    // nothing else.
+    let told = |events: &[EmittedEvent]| -> Vec<(AccountNumber, Vec<AccountNumber>)> {
+        events
+            .iter()
+            .filter(|e| e.service == account("auth-sig"))
+            .map(|e| {
+                assert_eq!(e.kind, 0, "a UI event");
+                let event = psibase::unpack_event(&e.event).expect("an event the node takes");
+                assert_eq!(event.service, account("auth-sig"));
+                assert_eq!(event.r#type, psibase::UI_EVENT_KIND_BIT | 1);
+                assert_eq!(event.data.len(), 9, "{:?}", event.data);
+                assert_eq!(event.data[0], 8);
+                let named =
+                    AccountNumber::new(u64::from_le_bytes(event.data[1..].try_into().unwrap()));
+                seen.borrow_mut().push((named, e.event.clone()));
+                (
+                    named,
+                    event.readers.expect("not public: its readers are named"),
+                )
+            })
+            .collect()
+    };
+    // Every action that was applied, by its name and its packed arguments
+    // (for the step after the last)
+    let applied: std::cell::RefCell<Vec<(MethodNumber, Vec<u8>)>> = Default::default();
+    // One transaction of one action in a block of its own at `now + 1`:
+    // what the action returned or the refusal, and what auth-sig said
+    let mut step = |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| {
+        let named = checker(VERIFY_K1_WASM);
+        let sent = (act.method, act.rawData.clone());
+        let (proofs, answer, events) = run_emitting(chain, now, &mut nonce, named, act, keys);
+        proofs.expect("proof");
+        if answer.is_ok() {
+            applied.borrow_mut().push(sent);
+        }
+        (answer, told(&events))
+    };
+    let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
+    let by = |sender: &str, method: &str, args: Vec<u8>| action(sender, "auth-sig", method, args);
+    let of_user = || psio::to_pssz(&(account(USER),));
+    let ok = || Ok::<Vec<u8>, String>(Vec::new());
+    let refused = |text: &str| Err::<Vec<u8>, String>(text.to_string());
+    // One event that names `who`, sent to these accounts in this order
+    let said = |who: &str, readers: &[&str]| {
+        vec![(
+            account(who),
+            readers.iter().map(|r| account(r)).collect::<Vec<_>>(),
+        )]
+    };
+    let nothing = || Vec::<(AccountNumber, Vec<AccountNumber>)>::new();
+    const DAY: i64 = 86_400;
+
+    // newAccount: the account, and the partner it names
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by(
+                "alice",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(USER),
+                    owner.spec(),
+                    active.spec(),
+                    Some(account("alice")),
+                )),
+            ),
+            &[]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "newAccount with a partner"
+    );
+    // ... the account alone where it names none
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by(
+                "alice",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(ALONE),
+                    lone_owner.spec(),
+                    lone_active.spec(),
+                    None::<AccountNumber>,
+                )),
+            ),
+            &[]
+        ),
+        (ok(), said(ALONE, &[ALONE])),
+        "newAccount without a partner"
+    );
+    // newNamed: as newAccount
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by(
+                "alice",
+                "newNamed",
+                psio::to_pssz(&(
+                    HASHED.to_string(),
+                    hashed_key.spec(),
+                    hashed_key.spec(),
+                    Some(account("bob")),
+                )),
+            ),
+            &[]
+        ),
+        (ok(), said(HASHED, &[HASHED, "bob"])),
+        "newNamed"
+    );
+
+    // setActive: the partner too. Its list shows the account's active
+    // key, and would go on showing one that is no longer the account's.
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("setActive", psio::to_pssz(&(active2.spec(),))),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "setActive"
+    );
+    // A refused action says nothing
+    assert_eq!(
+        step(&mut chain, &mut now, by("bob", "confirm", of_user()), &[]),
+        (
+            refused("sender is not the recovery partner of this account"),
+            nothing()
+        ),
+        "confirm by another account than the partner"
+    );
+
+    // requestOwnerChange, and reject by the partner
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestOwnerChange",
+                psio::to_pssz(&(owner2.spec(), active2.spec()))
+            ),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "requestOwnerChange"
+    );
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "reject", of_user()), &[]),
+        (ok(), said(USER, &[USER, "alice"])),
+        "reject"
+    );
+    // requestDelays, and confirm by the partner
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("requestDelays", psio::to_pssz(&(86_400u32, 604_800u32))),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "requestDelays"
+    );
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "confirm", of_user()), &[]),
+        (ok(), said(USER, &[USER, "alice"])),
+        "confirm of new delays"
+    );
+    // pause, and endPause by the partner
+    assert_eq!(
+        step(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner]),
+        (ok(), said(USER, &[USER, "alice"])),
+        "pause"
+    );
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by("alice", "endPause", of_user()),
+            &[]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "endPause"
+    );
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by("alice", "endPause", of_user()),
+            &[]
+        ),
+        (refused("account is not paused"), nothing()),
+        "endPause of an account that is not paused"
+    );
+
+    // requestPartnerChange: the partner there is, and not the account
+    // that is only asked for
+    let partner = |name: &str| psio::to_pssz(&(Some(account(name)),));
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("requestPartnerChange", partner("bob")),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "requestPartnerChange"
+    );
+    // confirm of it: the new partner, and the partner before, once
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "confirm", of_user()), &[]),
+        (ok(), said(USER, &[USER, "bob", "alice"])),
+        "confirm of a new partner"
+    );
+
+    // A PAUSE THAT RUNS OUT IS NO ACTION AND SAYS NOTHING; THE FIRST
+    // ACTION THAT SEES IT TELLS THE PARTNERS, WHATEVER IT IS. Here
+    // refresh, which by itself tells nobody but the account: alice is the
+    // partner now, and bob, as stored, was.
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("requestPartnerChange", partner("alice")),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "bob"])),
+        "requestPartnerChange back"
+    );
+    now += DAY + 10;
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "refresh", of_user()), &[]),
+        (ok(), said(USER, &[USER, "alice", "bob"])),
+        "refresh, the first action after the pause ran out"
+    );
+    // refresh where what is stored is as it was: nothing is said
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "refresh", of_user()), &[]),
+        (ok(), nothing()),
+        "refresh with nothing due"
+    );
+    // ... and here setActive, which by itself tells the partner there
+    // is: bob is the partner now, and alice, as stored, was
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("requestPartnerChange", partner("bob")),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "alice"])),
+        "requestPartnerChange a third time"
+    );
+    now += DAY + 10;
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("setActive", psio::to_pssz(&(active3.spec(),))),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "bob", "alice"])),
+        "setActive, the first action after the pause ran out"
+    );
+
+    // An owner key change nobody confirms; pause, signed with the new
+    // owner key, is the first action to see it
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestOwnerChange",
+                psio::to_pssz(&(owner2.spec(), active3.spec()))
+            ),
+            &[&owner]
+        ),
+        (ok(), said(USER, &[USER, "bob"])),
+        "requestOwnerChange, left to run out"
+    );
+    now += DAY + 10;
+    assert_eq!(
+        step(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]),
+        (ok(), said(USER, &[USER, "bob"])),
+        "pause, the first action after the pause ran out"
+    );
+    assert_eq!(
+        step(&mut chain, &mut now, by("bob", "endPause", of_user()), &[]),
+        (ok(), said(USER, &[USER, "bob"])),
+        "endPause by the new partner"
+    );
+    // refresh that writes a replaced owner key away and nothing else:
+    // what is stored changed, no pause ended, the account alone
+    now += 9 * DAY;
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "refresh", of_user()), &[]),
+        (ok(), said(USER, &[USER])),
+        "refresh that drops a replaced owner key"
+    );
+    assert_eq!(
+        step(&mut chain, &mut now, by("alice", "refresh", of_user()), &[]),
+        (ok(), nothing()),
+        "refresh with nothing due, again"
+    );
+
+    // freeze, proposeRecovery, rejectRecovery, unfreeze
+    assert_eq!(
+        step(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner2]),
+        (ok(), said(USER, &[USER, "bob"])),
+        "freeze"
+    );
+    for (id, new_owner) in [(1u32, &owner3), (2u32, &owner4)] {
+        assert_eq!(
+            step(
+                &mut chain,
+                &mut now,
+                sig(
+                    "proposeRecovery",
+                    psio::to_pssz(&(new_owner.spec(), active.spec()))
+                ),
+                &[&owner2]
+            ),
+            (Ok(psio::to_pssz(&id)), said(USER, &[USER, "bob"])),
+            "proposeRecovery {id}"
+        );
+    }
+    let request = |id: u32| psio::to_pssz(&(account(USER), id));
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by("bob", "rejectRecovery", request(1)),
+            &[]
+        ),
+        (ok(), said(USER, &[USER, "bob"])),
+        "rejectRecovery"
+    );
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by("bob", "rejectRecovery", request(1)),
+            &[]
+        ),
+        (refused("recovery request not found"), nothing()),
+        "rejectRecovery of a request that is gone"
+    );
+    assert_eq!(
+        step(&mut chain, &mut now, by("bob", "unfreeze", request(2)), &[]),
+        (ok(), said(USER, &[USER, "bob"])),
+        "unfreeze"
+    );
+    // unfreezeWith
+    assert_eq!(
+        step(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner4]),
+        (ok(), said(USER, &[USER, "bob"])),
+        "freeze again"
+    );
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by(
+                "bob",
+                "unfreezeWith",
+                psio::to_pssz(&(account(USER), owner5.spec(), active.spec()))
+            ),
+            &[]
+        ),
+        (ok(), said(USER, &[USER, "bob"])),
+        "unfreezeWith"
+    );
+
+    // An account that has no partner: an action the partner would be told
+    // of tells the account alone
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            action(ALONE, "auth-sig", "pause", Vec::new()),
+            &[&lone_owner]
+        ),
+        (ok(), said(ALONE, &[ALONE])),
+        "pause of an account without a partner"
+    );
+
+    // setKeys, by an account that does not use this service: the account
+    // alone where no record is replaced
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            by("bob", "setKeys", psio::to_pssz(&(bobs.spec(), bobs.spec()))),
+            &[]
+        ),
+        (ok(), said("bob", &["bob"])),
+        "setKeys, no record before"
+    );
+    // ... and the partner of the record it replaces: the account went to
+    // another auth service and left a record here that names bob
+    let (left, said_then) = step(
+        &mut chain,
+        &mut now,
+        action(
+            USER,
+            "accounts",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-any"),)),
+        ),
+        &[&owner5],
+    );
+    left.expect("setAuthServ");
+    assert_eq!(said_then, nothing(), "setAuthServ is not this service's");
+    assert_eq!(
+        step(
+            &mut chain,
+            &mut now,
+            sig("setKeys", psio::to_pssz(&(owner.spec(), active.spec()))),
+            &[]
+        ),
+        (ok(), said(USER, &[USER, "bob"])),
+        "setKeys over a record that named a partner"
+    );
+
+    // THE BODY A SUBSCRIBER IS SENT IS THE FILE'S, for each account the
+    // file has: both builds of the service write these bytes, and the one
+    // reader of them (packages/system/AuthSig/record) is held to the file.
+    // The body is the last part of a packed event.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../packages/system/AuthSig/test/vectors/ui-changed.json"
+    ))
+    .unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| case["account"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [USER, HASHED]
+    );
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let seen = seen.borrow();
+    for case in cases {
+        let name = case["account"].as_str().unwrap();
+        let body = case["body"].as_str().unwrap_or_else(|| {
+            panic!(
+                "ui-changed.json has no bytes for {name}: the C++ build's test writes them \
+                 (AuthSig-events-test, run with PSIO_WRITE_FIXTURES=1)"
+            )
+        });
+        let events: Vec<&Vec<u8>> = seen
+            .iter()
+            .filter(|(named, _)| *named == account(name))
+            .map(|(_, event)| event)
+            .collect();
+        assert!(!events.is_empty(), "{name}");
+        for event in events {
+            assert!(
+                hex(event).ends_with(body),
+                "{name}: {} does not end with {body}",
+                hex(event)
+            );
+        }
+    }
+
+    // THE FIVE ACTIONS OF A RECOVERY PARTNER, AS A TRANSACTION CARRIES
+    // THEM, ARE THE SECOND FILE'S: an action with each case's name and
+    // bytes was applied above, by this build of the service as by the
+    // other. Who builds one of them elsewhere (auth-sig's client plugin)
+    // is held to the file.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../packages/system/AuthSig/test/vectors/partner-actions.json"
+    ))
+    .unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| case["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "confirm",
+            "reject",
+            "endPause",
+            "rejectRecovery",
+            "unfreeze"
+        ]
+    );
+    let applied = applied.borrow();
+    for case in cases {
+        let name = case["method"].as_str().unwrap();
+        assert_eq!(case["account"], USER, "{name}");
+        let data = case["data"].as_str().unwrap_or_else(|| {
+            panic!(
+                "partner-actions.json has no bytes for {name}: the C++ build's test writes \
+                 them (AuthSig-events-test, run with PSIO_WRITE_FIXTURES=1)"
+            )
+        });
+        assert!(
+            applied
+                .iter()
+                .any(|(method, sent)| *method == MethodNumber::from(name) && hex(sent) == data),
+            "{name}: no action with the arguments {data} was applied"
+        );
+    }
 }
 
 // A KEY THAT IS BOTH THE ACTIVE KEY AND A REPLACED OWNER KEY DOES WHAT

@@ -121,6 +121,42 @@ pub mod tables {
     }
 }
 
+/// What the service tells a page (gofractally/psibase#2712): its UI events.
+/// Declarations only; who is told of what is at `changed`, in the service.
+pub mod ui {
+    use psibase::AccountNumber;
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum AuthSigUi {
+        /// WHAT IS STORED OF `account` CHANGED: its record, or the sets
+        /// of new keys that wait for its partner while it is frozen.
+        /// Emitted once by an action that changed it, and by none that
+        /// is refused. Not public: sent to the account, and to its
+        /// recovery partner where the action changes something the
+        /// partner's two lists show or what the partner may act on (the
+        /// table at `changed`).
+        ///
+        /// IT NAMES THE ACCOUNT AND CARRIES NOTHING OF THE RECORD, on
+        /// purpose, and in this it differs from auth-multi's events,
+        /// which carry what changed whole. An event's data is at most
+        /// 2048 bytes, and a record with its 8 sets of new keys (three
+        /// keys each), a pending change and the replaced owner keys does
+        /// not fit. So a reader that holds the account reads it again,
+        /// by the one prepared request, at the event's block. Do not
+        /// "complete" this event with members of the record: what fits
+        /// today stops fitting with the next key type.
+        ///
+        /// NOTHING IS SAID AS TIME PASSES. A pause that runs out, the
+        /// change that takes effect with it and a replaced owner key
+        /// that expires are no action, so no event says them: an answer
+        /// carries the times, and a view shows them. The first action
+        /// that then writes the record says it.
+        #[bit(0)]
+        Changed { account: AccountNumber },
+    }
+}
+
 /// The state machine of a record. These functions are the only code that
 /// moves a record from one state to another.
 pub mod machine {
@@ -204,7 +240,11 @@ pub mod machine {
 }
 
 #[allow(non_snake_case, unused_variables)]
-#[psibase::service(name = "auth-sig", tables = "tables")]
+#[psibase::service(
+    name = "auth-sig",
+    tables = "tables",
+    ui_events = "crate::ui::AuthSigUi"
+)]
 pub mod service {
     use crate::machine::*;
     use crate::tables::*;
@@ -396,6 +436,11 @@ pub mod service {
         table: AuthTable,
         record: AuthRecord, // as of now
         now: TimePointSec,
+        // What was stored when the action began
+        stored: AuthRecord,
+        // A pause had run out by then and no action had written it: what
+        // was stored still said paused
+        ended: bool,
     }
 
     // A KEY OF THE ACCOUNT WAS REPLACED, or will be without another action
@@ -432,7 +477,14 @@ pub mod service {
             table.put(&record).unwrap();
             keys_changed(account);
         }
-        Loaded { table, record, now }
+        let ended = row.state != record.state;
+        Loaded {
+            table,
+            record,
+            now,
+            stored: row,
+            ended,
+        }
     }
 
     // The sender's record and the roles of the keys the transaction was
@@ -513,6 +565,76 @@ pub mod service {
         account.table.put(r).unwrap();
         erase_recovery_requests(r.account);
         keys_changed(r.account);
+    }
+
+    // WHAT IS STORED OF AN ACCOUNT CHANGED, AND WHO IS TOLD (the UI event
+    // `Changed`, gofractally/psibase#2712). The account always. Its
+    // recovery partner wherever the action changes something the
+    // partner's two lists show (the accounts that name it, and those of
+    // them that wait for it; an account is listed with its whole record,
+    // and both lists are read by what is STORED) or what the partner may
+    // act on:
+    //
+    //   newAccount, newNamed     the partner it names, if it names one
+    //   setKeys                  the partner of a record it replaces, if
+    //                            that had one (the account leaves its list)
+    //   setActive, requestOwnerChange, requestPartnerChange,
+    //   requestDelays, pause, freeze, proposeRecovery, reject, endPause,
+    //   unfreeze, rejectRecovery, unfreezeWith
+    //                            the partner
+    //   confirm                  the partner; where it made another
+    //                            account the partner, that account and
+    //                            then the partner before, once
+    //   refresh                  nobody at all where what is stored is as
+    //                            it was; else nobody else
+    //   any of them that is the first to see that a pause ran out
+    //                            the partner now, and the partner as it
+    //                            was stored if that is another account
+    //
+    // "The partner" is the one in the record as the action leaves it: a
+    // partner that is only asked for (`requestPartnerChange`) is told
+    // nothing until it is the partner. One event, and its readers in this
+    // order: the account, the partner now, the partner before.
+    //
+    // `setActive` is the account's own business and tells the partner all
+    // the same: the partner's list shows the account's active key, and a
+    // list that shows a key which is no longer the account's is a wrong
+    // fact on a page about keys. `refresh` that only writes away a
+    // replaced owner key that expired tells the account alone: no list
+    // showed that key any more, an answer leaves an expired one out.
+    //
+    // `partners`: whether the partners are told. `was`, `is`: the partner
+    // in what was stored when the action began, and in what it leaves.
+    fn changed(
+        account: AccountNumber,
+        was: Option<AccountNumber>,
+        is: Option<AccountNumber>,
+        partners: bool,
+    ) {
+        use psibase::UiEvents;
+        let mut told = vec![account];
+        if partners {
+            told.extend(is);
+            if was != is {
+                told.extend(was);
+            }
+        }
+        crate::ui::AuthSigUi::Changed { account }.emit(&told);
+    }
+
+    impl Loaded {
+        // `changed` for an account that was loaded. Whatever the action,
+        // the partners are told when it is the first to see that a pause
+        // ran out: with its write the account leaves the list of those
+        // that wait, and a partner that was pending is the partner.
+        fn changed(&self, partners: bool) {
+            changed(
+                self.record.account,
+                self.stored.partner,
+                self.record.partner,
+                partners || self.ended,
+            );
+        }
     }
 
     #[action]
@@ -606,6 +728,7 @@ pub mod service {
             accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
         }
         erase_recovery_requests(name);
+        changed(name, None, partner, true);
     }
 
     #[action]
@@ -618,12 +741,19 @@ pub mod service {
             "account already uses auth-sig: use setActive or requestOwnerChange",
         );
         let table = AuthTable::read_write();
+        // The partner of a record this replaces: one the account left
+        // here when it went to another auth service.
+        let was = table
+            .get_index_pk()
+            .get(&sender)
+            .and_then(|row| row.partner);
         let owner = resolve(owner);
         let active = resolve(active);
         table
             .put(&AuthRecord::new(sender, owner, active, None))
             .unwrap();
         erase_recovery_requests(sender);
+        changed(sender, was, None, true);
     }
 
     #[action]
@@ -634,6 +764,7 @@ pub mod service {
         own.record.active = resolve(active);
         own.table.put(&own.record).unwrap();
         keys_changed(own.record.account);
+        own.changed(true);
     }
 
     #[action]
@@ -651,6 +782,7 @@ pub mod service {
         pending.owner = Some(resolve(owner));
         pending.active = Some(resolve(active));
         request(&mut own, role, pending);
+        own.changed(true);
     }
 
     #[action]
@@ -669,6 +801,7 @@ pub mod service {
         let mut pending = change(ChangeKind::Partner);
         pending.partner = partner;
         request(&mut own, role, pending);
+        own.changed(true);
     }
 
     #[action]
@@ -686,6 +819,7 @@ pub mod service {
         pending.pauseSeconds = Some(pauseSeconds);
         pending.freezeSeconds = Some(freezeSeconds);
         request(&mut own, role, pending);
+        own.changed(true);
     }
 
     #[action]
@@ -702,6 +836,7 @@ pub mod service {
             }
             _ => require_owner(role),
         }
+        own.changed(true);
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
         // A paused account signs nobody in: the sign-ins made before the
@@ -715,6 +850,7 @@ pub mod service {
         check(role.any_owner(), "this action requires an owner key");
         let r = &mut own.record;
         check(r.state != AccountState::Frozen, "account is frozen");
+        changed(r.account, own.stored.partner, r.partner, true);
         // Whatever was pending must not take effect: the freeze may be the
         // owner's answer to exactly that request.
         r.pending = None;
@@ -769,6 +905,7 @@ pub mod service {
             })
             .unwrap();
         own.table.put(r).unwrap();
+        own.changed(true);
         id
     }
 
@@ -787,6 +924,7 @@ pub mod service {
         if !same_keys(&before, &a.record) {
             keys_changed(account);
         }
+        a.changed(true);
     }
 
     #[action]
@@ -800,6 +938,7 @@ pub mod service {
         a.record.pending = None;
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        a.changed(true);
     }
 
     #[action]
@@ -816,6 +955,7 @@ pub mod service {
         );
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        a.changed(true);
     }
 
     #[action]
@@ -833,6 +973,7 @@ pub mod service {
             abort_message("recovery request not found")
         };
         install(&mut a, request.owner, request.active);
+        a.changed(true);
     }
 
     #[action]
@@ -844,6 +985,7 @@ pub mod service {
             abort_message("recovery request not found")
         };
         requests.remove(&request);
+        a.changed(true);
     }
 
     #[action]
@@ -857,12 +999,17 @@ pub mod service {
         let owner = resolve(owner);
         let active = resolve(active);
         install(&mut a, owner, active);
+        a.changed(true);
     }
 
     #[action]
     fn refresh(account: AccountNumber) {
         let a = load(account);
         a.table.put(&a.record).unwrap();
+        // Nothing is said where what is stored is as it was.
+        if psio::to_pssz(&a.stored) != psio::to_pssz(&a.record) {
+            a.changed(false);
+        }
     }
 
     #[action]

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <concepts>
 #include <psibase/Table.hpp>
+#include <psibase/UiEvent.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
@@ -213,6 +214,11 @@ namespace SystemService
             AuthSig::AuthTable table;
             AuthRecord         record;  // as of now
             TimePointSec       now;
+            // What was stored when the action began
+            AuthRecord stored;
+            // A pause had run out by then and no action had written it:
+            // what was stored still said paused
+            bool ended = false;
          };
 
          // A KEY OF THE ACCOUNT WAS REPLACED, or will be without another
@@ -253,7 +259,8 @@ namespace SystemService
                table.put(record);
                keysChanged(account);
             }
-            return Loaded{std::move(table), std::move(record), now};
+            const bool ended = row->state != record.state;
+            return Loaded{std::move(table), std::move(record), now, std::move(*row), ended};
          }
 
          // The sender's record and the key the transaction was signed with
@@ -323,6 +330,74 @@ namespace SystemService
             account.table.put(r);
             eraseRecoveryRequests(r.account);
             keysChanged(r.account);
+         }
+
+         // WHAT IS STORED OF AN ACCOUNT CHANGED, AND WHO IS TOLD (the UI
+         // event `Changed`, gofractally/psibase#2712). The account always.
+         // Its recovery partner wherever the action changes something the
+         // partner's two lists show (the accounts that name it, and those
+         // of them that wait for it; an account is listed with its whole
+         // record, and both lists are read by what is STORED) or what the
+         // partner may act on:
+         //
+         //   newAccount, newNamed     the partner it names, if it names one
+         //   setKeys                  the partner of a record it replaces,
+         //                            if that had one (the account leaves
+         //                            its list)
+         //   setActive, requestOwnerChange, requestPartnerChange,
+         //   requestDelays, pause, freeze, proposeRecovery, reject, endPause,
+         //   unfreeze, rejectRecovery, unfreezeWith
+         //                            the partner
+         //   confirm                  the partner; where it made another
+         //                            account the partner, that account and
+         //                            then the partner before, once
+         //   refresh                  nobody at all where what is stored is
+         //                            as it was; else nobody else
+         //   any of them that is the first to see that a pause ran out
+         //                            the partner now, and the partner as
+         //                            it was stored if that is another
+         //                            account
+         //
+         // "The partner" is the one in the record as the action leaves it:
+         // a partner that is only asked for (`requestPartnerChange`) is
+         // told nothing until it is the partner. One event, and its readers
+         // in this order: the account, the partner now, the partner before.
+         //
+         // `setActive` is the account's own business and tells the partner
+         // all the same: the partner's list shows the account's active key,
+         // and a list that shows a key which is no longer the account's is
+         // a wrong fact on a page about keys. `refresh` that only writes
+         // away a replaced owner key that expired tells the account alone:
+         // no list showed that key any more, an answer leaves an expired
+         // one out.
+         //
+         // `partners`: whether the partners are told. `was`, `is`: the
+         // partner in what was stored when the action began, and in what
+         // it leaves.
+         void changed(AccountNumber                account,
+                      std::optional<AccountNumber> was,
+                      std::optional<AccountNumber> is,
+                      bool                         partners)
+         {
+            std::vector<AccountNumber> told{account};
+            if (partners)
+            {
+               if (is)
+                  told.push_back(*is);
+               if (was && was != is)
+                  told.push_back(*was);
+            }
+            auto data = psio::to_pssz(Changed{.account = account});
+            emitUiEvent(Changed::eventBit, told, data);
+         }
+
+         // `changed` for an account that was loaded. Whatever the action,
+         // the partners are told when it is the first to see that a pause
+         // ran out: with its write the account leaves the list of those
+         // that wait, and a partner that was pending is the partner.
+         void changed(const Loaded& a, bool partners)
+         {
+            changed(a.record.account, a.stored.partner, a.record.partner, partners || a.ended);
          }
       }  // namespace
 
@@ -413,6 +488,7 @@ namespace SystemService
          else
             to<Accounts>().newAccount(name, AuthSig::service, NewAccountMode::requireNew);
          eraseRecoveryRequests(name);
+         changed(name, std::nullopt, partner, true);
       }
 
       void AuthSig::setKeys(KeySpec owner, KeySpec active)
@@ -423,12 +499,18 @@ namespace SystemService
          check(to<Accounts>().getAuthOf(sender) != AuthSig::service,
                "account already uses auth-sig: use setActive or requestOwnerChange");
          auto authTable = open<AuthTable>(KvMode::readWrite);
+         // The partner of a record this replaces: one the account left
+         // here when it went to another auth service.
+         std::optional<AccountNumber> was;
+         if (auto row = authTable.getIndex<0>().get(sender))
+            was = row->partner;
          authTable.put(AuthRecord{
              .account = sender,
              .owner   = resolve(std::move(owner)),
              .active  = resolve(std::move(active)),
          });
          eraseRecoveryRequests(sender);
+         changed(sender, was, std::nullopt, true);
       }
 
       void AuthSig::setActive(KeySpec active)
@@ -439,6 +521,7 @@ namespace SystemService
          own.record.active = resolve(std::move(active));
          own.table.put(own.record);
          keysChanged(own.record.account);
+         changed(own, true);
       }
 
       void AuthSig::requestOwnerChange(KeySpec owner, KeySpec active)
@@ -455,6 +538,7 @@ namespace SystemService
                           .owner  = resolve(std::move(owner)),
                           .active = resolve(std::move(active)),
                       });
+         changed(own, true);
       }
 
       void AuthSig::requestPartnerChange(std::optional<psibase::AccountNumber> partner)
@@ -466,6 +550,7 @@ namespace SystemService
             check(to<Accounts>().exists(*partner), "recovery partner does not exist");
          }
          request(own, PendingChange{.kind = ChangeKind::partner, .partner = partner});
+         changed(own, true);
       }
 
       void AuthSig::requestDelays(std::uint32_t pauseSeconds, std::uint32_t freezeSeconds)
@@ -480,6 +565,7 @@ namespace SystemService
          request(own, PendingChange{.kind          = ChangeKind::delays,
                                     .pauseSeconds  = pauseSeconds,
                                     .freezeSeconds = freezeSeconds});
+         changed(own, true);
       }
 
       void AuthSig::pause()
@@ -494,6 +580,7 @@ namespace SystemService
          }
          else
             requireOwner(own);
+         changed(own, true);
          beginPause(own.record, own.now);
          own.table.put(own.record);
          // A paused account signs nobody in: the sign-ins made before the
@@ -508,6 +595,7 @@ namespace SystemService
                "this action requires an owner key");
          auto& r = own.record;
          check(r.state != AccountState::frozen, "account is frozen");
+         changed(own, true);
          // Whatever was pending must not take effect: the freeze may be the
          // owner's answer to exactly that request.
          r.pending.reset();
@@ -553,6 +641,7 @@ namespace SystemService
              .time     = own.now,
          });
          own.table.put(r);
+         changed(own, true);
          return id;
       }
 
@@ -568,6 +657,7 @@ namespace SystemService
          a.table.put(a.record);
          if (!sameKeys(before, a.record))
             keysChanged(account);
+         changed(a, true);
       }
 
       void AuthSig::reject(psibase::AccountNumber account)
@@ -579,6 +669,7 @@ namespace SystemService
          a.record.pending.reset();
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         changed(a, true);
       }
 
       void AuthSig::endPause(psibase::AccountNumber account)
@@ -590,6 +681,7 @@ namespace SystemService
                "account has a pending change: confirm or reject it");
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         changed(a, true);
       }
 
       void AuthSig::unfreeze(psibase::AccountNumber account, std::uint32_t requestId)
@@ -601,6 +693,7 @@ namespace SystemService
              open<RecoveryTable>(KvMode::read).getIndex<0>().get(std::tuple(account, requestId));
          check(request.has_value(), "recovery request not found");
          install(a, std::move(request->owner), std::move(request->active));
+         changed(a, true);
       }
 
       void AuthSig::rejectRecovery(psibase::AccountNumber account, std::uint32_t requestId)
@@ -611,6 +704,7 @@ namespace SystemService
          auto request  = requests.getIndex<0>().get(std::tuple(account, requestId));
          check(request.has_value(), "recovery request not found");
          requests.remove(*request);
+         changed(a, true);
       }
 
       void AuthSig::unfreezeWith(psibase::AccountNumber account, KeySpec owner, KeySpec active)
@@ -619,12 +713,16 @@ namespace SystemService
          requirePartner(a.record);
          check(a.record.state == AccountState::frozen, "account is not frozen");
          install(a, resolve(std::move(owner)), resolve(std::move(active)));
+         changed(a, true);
       }
 
       void AuthSig::refresh(psibase::AccountNumber account)
       {
          auto a = load(account);
          a.table.put(a.record);
+         // Nothing is said where what is stored is as it was.
+         if (psio::to_pssz(a.stored) != psio::to_pssz(a.record))
+            changed(a, false);
       }
 
       std::optional<AuthRecord> AuthSig::getRecord(psibase::AccountNumber account)

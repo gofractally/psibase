@@ -14,4 +14,18 @@ foreach(suffix "" "-debug")
     endif()
 endforeach()
 
+# The UI event the service emits when what is stored of an account changed,
+# and the two files that are held to the running service there:
+# vectors/ui-changed.json (the body a subscriber is sent) and
+# vectors/partner-actions.json (the name and the packed arguments of the
+# five actions of a recovery partner). Read and written where they are in
+# the source tree, as the pql test's files are.
+add_system_test(AuthSig-events src/AuthSig-events-test.cpp)
+foreach(suffix "" "-debug")
+    if(TARGET AuthSig-events-test${suffix})
+        target_compile_definitions(AuthSig-events-test${suffix} PRIVATE
+            AUTHSIG_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+endforeach()
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS on)
