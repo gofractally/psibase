@@ -239,12 +239,12 @@ account where a claim now names code, so the Rust tester answers "the claim name
 chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdCode`,
 `releaseCode` and `setEntry`, so the two `psio_twins` tests are red. Tracked in #3374.
 
-Two database handles open from the start (gofractally/psibase#3406). Rust side: the node.
-The C++ side lacks: the two entries in an instance's table and the refusal to close them
-(`BucketSet`, the two places an instance is made). Meanwhile it gives a service's first
-handle the number 0 and cannot follow a chain whose services use handle 0 or 1. Tests marked
-there: the cases of the conformance test that name a handle number; the index event and
-block vector tests.
+Two database handles open from the start (gofractally/psibase#3406). Rust side: the node,
+the library. The C++ side lacks: the two entries in an instance's table and the refusal to
+close them (`BucketSet`, the two places an instance is made); rules 16 to 18 in `Table.cpp`.
+Meanwhile it gives a service's first handle the number 0 and cannot follow a chain whose
+services use handle 0 or 1. Tests marked there: the cases of the conformance test that name a
+handle number; the index event and block vector tests.
 
 **The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
 `81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them

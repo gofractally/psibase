@@ -30,6 +30,25 @@ pub const PUT_UPDATE_ONLY: u32 = 2;
 
 impl KvHandle {
     pub const INVALID: KvHandle = KvHandle(u32::MAX);
+
+    /// One of the two handles the node gives every instance of a service
+    /// when it makes the instance (doc/consensus/host-api.md, "The two
+    /// handles a service starts with"; gofractally/psibase#3406): the
+    /// service database under the service's own 8 bytes, to read and to
+    /// write. On an index thread it is the thread's events database. A
+    /// verify run has neither of the two.
+    ///
+    /// The node refuses a close of either, and the refusal ends the
+    /// transaction. So the two are constants of this type, which does not
+    /// close, and are never put into [crate::KvHandle], which does. A
+    /// service does not name them (tools/check-service-handles.py): its
+    /// tables and [crate::KvHandle::new] are answered from them.
+    pub const STARTING_OWN: KvHandle = KvHandle(0);
+
+    /// The other of the two: the same database under the first 7 of
+    /// those bytes, which the service shares with the accounts beside it,
+    /// to read only.
+    pub const STARTING_FAMILY: KvHandle = KvHandle(1);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -91,14 +110,16 @@ extern "C" {
     /// The prefix will be added automatically to all accesses using the handle.
     ///
     /// Access control is checked at open:
-    /// - Native databases can only be opened by privileged services
-    /// - For regular databases, the first 8 bytes of the prefix must be the
-    ///   caller service (big endian)
+    /// - Only a privileged service is answered: the node refuses every
+    ///   other service, whatever the prefix. Which prefix a service may
+    ///   open is the rule of the `db` service (and of `x-db`), which the
+    ///   library asks ([crate::KvHandle::new])
     /// - Some databases forbid reading or writing depending on the run mode
     ///
-    /// The maximum number of handles that a service can have open
-    /// simultaneously is `WasmConfigRow::maxHandles`. If the limit
-    /// is exceeded, this function will abort.
+    /// A service can have at most `WasmConfigRow::MAX_HANDLES` (64)
+    /// handles open at once, the two it starts with included
+    /// ([KvHandle::STARTING_OWN], [KvHandle::STARTING_FAMILY]): 62 beside
+    /// them. If the limit is exceeded, this function will abort.
     ///
     /// The handle is only usable by the current service. Use `exportHandles`
     /// to pass it to another service.
@@ -109,9 +130,8 @@ extern "C" {
     /// - The prefix will be appended to any prefix that the source has
     /// - The mode must be at least as restrictive as the source mode
     ///
-    /// The maximum number of handles that a service can have open
-    /// simultaneously is `WasmConfigRow::maxHandles`. If the limit
-    /// is exceeded, this function will abort.
+    /// The limit of open handles is [kvOpen]'s. If it is exceeded, this
+    /// function will abort.
     pub fn kvOpenAt(db: KvHandle, prefix: *const u8, len: u32, mode: KvMode) -> KvHandle;
 
     /// Closes a key-value database
