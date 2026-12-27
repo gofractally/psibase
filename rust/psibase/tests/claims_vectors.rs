@@ -1,7 +1,8 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
 //! to the four vector files a generator wrote that imports neither node's
 //! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`,
-//! `stored-code.json`.
+//! `stored-code.json`. And to one member of the cost file the engine
+//! writes, `claim-gas-costs.json`: the divisor of a page.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
@@ -807,8 +808,9 @@ fn a_put_of_the_claim_gas_record_is_as_the_vectors_say() {
 /// by case as the file says (`table.changedBy`): yes where the transaction
 /// that makes the put has a claim and its own proofs are accepted under
 /// the pair it writes. Every case is a transaction the pair in force
-/// accepts. THIS SHOWS THE FUNCTION AND NOTHING OF A CHAIN: no node asks
-/// G6 yet, so no transaction is held to it.
+/// accepts. THIS SHOWS THE FUNCTION AND NOTHING OF A CHAIN: the Rust node
+/// asks G6 at the put with this function, and its own tests hold it to
+/// the same cases of the file.
 #[test]
 fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
     let file = vectors("claim-gas.json");
@@ -847,12 +849,15 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
             })
             .collect();
         // What each run used under either pair: what it counted, the
-        // setup of each code it called, and a quarter of the setup,
-        // rounded down, for each page its instances held. By hand here,
-        // and the library's `Run::used` has to give the same.
+        // setup of each code it called, and for each page its instances
+        // held a quarter of the setup, rounded down. BY HAND here, with
+        // the divisor written out and not asked of the library: the
+        // library's `Run::used` has to give the same, and so have the
+        // file's numbers, which the generator made with its own divisor.
+        let page = |pair: Pair| pair.setup / 4;
         let used = |pair: Pair| -> Vec<u64> {
             runs.iter()
-                .map(|run| run.counted + run.called * pair.setup + run.pages * (pair.setup / 4))
+                .map(|run| run.counted + run.called * pair.setup + run.pages * page(pair))
                 .collect()
         };
         for pair in [in_force, written] {
@@ -961,6 +966,45 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
         );
     }
     assert_eq!(claim_gas::page(claim_gas::DEFAULT_SETUP), 250_000);
+}
+
+/// THE DIVISOR OF A PAGE IS ONE NUMBER KEPT IN THREE PLACES: the
+/// library's `claim_gas::PAGES_A_SETUP`, which is what a node charges a
+/// page by (`claim_gas::page`); the engine's, which it writes into its
+/// cost file (`claim-gas-costs.json`, `node.pagesASetup`; the engine's
+/// own test holds that file to its constant); and the generator's of the
+/// vector files (`claim_vectors.py`, `PAGES_A_SETUP`). The library's is
+/// held to the cost file's here, so neither moves alone; the generator's
+/// is held to the library's by the cases it wrote with it, which the
+/// tests above read (`page` of `claim-gas.json`, and what each run used
+/// in its `table.changedBy`). This file writes the divisor out in one
+/// place, where it counts by hand what a run used (the test of
+/// `table.changedBy`): that count does not ask the library, and is held
+/// against the library's `Run::used` there, so it does not move alone
+/// either. (The fault: the engine and its file say another divisor than
+/// the one a page is charged by, and nothing fails.)
+#[test]
+fn a_page_is_charged_by_the_divisor_the_cost_file_states() {
+    let file = vectors("claim-gas-costs.json");
+    let divisor = file["node"]["pagesASetup"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no number `node.pagesASetup`"));
+    assert_eq!(claim_gas::PAGES_A_SETUP, divisor);
+    // (and `page` is the setup divided by it, rounded down)
+    for setup in [
+        0,
+        divisor - 1,
+        divisor,
+        divisor + 1,
+        claim_gas::DEFAULT_SETUP,
+        u64::MAX,
+    ] {
+        assert_eq!(
+            claim_gas::page(setup),
+            setup / divisor,
+            "a setup of {setup}"
+        );
+    }
 }
 
 #[test]
@@ -1527,4 +1571,52 @@ fn a_module_the_library_compresses_is_code_a_node_takes() {
     let (plain, repeated) = (&modules[modules.len() - 2], &modules[modules.len() - 1]);
     assert!(compress_code(repeated).len() < repeated.len() / 100);
     assert!(compress_code(plain).len() < plain.len() + plain.len() / 100 + 64);
+}
+
+// THE TIME A TRANSACTION'S STATED PROOF GAS IS BILLED AS
+// (doc/consensus/claims-build.md, 4.7). The billing service adds it to the
+// time the transaction's own run took, and prices the sum: gas times a rate
+// in picoseconds a unit, ROUNDED UP to a nanosecond. No vector file holds
+// this and no second implementation exists: it is no rule between two node
+// programs, one service's code computes it on every node. Every figure
+// expected here is written out, none is worked out by the rule under test.
+// FAULTS this fails from: the product taken in 64 bits (it wraps), the
+// picoseconds rounded down (a small budget is billed nothing), a sum over
+// 64 bits wrapped and billed as almost nothing, a rate of 0 refused or
+// dividing.
+#[test]
+fn stated_proof_gas_is_billed_as_time_rounded_up_and_clamped() {
+    let billed = claim_gas::billed_time;
+    // No stated gas, or a rate of 0: the run's own time and nothing more.
+    assert_eq!(billed(1_234, 0, 80), 1_234);
+    assert_eq!(billed(1_234, 4_294_967_296, 0), 1_234);
+    assert_eq!(billed(0, 0, 0), 0);
+    // 50,000,000 units at 80 ps are 4 ms, beside the run's own time.
+    assert_eq!(billed(0, 50_000_000, 80), 4_000_000);
+    assert_eq!(billed(500, 50_000_000, 80), 4_000_500);
+    assert_eq!(billed(500, 6_000_000_000, 95), 570_000_500);
+    // UP to a nanosecond: 1 ps is billed as 1 ns, 1,000 ps as 1, 1,001 as 2.
+    assert_eq!(billed(0, 1, 1), 1);
+    assert_eq!(billed(0, 1_000, 1), 1);
+    assert_eq!(billed(0, 1_001, 1), 2);
+    assert_eq!(billed(0, 12, 80), 1);
+    assert_eq!(billed(0, 13, 80), 2);
+    assert_eq!(billed(7, 390_000_001, 7), 2_730_008);
+    // The default limit, stated whole, at 80 ps: 343,597,383,680 ps.
+    assert_eq!(billed(0, 4_294_967_296, 80), 343_597_384);
+    // The product does not fit 64 bits and the time does: 2^70 ps.
+    assert_eq!(billed(0, 1 << 40, 1 << 30), 1_180_591_620_717_411_304);
+    assert_eq!(billed(3, 1 << 40, 1 << 30), 1_180_591_620_717_411_307);
+    // A time that does not fit 64 bits is the largest that does.
+    assert_eq!(billed(0, u64::MAX, u64::MAX), u64::MAX);
+    assert_eq!(billed(u64::MAX, 0, 80), u64::MAX);
+    assert_eq!(billed(u64::MAX - 2, 1, 1), u64::MAX - 1);
+    assert_eq!(billed(u64::MAX - 1, 1, 1), u64::MAX);
+    assert_eq!(billed(u64::MAX, 1, 1), u64::MAX);
+    assert_eq!(billed(u64::MAX, u64::MAX, u64::MAX), u64::MAX);
+    // The rate a chain bills at until it sets one is a rate like any other.
+    assert_eq!(
+        billed(0, 1_000_000_000, claim_gas::DEFAULT_PICOSECONDS_A_UNIT),
+        claim_gas::DEFAULT_PICOSECONDS_A_UNIT * 1_000_000
+    );
 }

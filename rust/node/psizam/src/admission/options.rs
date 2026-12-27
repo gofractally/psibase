@@ -51,8 +51,15 @@ vm_options! {
     max_mutable_global_bytes = 1024, ceiling 1_600_000;
     /// Linear memory, initial and grown, in 64 KiB pages.
     max_pages = 512, ceiling 65_536;
-    /// Table elements, initial and grown.
-    max_table_elements = 8192, ceiling 1_048_576;
+    /// Table elements, initial and grown. THE CEILING IS WHAT A SLOT OF THE
+    /// ENGINE'S INSTANCE POOL HOLDS (`POOL_TABLE_ELEMENTS` of the engine's
+    /// configuration). In a slot the engine grows a table no further,
+    /// whatever the limits say; out of a slot a table grows to the limit;
+    /// and which of the two an instance has is a node's own matter. Under
+    /// limits above a slot two nodes would answer one `table.grow`
+    /// differently (gofractally/psibase#3399). The two numbers are held
+    /// equal by a test of the engine (`tests/engine.rs`).
+    max_table_elements = 8192, ceiling 65_536;
     /// Stack budget of a transaction. Not an acceptance limit: a function
     /// that costs more than is left traps when it is called.
     max_stack_bytes = 1024 * 1024, ceiling 16 * 1024 * 1024;
@@ -118,6 +125,27 @@ impl fmt::Display for AboveCeiling {
 
 impl std::error::Error for AboveCeiling {}
 
+/// A member of the configuration is under its floor: with less, nothing
+/// runs under the configuration, whatever the code is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnderFloor {
+    pub member: &'static str,
+    pub value: u32,
+    pub floor: u32,
+}
+
+impl fmt::Display for UnderFloor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "wasm configuration: {} is {}, under its floor of {}",
+            self.member, self.value, self.floor
+        )
+    }
+}
+
+impl std::error::Error for UnderFloor {}
+
 impl VmOptions {
     /// `vmOptionsAtCeiling()`: every member at its ceiling.
     pub fn at_ceiling() -> Self {
@@ -141,6 +169,25 @@ impl VmOptions {
                     ceiling: member.ceiling,
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// WHETHER THE STACK OF THIS CONFIGURATION IS AT LEAST `floor`, the
+    /// least the function costs that code is entered by under it
+    /// ([`least_stack_of_entry`](super::least_stack_of_entry)): with less,
+    /// that function is not entered, whatever the code is. The node asks
+    /// it where a configuration row is written, and of the limits a
+    /// claim's code is run under before any claim is looked at
+    /// (doc/consensus/claims-build.md, 4.3, B2d); the floor is the
+    /// node's, by the entry points of the runs that read the row.
+    pub fn check_stack_floor(&self, floor: u32) -> Result<(), UnderFloor> {
+        if self.max_stack_bytes < floor {
+            return Err(UnderFloor {
+                member: "max_stack_bytes",
+                value: self.max_stack_bytes,
+                floor,
+            });
         }
         Ok(())
     }

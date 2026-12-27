@@ -151,10 +151,14 @@ record the transaction. What a transaction's
 actions may use is the limit less those names. Some of them are first
 called *after* the actions (on the default test chain `events`): a
 transaction whose actions fit can still fail there, at a chain service,
-with the limit's message. On the default test chain 7 names are counted
+with the limit's message. On the default test chain 6 names are counted
 before and during the first action that writes (`transact`, `vserver`,
-`accounts`, `cpu-limit`, `auth-any`, `diff-adj`, and the action's own
-service) and 1 after; the vectors pin them.
+`accounts`, `cpu-limit`, `auth-any`, and the action's own service) and 1
+after; the vectors pin them. At the default limit of 32 that leaves a
+transaction's actions 25 names beyond the first action's own service. (They
+were 7 and 24 while billing called another service, `diff-adj`, for its
+prices: billing keeps its price adjusters in its own rows since
+gofractally/psibase#2599.)
 
 **The start of a block.** Each block but the genesis block and block 2
 starts with a transaction of the node's own, which the producer makes and
@@ -302,8 +306,8 @@ transaction or a refused block.
 ## The floor, and objective callbacks
 
 The floor of 16 is what the transaction that sets the limit again needs:
-the producers' governance path calls 11 names with billing on; 5 are to
-spare.
+the producers' governance path calls 10 names with billing on; 6 are to
+spare. (11 and 5 before the adjuster moved into billing.)
 
 An objective callback is run in every transaction, after its actions, so
 the service it names is counted in every transaction, including the one

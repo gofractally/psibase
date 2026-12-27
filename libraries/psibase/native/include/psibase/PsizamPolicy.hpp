@@ -178,11 +178,13 @@ namespace psibase
            "no engine limit below 2^32; 16 bytes for each of the 100,000 globals allowed"),
        PSIBASE_VM_CEILING(max_pages, 65'536, "",
            "wasm32 itself; PZ detail/parser.hpp:752, WP validator/core.rs:803"),
-       PSIBASE_VM_CEILING(max_table_elements, 1'048'576, "",
-           "no engine limit below 2^32; chosen. A slot of the wasmtime adapter's instance pool "
-           "holds a table of 65,536 elements (ExecutionContextWasmtime.cpp pool_table_elements); "
-           "a module with a larger table is compiled and run on the engine without a pool "
-           "(gofractally/psibase#2272), so the pool does not set this"),
+       PSIBASE_VM_CEILING(max_table_elements, 65'536, "",
+           "the wasmtime adapter's instance pool: a slot holds a table of 65,536 elements "
+           "(ExecutionContextWasmtime.cpp pool_table_elements). In a slot the engine grows a "
+           "table no further, whatever the limits say, and out of a slot a table grows to the "
+           "limit; which of the two an instance has is the node's own matter, so under limits "
+           "above a slot two nodes answer one table.grow differently "
+           "(gofractally/psibase#3399). The ceiling and the slot are one number"),
        PSIBASE_VM_CEILING(max_stack_bytes, 16 * 1024 * 1024, "",
            "the wasmtime adapter: 16 native bytes per budget byte in a 256 MiB native stack, "
            "ExecutionContextWasmtime.cpp nativeStackBytes / nativeBytesPerBudget"),
@@ -284,6 +286,36 @@ namespace psibase
    /// Throws std::runtime_error naming the member and its ceiling if a member
    /// of `options` is above its ceiling.
    void checkVMOptionCeilings(const VMOptions& options);
+
+   /// The floor of max_stack_bytes in a row of limits: the least cost, by
+   /// the stack rule, of a function a run under the row is entered by and
+   /// can end well through (doc/consensus/claims-build.md, 4.3, B2d). A
+   /// function costs of the stack the bytes of its parameters, locals and
+   /// operands and 16 more (psizam's byte_stack_usage). The node enters
+   /// code with parameters it fixes (nativeEntryPoints), so an entry costs
+   /// no less than the 16 and its parameters' bytes, and under limits with
+   /// less stack it is not entered, whatever the code is.
+   ///
+   /// THE RULE'S DEFINITION IS THE RUST NODE'S, which derives both figures
+   /// from its admission's accounting and its table of entry points and
+   /// writes neither (stack_floor in
+   /// rust/node/psinode-native/src/transaction_context.rs;
+   /// least_stack_of_entry in rust/node/psizam/src/admission/host.rs).
+   /// psizam's parser gives the cost of a body it has parsed and has no
+   /// function for the least cost of a type, so here they are the two
+   /// numbers. A change of the entry points' types or of psizam's
+   /// accounting is a change of these.
+   ///
+   /// Under the limits for proofs every run is entered by called,
+   /// (i64, i64, i64, i32, i32): 16 + 32.
+   inline constexpr std::uint32_t proofStackFloor = 48;
+   /// Under the limits for services a transaction is entered by
+   /// processTransaction, (i32, i32): 16 + 8. serve, recv and close have
+   /// the same type; called costs more.
+   inline constexpr std::uint32_t serviceStackFloor = 24;
+   /// Throws as checkVMOptionCeilings does if max_stack_bytes of `options`
+   /// is under `floor`, naming both.
+   void checkStackFloor(const VMOptions& options, std::uint32_t floor);
    /// Every member at its ceiling.
    VMOptions vmOptionsAtCeiling();
 

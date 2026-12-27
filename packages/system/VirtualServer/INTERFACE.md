@@ -94,7 +94,10 @@ each, with `a` bytes added, `r` removed and `P` the payer's bytes paid for:
 Before any of this, when `transact` names the payer (`setBillableAcc`), what the
 pool has accrued to the payer is redeemed: `x = min(E, P)` bytes become its
 reserved bytes, as a free of `x` of its own bytes would: with their share of
-its cost in use, and off its bytes paid for. No action asks for it.
+its cost in use, and off its bytes paid for. No action asks for it, so it
+never fails a transaction: where the books of disk could not carry it exactly
+it is HELD BACK, nothing is redeemed and the claim stays (the query
+`heldRedemption`, in the table of queries below).
 
 The payer's fuel moves once, for the sum, and the payer's row is written once,
 at settlement, with its fuel and its disk. `transact` takes one counter
@@ -267,6 +270,7 @@ text and asks `/pql`.
 | `diskQuote(bytes, account)` | `reserve { curve networkSurge accountSurge total }`: buying `bytes` from the market. `useFromReservation`, `use { curve networkSurge accountSurge total }`: storing `bytes`. `giveBackBytes`, `giveBack`, `giveBackFee`: giving `bytes` back | The account, if one is named. Without one: no account surge, no reservation |
 | `diskCost(bytes, account)` | `diskQuote.reserve.total` | As `diskQuote` |
 | `diskParams` | `DiskParams` | None |
+| `heldRedemption` | `account block`: the account and the block of the FIRST redemption the service held back, or nothing. Nothing is the ordinary answer. A redemption (what the pool accrued to an account becoming its reserved disk at the start of its next transaction) or the return of a claim beyond an account's bytes paid for is held back only where the books of disk do not agree; the claim then stays (`diskAccount`: `accrued`) and the account's transactions go on. The row is written once and no action removes it | None |
 | `candles(interval, first, after)` | The bars of one resolution, NEWEST FIRST, as a connection (`edges { cursor node }`, `pageInfo { hasNextPage }`). `interval`: 7200, 28800, 86400 or 345600 seconds. `first`: at most 100 (100 unless said). The first bar of the newest page is the one still open (cursor `open`, `complete: false`); the rest are closed bars from the node's history. `after`: a cursor, for older ones. Each node: `time` (the second the bucket starts at), `interval`, `complete`, `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose` (the price of one billable unit: `cpuPricing { billableUnit }` ns, `networkPricing { billableUnit }` bits), and at the close `used reserved pool unpaid capacity` (bytes) and `index`. No bar is made up for a time without blocks | None |
 | `diskHistory(account, first, last, before, after)` | What each transaction did to the account's disk, oldest first, as a connection (at most 1000 a page): the kept billing records (`billed`) of transactions that stored, removed, reserved, gave back or redeemed. A transaction that wrote as many bytes as it removed has a row too (`diskAdded` = `diskRemoved`, every movement 0, the disk after unchanged). EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED ITS HISTORY ON (`set_billing_events(1)`). Each node: `block`, `time`, `diskMoved`, `diskAdded diskRemoved`, `diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed` (bytes), `diskCurve diskSurge diskCost` (tokens; each with `...Units`), and the account's disk after: `reserved paid` (bytes), `costBasis costInUse` (each with `...Units`); and the rest of the record (`netBytes cpuMs netCost cpuCost cost costUnits credit creditUnits`) | The account |
 | `billedHistory(account, ...)` | The same records, all of them, with the same fields, except `block`: its nodes come through the event query, whose `block` is an object of its own (`block { blockNum blockTime }`) | The account |
@@ -318,7 +322,7 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 | `E` above `P` | `E - P` is divided again among the other accounts (or returned to the market if none has paid for a byte) |
 | Give back `n` of `(R, C)` | share `= ceil(n x C / R)`; paid `= min(share x (1 - give_back_fee), released)`; fee receiver `= released - paid` |
 | Network surge fee on `m` bytes costing `c` on the curve | `c x (multiplier - 1,000,000) / 1,000,000` |
-| Multiplier | The `diff-adj` controller, floor 1,000,000. Each block the net bytes taken from the market (never under 0) enter an average over `surge_blocks_avg` blocks; the average, as parts per million of `surge_target_rate`, is given to the controller. Read at the start of a block; a block's rush shows from the block after next |
+| Multiplier | The controller (an adjuster kept in the pricing row: `service/src/adjuster.rs`), floor 1,000,000. Each block the net bytes taken from the market (never under 0) enter an average over `surge_blocks_avg` blocks; the average, as parts per million of `surge_target_rate`, is given to the controller. Read at the start of a block; a block's rush shows from the block after next |
 | Account average `A` | `A x (1 - 1/acct_window_blocks)^blocks` since it was last touched, plus the bytes taken |
 | Account surge fee on `m` bytes costing `c` | `c x acct_factor x E / acct_allowance`, where `E` is the mean, over the `m` bytes, of how far `A` stood above the allowance as each was taken: `(e1^2 - e0^2) / (2m)` with `e = max(A - allowance, 0)` before and after |
 
@@ -339,6 +343,12 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 | `acct_allowance` | 1,073,741,824 bytes (1 GiB) | 0.2% of the default capacity. An ordinary reservation on an idle chain pays nothing of its own: reserving 1, 4, 16, 64 MB or 1 GB at once costs the curve's price alone |
 | `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 2 GB at once pays 11% more than the curve's price, 4 GB 51%, 16 GB 3.3 times more |
 | `index_window_blocks` | 86,400 | A day: to move the index, disk has to be held for a day |
+
+`surge_doubling_sec` and `surge_halving_sec` are each over 0 and at most 1,386,294 seconds (some
+16 days). A rate is kept in whole parts per million a second: a longer time would make a rate of
+0, with which the surge would never move that way, and `set_disk_params` refuses it, naming the
+longest. (The same holds for the doubling and halving times of the prices of bandwidth and CPU,
+`net_rates` and `cpu_rates`.)
 
 ## State
 

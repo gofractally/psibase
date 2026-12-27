@@ -9,6 +9,7 @@
 //! ported: the switch's refusal is.
 
 use crate::admission::body;
+use crate::admission::claim::Notes;
 use crate::admission::options::{policy, VmOptions};
 use crate::admission::reader::{check, Fail, Ptr, R};
 use crate::admission::writer::Writer;
@@ -52,6 +53,25 @@ pub(crate) fn size_for_type(ty: u8) -> u32 {
         V128 => 16,
         _ => 0,
     }
+}
+
+/// `max_func_local_bytes_checker` over a function's parameters
+/// (parser.hpp:112): the bytes they take of the stack, held to `limit` as
+/// each is added. What the count of a body's locals and operands starts
+/// from.
+pub(crate) fn param_bytes(params: &[u8], limit: u32) -> R<u32> {
+    let mut local_bytes: u32 = 0;
+    if policy::COUNT_PARAMS {
+        for &param in params {
+            let bytes = size_for_type(param);
+            local_bytes = local_bytes.wrapping_add(bytes);
+            check(
+                local_bytes <= limit && local_bytes >= bytes,
+                "local variable limit exceeded",
+            )?;
+        }
+    }
+    Ok(local_bytes)
 }
 
 /// The value types the parser accepts in a function type's parameters, a
@@ -293,6 +313,9 @@ pub(crate) struct Parser<'a, 'o> {
     measure_only: bool,
     /// `enable_tail_calls`: the code version has the tail-call instructions.
     tail_calls: bool,
+    /// No part of the port: what was read that the code a claim names may
+    /// not hold (`claim.rs`). Nothing here reads it.
+    pub notes: Notes,
 }
 
 impl<'a, 'o> Parser<'a, 'o> {
@@ -305,6 +328,7 @@ impl<'a, 'o> Parser<'a, 'o> {
             normalized: false,
             measure_only,
             tail_calls,
+            notes: Notes::default(),
         }
     }
 
@@ -515,6 +539,8 @@ impl<'a, 'o> Parser<'a, 'o> {
         self.module.types = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let ty = Self::parse_func_type(code)?;
+            self.notes.value_types(&ty.params);
+            self.notes.value_types(&ty.results);
             self.module.types.push(ty);
         }
         Ok(())
@@ -774,6 +800,7 @@ impl<'a, 'o> Parser<'a, 'o> {
     fn parse_global_variable(&mut self, code: &mut Ptr<'a>, idx: u32) -> R<Global> {
         let ct = code.next()?;
         check(is_value_type(ct), "invalid global content type")?;
+        self.notes.value_type(ct);
         let mutable = code.varuint1()?;
         if mutable {
             // `max_mutable_globals_checker::on_mutable_global` (parser.hpp:57)
@@ -1142,22 +1169,13 @@ impl<'a, 'o> Parser<'a, 'o> {
             .ok_or_else(|| Fail::Other("vector".into()))?;
         // `max_func_local_bytes_checker` (parser.hpp:112)
         let limit = self.options.max_func_local_bytes;
-        let mut local_bytes: u32 = 0;
-        if policy::COUNT_PARAMS {
-            for &param in &ft.params {
-                let bytes = size_for_type(param);
-                local_bytes = local_bytes.wrapping_add(bytes);
-                check(
-                    local_bytes <= limit && local_bytes >= bytes,
-                    "local variable limit exceeded",
-                )?;
-            }
-        }
+        let mut local_bytes = param_bytes(&ft.params, limit)?;
         let mut locals = Vec::new();
         for _ in 0..local_cnt {
             let count = code.varuint32()?;
             let ty = code.next()?;
             check(is_value_type(ty), "invalid local type")?;
+            self.notes.value_type(ty);
             if policy::COUNT_LOCALS {
                 // `on_local`: the product is 64-bit, the counter 32-bit.
                 let bytes = u64::from(size_for_type(ty)) * u64::from(count);
@@ -1219,6 +1237,7 @@ impl<'a, 'o> Parser<'a, 'o> {
                 body,
                 ft,
                 &mut writer,
+                &mut self.notes,
             )?;
             pairs.push(writer.emit_epilogue(i as u32)?);
             costs.push(cost);

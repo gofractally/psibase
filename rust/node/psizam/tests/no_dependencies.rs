@@ -51,6 +51,70 @@ fn without_features_the_crate_has_no_dependency() {
     );
 }
 
+/// THE NODE IS BUILT WITHOUT THE ENGINE'S FEATURE `testing`. Behind that
+/// feature are the engine's test double and scenario runner
+/// (`engine::testing`) and its four functions that enter an export by a
+/// name the caller gives (`Instance::call_void`, `Instance::call_dynamic`,
+/// and the two of `HostContext`). The node enters a module by an entry
+/// point that admission has checked and by nothing else, and the floor of
+/// the stack is taken over those entry points
+/// (doc/consensus/claims-build.md, 4.3): a by-name function in the node's
+/// build would be a way in that the floor does not count.
+///
+/// Two things are checked: the crate has the feature, and no crate of the
+/// node's workspace turns it on in a build of its own (`cargo tree` over
+/// the normal and build dependencies of every member: the tests and
+/// examples of this crate are the only users, and they are not in such a
+/// build). A crate of the node that used one of those functions would
+/// then not compile.
+#[test]
+fn no_build_of_the_node_has_the_engines_test_feature() {
+    let manifest = std::fs::read_to_string(crate_dir().join("Cargo.toml")).unwrap();
+    let features: Vec<&str> = manifest
+        .lines()
+        .skip_while(|line| line.trim() != "[features]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.trim()))
+        .collect();
+    assert!(
+        features.contains(&"engine") && features.contains(&"testing"),
+        "the crate's features: {features:?}"
+    );
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["tree", "--offline", "--locked", "--workspace"])
+        .args(["-e", "normal,build", "--prefix", "none"])
+        .args(["-f", "{p} [{f}]"])
+        .arg("--manifest-path")
+        .arg(crate_dir().join("../Cargo.toml"))
+        .output()
+        .expect("cargo tree could not be started");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "cargo tree failed:\n{}{}",
+        stdout,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A line of this crate: `psizam v0.29.0 (<path>) [<features>]`, with
+    // ` (*)` after it where the crate was listed before.
+    let mut seen = BTreeSet::new();
+    for line in stdout.lines().filter(|line| line.starts_with("psizam v")) {
+        let (_, rest) = line.rsplit_once('[').unwrap_or_else(|| panic!("{line}"));
+        let (list, _) = rest.split_once(']').unwrap_or_else(|| panic!("{line}"));
+        for feature in list.split(',').filter(|feature| !feature.is_empty()) {
+            seen.insert(feature.to_string());
+        }
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        ["default", "engine"],
+        "the features of psizam in the builds of the node's workspace"
+    );
+}
+
 /// One token of a source file: an identifier or one punctuation character
 /// (`::` is one token). Comments, string and character literals are gone.
 #[derive(Debug, Clone, PartialEq, Eq)]

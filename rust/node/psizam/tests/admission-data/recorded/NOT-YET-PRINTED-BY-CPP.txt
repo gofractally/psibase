@@ -1,0 +1,19 @@
+# LINES OF THE RECORDED FILES THAT THE C++ REFERENCE TOOL HAS NOT PRINTED.
+#
+# The files beside this one hold what the reference tool of the C++ admission
+# printed. The lines named here do not: each was set by hand to what the Rust
+# admission says at 3babfaa1ae, where the ceiling of max_table_elements came
+# down from 1,048,576 to 65,536 (gofractally/psibase#3399), and is to be
+# confirmed by the C++ reference tool once the number in PsizamPolicy.hpp is
+# compiled: run live_tables and live_at_ceilings of
+# tests/admission_differential.rs, then delete this file.
+#
+# One line each: the recorded file, a tab, and the line as that file holds it.
+# A test fails if a line named here is not in its file, so that this list
+# cannot go stale (the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files).
+members.txt	max_table_elements 8192 65536
+ceilings.txt	ceiling/structured/06537__limits__table-min65537.wasm	MR:aaa101ead587e031	CR:aaa101ead587e031
+ceilings.txt	ceiling/structured/06540__limits__table-min-u32.wasm	MR:62b009fe54174e42	CR:62b009fe54174e42
+ceilings.txt	ceiling/structured/06541__limits__table-min-1000000.wasm	MR:c0fbc8aa2a64b9aa	CR:c0fbc8aa2a64b9aa
+ceilings.txt	ceiling/spec/table/table.19.wasm	MR:62b009fe54174e42	CR:62b009fe54174e42
+ceilings.txt	ceiling/spec/table/table.6.wasm	MR:62b009fe54174e42	CR:62b009fe54174e42

@@ -1322,7 +1322,8 @@ where
 
 /// Reads, from the node a login is then sent to, the ids the claims of
 /// `keys` name ([`get_checked_keys`]; `signs_for` says whose records are
-/// read) and the chain's current pair, signs `login` for them
+/// read) and the pair of that node's signing head, which is the pair its
+/// door holds a login to, signs `login` for them
 /// ([`crate::sign_login`]: a login names no block) and has `send` post it
 /// to the same node. What `send` answers is the answer.
 ///
@@ -3099,14 +3100,22 @@ mod claim_id_tests {
         let login: Transaction = signed.transaction.decode().unwrap();
         assert_ne!(played_head().refBlockIndex, 0);
         assert_eq!(login.tapos.refBlockIndex, 0);
-        // ... its budget is what one check of the key's type needs
-        // (`key_check_need`), counted in the pair of the head that was
-        // read, which is not the pair a chain boots with ...
-        let one_signature = [crate::key_check_need(&alices.public_key()).unwrap()];
-        let budget = crate::claim_gas::budget(PLAYED_PAIR, &one_signature).unwrap();
+        // ... its budget is what one check of the key's type needs UNDER
+        // THE PAIR OF THE HEAD THAT WAS READ (`key_signature_budget`):
+        // counted in that pair, and its pages at that pair's price. The
+        // pair is not the one a chain boots with, and neither is the
+        // budget: not the default pair's, and not the need with its pages
+        // at the default price (`key_check_need`) counted in this pair ...
+        let key = alices.public_key();
+        let budget = crate::key_signature_budget(PLAYED_PAIR, [&key]).unwrap();
+        assert_ne!(
+            Ok(budget),
+            crate::key_signature_budget(crate::claim_gas::DEFAULT_PAIR, [&key])
+        );
+        let by_the_default_page = [crate::key_check_need(&key).unwrap()];
         assert_ne!(
             Some(budget),
-            crate::claim_gas::budget(crate::claim_gas::DEFAULT_PAIR, &one_signature)
+            crate::claim_gas::budget(PLAYED_PAIR, &by_the_default_page)
         );
         assert_eq!(login.tapos.claimBudget, budget);
         // ... and the key signed for the login's id with no block in the

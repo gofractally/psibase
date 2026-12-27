@@ -613,9 +613,12 @@ impl BlockHeaderAuthAccount {
 /// `psibase::BlockHeaderWasmConfig`, `block.hpp`). It has the members of
 /// [`crate::WasmConfigRow`] but not its defaults: a default
 /// `BlockHeaderWasmConfig` is all zeros (`uniformVMOptions(0)`), where a
-/// default `WasmConfigRow` holds the chain's default limits. The encoding
-/// does not depend on defaults (PSSZ prunes only absent trailing optionals),
-/// so the two are the same bytes for the same values.
+/// default `WasmConfigRow` holds a chain's default limits for
+/// transactions (the default limits for proofs are
+/// [`crate::WasmConfigRow::default_for`] of their table, which a header
+/// says where the chain holds no row of them). The encoding does not
+/// depend on defaults (PSSZ prunes only absent trailing optionals), so
+/// the two are the same bytes for the same values.
 #[derive(
     Debug,
     Clone,

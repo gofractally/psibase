@@ -3,7 +3,8 @@
 //! announces when it is asked for a change of the producers and of the
 //! verify services, or for a change of the verify services while a change
 //! is pending; which writes of a service fail; and what
-//! `BlockHeaderState::next` makes of a header.
+//! `BlockHeaderState::next` makes of a header, the limits for proofs it
+//! announces among it.
 //!
 //! The chain: a genesis block with a `transact` that does nothing and the
 //! conformance service (`rust/node/conformance`), privileged, which
@@ -20,12 +21,12 @@ use common::Scratch;
 use psibase::{
     AccountNumber, Action, BlockHeader, BlockInfo, BlockTime, CftConsensus, Claim, CodeByHashRow,
     CodeRow, Consensus, ConsensusData, DbId, GenesisActionData, GenesisService, MethodNumber,
-    PendingConsensus, Producer, SignedTransaction, StatusRow, Transaction,
+    PendingConsensus, Producer, SignedBlock, SignedTransaction, StatusRow, Transaction,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::db_mode::DbMode;
-use psinode_native::fork_db::{BlockHeaderState, ForkDb};
+use psinode_native::fork_db::{BlockAuthState, BlockHeaderState, ForkDb};
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::TransactionContext;
 use psinode_native::vm_engine::WasmCache;
@@ -327,6 +328,13 @@ impl Producing {
             .unwrap()
             .unwrap();
         status.head.unwrap().header.blockNum
+    }
+
+    /// Block `num` of this node's chain, as it would send it.
+    fn block(&self, num: u32) -> SignedBlock {
+        let id = self.chain.get_block_id(num).unwrap();
+        let stored = self.chain.get(&id).unwrap().expect("a block of the chain");
+        (*stored.block).clone()
     }
 
     /// What a node that is sent the header makes of it (`ForkDb::insert`:
@@ -690,6 +698,119 @@ fn the_writes_of_a_service_that_would_change_both() {
     assert_eq!(code_hashes(&header7), Some(vec![stored_hash(&other)]));
 }
 
+/// A SERVICE'S WRITE OF THE STATUS ROW LEAVES THE CONSENSUS IN OFFICE AS
+/// IT IS (doc/consensus/claims-build.md, 4.3, "Where limits are held").
+/// What is in office (`consensus.current`: the producers, the verify
+/// services, the limits for proofs that the signatures of blocks are
+/// checked under) is the node's to write, where a change ends. A service
+/// asks for a CHANGE (`consensus.next`), and what it asks is held there;
+/// the node announces one itself where the state's verify services or
+/// its limits for proofs are no longer those in office. Outside the first
+/// block a put of the status row whose `consensus.current` is not the
+/// row's as it was is refused, whatever it has as the change.
+///
+/// Without that a privileged service wrote limits into the consensus in
+/// office that nothing had asked anything of: alone, or with a change
+/// that has them too, which the check of a change takes for no change of
+/// the services' side. Each member of the consensus in office is tried
+/// both ways; the limits first, with ones a block could have written and
+/// with ones none could.
+///
+/// AND WHAT A NODE THAT LOADS THE STATE HOLDS AS IN OFFICE IS WHAT THE
+/// HEADERS ANNOUNCED (`BlockAuthState::load_current`, which takes
+/// `consensus.current` of the state and asks nothing of it): with no put
+/// that changes it, it is what a node that followed the chain's headers
+/// holds for the producers in office. Asserted of the block these puts
+/// were tried in; it is this rule that keeps it so, not a check of the
+/// load.
+#[test]
+fn a_service_does_not_write_the_consensus_in_office() {
+    const CURRENT_NOT_WRITTEN: &str =
+        "a service does not write the consensus in office: it asks for a change of it";
+    let x = verify_code(1);
+    let mut node = Producing::new("current-put");
+    let bc = node.start();
+    let status = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap()
+    };
+    let before = status(&bc);
+    assert!(before.consensus.next.is_none());
+    // (the row written again as it is: taken)
+    node.put(&bc, &[Put::Status(status(&bc))]);
+
+    type Change<'a> = &'a dyn Fn(&mut Consensus);
+    let changes: [(&str, Change); 5] = [
+        ("an execution memory more", &|consensus| {
+            consensus.wasmConfig.numExecutionMemories += 1
+        }),
+        ("no stack", &|consensus| {
+            consensus.wasmConfig.vmOptions.max_stack_bytes = 0
+        }),
+        ("other producers", &|consensus| {
+            consensus.data = producers(&["a", "b"], None)
+        }),
+        ("a verify service", &|consensus| {
+            consensus.services.push(psibase::BlockHeaderAuthAccount {
+                codeNum: account("verify-x"),
+                codeHash: stored_hash(&x),
+                vmType: 0,
+                vmVersion: 1,
+            })
+        }),
+        ("finality by one signature", &|consensus| {
+            consensus.aggregateFinality = Some(account("verify-x"))
+        }),
+    ];
+    let refused: Result<(), String> = Err(CURRENT_NOT_WRITTEN.to_string());
+    for (name, change) in changes {
+        // alone
+        let mut row = status(&bc);
+        change(&mut row.consensus.current);
+        assert_ne!(row.consensus.current, before.consensus.current, "{name}");
+        assert_eq!(
+            node.try_put(&bc, &[Put::Status(row.clone())]),
+            refused,
+            "{name}, alone"
+        );
+        // with a change that has it too
+        row.consensus.next = Some(PendingConsensus {
+            consensus: row.consensus.current.clone(),
+            blockNum: row.current.blockNum,
+        });
+        assert_eq!(
+            node.try_put(&bc, &[Put::Status(row)]),
+            refused,
+            "{name}, with a change that has it too"
+        );
+    }
+    assert_eq!(status(&bc).consensus, before.consensus);
+    // What a service may ask is asked as before: a change of the
+    // producers, which leaves the consensus in office as it is
+    node.put(&bc, &[Producing::set_producers(&bc)]);
+    assert_eq!(status(&bc).consensus.current, before.consensus.current);
+    let (header, state) = node.finish(bc);
+    assert!(state.is_some());
+    assert_eq!(
+        header.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a", "b", "c"], None))
+    );
+
+    // The state of that block, loaded as the current one
+    let head = node.chain.get_head_state();
+    let db = Database::new(node.shared.clone(), head.revision.clone().expect("a state"));
+    let _session = db.start_read().unwrap();
+    let loaded = BlockAuthState::load_current(&node.system_context, &db, None).unwrap();
+    let followed = &head.producers.consensus;
+    assert_eq!(
+        (&loaded.services, &loaded.wasm_config),
+        (&followed.services, &followed.wasmConfig)
+    );
+    assert_eq!(loaded.wasm_config, before.consensus.current.wasmConfig);
+}
+
 /// What a node that is sent a header makes of its `newConsensus`
 /// (`BlockHeaderState::next`), on a chain whose consensus is the producer
 /// `a` and the verify service `verify-x`.
@@ -784,5 +905,534 @@ fn a_header_that_changes_both_is_refused() {
     assert!(
         error.starts_with("Wrong code: the code "),
         "a header with a module that is not compressed: {error}"
+    );
+}
+
+/// The limits for proofs a header may and may not announce, with what a
+/// node answers that is sent one that changes them. The refusals are the
+/// words of the write of a row of limits
+/// (`native_functions::check_limits`): no words of the header's own.
+///
+/// The last is [`NO_LIMITS`]: every member zero, which is what the
+/// consensus a chain starts with has. A chain does not go back to it.
+#[allow(clippy::type_complexity)]
+fn announced_limits() -> Vec<(
+    &'static str,
+    fn(&mut psibase::BlockHeaderWasmConfig),
+    Option<&'static str>,
+)> {
+    vec![
+        (
+            "one more execution memory",
+            |c| c.numExecutionMemories += 1,
+            None,
+        ),
+        (
+            "the stack at its floor, a table of fewer elements",
+            |c| {
+                c.vmOptions.max_stack_bytes = 48;
+                c.vmOptions.max_table_elements = 4_096;
+            },
+            None,
+        ),
+        // (the elements of a table: the limits for proofs have a ceiling
+        // of their own, 8,192, which is the default; every table of
+        // limits has one of 65,536)
+        (
+            "one element more than the limits for proofs may allow a table",
+            |c| c.vmOptions.max_table_elements = 8_193,
+            Some("wasm configuration for proofs: max_table_elements is 8193, above its ceiling of 8192"),
+        ),
+        (
+            "a table of as many elements as the limits for transactions may allow",
+            |c| c.vmOptions.max_table_elements = 65_536,
+            Some("wasm configuration for proofs: max_table_elements is 65536, above its ceiling of 8192"),
+        ),
+        // (the pages of memory: the limits for proofs have a ceiling of
+        // their own, 512, where a memory has room for 65,536)
+        (
+            "as many pages as the limits for proofs may allow",
+            |c| c.vmOptions.max_pages = 512,
+            None,
+        ),
+        (
+            "one page more than the limits for proofs may allow",
+            |c| c.vmOptions.max_pages = 513,
+            Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        ),
+        (
+            "no stack",
+            |c| c.vmOptions.max_stack_bytes = 0,
+            Some("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        ),
+        (
+            "a byte less stack than the entry of a claim's code costs",
+            |c| c.vmOptions.max_stack_bytes = 47,
+            Some("wasm configuration: max_stack_bytes is 47, under its floor of 48"),
+        ),
+        (
+            // (the ceiling of every table of limits is what a slot of the
+            // engine's instance pool holds, gofractally/psibase#3399, and
+            // is asked before the proofs' own)
+            "a table over its ceiling",
+            |c| c.vmOptions.max_table_elements = 65_537,
+            Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
+        ),
+        (
+            "no execution memory",
+            |c| c.numExecutionMemories = 0,
+            Some("numExecutionMemories too small for a service to run"),
+        ),
+        (
+            "more execution memories than a node has room for",
+            |c| c.numExecutionMemories = 65,
+            Some("numExecutionMemories too big"),
+        ),
+        // (two faults: the ceilings are asked before the floor, as where
+        // a row is written)
+        (
+            "no stack and more pages than a memory has",
+            |c| {
+                c.vmOptions.max_stack_bytes = 0;
+                c.vmOptions.max_pages = 65_537;
+            },
+            Some("wasm configuration: max_pages is 65537, above its ceiling of 65536"),
+        ),
+        (
+            NO_LIMITS,
+            |c| *c = Default::default(),
+            Some("numExecutionMemories too small for a service to run"),
+        ),
+    ]
+}
+
+const NO_LIMITS: &str = "no limits at all, as the consensus a chain starts with has them";
+
+/// What a node fails with whose own state holds such limits: its own
+/// failure, with the words of the check after these.
+const STATE_HOLDS: &str = "the state holds limits for proofs that no block could have written: ";
+
+/// The chain of the two tests below, as its producer `a` made it: the
+/// verify service `verify-x` installed in block 3, the change ended by
+/// block 4, and block 5 with nothing asked of it. Returns the node (its
+/// head is block 5), the state of block 4, and block 5.
+fn chain_with_a_verify_service(name: &str) -> (Producing, BlockHeaderState, SignedBlock) {
+    let x = verify_code(1);
+    let mut node = Producing::new(name);
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service("verify-x", &x));
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    let (_, state4) = node.finish(bc);
+    let state4 = state4.expect("block 4 is produced");
+    let bc = node.start_with(4);
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some());
+    assert_eq!(header5.newConsensus, None);
+    let block5 = node.block(5);
+    assert_eq!(block5.block.header, header5);
+    (node, state4, block5)
+}
+
+/// A HEADER'S LIMITS FOR PROOFS ARE HELD TO WHAT A BLOCK COULD HAVE
+/// WRITTEN (doc/consensus/claims-build.md, 4.3). A header that changes
+/// the side of the verify services states the limits their code runs
+/// under, and a node that is sent the header writes them, from the header
+/// alone and before it executes the block, into the state on which the
+/// signatures of later blocks are checked (`BlockHeaderState::next`,
+/// `header_validation::update_services`). The chain's own row of those
+/// limits is checked where a service writes it; a header's limits are
+/// held to the same check, in the same words, so that no limits a block
+/// could not have written are in force for a run of verify code.
+#[test]
+fn a_header_is_held_to_the_limits_for_proofs_a_block_could_have_written() {
+    let (node, state4, block5) = chain_with_a_verify_service("header-limits");
+    let header5 = &block5.block.header;
+    let current = state4
+        .next_producers
+        .as_ref()
+        .expect("block 4 ends the change")
+        .consensus
+        .clone();
+    // (what the chain has: no row of limits for proofs was written, so
+    // its headers say the default of the proofs' table)
+    let default = psibase::WasmConfigRow::default_for(psibase::PROOF_WASM_CONFIG_TABLE);
+    assert_eq!(current.wasmConfig.numExecutionMemories, 32);
+    assert_eq!(current.wasmConfig.vmOptions, default.vmOptions);
+    assert_eq!(current.wasmConfig.vmOptions.max_pages, 8);
+    for (what, change, refused) in announced_limits() {
+        let mut header = header5.clone();
+        let mut consensus = current.clone();
+        change(&mut consensus.wasmConfig);
+        header.newConsensus = Some(consensus);
+        // (the verify services are the same: no code comes with it)
+        header.authCode = Some(Vec::new());
+        assert_eq!(
+            node.follow(&state4, &header).err().as_deref(),
+            refused,
+            "a header that announces {what}"
+        );
+    }
+    // TWO FAULTS OF ONE HEADER, its limits and its code (it names one
+    // verify service more and does not carry the code): the limits are
+    // asked first, before any code of the header is read, and the words
+    // are theirs.
+    let unknown = psibase::BlockHeaderAuthAccount {
+        codeNum: account("verify-y"),
+        codeHash: psibase::sha256(&verify_code(2)),
+        vmType: 0,
+        vmVersion: 1,
+    };
+    let with_a_service_more = |change: fn(&mut psibase::BlockHeaderWasmConfig)| {
+        let mut header = header5.clone();
+        let mut consensus = current.clone();
+        consensus.services.push(unknown.clone());
+        change(&mut consensus.wasmConfig);
+        header.newConsensus = Some(consensus);
+        header.authCode = Some(Vec::new());
+        node.follow(&state4, &header).err()
+    };
+    assert_eq!(
+        with_a_service_more(|_| ()).as_deref(),
+        Some("Missing required code")
+    );
+    assert_eq!(
+        with_a_service_more(|c| c.vmOptions.max_stack_bytes = 0).as_deref(),
+        Some("wasm configuration: max_stack_bytes is 0, under its floor of 48")
+    );
+    // THE SAME OF A HEADER THAT CARRIES NO CODE AT ALL (it has no
+    // `authCode`, which a header that changes the side of the verify
+    // services must have): the limits are asked before the node asks for
+    // the code.
+    let without_code = |change: fn(&mut psibase::BlockHeaderWasmConfig)| {
+        let mut header = header5.clone();
+        let mut consensus = current.clone();
+        change(&mut consensus.wasmConfig);
+        header.newConsensus = Some(consensus);
+        header.authCode = None;
+        node.follow(&state4, &header).err()
+    };
+    assert_eq!(
+        without_code(|c| c.numExecutionMemories = 33).as_deref(),
+        Some("code must be provided when changing auth services")
+    );
+    assert_eq!(
+        without_code(|c| c.vmOptions.max_stack_bytes = 0).as_deref(),
+        Some("wasm configuration: max_stack_bytes is 0, under its floor of 48")
+    );
+}
+
+/// THE SAME WHERE A BLOCK ARRIVES (`ForkDb::insert_block`), which is
+/// where a node makes the state of a header: a block of the chain's
+/// producer whose header announces limits for proofs that no block could
+/// have written is refused there, as the block's own failure, and no
+/// state is made of its header. (The producer of this chain has no key: a
+/// block of its has the empty proof, and a node holds any block with that
+/// proof to be the producer's.)
+///
+/// The node the blocks arrive at is the one that made the chain: each is
+/// the producer's block 5 with another header, so a second block 5 on
+/// block 4, whose state the node holds.
+///
+/// A node that executes such a block refuses it by its id in any case:
+/// the header it makes from the state it reaches is another (the state
+/// holds no limits the write refuses). What the check at the arrival
+/// closes is the time before that, in which the limits of the header are
+/// in force for the signatures of the blocks after it.
+#[test]
+fn a_block_whose_header_announces_limits_no_block_could_have_written_is_refused_as_it_arrives() {
+    let (mut node, state4, produced) = chain_with_a_verify_service("header-limits-arrival");
+    let head = BlockInfo::new(produced.block.header.clone()).blockId;
+    assert_eq!(*node.chain.get_head_state().block_id(), head);
+    let current = state4
+        .next_producers
+        .as_ref()
+        .expect("block 4 ends the change")
+        .consensus
+        .clone();
+    let announcing = |change: fn(&mut psibase::BlockHeaderWasmConfig)| -> SignedBlock {
+        let mut block = produced.clone();
+        let mut consensus = current.clone();
+        change(&mut consensus.wasmConfig);
+        block.block.header.newConsensus = Some(consensus);
+        // (the verify services are the same: no code comes with it)
+        block.block.header.authCode = Some(Vec::new());
+        block
+    };
+    // What a node makes of the block when it arrives: `None`, it is
+    // taken (the state of its header is made); or what it is refused
+    // with. Each block arrives ONCE: a block whose header was refused is
+    // one the node knows from then on (it has the block's bytes and no
+    // state for it, as after every refusal of a header), and the same
+    // block arriving again is answered as known, which is no refusal.
+    let arrives = |node: &mut Producing, block: &SignedBlock| -> Option<String> {
+        let id = BlockInfo::new(block.block.header.clone()).blockId;
+        match node.chain.insert_block(block.clone()) {
+            Ok((state, new)) => {
+                assert!(new, "the block arrives for the first time");
+                assert_eq!(state, Some(id));
+                assert!(node.chain.get_state(&id).is_some());
+                None
+            }
+            Err(error) => {
+                assert!(
+                    matches!(error, psinode_native::Error::Other(_)),
+                    "the header's own failure, not the node's: {error:?}"
+                );
+                assert!(
+                    node.chain.get_state(&id).is_none(),
+                    "no state is made of a header that is refused"
+                );
+                Some(error.to_string())
+            }
+        }
+    };
+    // THE SIGNATURE CHECK PUT OFF. A node that cannot run the check of a
+    // block's signature as the block arrives (its engine, its time) takes
+    // the block on its hash link and checks the signature before it
+    // executes the block. The state of the header is made all the same,
+    // of a header nobody has signed for yet as far as this node knows:
+    // the limits it announces are held there too.
+    //
+    // (The fault is the process's, not the thread's
+    // (`fork_db::store_fault`): no other test of this file takes a block
+    // in by `insert_block`.)
+    #[cfg(feature = "test-faults")]
+    {
+        use psinode_native::fork_db::store_fault;
+        let (what, change, refused) = announced_limits()
+            .into_iter()
+            .find(|(what, ..)| *what == "a table over its ceiling")
+            .unwrap();
+        // (a block of its own, by one more execution memory, which
+        // passes: the block with the table alone arrives below)
+        let mut block = announcing(change);
+        let consensus = block.block.header.newConsensus.as_mut().unwrap();
+        consensus.wasmConfig.numExecutionMemories += 1;
+        let put_off = node.chain.signature_checks_put_off;
+        store_fault::arm("signature-arrival!engine", 1);
+        let outcome = arrives(&mut node, &block);
+        assert_eq!(
+            node.chain.signature_checks_put_off,
+            put_off + 1,
+            "the check of the signature was put off"
+        );
+        assert_eq!(
+            outcome.as_deref(),
+            refused,
+            "with the check of its signature put off, a block whose header announces {what}"
+        );
+    }
+    for (what, change, refused) in announced_limits() {
+        if refused.is_some() {
+            assert_eq!(
+                arrives(&mut node, &announcing(change)).as_deref(),
+                refused,
+                "a block whose header announces {what}"
+            );
+        }
+    }
+    // Limits a block could have written, announced by a header: taken as
+    // it arrives.
+    let mut taken = Vec::new();
+    for (what, change, refused) in announced_limits() {
+        if refused.is_none() {
+            let block = announcing(change);
+            assert_eq!(
+                arrives(&mut node, &block),
+                None,
+                "a block whose header announces {what}"
+            );
+            taken.push(BlockInfo::new(block.block.header).blockId);
+        }
+    }
+    assert_eq!(taken.len(), 3);
+    // Executed, each of those is refused by its id (the state of this
+    // chain announces nothing in block 5), and the node stays on the
+    // block it made.
+    node.chain.async_switch_fork(&mut |_, _| Ok(())).unwrap();
+    assert_eq!(*node.chain.get_head_state().block_id(), head);
+    for id in taken {
+        let block = node
+            .chain
+            .get(&id)
+            .unwrap()
+            .expect("a block that was taken");
+        let failure = psinode_native::fork_db::execute_block(
+            &node.system_context,
+            node.chain.writer(),
+            &state4,
+            &block.block,
+        )
+        .err()
+        .expect("a header the state does not make");
+        assert_eq!(failure.error.to_string(), "blockId does not match");
+    }
+}
+
+/// A STATE LOADED AS THE CURRENT ONE HOLDS THE LIMITS OF ITS CHAIN
+/// (`BlockAuthState::load_current`: what a node that starts on a state
+/// with a change pending makes for the producers in office). A header
+/// that announces the verify services and the limits the state has is no
+/// change of them: it needs no code and nothing is written again. One
+/// that announces other limits is a change.
+#[test]
+fn a_state_loaded_as_current_holds_the_limits_of_its_chain() {
+    let (node, _state4, _block5) = chain_with_a_verify_service("header-limits-loaded");
+    let revision = node
+        .chain
+        .get_head_state()
+        .revision
+        .clone()
+        .expect("the state of the head");
+    let db = Database::new(node.shared.clone(), revision);
+    let _session = db.start_read().unwrap();
+    let status: StatusRow = db
+        .kv_get(StatusRow::DB, &psibase::status_key())
+        .unwrap()
+        .unwrap();
+    let current = status.consensus.current.clone();
+    assert_eq!(current.services.len(), 1);
+    assert_eq!(current.wasmConfig.numExecutionMemories, 32);
+    let loaded = Rc::new(BlockAuthState::load_current(&node.system_context, &db, None).unwrap());
+    let next = |header: &BlockHeader| {
+        BlockAuthState::next(&node.system_context, node.chain.writer(), &loaded, header)
+            .map_err(|e| e.to_string())
+    };
+    let unchanged = BlockHeader {
+        newConsensus: Some(current.clone()),
+        ..Default::default()
+    };
+    let after = next(&unchanged).expect("the limits the state has, announced again");
+    assert!(
+        Rc::ptr_eq(&after, &loaded),
+        "no change: the state is the one loaded, and nothing was written"
+    );
+    let mut other = current.clone();
+    other.wasmConfig.numExecutionMemories += 1;
+    let changed = BlockHeader {
+        newConsensus: Some(other.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        next(&changed).err().as_deref(),
+        Some("code must be provided when changing auth services")
+    );
+    let changed = BlockHeader {
+        authCode: Some(Vec::new()),
+        ..changed
+    };
+    let after = next(&changed).expect("a change of the limits");
+    assert!(!Rc::ptr_eq(&after, &loaded));
+    assert_eq!(after.wasm_config, other.wasmConfig);
+}
+
+/// A NODE THAT READS ITS OWN STATE HOLDS THE LIMITS OF ITS CONSENSUS THE
+/// SAME WAY (`BlockAuthState::read`, `header_validation::copy_services`):
+/// a state whose consensus announces limits for proofs that no block
+/// could have written gives no database to check signatures with. The
+/// state is the node's own, so the failure is the node's own and no
+/// verdict on a block, with the words of the check in it. The state is
+/// made here by writing its status row into the database directly, as no
+/// block can (as for a state that came from a snapshot, whose rows are
+/// stored as the file has them).
+///
+/// A consensus that announces no limits (every member zero) is the one a
+/// chain starts with: such a state has changed nothing and is read as it
+/// was. No run of verify code begins under those.
+#[test]
+fn a_state_whose_consensus_announces_limits_no_block_could_have_written_gives_no_auth_state() {
+    let (node, _state4, _block5) = chain_with_a_verify_service("header-limits-state");
+    let head = node
+        .chain
+        .get_head_state()
+        .revision
+        .clone()
+        .expect("the state of the head");
+    let read = |change: fn(&mut psibase::BlockHeaderWasmConfig)| {
+        let state = {
+            let database = Database::new(node.shared.clone(), head.clone());
+            let _session = database.start_write(node.chain.writer().clone()).unwrap();
+            let mut status: StatusRow = database
+                .kv_get(StatusRow::DB, &psibase::status_key())
+                .unwrap()
+                .expect("a status row");
+            assert!(status.consensus.next.is_none());
+            change(&mut status.consensus.current.wasmConfig);
+            database
+                .kv_put(StatusRow::DB, &psibase::status_key(), &status)
+                .unwrap();
+            database.get_modified_revision().unwrap()
+        };
+        let database = Database::new(node.shared.clone(), state);
+        let _session = database.start_read().unwrap();
+        BlockAuthState::read(&node.system_context, node.chain.writer(), &database).err()
+    };
+    for (what, change, refused) in announced_limits() {
+        let failure = read(change);
+        let expected = match refused {
+            Some(words) if what != NO_LIMITS => Some(format!("{STATE_HOLDS}{words}")),
+            _ => None,
+        };
+        assert_eq!(
+            failure.as_ref().map(|e| e.to_string()),
+            expected,
+            "a state whose consensus announces {what}"
+        );
+        if let Some(failure) = failure {
+            assert!(
+                matches!(failure, psinode_native::Error::Storage(_)),
+                "the node's own failure, not a block's: {failure:?}"
+            );
+        }
+    }
+}
+
+/// THE SAME WHERE A NODE MAKES A STATE FINAL: as it finishes a revision
+/// the database writes, from the consensus of the state, the rows that
+/// block signatures are checked with (`copy_services` again). The rows
+/// of a state that blocks made were each held where they were put, so
+/// what this guards is a state with rows that came in by a put of the
+/// node's own hand: a snapshot's, a test's. Such a state is not made
+/// final. The failure is the node's own, in words: no verdict on a
+/// block, no panic, and not passed over.
+#[test]
+fn a_state_with_limits_no_block_could_have_written_is_not_made_final() {
+    let (node, _state4, _block5) = chain_with_a_verify_service("header-limits-final");
+    let head = node
+        .chain
+        .get_head_state()
+        .revision
+        .clone()
+        .expect("the state of the head");
+    // The state of the head with the limits of its consensus changed by
+    // a put of the node's own hand, made the state of a block `id`: what
+    // that fails with.
+    let finish = |change: fn(&mut psibase::BlockHeaderWasmConfig), id: u8| {
+        let database = Database::new(node.shared.clone(), head.clone());
+        let session = database.start_write(node.chain.writer().clone()).unwrap();
+        let mut status: StatusRow = database
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row");
+        change(&mut status.consensus.current.wasmConfig);
+        database
+            .kv_put(StatusRow::DB, &psibase::status_key(), &status)
+            .unwrap();
+        session
+            .write_revision(&[id; 32].into())
+            .err()
+            .map(psinode_native::Error::from)
+    };
+    assert_eq!(finish(|c| c.numExecutionMemories += 1, 0xa1), None);
+    let failure = finish(|c| c.vmOptions.max_stack_bytes = 0, 0xa2)
+        .expect("a state with no stack for proofs is not made final");
+    assert_eq!(
+        failure.to_string(),
+        format!("{STATE_HOLDS}wasm configuration: max_stack_bytes is 0, under its floor of 48")
+    );
+    assert!(
+        matches!(failure, psinode_native::Error::Storage(_)),
+        "the node's own failure, not a block's: {failure:?}"
     );
 }

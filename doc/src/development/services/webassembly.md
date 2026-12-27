@@ -37,7 +37,7 @@ If the total cost of all functions on the stack ever exceeds the configured limi
 
 ### Max table elements
 
-If the initial size of the table is greater than the limit, the module will fail to load.
+If the initial size of the table is greater than the limit, the module will fail to load. `table.grow` fails and returns -1 if it is asked to grow the table past the limit. The limit itself can be at most 65,536 elements.
 
 ### Max mutable global bytes
 

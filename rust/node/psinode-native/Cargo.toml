@@ -26,7 +26,12 @@ consensus-mutations = []
 # Test only: the store fails at a named place of the fork database
 # (`fork_db::store_fault`, PSINODE_RS_STORE_FAULT). psinode's `crash-points`
 # turns it on, for the live test of a node whose store fails; a node built
-# without that has no trace of it.
+# without that has no trace of it. Also behind it: a cache of modules whose
+# engines for claims cannot be made
+# (`vm_engine::WasmCache::new_without_claim_engines_for_test`), for the part
+# of this crate's tests that is compiled with it only
+# (tests/native_functions.rs,
+# `a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken`).
 test-faults = []
 
 [dependencies]

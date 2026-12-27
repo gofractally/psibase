@@ -4047,6 +4047,644 @@ fn signing_head_answered(
     (answered, expected)
 }
 
+/// [`signing_head_answered`] on a chain that keeps a claim gas record:
+/// `put` is a record the test puts under the row's key (native table 32)
+/// in the block it asks in, before it asks, as a put the node accepted
+/// leaves it; `pair` is the pair the test says the answer carries.
+fn signing_head_under(
+    chain: &mut Chain,
+    final_num: u32,
+    put: Option<&psibase::claim_gas::Record>,
+    pair: psibase::claim_gas::Pair,
+) -> (psibase::SigningHead, psibase::SigningHead) {
+    let head = status(chain).head.unwrap();
+    let record = recent_blocks(chain);
+    let bc = chain.block_final(final_num);
+    bc.call_start_block().unwrap();
+    if let Some(put) = put {
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        bc.db
+            .kv_put_raw(
+                DbId::Native,
+                &psio::to_key(&psibase::claim_gas_key()),
+                &psio::to_pssz(&psibase::ClaimGasRow::of_record(put)),
+            )
+            .unwrap();
+        session.commit().unwrap();
+    }
+    let answered: psibase::SigningHead = psio::from_pssz(
+        &push(
+            &bc,
+            tapos_of(chain, 4),
+            vec![action("alice", "transact", "signingHead", Vec::new())],
+        )
+        .unwrap()[0],
+    )
+    .unwrap();
+    chain.finish(bc);
+    let expected = psibase::SigningHead::of_chain(
+        head.header.blockNum,
+        &head.blockId,
+        psibase::seconds_of(head.header.time),
+        head.header.commitNum,
+        pair,
+        |slot| record.get(&slot).copied(),
+    );
+    (answered, expected)
+}
+
+/// A chain of the Rust Transact past its boot, with one account, `alice`,
+/// whose auth service asks nothing (`auth-any`).
+fn chain_of_alice(name: &str) -> Chain {
+    Chain::with_transact(name, TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
+}
+
+// A SIGNER IS ANSWERED THE PAIR ITS TRANSACTION IS HELD TO
+// (doc/consensus/claims-build.md, 4.2, "The head a signer reads"). The
+// node holds a transaction to the pair in force at the block it NAMES: a
+// named block before the record's `changeBlock` to the pair before the
+// change, any other to the pair in force (`BlockContext::verify_proofs`).
+// `signingHead` names a block, and the pair it answers is that block's.
+// That is not always the pair of the head: on a chain with more than one
+// producer the block named is the newest final one, and it is behind the
+// block that changed the pair for as long as that block is not final.
+// FAULT: the service answered the library's default pair on every chain,
+// so a signer on a chain that had changed its pair stated its budget under
+// a pair no node held it to.
+#[test]
+fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_PAIR};
+    // (neither number is the default pair's)
+    const CHANGED: Pair = Pair {
+        limit: 6_000_000_000,
+        setup: 2_500_000,
+    };
+    assert!(CHANGED.limit != DEFAULT_PAIR.limit && CHANGED.setup != DEFAULT_PAIR.setup);
+    // The record a chain holds whose pair changed in block `block`, as
+    // the node holds a put to it (4.2, G5): the pair before is the
+    // previous one, and `changeBlock` is the block of the put.
+    let changed_in = |block: u32| Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: block,
+    };
+    let head_num = |chain: &Chain| status(chain).head.unwrap().header.blockNum;
+
+    // ONE PRODUCER: the head is named. No row: the default pair.
+    let mut chain = chain_of_alice("signing-pair-one");
+    let (answered, expected) = signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(answered.pair(), DEFAULT_PAIR);
+    assert_eq!(answered.refBlockNum, answered.headNum);
+    // In the block that changes the pair, after the change: the head is
+    // the block before, and a transaction that names it is held to the
+    // pair before.
+    let change = head_num(&chain) + 1;
+    let (answered, expected) =
+        signing_head_under(&mut chain, 0, Some(&changed_in(change)), DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.pair()),
+        (change - 1, change - 1, DEFAULT_PAIR)
+    );
+    // One block later the head is the block that changed it.
+    let (answered, expected) = signing_head_under(&mut chain, 0, None, CHANGED);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.pair()),
+        (change, change, CHANGED)
+    );
+
+    // MORE THAN ONE PRODUCER: the newest final block is named.
+    let mut chain = chain_of_alice("signing-pair-two");
+    assert_eq!(
+        chain.call_started(
+            "producers",
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice"), producer("bob")],))
+        ),
+        Ok(Vec::new())
+    );
+    let final_num = head_num(&chain);
+    for _ in 0..2 {
+        let bc = chain.block_final(final_num);
+        bc.call_start_block().unwrap();
+        chain.finish(bc);
+    }
+    let change = head_num(&chain) + 1;
+    assert!(final_num < change - 1);
+    let (answered, expected) = signing_head_under(
+        &mut chain,
+        final_num,
+        Some(&changed_in(change)),
+        DEFAULT_PAIR,
+    );
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.pair()),
+        (change - 1, final_num, DEFAULT_PAIR)
+    );
+    // The head is the block that changed the pair and then a later one;
+    // the block named is still before the change, and so is its pair.
+    for head in [change, change + 1] {
+        let (answered, expected) = signing_head_under(&mut chain, final_num, None, DEFAULT_PAIR);
+        assert_eq!(answered, expected);
+        assert_eq!(
+            (answered.headNum, answered.refBlockNum, answered.pair()),
+            (head, final_num, DEFAULT_PAIR)
+        );
+    }
+    // The last block before the change is final: the pair before, still.
+    // (A header says which block is final; the answer follows the head's.)
+    let (answered, expected) = signing_head_under(&mut chain, change - 1, None, DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(answered.refBlockNum, final_num);
+    let (answered, expected) = signing_head_under(&mut chain, change, None, DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.refBlockNum, answered.isFinal, answered.pair()),
+        (change - 1, true, DEFAULT_PAIR)
+    );
+    // The block that changed the pair is final: the pair it wrote.
+    let (answered, expected) = signing_head_under(&mut chain, change, None, CHANGED);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.refBlockNum, answered.isFinal, answered.pair()),
+        (change, true, CHANGED)
+    );
+    assert!(answered.headNum > change);
+}
+
+// A TRANSACTION SIGNED FOR THE HEAD TRANSACT ANSWERS IS TAKEN ON A CHAIN
+// THAT CHANGED ITS PAIR. The node is the judge here, not a reading of its
+// rule: the answer of `signingHead` goes to the library's signer
+// (`psibase::sign_transaction`), which names the block the answer names,
+// states the budget of a K1 key's check under the pair the answer carries
+// and signs for that block; the node then checks the transaction's proofs
+// as it does before it runs one, and runs it. The pair written here is
+// half the default limit with a larger setup, so the budget the same
+// signer states under the default pair is less than this chain draws for
+// the check, and the node refuses it.
+// FAULT: `signingHead` answered the default pair, and the transaction the
+// library signed for its answer was refused on such a chain.
+#[test]
+fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_changed() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_PAIR};
+    use std::str::FromStr;
+    const CHANGED: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 2,
+        setup: 2_500_000,
+    };
+    let wif = psibase::wif_encode(&[21; 32], true, psibase::WifNetwork::Mainnet).unwrap();
+    let key = psibase::AnyPrivateKey::from_str(&wif).unwrap();
+    // (the claim names the code this chain's first block stored for
+    // `verify-k1`, by its id)
+    let keys = [key.checked_by(genesis_id(VERIFY_K1_WASM))];
+
+    let mut chain = chain_of_alice("signing-pair-taken");
+    let change = status(&chain).head.unwrap().header.blockNum + 1;
+    let record = Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: change,
+    };
+    signing_head_under(&mut chain, 0, Some(&record), DEFAULT_PAIR);
+    // One block later the head is the block that changed the pair, and it
+    // is the block named.
+    let (answered, _) = signing_head_under(&mut chain, 0, None, CHANGED);
+    assert_eq!(answered.refBlockNum, change);
+
+    // What the node says of the proofs of alice's transaction signed for
+    // `head` by the library, in a block of its own; accepted, it is run.
+    let mut taken = |head: &psibase::SigningHead| -> Result<(), String> {
+        let transaction = Transaction {
+            tapos: head.hash_tapos(),
+            actions: vec![action(
+                "alice",
+                "transact",
+                "setWork",
+                psio::to_pssz(&(false,)),
+            )],
+            claims: Vec::new(),
+        };
+        let signed = Rc::new(psibase::sign_transaction(transaction, head, &keys).unwrap());
+        let bc = chain.block();
+        bc.call_start_block().unwrap();
+        let proofs = proofs_checked(&bc, &signed);
+        if proofs.is_ok() {
+            let (_, result, _) = bc.push_shared(signed, true, true);
+            result.map_err(|e| e.what()).unwrap();
+        }
+        chain.finish(bc);
+        proofs
+    };
+    assert_eq!(taken(&answered), Ok(()));
+    // The same head with the default pair in the place of the chain's:
+    // what the service answered before.
+    let by_default = psibase::SigningHead {
+        claimGasLimit: DEFAULT_PAIR.limit,
+        claimGasSetup: DEFAULT_PAIR.setup,
+        ..answered
+    };
+    assert_eq!(
+        taken(&by_default),
+        Err("a run is over the budget".to_string())
+    );
+}
+
+// TRANSACT HANDS THE BILLING SERVICE THE GAS A TRANSACTION STATES FOR THE
+// CHECKS OF ITS CLAIMS (doc/consensus/claims-build.md, 4.7): the third
+// argument of `useCpuSys`, in the units a run is counted in. It is the
+// WHOLE amount the header's 16 bits state under the pair the node held the
+// transaction to (the one in force at the block it names), as the library
+// reads the pattern (`claim_gas::gas`): not the pattern, and not what the
+// runs used. A transaction with no claim states nothing: 0.
+//
+// What these tests show and what they do not: the chain has, at `vserver`,
+// a module that takes every call and does nothing, and its boot turns
+// resource monitoring on, so the Rust Transact makes the calls it makes on
+// a chain that bills, and the arguments of `useCpuSys` are read from the
+// transaction's trace. What a billing service does with them is not shown
+// here (its own tests are its package's), and neither is the C++ build of
+// Transact, which is the one in the packages.
+
+/// A chain as [`chain_of_alice`] makes it, with resource monitoring on
+/// and, at `vserver`, a module that takes every call, does nothing and
+/// answers nothing ([`answers`]).
+fn chain_that_bills(name: &str) -> Chain {
+    chain_that_bills_with(name, Vec::new())
+}
+
+/// [`chain_that_bills`] with these services beside it.
+fn chain_that_bills_with(name: &str, mut more: Vec<(&str, u64, Vec<u8>)>) -> Chain {
+    more.push(("vserver", 0, answers(None)));
+    Chain::with_services(name, TRANSACT_WASM.to_vec(), true, more, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                // (Transact takes this from `vserver` only)
+                action(
+                    "vserver",
+                    "transact",
+                    "resMonitoring",
+                    psio::to_pssz(&(true,)),
+                ),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
+}
+
+/// The arguments of every call of `vserver::useCpuSys` in a transaction's
+/// trace, in order, read as the three the billing service declares: who
+/// pays, the nanoseconds the transaction ran, the proof gas it states.
+fn cpu_billed(trace: &psibase::TransactionTrace) -> Vec<(AccountNumber, u64, u64)> {
+    fn walk(trace: &psibase::ActionTrace, out: &mut Vec<(AccountNumber, u64, u64)>) {
+        if trace.action.service == account("vserver")
+            && trace.action.method == MethodNumber::from("useCpuSys")
+        {
+            let arguments = &trace.action.rawData[..];
+            out.push(psio::from_pssz(arguments).unwrap_or_else(|e| {
+                panic!(
+                    "useCpuSys was not handed its three arguments: {e} ({} bytes)",
+                    arguments.len()
+                )
+            }));
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                walk(inner, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        walk(trace, &mut out);
+    }
+    out
+}
+
+/// One transaction of alice's in the block `bc`, which names the block
+/// `named` (its number and its id), states `budget` and carries a claim
+/// and a proof for each key: what the node's check of its proofs kept
+/// (the node accepts them, or this fails), and what Transact handed
+/// `useCpuSys` when the transaction was applied.
+fn run_billed(
+    bc: &Rc<BlockContext>,
+    expiration: i64,
+    named: (u32, psibase::Checksum256),
+    budget: u16,
+    keys: &[&Key],
+) -> (
+    psinode_native::block_context::ProofsChecked,
+    Vec<(AccountNumber, u64, u64)>,
+) {
+    let act = action("alice", "transact", "setWork", psio::to_pssz(&(false,)));
+    run_billed_action(bc, expiration, named, budget, keys, act)
+}
+
+/// [`run_billed`] of a transaction whose one action is `act`.
+fn run_billed_action(
+    bc: &Rc<BlockContext>,
+    expiration: i64,
+    named: (u32, psibase::Checksum256),
+    budget: u16,
+    keys: &[&Key],
+    act: Action,
+) -> (
+    psinode_native::block_context::ProofsChecked,
+    Vec<(AccountNumber, u64, u64)>,
+) {
+    let tapos = Tapos {
+        expiration: TimePointSec::from_ticks(expiration),
+        flags: 0,
+        refBlockIndex: psibase::recent_block_slots(named.0).0,
+        claimBudget: budget,
+    };
+    let trx = Rc::new(signed_by(&named.1, tapos, vec![act], keys));
+    let (_, checked) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    let checked = checked
+        .map_err(|e| e.what())
+        .expect("the node takes the proofs");
+    bc.proofs_checked(checked.clone());
+    let (trace, result, _) = bc.push_shared(trx, true, true);
+    result
+        .map_err(|e| e.what())
+        .expect("the transaction is applied");
+    (checked, cpu_billed(&trace))
+}
+
+// THE STATED BUDGET IN UNITS, STATED AND NOT USED, AND 0 WITH NO CLAIM.
+// Two transactions carry the same check (one K1 signature) under two
+// budgets, each more than the check uses: each is billed its own stated
+// gas, so the two figures differ where the runs do not, and both are above
+// what either run drew.
+// FAULTS this fails from: no third argument (the service handed two
+// before this); the header's 16 bits handed as they are; 0 handed for a
+// transaction with a claim; what the run used handed in the place of what
+// was stated.
+#[test]
+fn transact_hands_the_billing_service_the_gas_a_transaction_states() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    let key = k1_key(31);
+    let mut chain = chain_that_bills("billed-stated-gas");
+    let head = status(&chain).head.unwrap();
+    let named = (head.header.blockNum, head.blockId);
+    let expiration = seconds(head.header.time) + 5;
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+
+    // (room for 150,000,000 units beyond the setup, and for 2,000,000,000)
+    let small = claim_gas::budget(DEFAULT_PAIR, &[150_000_000]).unwrap();
+    let large = claim_gas::budget(DEFAULT_PAIR, &[2_000_000_000]).unwrap();
+    let stated_small = claim_gas::gas(DEFAULT_PAIR.limit, small);
+    let stated_large = claim_gas::gas(DEFAULT_PAIR.limit, large);
+    assert!((151_000_000..152_000_000).contains(&stated_small));
+    assert!((2_001_000_000..2_002_000_000).contains(&stated_large));
+    for (budget, stated) in [(small, stated_small), (large, stated_large)] {
+        let (checked, billed) = run_billed(&bc, expiration, named, budget, &[&key]);
+        assert_eq!(billed.len(), 1, "one call of useCpuSys a transaction");
+        assert_eq!((billed[0].0, billed[0].2), (account("alice"), stated));
+        // It is the node's own figure for what the transaction stated,
+        assert_eq!(checked.gas, stated);
+        // and the run drew less than the SMALLER of the two budgets: with
+        // the setup of its claim, what the node counted of it.
+        assert_eq!(checked.runs.len(), 1);
+        let drew = u128::from(DEFAULT_PAIR.setup) + checked.runs[0].used(DEFAULT_PAIR);
+        assert!(drew < u128::from(stated_small), "{drew}");
+    }
+
+    // No claim: nothing is stated, and 0 is handed.
+    let (checked, billed) = run_billed(&bc, expiration, named, 0, &[]);
+    assert_eq!(billed.len(), 1);
+    assert_eq!((billed[0].0, billed[0].2), (account("alice"), 0));
+    assert_eq!((checked.gas, checked.runs.len()), (0, 0));
+    chain.finish(bc);
+}
+
+// THE PAIR IS THE ONE IN FORCE AT THE BLOCK THE TRANSACTION NAMES, which
+// is the pair the node held it to (4.2): on a chain whose pair has
+// changed, the same 16 bits state one amount in a transaction that names
+// the block of the change and another in one that names the block before
+// it, and both are in the same block here.
+// FAULT this fails from: the gas worked out under the record's current
+// pair whatever block is named (or under the default pair on a chain that
+// has written its own).
+#[test]
+fn the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named() {
+    use psibase::claim_gas::{self, Pair, Record, DEFAULT_PAIR};
+    const CHANGED: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 2,
+        setup: 2_500_000,
+    };
+    let key = k1_key(32);
+    let mut chain = chain_that_bills("billed-pair-named");
+    // (one block past the boot, so that the block before the change is
+    // not the chain's first)
+    signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
+    let before = status(&chain).head.unwrap();
+    let change = before.header.blockNum + 1;
+    let record = Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: change,
+    };
+    signing_head_under(&mut chain, 0, Some(&record), DEFAULT_PAIR);
+    let head = status(&chain).head.unwrap();
+    assert_eq!(head.header.blockNum, change);
+
+    // One pattern, which holds the check under either pair
+    let budget = claim_gas::budget(CHANGED, &[150_000_000]).unwrap();
+    let under_changed = claim_gas::gas(CHANGED.limit, budget);
+    let under_default = claim_gas::gas(DEFAULT_PAIR.limit, budget);
+    assert!((152_500_000..153_000_000).contains(&under_changed));
+    assert!((305_000_000..306_000_000).contains(&under_default));
+    let expiration = seconds(head.header.time) + 5;
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    for (named, stated) in [
+        ((change, head.blockId), under_changed),
+        ((change - 1, before.blockId), under_default),
+    ] {
+        let (checked, billed) = run_billed(&bc, expiration, named, budget, &[&key]);
+        assert_eq!(billed.len(), 1);
+        assert_eq!((billed[0].0, billed[0].2), (account("alice"), stated));
+        assert_eq!(checked.gas, stated, "what the node held it to");
+    }
+    chain.finish(bc);
+}
+
+/// A service that puts the bytes it is handed as the row of the claim gas
+/// record: a privileged service with a write handle to `native`, as
+/// whoever sets a chain's pair is. The node holds its put to the rule of
+/// the record (doc/consensus/claims-build.md, 4.2, G1 to G6).
+fn puts_the_claim_gas_row() -> Vec<u8> {
+    let (key, key_len) = common::index_services::escaped(&psio::to_key(&psibase::claim_gas_key()));
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{key}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (drop (call $kvPut
+      (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const {write}))
+      (i32.const 16) (i32.const {key_len}) (local.get 3) (local.get 4) (i32.const 0)))))"#,
+        native = DbId::Native as u32,
+        write = psibase::native_raw::KvMode::Write as u32,
+    ))
+    .unwrap()
+}
+
+// IN THE BLOCK THAT CHANGES THE PAIR, EVERY TRANSACTION IS BILLED UNDER THE
+// PAIR BEFORE (4.7). Transact reads the record at the END of a
+// transaction; the node read it BEFORE the transaction ran. In the block
+// of the change the two readings are of two records: for the transaction
+// that makes the change, the one before its put and the one after; for a
+// transaction after it in the block, both are the changed record, whose
+// `changeBlock` is this block. A transaction of this block names an
+// earlier block, so each reading answers the pair before, and the node's
+// figure and Transact's are one.
+//
+// The change is made as a chain makes it: a service with a write handle
+// to `native` puts the row in a transaction that carries a claim, and the
+// node holds the put to the record's rule (G1 to G6). Then a second
+// transaction with a claim, in the same block. Then, one block later, one
+// that names the block of the change: the changed pair.
+// FAULT this fails from: Transact taking the record's current pair for a
+// transaction of the block that changed it (the first two would be billed
+// under the changed pair, which the node did not hold them to).
+#[test]
+fn a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before() {
+    use psibase::claim_gas::{self, Pair, Record, DEFAULT_PAIR};
+    const CHANGED: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 2,
+        setup: 2_500_000,
+    };
+    let key = k1_key(33);
+    let mut chain = chain_that_bills_with(
+        "billed-in-the-block-of-the-change",
+        vec![(
+            "pair-writer",
+            CodeRow::IS_PRIVILEGED,
+            puts_the_claim_gas_row(),
+        )],
+    );
+    // (one block past the boot)
+    signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
+    let before = status(&chain).head.unwrap();
+    let change = before.header.blockNum + 1;
+    let named = (before.header.blockNum, before.blockId);
+    let record = Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: change,
+    };
+    let row = psio::to_pssz(&psibase::ClaimGasRow::of_record(&record));
+    let row_key = psio::to_key(&psibase::claim_gas_key());
+
+    // One pattern, which holds the check under either pair
+    let budget = claim_gas::budget(CHANGED, &[150_000_000]).unwrap();
+    let under_changed = claim_gas::gas(CHANGED.limit, budget);
+    let under_default = claim_gas::gas(DEFAULT_PAIR.limit, budget);
+    assert!((152_500_000..153_000_000).contains(&under_changed));
+    assert!((305_000_000..306_000_000).contains(&under_default));
+    let expiration = seconds(before.header.time) + 5;
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(bc.db.kv_get_raw(DbId::Native, &row_key).unwrap(), None);
+
+    // THE TRANSACTION THAT CHANGES THE PAIR. The node read no row before
+    // it; Transact reads the row it left.
+    let put = action("alice", "pair-writer", "put", row.clone());
+    let (checked, billed) = run_billed_action(&bc, expiration, named, budget, &[&key], put);
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Native, &row_key).unwrap(),
+        Some(row),
+        "the pair changed in this block"
+    );
+    assert_eq!(billed.len(), 1);
+    assert_eq!(
+        (billed[0].0, billed[0].2),
+        (account("alice"), under_default)
+    );
+    assert_eq!(checked.gas, under_default, "what the node held it to");
+
+    // A TRANSACTION AFTER IT IN THE SAME BLOCK: both read the changed
+    // record, and the block it names is before the change.
+    let (checked, billed) = run_billed(&bc, expiration, named, budget, &[&key]);
+    assert_eq!(billed.len(), 1);
+    assert_eq!(
+        (billed[0].0, billed[0].2),
+        (account("alice"), under_default)
+    );
+    assert_eq!(checked.gas, under_default, "what the node held it to");
+    chain.finish(bc);
+
+    // ONE BLOCK LATER a transaction can name the block of the change.
+    let head = status(&chain).head.unwrap();
+    assert_eq!(head.header.blockNum, change);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let (checked, billed) = run_billed(
+        &bc,
+        seconds(head.header.time) + 5,
+        (change, head.blockId),
+        budget,
+        &[&key],
+    );
+    assert_eq!(billed.len(), 1);
+    assert_eq!(
+        (billed[0].0, billed[0].2),
+        (account("alice"), under_changed)
+    );
+    assert_eq!(checked.gas, under_changed, "what the node held it to");
+    chain.finish(bc);
+}
+
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
 // (gofractally/psibase#2720; the C++ service's cases are "Transact applied:
 // ..." in packages/system/Transact/test/Transact-test.cpp). `applied` names

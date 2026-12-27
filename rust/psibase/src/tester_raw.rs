@@ -52,6 +52,12 @@ extern "C" {
     /// size, or `0xffffffff` if the entry names none.
     pub fn getDeltaRef(chain_handle: u32, id: *const u8) -> u32;
 
+    /// Makes what the test wrote in the chain's state while no block was
+    /// being built the head's state: the chain's next block starts on it.
+    /// (Not committed, what was written is gone when the next block
+    /// starts.)
+    pub fn commitState(chain_handle: u32);
+
     /// `commitState`, and the packed `StateDeltaRef` at `reference`
     /// (`len` exactly 40) is written to the head's entry as what names
     /// the head's state delta.

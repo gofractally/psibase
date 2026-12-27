@@ -4,8 +4,9 @@ use crate::{
     tables::disk::{self, Disk},
     tables::tables::{
         BillingConfig, BillingConfigTable, CapacityPricing, DiskAccountRow, DiskPool, DiskSurge,
-        InitRow, NetworkSpecs, NetworkSpecsTable, NetworkVariables, RateLimitPricing,
-        ResourceProvider, ResourceProviderTable, ServerSpecs as InternalServerSpecs, UserSettings,
+        HeldRedemption, HeldRedemptionTable, InitRow, NetworkSpecs, NetworkSpecsTable,
+        NetworkVariables, RateLimitPricing, ResourceProvider, ResourceProviderTable,
+        ServerSpecs as InternalServerSpecs, UserSettings,
     },
 };
 
@@ -951,6 +952,19 @@ impl Query {
             target_rate: surge.target_rate,
             block: surge.block,
         })
+    }
+
+    /// A REDEMPTION THAT WAS HELD BACK, the first there was: the account
+    /// and the block. Nothing: none was, which is what the books of disk
+    /// agreeing looks like. What accrues to an account from the pool of
+    /// freed bytes is made its reserved disk at the start of its next
+    /// transaction, and a claim beyond its bytes paid for returns to the
+    /// curve; where the books cannot carry that exactly it is not done,
+    /// the claim stays (`diskAccount`: `accrued`), and this says so.
+    fn held_redemption(&self) -> Option<HeldRedemption> {
+        crate::db::read::<HeldRedemptionTable, _>()
+            .get_index_pk()
+            .get(&())
     }
 
     /// The parameters of disk reservations, the surge fee and the index.

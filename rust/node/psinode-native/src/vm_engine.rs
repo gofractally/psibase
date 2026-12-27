@@ -63,6 +63,24 @@ pub fn set_code(
     Ok(())
 }
 
+/// WHAT A NODE FAILS WITH THAT CANNOT MAKE ITS ENGINES: ITS OWN FAILURE
+/// ([`Error::Engine`]), with what making them said. It says nothing of
+/// the code that was to run, nor of the block that asked for it: a block
+/// whose check or execution ends with it is left untaken, to be tried
+/// again, and is never marked invalid (`ForkDb::execute_block`), and an
+/// index thread that fails so has failed as a node and not at an event
+/// (`index_threads::is_node_failure`). The failure is kept for the
+/// process, so every later block that needs the engines ends the same
+/// way: raised as a block's own failure, as it once was, it made a node
+/// refuse good blocks for a fault of its own.
+///
+/// One place for the three sets of engines below, and for a cache made
+/// to fail so by a test (`WasmCache::new_without_claim_engines_for_test`,
+/// behind the feature `test-faults`).
+fn engines_unmade(why: &str) -> Error {
+    Error::Engine(why.to_string())
+}
+
 /// The engines of this process (C++ `runtimes(debug)`, a function-local
 /// static): six, for the three code versions (strict floats, performance
 /// floats, and performance floats with tail calls), each with and without
@@ -78,7 +96,7 @@ fn runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
             Runtimes::with_defaults(false, &imports)
         })
         .as_ref()
-        .map_err(|e| Error::msg(e.clone()))
+        .map_err(|e| engines_unmade(e))
 }
 
 /// The engines of the index threads: the same, with fuel counted
@@ -94,7 +112,7 @@ fn metered_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
             Runtimes::metered(false, 64, &imports)
         })
         .as_ref()
-        .map_err(|e| Error::msg(e.clone()))
+        .map_err(|e| engines_unmade(e))
 }
 
 /// The engines of a claim's metered run: fuel counted, one for every
@@ -111,7 +129,7 @@ fn claim_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
             Runtimes::metered_every_operator(false, 64, &imports)
         })
         .as_ref()
-        .map_err(|e| Error::msg(e.clone()))
+        .map_err(|e| engines_unmade(e))
 }
 
 /// One tick of every engine of this process: every running instance looks
@@ -161,6 +179,13 @@ pub struct WasmCache {
     /// made when the first such run is. A cache of those engines has none:
     /// it is that cache.
     claims: std::rc::Rc<std::cell::OnceCell<WasmCache>>,
+    /// Test only (the feature `test-faults`, which `psinode`'s
+    /// `crash-points` turns on; a node built without it has no trace of
+    /// this): the engines for claims cannot be made for this cache, and
+    /// this is what making them said
+    /// ([`WasmCache::new_without_claim_engines_for_test`]).
+    #[cfg(feature = "test-faults")]
+    claim_engines_unmade: Option<&'static str>,
 }
 
 /// How many modules a thread's cache of the claim engines keeps in memory:
@@ -214,7 +239,24 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::Nothing,
             claims: Default::default(),
+            #[cfg(feature = "test-faults")]
+            claim_engines_unmade: None,
         })
+    }
+    /// Test only (the feature `test-faults`): a cache as
+    /// [`WasmCache::new`] makes it, of a node that cannot make its
+    /// engines for claims. Asked for the cache of those engines
+    /// ([`WasmCache::claims`]) it fails as a node does whose system gave
+    /// it no room for them ([`engines_unmade`]), every time, with `why`
+    /// for what making them said. The engines of a process are made once
+    /// for all its caches, so a test cannot fail them for one node of
+    /// several without this. A node built without the feature has no way
+    /// to make a cache without its engines.
+    #[cfg(feature = "test-faults")]
+    pub fn new_without_claim_engines_for_test(size: usize, why: &'static str) -> Result<WasmCache> {
+        let mut cache = WasmCache::new(size, None)?;
+        cache.claim_engines_unmade = Some(why);
+        Ok(cache)
     }
     /// The cache of an index thread: what it compiles counts fuel, and an
     /// instance stops when the fuel it was given is used up
@@ -226,6 +268,8 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::IndexGas,
             claims: Default::default(),
+            #[cfg(feature = "test-faults")]
+            claim_engines_unmade: None,
         })
     }
     /// The cache of a claim's metered run: what it compiles counts one
@@ -241,6 +285,8 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::ClaimGas,
             claims: Default::default(),
+            #[cfg(feature = "test-faults")]
+            claim_engines_unmade: None,
         })
     }
     /// THE CACHE A RUN OF VERIFY CODE NAMED BY ITS ID IS COMPILED AND RUN
@@ -261,6 +307,10 @@ impl WasmCache {
         }
         if let Some(cache) = self.claims.get() {
             return Ok(cache.clone());
+        }
+        #[cfg(feature = "test-faults")]
+        if let Some(why) = self.claim_engines_unmade {
+            return Err(engines_unmade(why));
         }
         let mut cache = WasmCache::for_claims(CLAIM_MODULES, None)?;
         cache.defer = self.defer.clone();

@@ -574,6 +574,14 @@ namespace psibase
          // engine (vmOptionCeilings): above it, nodes on different engines
          // would not accept the same code.
          checkVMOptionCeilings(row.vmOptions);
+         // The floor of the stack: what an entry of a run under this table
+         // costs at the least. Under limits with less no such run is
+         // entered, whatever the code is: no claim is accepted under such
+         // limits for proofs, and under such limits for services no
+         // transaction runs, not the one that would mend them
+         // (doc/consensus/claims-build.md, 4.3, B2d).
+         checkStackFloor(row.vmOptions,
+                         table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor);
          // What the constructor of NativeVMOptions refuses, here as the
          // refusal of a row a service writes: the argument's
          check(row.vmOptions.max_pages <= 65536, Cause::argument,

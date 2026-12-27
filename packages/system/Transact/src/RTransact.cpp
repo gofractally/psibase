@@ -3908,16 +3908,22 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          // Beneath that cap the claims are held to the header's budget by
          // the rule for a transaction's proofs (doc/consensus/claims.md,
          // section 7): the setups of all the claims are within the gas the
-         // header states, under the pair in force now (a sign-in names no
-         // block, and is held to the current pair). A chain that answers no
-         // pair has no limit for proofs, and the request is refused: under
-         // a setup of 0 the rule would hold nothing. What each run then
-         // uses is not counted against the budget: nothing meters a run in
-         // the mode verify yet, so no limit for a run is worked out here
-         // (the comparison below is the one `claim_gas::runLimit` makes
-         // before it works that limit out). A run is in the request's own
-         // time, as any call is. (A sign-in with no claim is not held to
-         // the rule: its budget is not read.)
+         // header states, UNDER THE PAIR `signingHead` ANSWERS ON THIS NODE
+         // NOW. That is the pair a signer who asked this node for its head
+         // was told, so the two agree also between a change of the pair and
+         // the change being final, when the answer still carries the pair
+         // before the change. A sign-in names no block and is never in one:
+         // this is the node's own door and no rule between nodes
+         // (doc/consensus/claims-build.md, 3.5 and 4.6). A chain that
+         // answers no pair has no limit for proofs, and the request is
+         // refused: under a setup of 0 the rule would hold nothing. What
+         // each run then uses is not held to this budget: no limit for a
+         // run is worked out here (the comparison below is the one
+         // `claim_gas::runLimit` makes before it works that limit out), and
+         // no runs are summed. A run is in the request's own time, as any
+         // call is; a node that counts a run in the mode verify counts it
+         // by its own rule for a service's question (4.3 there). (A sign-in
+         // with no claim is not held to the rule: its budget is not read.)
          if (claims.size() != 0)
          {
             const auto naming = to<Transact>().signingHead();
