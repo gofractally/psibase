@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "./derive";
 import type { PrivateKey } from "./keystore-codec";
-import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const OTHER_CHAIN = bytesToHex(new Uint8Array(32).fill(8));
@@ -29,10 +29,16 @@ const browser = () => {
         createObjectStore: () => undefined,
         close: () => undefined,
         transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
+            const tx: { oncomplete?: () => void; onerror?: () => void; objectStore: () => unknown } = {
                 objectStore: () => ({
                     get: (id: string) => request(tx, rows.get(id)),
                     put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
+                    // (As the browser's: a row of that id is there already, and the transaction fails.)
+                    add: (row: { id: string }) => {
+                        if (!rows.has(row.id)) return rows.set(row.id, row), request(tx, row.id);
+                        queueMicrotask(() => tx.onerror?.());
+                        return { result: undefined };
+                    },
                     delete: (id: string) => (rows.delete(id), request(tx, undefined)),
                     getAllKeys: () => request(tx, [...rows.keys()]),
                 }),
@@ -93,6 +99,17 @@ const signedIn = async (account: string, secret: number, epoch?: number) => {
 };
 /** The names of the signing-key records in the storage, by the account each is kept for ("": none named). */
 const keysKept = () => [...rows.entries()].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { account?: string }).account ?? "").sort();
+/** A key a person brought in at the sign-in page for `account` (a key file), kept as the vault keeps one (`keepBroughtKey`), at `epoch`. The key. */
+const brought = async (account: string, epoch: number, key = signing()): Promise<PrivateKey> => {
+    await keystore.keepBroughtKey(account, exportedKeyPem(key.secret), epoch);
+    return key;
+};
+/** The signing-key records in the storage, each by the accounts its key was brought in for ("": for none). */
+const broughtKept = () =>
+    [...rows.entries()]
+        .filter(([id]) => id.startsWith("key:"))
+        .map(([, row]) => ((row as { broughtFor?: { account: string }[] }).broughtFor ?? []).map((b) => b.account).join("+"))
+        .sort();
 /** The same storage in a document of the vault's that is loaded WITH NO NETWORK: its modules anew, and every request fails as a browser's does off-line. */
 const loadedOffline = async () => {
     vi.resetModules();
@@ -183,6 +200,43 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(chainAsked).toBe(0);
         expect(rows.size).toBe(0);
     });
+
+    // A KEY A PERSON BROUGHT IN AT THE SIGN-IN PAGE (a key file) names the account it was brought in for and that
+    // account's epoch (gofractally/psibase#3409): the same rule is asked of it, account by account.
+    it("A KEY BROUGHT IN FOR AN ACCOUNT THAT LEFT SINCE (its epoch moved), and one whose account's epoch cannot be read: each record is deleted and its account named; ONE THAT STANDS is not touched", async () => {
+        await brought("bob", 3);
+        await brought("carol", 5);
+        await brought("dave", 2);
+        expect(await keystore.forgetStaleKeys({ bob: 4, carol: 5 })).toEqual(["bob", "dave"]);
+        expect(broughtKept()).toEqual(["carol"]);
+    });
+
+    it("ONE KEY BROUGHT IN FOR TWO ACCOUNTS goes when EITHER no longer stands, and only that account is named", async () => {
+        const key = await brought("bob", 3);
+        await brought("carol", 5, key);
+        expect(broughtKept()).toEqual(["bob+carol"]);
+        expect(await keystore.forgetStaleKeys({ bob: 3, carol: 6 })).toEqual(["carol"]);
+        expect(broughtKept()).toEqual([]);
+    });
+
+    it("A RECORD THAT NAMES AN ACCOUNT WITH NO EPOCH (none is written so; a damaged one) is behind, whatever the account's epoch is now", async () => {
+        await brought("bob", 3);
+        for (const [id, row] of rows) if (id.startsWith("key:")) (row as { broughtFor: unknown }).broughtFor = [{ account: "bob" }];
+        expect(await keystore.forgetStaleKeys({ bob: 3 })).toEqual(["bob"]);
+        expect(broughtKept()).toEqual([]);
+    });
+
+    it("THE RECORD IS ANOTHER ACCOUNT'S OWN KEY TOO (derived from that account's passkey): it goes with the account it was brought in for, and NO VAULT IS LOCKED FOR THAT: the owner's vault is as it was", async () => {
+        const k = passkey(0x2a, "alice");
+        await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p);
+        const key = signing();
+        await keystore.keepAccountKey("alice", { curve: key.curve, secret: key.secret.slice() }, 3);
+        await brought("bob", 5, key);
+        expect(keysKept()).toEqual(["alice"]);
+        expect(await keystore.forgetStaleKeys({ alice: 3, bob: 6 })).toEqual(["bob"]);
+        expect(keysKept()).toEqual([]);
+        expect(await session.stateOf("alice")).toBe("unlocked");
+    });
 });
 
 // WHAT THE VAULT SAYS IT KEEPS IS WHAT STANDS. A frame of the vault that is kept apart is not reached by the sign-out
@@ -231,5 +285,14 @@ describe("an account's key is forgotten (`forgetAccountKey`): EVERY key record o
         await store.putRecord({ id: "key:elsewhere", account: "bob", chain: OTHER_CHAIN, epoch: 1, iv: new Uint8Array(12), data: new Uint8Array(4) });
         await keystore.forgetAccountKey("bob");
         expect([...rows.keys()].filter((id) => id.startsWith("key:"))).toEqual(["key:given"]);
+    });
+
+    it("A KEY THAT WAS BROUGHT IN FOR THE ACCOUNT (a key file) GOES TOO, WITH NO NETWORK; one brought in for another account stays, and nothing was asked of the network", async () => {
+        await brought("bob", 3);
+        await brought("carol", 5);
+        await loadedOffline();
+        await expect(keystore.forgetAccountKey("bob")).resolves.toBeUndefined();
+        expect(broughtKept()).toEqual(["carol"]);
+        expect(chainAsked).toBe(0);
     });
 });

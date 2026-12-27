@@ -54,7 +54,7 @@ import {
 import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt } from "./destination";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
-import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
+import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, refusedReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysNotHere, keysOpened, leave, showView } from "./in-dock";
@@ -92,10 +92,12 @@ import {
     setCurrent,
     settleWayFor,
     signedOutAccounts,
+    signedOutHere,
     signsInHere,
     loadDevice,
     loginFor,
     tokenFor,
+    wayBackHere,
     withWayFor,
 } from "./device";
 import { noPasskeyNotice, sendingWords } from "./no-passkey";
@@ -838,6 +840,20 @@ const undoLogin = async () => {
 const owedWithoutKey = (account: string) => `psibase.sign-in.owed-without-key.${account}`;
 
 /**
+ * BACK FROM THE VAULT'S OWN PAGE AS AN ACCOUNT THE DOCK HAS SIGNED OUT SINCE THE TAB LEFT (enter.ts `refusedReturn`;
+ * gofractally/psibase#3409): the return is read as one that brought no key, with the app's login owed. The address
+ * and this tab's record are made to say so HERE, before `resumeHandOver` reads either and before anything is taken
+ * from the vault's frame; that function's own "no key came" branch does the rest. (The record's mark is in place by
+ * now: a sign-out the frame under the dock's page noted is taken up before this, `begin`.)
+ */
+const readRefused = (): void => {
+    const refused = refusedReturn({ href: window.location.href, kept: window.sessionStorage.getItem(HAND_OVER_KEY), now: Date.now() }, signedOutHere);
+    if (!refused) return;
+    window.history.replaceState(window.history.state, "", refused.href);
+    window.sessionStorage.setItem(HAND_OVER_KEY, refused.kept);
+};
+
+/**
  * At page load: back from the vault's own page (`vg=1`). The marks and the
  * fragment are taken out of the address; if this tab was on its way into
  * this app a moment ago, the session is handed over now, with the sealed
@@ -855,6 +871,8 @@ const owedWithoutKey = (account: string) => `psibase.sign-in.owed-without-key.${
  */
 const resumeHandOver = async (): Promise<boolean> => {
     if (query.get("vg") !== "1") return false;
+    // (AS AN ACCOUNT THE DOCK HAS SIGNED OUT SINCE: read as a return that brought no key, with the login owed. `readRefused`.)
+    readRefused();
     // (What the address says, each text only in its own form, and the address without the marks: enter.ts `readReturn`.)
     const { here, sealed, carried, error } = readReturn(window.location.href);
     window.history.replaceState(window.history.state, "", here);
@@ -1041,12 +1059,13 @@ const TRY_AGAIN_KEY = tryAgainKey(destination.app);
  * PRESS: it is noted for the one load that follows, which is a round they
  * pressed for and makes the app's login anew (`loginAnew`).
  * (Of an account that signs in here with its secret key the sentence says the
- * key, not a passkey: device.ts `signsInHere`.)
+ * key, not a passkey; of one whose key was brought in from a key file, the key
+ * file: device.ts `wayBackHere`.)
  */
 const showRefused = (account: string, keyKept: boolean | undefined) => {
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = `You are signed in as ${account}`;
-    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept, signsInHere(account));
+    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept, wayBackHere(account));
     $("refused-detail").hidden = false;
     $("btn-refused-retry").textContent = "Try again";
     $("btn-refused-retry").onclick = () => {
@@ -1177,9 +1196,11 @@ const keyNow = async (account: string): Promise<KeyNow | undefined> => {
  * the network could not say which key that is. It says what is so, in the words of the dock's note, with ONE press
  * (`press`) and the accounts as the other way. The press is the person's: it asks, whatever the tab keeps.
  * (It asks an account that signs in here with its secret key for the key, and its label says so: `signsInHere`.)
+ * (And for an account whose key was brought in from a key file the press opens the form for one, `askPasskey`, and
+ * its label says the key file: `wayBackHere`; gofractally/psibase#3409.)
  */
 const showNoKey = (account: string, press: () => void) => {
-    const words = noKeyWords(account, signsInHere(account));
+    const words = noKeyWords(account, wayBackHere(account));
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = words.said;
     // (One sentence says it: no second line, and no empty one in its place.)
@@ -1216,16 +1237,28 @@ const toRelogin = async (account: string) => {
 let openedHere: string | undefined;
 
 /**
+ * THE LOG-IN OF AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE (device.ts `wayBackHere`; gofractally/psibase#3409):
+ * the accounts' own form for a key file, with the account's name filled in on this page's word (`go`, switch-sent.ts
+ * `noteTakeover`). The account has no passkey, and none is asked for it. WHERE THIS PAGE HOLDS A SESSION the form is
+ * gone to at once and nothing is asked. WHERE IT HOLDS NONE the form is reached as the first screen's own "Sign in
+ * with a key file" reaches it (`takeOverWith`): the device is asked for the visitor's passkey first, for the page's
+ * session, which the form needs; not for a passkey of the account's.
+ */
+const toKeyFile = (account: string): void => (loadGuestSession() ? go("account", { intent: "import", account }) : void takeOverWith(account, "import"));
+
+/**
  * The passkey of `account` is asked for where the page stands, as when the name is typed on the first screen.
  * BY THE ACCOUNT'S OWN WAY, as "Log in" with the name typed asks: its secret key where this browser's record says it
  * signs in here with that, and then no passkey is asked for (device.ts `chooseWayFor`; gofractally/psibase#3310).
  * For every round that comes here for one account: the one the page makes by itself, the `relogin` arrival, and the
  * press on the screen that says this device has no key.
+ * AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE HAS NO PASSKEY TO BE ASKED FOR (gofractally/psibase#3409): its
+ * way back in is the form for a key file, with its name filled in (`toKeyFile`), and no passkey is asked for it.
  */
 const askPasskey = async (account: string) => {
+    if (chooseWayFor(account) === "key-file") return toKeyFile(account);
     renderWelcome();
     $<HTMLInputElement>("start-name").value = account;
-    chooseWayFor(account);
     await signIn();
 };
 
@@ -1740,8 +1773,8 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         if (e instanceof NoPasskeyChosen) {
             // The browser found nothing to use, or the visitor closed its dialog.
             if (wanted) {
-                // (Only what this browser knows of the account is said: no-passkey.ts.)
-                setNotice(noPasskeyNotice(wanted.name, signsInHere(wanted.name)));
+                // (Only what this browser knows of the account is said: no-passkey.ts, by device.ts `wayBackHere`.)
+                setNotice(noPasskeyNotice(wanted.name, wayBackHere(wanted.name)));
                 offerOwnAccount(wanted.name);
                 return;
             }
@@ -1750,8 +1783,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             // No passkey was used for a name that is an account: say what
             // it needs, and how someone whose account it is can go on.
             // ("Needs the passkey it was created with" ONLY where this browser knows a passkey of the account; for
-            // a name it knows nothing of, where an account made with a secret key signs in: no-passkey.ts.)
-            setNotice(noPasskeyNotice(wanted.name, signsInHere(wanted.name)));
+            // a name it knows nothing of, where an account made with a secret key signs in; for one whose key was
+            // brought in from a key file, that: no-passkey.ts, by device.ts `wayBackHere`.)
+            setNotice(noPasskeyNotice(wanted.name, wayBackHere(wanted.name)));
             offerOwnAccount(wanted.name);
             return;
         }
@@ -2235,13 +2269,14 @@ const begin = async () => {
     // (sent here with `why=replaced`) and the page an app sent the visitor straight back to (once-more.ts). The
     // log-in pressed on it is noted as such (`signIn`).
     // (The sentence names what that log-in asks for: the secret key of an account that signs in here with its key,
-    // the passkey of every other. once-more.ts `replacedWords`.)
+    // the key file of one whose key was brought in from a key file, the passkey of every other. once-more.ts
+    // `replacedWords`, by device.ts `wayBackHere`.)
     const showReplaced = (account: string) => {
         replacedShown = account;
         renderWelcome();
         startName.value = account;
         onNameChange();
-        $("lede").textContent = replacedWords(account, signsInHere(account));
+        $("lede").textContent = replacedWords(account, wayBackHere(account));
     };
 
     $("start-form").addEventListener("submit", (e) => {
@@ -2249,7 +2284,10 @@ const begin = async () => {
         // "Log in" names no way: the passkey, as ever; BUT FOR A NAME THIS BROWSER'S RECORD SAYS SIGNS IN HERE WITH
         // ITS SECRET KEY, the key, on the vault's page, with no passkey asked for first (device.ts `chooseWayFor`;
         // gofractally/psibase#3310). The name as `readStart` reads it.
-        chooseWayFor(cleanName(startName.value));
+        // AND FOR A NAME WHOSE KEY WAS BROUGHT IN HERE FROM A KEY FILE, the form for a key file, with the name filled
+        // in (`toKeyFile`; gofractally/psibase#3409): it has no passkey to be asked for.
+        const name = cleanName(startName.value);
+        if (chooseWayFor(name) === "key-file") return toKeyFile(name);
         void signIn();
     });
     // "Other options": the same log-in, for the same name, with the account's secret key in place of its passkey.

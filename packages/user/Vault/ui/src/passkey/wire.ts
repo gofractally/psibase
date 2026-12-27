@@ -15,6 +15,13 @@
 // (keystore.ts), where the plugins' `host:crypto` has it sign; its holder
 // can have it shown, on the vault's own page (page.ts `do=export`).
 //
+// ONE KEY IS HANDED IN, and never back: a key the person holds as a key
+// file and pasted into the sign-in page, which hands it to the vault WITH
+// THE NAME OF THE ACCOUNT IT IS FOR (`pk/keep-brought`) before the plugins
+// are told of it. It was on that page already, and reached the vault's key
+// store through the plugins before, with no name: nothing then said whose
+// it was, and no sign-out took it (gofractally/psibase#3409).
+//
 // What Supervisor's page CARRIES between two documents of the vault, where
 // a browser keeps them apart, is sealed to a key only the receiving one
 // has, and the page cannot open it: what a passkey unlocked, from the
@@ -106,6 +113,21 @@ export type PasskeyOp =
     | { op: "pk/keeps-account-key"; account: string }
     /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
     | { op: "pk/forget-account"; account: string }
+    /**
+     * A KEY THE PERSON BROUGHT AS A KEY FILE, for `account` (PKCS #8 in PEM armor, as the sign-in page read it): the
+     * vault keeps it under that account's name, at the account's epoch as it is now, so that it goes when the account
+     * is signed out of this browser (keystore.ts `keepBroughtKey`). ASKED BEFORE THE PLUGINS ARE TOLD OF THE KEY, so
+     * that an account is never signed in with its key under no name. Answers `{ publicKey }`: the name the key is
+     * kept under, as `ks/import` answers it. FAILS, AND KEEPS NOTHING, where the browser does not keep the account's
+     * epoch: a key with nothing to judge it by could not be promised to go. No failure's words hold any of the key.
+     */
+    | { op: "pk/keep-brought"; account: string; privateKey: string }
+    /**
+     * The plugins refused the account that key was brought in for: `account` comes off the key kept under
+     * `publicKey` (the name `pk/keep-brought` answered), and a key that then names nobody is deleted
+     * (keystore.ts `dropBroughtKey`).
+     */
+    | { op: "pk/drop-brought"; account: string; publicKey: string }
     /**
      * Whether this frame sees the vault's own page's storage (`shared`), or
      * keeps storage of its own under the sign-in page, as in a browser that

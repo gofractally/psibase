@@ -16,11 +16,13 @@ const RECORD = { current: "alice", accounts: [{ name: "alice", held: true, crede
 
 /**
  * `refused`: the apps whose session cannot be ended. `hangs`: one whose ending never comes back. `order`: what was done, in
- * the order it was. WHAT IS NOTED GOES THROUGH `notes` ITSELF, as both of the supervisor's frames wire it: `noted` is
- * what reached the apps' note (an app, with no account), `out` what reached the accounts' note.
+ * the order it was. WHAT IS NOTED GOES THROUGH `notes` ITSELF, as the supervisor's frames wire it (sign-out-frame.ts): `noted` is
+ * what reached the apps' note (an app, with no account), `out` what reached the accounts' note. `key`: what was said of
+ * the account's key after the vault's step (true: it stands); `order` holds it only where it stands, which is the one
+ * whose place among the rest the cases below ask.
  */
 const doors = (record: string | null, said?: string, refused: string[] = [], hangs?: string) => {
-    const done = { ended: [] as [string, string][], settled: [] as string[], left: [] as [string, string | undefined][], written: [] as string[], noted: [] as [string, undefined][], out: [] as string[], arrived: [] as [string, string | undefined][], order: [] as string[] };
+    const done = { ended: [] as [string, string][], settled: [] as string[], left: [] as [string, string | undefined][], written: [] as string[], noted: [] as [string, undefined][], out: [] as string[], arrived: [] as [string, string | undefined][], order: [] as string[], key: [] as [string, boolean][] };
     return {
         done,
         /** The apps whose note stands: noted, and not dropped since. */
@@ -42,6 +44,7 @@ const doors = (record: string | null, said?: string, refused: string[] = [], han
                 (account) => void (done.order.push(`out ${account}`), done.out.push(account)),
             ),
             arrived: (app: string, account?: string) => void done.arrived.push([app, account]),
+            keyStands: (account: string, stands: boolean) => void (stands && done.order.push(`key ${account}`), done.key.push([account, stands])),
         },
     };
 };
@@ -58,6 +61,8 @@ describe("the dock's sign-out", () => {
         expect(done.out).toEqual(["alice"]);
         expect(done.noted).toEqual([["supervisor", undefined]]);
         expect(standing()).toEqual([]);
+        // (The vault said it forgot the key: an older note that the account's key stands is dropped, and none is made.)
+        expect(done.key).toEqual([["alice", false]]);
     });
 
     it("THE RECORD THIS FRAME FINDS IS ONE OF ITS OWN (kept apart under the dock's page, written by this frame for the apps the dock shows): it is written, and THE ACCOUNT IS NOTED ALL THE SAME, once, after the write", async () => {
@@ -97,6 +102,8 @@ describe("the dock's sign-out", () => {
         expect(done.written.map((r) => JSON.parse(r))).toEqual([{ ...RECORD, apps: { home: "alice", tokens: "" } }]);
         expect(done.out).toEqual([]);
         expect(done.noted).toEqual([]);
+        // (Nor is anything said of anybody's key.)
+        expect(done.key).toEqual([]);
     });
 
     it("where no record is found under its name: THE ACCOUNT is noted for the sign-in pages, and THE DOCK IS NOT NOTED AS AN APP beside it (whoever is in the dock by the time a sign-in page takes the note up is not the one who left)", async () => {
@@ -124,13 +131,36 @@ describe("the dock's sign-out", () => {
         await expect(vaultLeft("home", async () => ({ ok: false }), "alice")).rejects.toThrow();
     });
 
-    it("a vault that does not say it forgot the account: the sign-out is not done, and nothing is recorded", async () => {
+    // gofractally/psibase#3400. Once this ended the sign-out where it stood: the dock's own session was over (the key
+    // store's part is first), and nothing was recorded, nobody noted and no other app's session ended.
+    it("A VAULT THAT DOES NOT SAY IT FORGOT THE ACCOUNT: NOT DONE, AND THE REST IS DONE ALL THE SAME; the account is named as one whose key stands, in the record's list and for the sign-in pages", async () => {
         const { done, doors: d } = doors(JSON.stringify(RECORD), "alice");
         const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: true, value: { dropped: 0 } }), account) };
         expect(await signOutOf(HOME, failing, MINE)).toBe(false);
-        expect(done.written).toEqual([]);
-        expect(done.noted).toEqual([]);
-        expect(done.out).toEqual([]);
+        expect(done.written.map((r) => JSON.parse(r))).toEqual([
+            { ...RECORD, accounts: [{ name: "alice", held: true, credentialId: "c1", signedOut: true }, { name: "bob", held: true }], apps: { home: "", tokens: "bob" }, keyStands: ["alice"] },
+        ]);
+        expect(done.out).toEqual(["alice"]);
+        expect(done.key).toEqual([["alice", true]]);
+        expect(done.arrived).toEqual([["home", "alice"]]);
+        expect(done.ended).toEqual([["supervisor", "alice"]]);
+    });
+
+    it("THE SAME WHERE NO RECORD IS SEEN (kept apart): the account is noted as signed out and as one whose key stands, and this host's own session is ended", async () => {
+        const { done, doors: d } = doors(null, "alice");
+        const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
+        expect(await signOutOf(HOME, failing, MINE)).toBe(false);
+        expect(done.out).toEqual(["alice"]);
+        expect(done.key).toEqual([["alice", true]]);
+        expect(done.ended).toEqual([["supervisor", "alice"]]);
+    });
+
+    it("NOBODY IS NAMED AS LEAVING THE DOCK and the vault's step fails: the rest is done, not done is the answer, and there is no account to name", async () => {
+        const { done, doors: d } = doors(JSON.stringify({ apps: { home: "" } }), undefined);
+        const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
+        expect(await signOutOf(HOME, failing, MINE)).toBe(false);
+        expect(done.written.map((r) => JSON.parse(r))).toEqual([{ apps: { home: "" } }]);
+        expect(done.key).toEqual([]);
     });
 
     it("the record's own helpers: who an app is entered as; the mark on one entry only", () => {
@@ -152,12 +182,8 @@ describe("the dock's sign-out", () => {
         expect(body.slice(out)).toMatch(/return was;/);
     });
 
-    it("both of the supervisor's frames pass the account to the vault, note it, and drop the note of its arrival (main.ts, host-entry.ts)", () => {
-        for (const file of ["../main.ts", "../host-entry.ts"]) {
-            const source = readFileSync(new URL(file, import.meta.url), "utf8");
-            expect(source, file).toMatch(/\(app, account\) => vaultLeft\(app, [^\n]*, account\), notes\(noteLeft, noteSignedOut\), forgetArrival\)\)/);
-        }
-    });
+    // (That both of the supervisor's frames pass the account to the vault, note it, and drop the note of its arrival
+    // was read here from their text. They have one wiring now, and a test runs it: sign-out-frame.test.ts.)
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -253,15 +279,15 @@ describe("the dock's sign-out, whatever the account's name begins with", () => {
         });
     }
 
-    it("A VAULT THAT DOES NOT SAY IT FORGOT THE ACCOUNT, whatever its name begins with: not done, and nothing is recorded, noted or ended", async () => {
+    it("A VAULT THAT DOES NOT SAY IT FORGOT THE ACCOUNT, whatever its name begins with: not done; the account is marked, noted and its other apps ended all the same, AND IT IS NAMED AS ONE WHOSE KEY STANDS", async () => {
         for (const [, name] of NAMES) {
             const { done, doors: d } = doors(JSON.stringify({ accounts: [{ name }], apps: { home: name, chat: name } }), name);
             const refusing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
             expect(await signOutOf(HOME, refusing, MINE), name).toBe(false);
-            expect(done.written, name).toEqual([]);
-            expect(done.noted, name).toEqual([]);
-            expect(done.out, name).toEqual([]);
-            expect(done.ended, name).toEqual([]);
+            expect(done.written.map((r) => JSON.parse(r)), name).toEqual([{ accounts: [{ name, signedOut: true }], apps: { home: "", chat: "" }, keyStands: [name] }]);
+            expect(done.out, name).toEqual([name]);
+            expect(done.ended, name).toEqual([["chat", name], ["supervisor", name]]);
+            expect(done.key, name).toEqual([[name, true]]);
         }
     });
 });
@@ -359,14 +385,37 @@ describe("the dock's sign-out, at every app the account is entered in", () => {
         expect(all.done.left).toEqual([["home", "alice"]]);
     });
 
-    it("THE VAULT DID NOT FORGET THE KEY: not done, and no other app is touched or noted (the sign-out did not happen)", async () => {
-        const { done, doors: d } = doors(JSON.stringify(MANY), "alice");
-        const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: true, value: { dropped: 0 } }), account) };
+    // gofractally/psibase#3400: a vault's step that failed is taken as a session that could not be ended is.
+    it("THE VAULT DID NOT FORGET THE KEY: NOT DONE, AND NOTHING ELSE IS LEFT UNDONE FOR IT: the record is written, every other app's session ended and its note dropped; THE ACCOUNT IS NAMED AS ONE WHOSE KEY STANDS BEFORE THE FIRST OF THEM IS ASKED", async () => {
+        const { done, doors: d, standing } = doors(JSON.stringify(MANY), "alice");
+        const failing = { ...d, left: async (app: string, account?: string) => (await d.left(app, account), vaultLeft(app, async () => ({ ok: true, value: { dropped: 0 } }), account)) };
         expect(await signOutOf(HOME, failing, MINE)).toBe(false);
-        expect(done.ended).toEqual([]);
-        expect(done.noted).toEqual([]);
-        expect(done.out).toEqual([]);
-        expect(done.written).toEqual([]);
+        expect(done.order).toEqual(["logout", "left", "note chat", "note files", "note supervisor", "write", "out alice", "key alice", "end chat", "end files", "end supervisor"]);
+        expect(JSON.parse(done.written[0])).toEqual({ ...MANY, accounts: [{ name: "alice", held: true, signedOut: true }, { name: "bob", held: true }], apps: { home: "", chat: "", tokens: "bob", files: "", www: "" }, keyStands: ["alice"] });
+        expect(standing()).toEqual([]);
+    });
+
+    it("THE FRAME IS GONE WHILE THE OTHER APPS ARE BEING ENDED, after a vault's step that failed (the page waits only so long): the account's key is named already, in the record and in the note", async () => {
+        const { done, doors: d } = doors(JSON.stringify(MANY), "alice", [], "chat");
+        const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
+        void signOutOf(HOME, failing, MINE);
+        for (let i = 0; i < 20; ++i) await Promise.resolve();
+        expect(done.order.at(-1)).toBe("end chat");
+        expect(done.key).toEqual([["alice", true]]);
+        expect(JSON.parse(done.written[0]).keyStands).toEqual(["alice"]);
+    });
+
+    it("THE VAULT'S STEP FAILED AND AN APP COULD NOT BE ENDED: the others are ended, and the account's key is named; THE VAULT'S STEP DONE AND AN OLDER NOTE OF THE ACCOUNT'S KEY: the record's list no longer names it", async () => {
+        const { done, doors: d } = doors(JSON.stringify(MANY), "alice", ["chat"]);
+        const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
+        await signOutOf(HOME, failing, MINE);
+        expect(done.ended).toEqual([["files", "alice"], ["supervisor", "alice"]]);
+        expect(done.key).toEqual([["alice", true]]);
+        // (Signed in again since, and out again with a vault that answers: the older mark goes, another account's stays.)
+        const again = doors(JSON.stringify({ ...MANY, keyStands: ["alice", "bob"] }), "alice");
+        await signOutOf(HOME, again.doors, MINE);
+        expect(JSON.parse(again.done.written[0]).keyStands).toEqual(["bob"]);
+        expect(again.done.key).toEqual([["alice", false]]);
     });
 
     it("WHERE THE RECORD IS NOT SEEN (kept apart) no app of the record's can be named here: none of them is ended, and the account is noted for the sign-in pages, which leave its apps (left-list.ts `takeUpLeft`)", async () => {
@@ -629,11 +678,8 @@ describe("ending the account's session at another app (`endSessionAs`)", () => {
         expect(body.match(/"logout"/g)).toHaveLength(1);
     });
 
-    it("both of the supervisor's frames end the other apps by it, with their own supervisor and nothing a page said (main.ts, host-entry.ts)", () => {
-        // (And drop the note of each app that was ended: left-list.ts `forgetLeft`.)
-        expect(readFileSync(new URL("../main.ts", import.meta.url), "utf8")).toMatch(/\(app, account\) => endSessionAs\(app, account, supervisor as Supervisor\), forgetLeft, \(app, account\) => vaultLeft\(/);
-        expect(readFileSync(new URL("../host-entry.ts", import.meta.url), "utf8")).toMatch(/async \(app, account\) => endSessionAs\(app, account, await legacySupervisor\(\)\), forgetLeft, \(app, account\) => vaultLeft\(/);
-    });
+    // (That the note of each app that was ended is dropped is run in sign-out-frame.test.ts. That each of the two
+    // frames hands `endSessionAs` its own supervisor, as its `end`, is held by no test: main.ts, host-entry.ts.)
 });
 
 describe("the chooser's row", () => {
@@ -648,7 +694,9 @@ describe("the chooser's row", () => {
     it("the page draws its rows by it, and logs in with the passkey with nothing typed (account.ts, main.ts)", () => {
         const account = readFileSync(new URL("../sign-in/account.ts", import.meta.url), "utf8");
         expect(account).toMatch(/const row = chooserRow\(account, otherWay\);\s*button\.textContent = row\.label;/);
-        expect(account).toMatch(/row\.how === "enter" \? enter\(account\.name, true\) : ctx\.logIn\(account\.name, row\.how === "log-in-other"\)/);
+        // (WHAT A PRESS OF A ROW DOES is held where it is run, not read here: the page's own rows drawn and pressed in
+        // sign-in/account-rows.test.ts, and the rule of a press, chooser-row.ts `pressRow`, in
+        // sign-in/key-account-words.test.ts. gofractally/psibase#3409.)
         const main = readFileSync(new URL("../sign-in/main.ts", import.meta.url), "utf8");
         expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
         // The mark is taken away by a log-in that opened the account, and set from the frame's note as the page starts.

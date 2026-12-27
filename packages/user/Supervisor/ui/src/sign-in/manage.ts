@@ -21,10 +21,11 @@ import {
     rememberOnDevice,
     removeDoors,
     sameKey,
+    wayBackHere,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
-import { CONFIRM_TITLE, accountsLede, notTheOwner, signedOutOthers } from "./manage-words";
+import { CONFIRM_TITLE, accountsLede, logInAgainLink, notTheOwner, signedOutOthers } from "./manage-words";
 import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
@@ -363,7 +364,8 @@ export const runManageStep = async (ctx: PageContext) => {
                         class: "si-hint",
                         text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
                     }),
-                    linkButton(`Log in to ${name} with its passkey`, () => {
+                    // (The link names the log-in it leads to, by the account's way back in here: its key file, its secret key, or its passkey. manage-words.ts.)
+                    linkButton(logInAgainLink(name, wayBackHere(name)), () => {
                         leave(
                             `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                         );

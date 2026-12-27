@@ -557,7 +557,9 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             // (As an APP they are refused as before: nobody logs out of the supervisor's or the vault's own slot.)
             for (const app of ["supervisor", "vault"]) await expect(asked({ op: "ks/left", app }), app).rejects.toMatchObject({ code: "invalid-input" });
         });
-        it("the frame's page raises that account's epoch before its worker is told, and only for the dock's Log out that names an account (frame.ts, enter/dock.ts)", async () => {
+        // (THAT THE FRAME'S PAGE RAISES THE EPOCH BEFORE ITS WORKER IS TOLD, after it has held the request to the app
+        // at the top, and that it takes `ks/left` only for that app: frame.test.ts, which runs the frame's door.)
+        it("WHICH REQUEST makes the frame's page raise an account's epoch (enter/dock.ts `leftDockAs`): only the dock's Log out that names an account", async () => {
             const { leftDockAs } = await import("./enter/dock");
             expect(leftDockAs({ op: "ks/left", app: "home", account: "bob" })).toBe(true);
             expect(leftDockAs({ op: "ks/left", app: "home" })).toBe(false);
@@ -565,19 +567,7 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             expect(leftDockAs({ op: "ks/held", app: "home", account: "bob" })).toBe(false);
             expect(leftDockAs({ op: "ks/left", app: "home", account: "Bob!" })).toBe(false);
             expect(leftDockAs(undefined)).toBe(false);
-            const { readFileSync } = await import("node:fs");
-            const source = readFileSync(new URL("./frame.ts", import.meta.url), "utf8");
-            const gate = source.indexOf('message: "not the app this frame is under"');
-            const raise = source.indexOf("if (leftDockAs(message.request)) raiseEpoch(String(message.request.account));");
-            const told = source.indexOf("core.postMessage({\n        id: message.id");
-            expect(gate).toBeGreaterThan(0);
-            expect(raise).toBeGreaterThan(gate);
-            expect(told).toBeGreaterThan(raise);
         });
-    });
-    it("the vault's frame takes `ks/left` only for the app whose page is at the top, as it takes who the app is entered as (frame.ts)", async () => {
-        const { readFileSync } = await import("node:fs");
-        expect(readFileSync(new URL("./frame.ts", import.meta.url), "utf8")).toMatch(/op === "ks\/entered" \|\| message\.request\?\.op === "ks\/arrived" \|\| message\.request\?\.op === "ks\/left"\) \{\s+const above = location\.ancestorOrigins;/);
     });
     it("the vault's sign-out drops the grant here and raises the account's epoch, both (passkey/ops.ts)", async () => {
         const { readFileSync } = await import("node:fs");
