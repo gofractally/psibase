@@ -1302,6 +1302,24 @@ mod listed_tests {
         }
     }
 
+    /// A claim names no code by ALL 32 bytes: one that begins with eight
+    /// zero bytes, or ends with 31, names code.
+    #[test]
+    fn a_claim_names_no_code_by_all_32_bytes() {
+        assert!(claim([0; 32]).names_no_code());
+        assert!(Claim::default().names_no_code());
+        let last_alone: Checksum256 = std::array::from_fn(|i| (i == 31) as u8);
+        let first_alone: Checksum256 = std::array::from_fn(|i| (i == 0) as u8);
+        for (what, hash) in [
+            ("eight zero bytes, then others", eight_zeros_then(0x11)),
+            ("31 zero bytes, then one that is not", last_alone),
+            ("one byte that is not zero, then 31 that are", first_alone),
+            ("no zero byte", [7; 32]),
+        ] {
+            assert!(!claim(hash).names_no_code(), "{what}");
+        }
+    }
+
     /// doc/consensus/claims-build.md, 5.10, test 1a: the claims rule
     /// (5.2; header-v2.md, L5). Every claim of a record names an entry of
     /// the record's own list, or names no code.
