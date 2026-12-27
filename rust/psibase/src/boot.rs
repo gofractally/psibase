@@ -49,6 +49,30 @@ impl<'a> ProducerAccount<'a> {
     }
 }
 
+/// What a boot sends to leave `producer` held by a node's key
+/// ([`ProducerAccount::HeldByNode`]), in its order, after the account
+/// itself was made on auth-delegate: [`FOUNDER_KEY_ACCOUNT`] is made, given
+/// `key` and put on auth-sig; then it is made the owner of `producer`,
+/// which is put on auth-delegate. The one statement of it: the boot pushes
+/// these, and a test that needs such a chain boots it with these.
+pub fn held_by_node_actions(producer: AccountNumber, key: &AnyPublicKey) -> Vec<Action> {
+    vec![
+        // (made by accounts itself, as the system's accounts are: a name
+        // this short is nobody else's to make; and with an auth service
+        // that is not auth-sig, whose setKeys is for an account that does
+        // not use it yet)
+        accounts::Wrapper::pack().newAccount(
+            FOUNDER_KEY_ACCOUNT,
+            auth_delegate::SERVICE,
+            accounts::NewAccountMode::RequireNew,
+        ),
+        set_key_action(FOUNDER_KEY_ACCOUNT, key),
+        set_auth_service_action(FOUNDER_KEY_ACCOUNT, auth_sig::SERVICE),
+        auth_delegate::Wrapper::pack_from(producer).setOwner(FOUNDER_KEY_ACCOUNT),
+        set_auth_service_action(producer, auth_delegate::SERVICE),
+    ]
+}
+
 fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
     producers::Wrapper::pack().setProducers(vec![Producer {
         name: name,
@@ -318,27 +342,9 @@ pub fn get_initial_actions<
                     }
                 }
             }
-            // (made by accounts itself, as the system's accounts are: a
-            // name this short is nobody else's to make; and with an auth
-            // service that is not auth-sig, whose setKeys is for an
-            // account that does not use it yet)
-            builder.push(accounts::Wrapper::pack().newAccount(
-                FOUNDER_KEY_ACCOUNT,
-                auth_delegate::SERVICE,
-                accounts::NewAccountMode::RequireNew,
-            ))?;
-            builder.push(set_key_action(FOUNDER_KEY_ACCOUNT, key))?;
-            builder.push(set_auth_service_action(
-                FOUNDER_KEY_ACCOUNT,
-                auth_sig::SERVICE,
-            ))?;
-            builder.push(
-                auth_delegate::Wrapper::pack_from(initial_producer).setOwner(FOUNDER_KEY_ACCOUNT),
-            )?;
-            builder.push(set_auth_service_action(
-                initial_producer,
-                auth_delegate::SERVICE,
-            ))?;
+            for action in held_by_node_actions(initial_producer, key) {
+                builder.push(action)?;
+            }
         }
     }
 
