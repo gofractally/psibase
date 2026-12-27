@@ -1352,6 +1352,102 @@ fn maximum_producers_is_bounded(chain: psibase::Chain) -> Result<(), psibase::Er
     Ok(())
 }
 
+/// THE OPEN DECISIONS ARE 32 AT MOST. Among three producers one yes
+/// decides nothing, so each of 32 changes proposed stays open. The 33rd
+/// is refused and uses up no number; a vote on one that is open is
+/// still taken; once one of the 32 is taken back the 33rd is opened,
+/// and the next is refused again.
+///
+/// Fault it catches: the number of open decisions not looked at (the
+/// service's state grows by a record for every proposal).
+#[psibase::test_case(packages("Producers"))]
+fn at_most_32_decisions_are_open(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const FULL: &str = "32 decisions are open";
+    network(&chain, &[B, C], false)?;
+    let mut ids = Vec::new();
+    for n in 0..32u8 {
+        ids.push(propose(&chain, A, Change::MaxProducers(20 + n)).get()?);
+    }
+    propose(&chain, A, Change::MaxProducers(60)).match_error(FULL)?;
+    vote(&chain, B, ids[31], NO).get()?;
+    assert_eq!(decision(&chain, ids[31]).expect("open").no, vec![B]);
+
+    withdraw(&chain, A, ids[7]).get()?;
+    assert_eq!(
+        propose(&chain, A, Change::MaxProducers(60)).get()?,
+        ids[31] + 1
+    );
+    propose(&chain, A, Change::MaxProducers(61)).match_error(FULL)?;
+    Ok(())
+}
+
+/// WHAT CANNOT BE DECIDED IS REFUSED WHEN IT IS PROPOSED, with the
+/// reason, and opens nothing: to remove the last producer there is, to
+/// admit a producer or an account that is no candidate, to remove an
+/// account that is no producer, a set of nobody, one that names an
+/// account twice or one that is no candidate, and the snapshot interval
+/// (its route through `root` is not built yet). A vote is yes, no or
+/// none, and on a decision there is. A node address is 256 bytes at
+/// most.
+///
+/// And a decision whose change stopped being possible while it was open
+/// ends as void when its votes are next counted: here the account it
+/// would admit became a producer by a decision of the whole set.
+///
+/// Faults it catches: a set that names an account twice taken (the node
+/// is given two seats of one name); a vote of any number recorded; an
+/// address of any length stored and said; an open decision counted
+/// without asking again whether its change can still be made.
+#[psibase::test_case(packages("Producers"))]
+fn what_cannot_be_decided_is_refused(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    propose(&chain, A, Change::Remove(A)).match_error("The last producer cannot be removed")?;
+
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, D)?;
+    chain.new_account(X)?;
+    propose(&chain, A, Change::Admit(B)).match_error("bob is already a producer")?;
+    propose(&chain, A, Change::Admit(X)).match_error("xavier is not a registered candidate")?;
+    propose(&chain, A, Change::Remove(D)).match_error("dave is not a producer")?;
+    propose(&chain, A, set_of(false, &[])).match_error("There must be at least one producer")?;
+    propose(&chain, A, set_of(false, &[A, D, D])).match_error("dave is named twice")?;
+    propose(&chain, A, set_of(false, &[A, X]))
+        .match_error("xavier is not a registered candidate")?;
+    propose(&chain, A, Change::SnapshotInterval(3_600))
+        .match_error("the snapshot interval is not decided here yet")?;
+
+    let long = "a".repeat(257);
+    register(&chain, X, &long).match_error("the node address is at most 256 bytes")?;
+    assert_eq!(candidate_row(&chain, X), None);
+    register(&chain, X, &long[..256]).get()?;
+    assert_eq!(
+        candidate_row(&chain, X).expect("a candidate").endpoint,
+        long[..256].to_string()
+    );
+
+    // Nothing was opened and no number was used: the set the three were
+    // made by was decision 1.
+    let id = propose(&chain, A, Change::Admit(D)).get()?;
+    assert_eq!(id, 2);
+    vote(&chain, B, id, 3).match_error("a vote is 0 (none), 1 (yes) or 2 (no)")?;
+    vote(&chain, B, id + 1, YES).match_error("no such decision")?;
+    assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
+
+    // D becomes a producer another way.
+    let whole = propose(&chain, B, set_of(false, &[A, B, C, D])).get()?;
+    vote(&chain, C, whole, YES).get()?;
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, D]);
+    // The decision to admit it is still open. The next vote on it finds
+    // that there is nothing left to decide.
+    assert!(decision(&chain, id).is_some());
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(ended(&chain, id), Some((VOID, 2, 0)));
+    assert_eq!(pending(&chain), None);
+    Ok(())
+}
+
 /// S20. THE CHAIN'S FIRST BLOCK STILL SETS THE PRODUCERS. A tester chain
 /// is booted by `create_boot_transactions`, whose first block ends with
 /// `setProducers` sent by the service's own account: the producer it
