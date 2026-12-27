@@ -222,10 +222,15 @@ impl Apps {
 }
 
 /// [`Apps::candidates`], of the names given with `--dev`.
+///
+/// THE FIXED NAMES ARE ACCOUNTS THAT PACKAGES OF THIS TREE MAKE, and no
+/// other. A name that stands here is asked for its files at every open
+/// with a home screen, with the session's token, and is listed among the
+/// person's apps where its site answers a view: a name no package makes
+/// would give that standing to whoever came to hold it.
 fn candidates_with<'a>(dev: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut names: Vec<String> = [
-        "www", "tokens", "bridge", "profiles", "vserver", "nft", "sites", "contacts", "ipfs",
-        "invite",
+        "tokens", "bridge", "profiles", "vserver", "nft", "sites", "ipfs",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -246,16 +251,40 @@ fn candidates_with<'a>(dev: impl Iterator<Item = &'a String>) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// (`tokens` stands among the fixed names and is given with `--dev`
+    /// too: it is listed once.)
     #[test]
     fn the_apps_named_with_dev_are_listed_in_one_order_whatever_order_the_map_has() {
-        let one = ["shop", "future", "www", "zeta", "alpha"].map(String::from);
-        let other = ["alpha", "zeta", "www", "future", "shop"].map(String::from);
+        let one = ["shop", "future", "tokens", "zeta", "alpha"].map(String::from);
+        let other = ["alpha", "zeta", "tokens", "future", "shop"].map(String::from);
         let listed = candidates_with(one.iter());
         assert_eq!(listed, candidates_with(other.iter()));
+        assert_eq!(listed.iter().filter(|name| *name == "tokens").count(), 1);
         assert_eq!(
             listed[listed.len() - 4..],
             ["alpha", "future", "shop", "zeta"]
         );
-        assert_eq!(listed.iter().filter(|name| *name == "www").count(), 1);
+    }
+
+    /// NO NAME HAS A STANDING THAT NO PACKAGE OF THIS TREE GIVES IT. The
+    /// names `www`, `contacts` and `invite` are accounts no package here
+    /// makes: none of the three is looked at unasked. Given with `--dev`,
+    /// a name is the person's own word and is listed, after the fixed
+    /// ones. THE FAULT: one of them back among the fixed names.
+    #[test]
+    fn a_name_no_package_makes_is_looked_at_only_where_the_person_names_it() {
+        let nobodys = ["www", "contacts", "invite"];
+        let none: [String; 0] = [];
+        let unasked = candidates_with(none.iter());
+        let found: Vec<&str> = nobodys
+            .into_iter()
+            .filter(|name| unasked.iter().any(|listed| listed == name))
+            .collect();
+        let named = ["www".to_string()];
+        let asked = candidates_with(named.iter());
+        assert_eq!(
+            (found, asked.last().map(String::as_str), asked.len()),
+            (vec![], Some("www"), unasked.len() + 1)
+        );
     }
 }
