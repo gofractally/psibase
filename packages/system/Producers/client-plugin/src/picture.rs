@@ -398,6 +398,9 @@ impl Picture {
                 ProducersUi::CandidateGone { account } => {
                     if of_set && account == self.me {
                         changed |= std::mem::replace(&mut self.who.candidate, false);
+                        // (the service erases, with the registration, the
+                        // time its account last took a key of its own)
+                        changed |= self.who.ownKeyNotBefore.take().is_some();
                     }
                     if !self.covered(Entity::Candidate(account.value), block) {
                         changed |= self.candidates.remove(&account.value).is_some();
