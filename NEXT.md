@@ -26,6 +26,21 @@ carries `deploymentRoot`" below), where the text says that none has been run on 
 node program written in C++ lacks is listed whole, line by line against the tree, in
 `doc/consensus/cpp-follows.md`.
 
+**The node program written in C++ is not built by default any more** (27 December, issue
+#3469). One CMake option, `PSIBASE_BUILD_CPP_NODE`, default `OFF`, holds the node program
+written in C++, the tester written in C++, the snapshot tools, the native build of
+`libraries/psibase` with its tests, `libraries/net` and `libraries/psibase_http`. With it off
+none of them is configured, and these test entries do not exist: the 34 `psinode_test_...`,
+every native C++ test, the eleven `rust-node-live-...` phases that put both node programs in
+one network, and the three entries that compare the Rust tester, admission check and engine
+with the C++ ones. `-DPSIBASE_TESTER=cpp` with the option off stops the configure. Services
+written in C++, the C++ service library and its wasm tests are built either way. Every
+sentence below about a run of `psinode_test_...`, of the tester written in C++ or of a native
+C++ test describes a build with the option on; no such build has been made since the option
+came, and the tree has not been configured with it on. Two losses to know: the native tests
+in which the C++ service library reads the shared vectors run nowhere with the option off
+(issue #3477), and nothing compares a new build's own modules with the C++ engine any more.
+
 ## What a builder assumes
 
 `doc/consensus/claims.md`: what a transaction and a claim look like, how verify code is named
