@@ -1326,10 +1326,12 @@ fn execute_checked_block_state(
 /// once, not for lack of room, at a named place of the fork database.
 /// `PSINODE_RS_STORE_FAULT=<where>:<n>`: the `n`th time the place `where`
 /// is reached. The places: `start` (a leader starts a block), `produce`
-/// (a leader finishes one), `execute` (a received block is executed),
-/// `signature-arrival` (the signature of a block that arrives),
-/// `signature-path` and `signature-settle` (those of blocks taken on
-/// their hash links: before a path is executed, and when catch-up ends).
+/// (a leader finishes one), `produce-state` (the state of the header of
+/// the block a leader finishes is made), `execute` (a received block is
+/// executed), `signature-arrival` (the signature of a block that
+/// arrives), `signature-path` and `signature-settle` (those of blocks
+/// taken on their hash links: before a path is executed, and when
+/// catch-up ends).
 #[cfg(feature = "test-faults")]
 pub mod store_fault {
     use std::sync::Mutex;
@@ -5405,6 +5407,7 @@ impl ForkDb {
                 header: block.header.clone(),
                 blockId: id,
             };
+            store_fault_at("produce-state")?;
             let state = BlockHeaderState::next(
                 &self.system_context,
                 &self.writer,
