@@ -1288,10 +1288,20 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         "subaccount alice+2 can only be created by alice",
     );
-    assert_eq!(
+    // (no account has this by its name: gofractally/psibase#3441)
+    no_refusal(
         acc(
             &mut chain,
             "namemarket",
+            "preapproveAcc",
+            psio::to_pssz(&(account("carolina"),)),
+        ),
+        "unauthorized",
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "accounts",
             "preapproveAcc",
             psio::to_pssz(&(account("carolina"),))
         ),

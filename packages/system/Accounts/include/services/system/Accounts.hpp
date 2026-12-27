@@ -142,8 +142,8 @@ namespace SystemService
       /// Preapprove an account of any length to be created within this transaction.
       /// If an account is preapproved, it will bypass naming restrictions.
       ///
-      /// The `Accounts` or `NameMarket` service must authorize this action.
-      /// Names with an "x-" prefix must be preapproved by the `Accounts` service specifically.
+      /// The `Accounts` service must authorize this action: no other account has that right
+      /// by its name. A subaccount's name is preapproved by its primary account instead.
       ///
       /// The preapproval only lasts for the duration of the transaction context, after
       /// which the preapproval is cleared.
