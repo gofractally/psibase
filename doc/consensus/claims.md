@@ -8,8 +8,11 @@ runs.
 DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its checker by the WHOLE 32-byte
 hash of its code, where this text says 8 bytes, and the binding of an id (check 7a of
 section 5; native table 31) leaves. It is written out, with its bytes, its tests and the
-order of its build, in `claims-build.md`, "The whole hash". Until it is built this text
-describes what a node runs: every byte below is of the claim by id.
+order of its build, in `claims-build.md`, "The whole hash". THE VECTOR FILES MOVED FIRST:
+`vectors/signed-transaction.json`, `vectors/checkers.json` and `vectors/code-hash.json` are
+of the whole hash, and so is the worked example of section 3, which is that file's first
+case. Every other byte below is still of the claim by id, which is what a node runs until
+the rest is built.
 
 Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
 says otherwise. "PSSZ" is the packed form every record of the chain uses.
@@ -79,7 +82,7 @@ A proof is what it was: for a signature, the signature of `signedHash` under the
 ### Worked example (the first case of `vectors/signed-transaction.json`)
 
 ```
-packed transaction, 142 bytes
+packed transaction, 166 bytes
   15000000                    21 bytes of fixed part follow
   08d2496b 00000000           expiration 1,800,000,008
   0000                        flags
@@ -89,12 +92,16 @@ packed transaction, 142 bytes
   04000000                    one action
     1c000000 00000000008f1709 00000000f46aa61f 000000000000483b 1c000000 00017f80ff
   04000000                    one claim
-    0c000000 93a44bbb96c75121 0c000000 3036301006072a86...c2d1b7eb82
-             verifier                  rawData: the public key, 56 bytes
-id         = 460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc
+    24000000                  36 bytes of fixed part follow
+    93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476
+                              verifier: the hash of the code that checks the claim
+    24000000                  rawData at 36
+    3036301006072a86...c2d1b7eb82
+                              rawData: the public key, 56 bytes
+id         = bc6b9b6d77bdbcf9d27da8549f9a9a417d6c1a751554537fa81e5a3ad678bde8
 blockId    = 000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9   (block 387)
 signedHash = SHA-256( 707369626173653a7472616e73616374696f6e3a7631 | blockId | id )
-           = 410089b6751d5402f9d0357e878bfe2cca18833349cc4a11571602604e34e081
+           = eb47a6659054e0775dade598e633a0bb942adb6377c94cdc86e4281b36718246
 ```
 
 The same transaction on a fork with another block 387 has the same id and another
@@ -146,7 +153,9 @@ first seen with. Storing code:
 
 Removing the code's bytes does not remove the binding. A claim that names code whose bytes
 are not stored is refused until someone stores the same bytes again.
-(`vectors/code-id.json`.)
+(`vectors/code-id.json`: the file of the id and of its binding. No program writes it any
+more, and it leaves the tree with the last test that reads it. What names code from then on
+is in `vectors/code-hash.json`.)
 
 **The key and its checker are a pair.** An auth service that stores an account's keys
 (`auth-sig`; `auth-multi` for a member that is a key, built in Rust and run in the node's
@@ -1262,7 +1271,8 @@ is the same on every node; it states no budget, draws on none and is billed to n
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 81 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (53) or failed (28). Code alone and with a custom section of its author's (27), and nineteen codes of one page with the profile in its two forms and without it (54). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
-| `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
+| `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key. Written by no program any more: it stays until the last test that reads it has moved to the file below |
+| `vectors/code-hash.json` | the hash that names code, all 32 bytes; the one action a node enters such code with, as it is entered and as the code is handed it (`claims-build.md`, H.4 and H.5). It takes the place of the file of the id of code, which section 5 above still names |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 

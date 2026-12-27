@@ -323,7 +323,6 @@ KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and n
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
         doc/consensus/vectors/candidate-key.json
-        doc/consensus/vectors/checkers.json
         doc/consensus/vectors/claim-without-service.json
         doc/consensus/vectors/claim_code_vectors.py
         doc/consensus/vectors/code-id.json
@@ -575,6 +574,7 @@ LISTED = together(
         packages/system/SetCode/service-rs/src/lib.rs  8 bytes or 16 hex beside code=1  code id=1
     ''', why=STAGED_AND_WIDE),
     listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/checkers.json  8 bytes or 16 hex beside code=1
         doc/consensus/vectors/claim-gas.json  8 bytes or 16 hex beside code=1
         doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1
         doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md  8 bytes or 16 hex beside code=1

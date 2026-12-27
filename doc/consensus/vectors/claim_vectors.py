@@ -1444,7 +1444,7 @@ def stored_code_file():
                  "whoever stores code states the size it inflates to; a node that is given the "
                  "code to store inflates it, never past the stated size, and refuses it unless "
                  "it is one stream that inflates to exactly that size",
-                 "the hash a code is known by, and its id, are of the compressed bytes",
+                 "the hash a code is known by is of the compressed bytes",
                  "the stated size is at most `limit` (the most a module may be on any chain), "
                  "which a node checks before it inflates anything",
                  "where storage is billed a code's row is counted as its key (37 bytes) and the "
@@ -1496,8 +1496,8 @@ def stored_code_file():
 
 # ---------------------------------------------------------------------------------------------
 # The window the tools' compressor states. No rule of the chain: a node takes any window the
-# rules of stored code allow. No compressed bytes and no id are in this file: what an encoder
-# makes of a module is not pinned anywhere.
+# rules of stored code allow. No compressed bytes and no hash of them are in this file: what
+# an encoder makes of a module is not pinned anywhere.
 # ---------------------------------------------------------------------------------------------
 
 WINDOWS = (16, 18, 19, 20, 21, 22, 23, 24)   # as exponents; never 17
@@ -1555,8 +1555,8 @@ def code_window_file():
                  "stored code is that long)",
                  "`headerBits` and `header`: how the stream states the window, as the lowest "
                  "`headerBits` bits of its first byte",
-                 "no case holds compressed bytes or an id: what an encoder makes of a module, "
-                 "at any setting, is not pinned"],
+                 "no case holds compressed bytes or a hash of them: what an encoder makes of a "
+                 "module, at any setting, is not pinned"],
         "windows": list(WINDOWS),
         "cases": cases,
     }

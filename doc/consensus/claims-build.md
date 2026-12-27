@@ -9460,7 +9460,16 @@ needs no build:
   stay; and the texts that tell of the id on purpose, as a line of history.
 
 THE VECTOR FILES AND THEIR MAKERS. Made without a node, by `claim_vectors.py`:
-`signed-transaction.json`, `code-id.json` (to be `code-hash.json`), and `checkers.json`.
+`signed-transaction.json`, `code-hash.json` (it was `code-id.json`), and `checkers.json`.
+BUILT, AS THE FIRST COMMITS OF Hc (H.9): the program first, then the three files as it
+writes them. `code-id.json` stays in the tree from there, written by no program, until the
+commit that moves the two tests of the Rust node which take it when they are compiled
+(H.9, "The shape of the held pair"). With the three the program writes `stored-code.json`
+and `code-window.json` again, for one line of text in each that said "id" of code where
+there is none any more; no case's bytes moved in either. NO PATTERN OF THE CHECK FINDS THOSE TWO LINES, and none was added:
+the words are "its id" and "an id", which beside a word for code are in 145 and in 308
+lines of the tree, most of them a block's id or an account's, and the second line has no
+word for code but "encoder". They were found by reading.
 READ: the program wrote five files (those two, `claim-gas.json`, `stored-code.json` and
 `code-window.json`), and `checkers.json` was not one. It came into the tree as a file
 alone and nothing wrote it. It is the program's sixth file since Hb: the program first
