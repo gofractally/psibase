@@ -94,6 +94,7 @@ import {
     signsInHere,
     loadDevice,
     loginFor,
+    loginProvingKey,
     tokenFor,
     withWayFor,
 } from "./device";
@@ -925,8 +926,18 @@ const resumeHandOver = async (): Promise<boolean> => {
         try {
             // (The destination is the app the record was kept for: compared above. And this page's record is told of
             // the login where it is made, as everywhere a sign-in page signs an app in.)
-            await loginFor(destination.app, account);
-            rememberChoice(destination.app, account);
+            // AND OF THE KEY THAT SIGNED IT (device.ts `loginProvingKey`; gofractally/psibase#3411): the vault's own
+            // page derived it with the passkey, which was not used on this page, so nothing here wrote the two
+            // numbers the record has for the account. A login the network took proves the key kept here is the
+            // account's present one: the record then names the network's numbers. This line hands the rule the
+            // page's two doings and decides nothing.
+            await loginProvingKey(account, {
+                keysNow: (name) => fetchRecord(siblingOrigin("auth-sig"), name, loadGuestSession()?.token),
+                login: async () => {
+                    await loginFor(destination.app, account);
+                    rememberChoice(destination.app, account);
+                },
+            });
         } catch (e) {
             // The key is here and the login was still not made (the account is paused or frozen, or the network
             // refused): said, with the accounts to choose from, as for any login that fails.

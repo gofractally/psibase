@@ -614,6 +614,88 @@ export const recheckDevice = async (net: Network) => {
     }
 };
 
+// ------------------------------------- the record kept up with the key
+//
+// THE RECORD'S TWO NUMBERS ARE THE ONES THE KEY KEPT HERE WAS MADE WITH, and "replaced" is said where they are no
+// longer the network's (`keysReplaced`). So every road that brings this device the account's present key, or changes
+// the key from here, leaves the record with the network's numbers (gofractally/psibase#3411). The passkey's own roads
+// on these pages did (`claimByName`, `syncAccounts`, the sign-up, the recovery). Two roads did not, and are here.
+
+/**
+ * THE KEY KEPT HERE FOR `account` PROVED TO BE ITS PRESENT ONE, by a road that is not this page's own passkey log-in:
+ * the record is told. It names the two numbers the network names (`now`), and the key is held.
+ *
+ * NOTHING where the record has not the account (this is no road onto the list), where its key was brought in from a
+ * key file (`numbersSpeakFor`: the numbers say nothing of such a key), where the network did not say, or where the
+ * record says so already. What else the entry says stays as it is: what opened the account here, the mark of a
+ * sign-out. A terminal's note stays while the key it was handed is the account's (`rememberOnDevice`).
+ */
+export const rememberPresentKey = (account: string, now: KeysNow | undefined): void => {
+    const before = loadDevice().accounts.find((a) => a.name === account);
+    if (!before || !now || !numbersSpeakFor(before)) return;
+    if (before.held !== false && !keysReplaced(before, now)) return;
+    const { terminal: _note, ...rest } = before;
+    rememberOnDevice({ ...rest, ownerSeq: String(now.owner.seq), activeSeq: String(now.active.seq) }, false);
+};
+
+/** What `loginProvingKey` is handed of the page. */
+export interface OwedLogin {
+    /** The account's key record as the network names it now (`fetchRecord`). */
+    keysNow(account: string): Promise<KeysNow | undefined>;
+    /** The app's login is made as the account, signed by the key the vault's frame under this page keeps. */
+    login(): Promise<void>;
+}
+
+/**
+ * THE LOGIN THAT WAS OWED IS MADE (main.ts `resumeHandOver`; gofractally/psibase#3252), AND THE RECORD IS TOLD WHAT IT
+ * PROVED. The vault's own page derived the account's key with its passkey and handed it to the vault's frame under
+ * this page; no passkey was used on this page, so nothing here wrote the record. It kept the numbers from before:
+ * after a key change on another device, the numbers of a key this device no longer holds. The accounts' check then
+ * marked the account as not held (`recheckDevice`), and the screen for replaced keys was shown on a device that holds
+ * the present key.
+ *
+ * A LOGIN THE NETWORK TOOK, SIGNED BY THE KEY KEPT HERE, PROVES THAT KEY IS THE ACCOUNT'S PRESENT ONE. So the two
+ * numbers are read BEFORE the login is made (a key change after it is then not taken for the key that signed), and
+ * written only AFTER it was made. A login that fails proves nothing: its failure is the caller's and the record
+ * stands. A network that does not say its numbers stops no login: the record stands, and is told the next time.
+ */
+export const loginProvingKey = async (account: string, does: OwedLogin): Promise<void> => {
+    const now = await does.keysNow(account).catch(() => undefined);
+    await does.login();
+    rememberPresentKey(account, now);
+};
+
+/** What `replaceKeyHere` is handed of the page. */
+export interface KeyChange {
+    /** The network takes the new key: over once the transaction is in a block. */
+    push(): Promise<unknown>;
+    /** Queries can trail the transaction by a block: the wait before the vault's frame is asked. */
+    settled(): Promise<unknown>;
+    /** The vault's frame under this page takes the new key (`adoptFromVault`). */
+    adopt(): Promise<unknown>;
+}
+
+/**
+ * THE ACCOUNT'S SIGNING KEY IS REPLACED FROM THIS BROWSER (manage.ts `rotateActive`, "Sign out other devices").
+ * `entry`: the account with the numbers of the new key.
+ *
+ * THE RECORD IS TOLD AS SOON AS THE NETWORK TOOK THE NEW KEY, before the wait and before the vault's frame takes the
+ * key. It was told last: a tab that was put away in the wait, or a frame that did not take the key, left the network
+ * with the new key and the record with the old numbers, and these pages then said the keys were replaced ON ANOTHER
+ * DEVICE of a change made on this one.
+ * WHERE THE FRAME THEN DOES NOT TAKE THE KEY the failure is the caller's, and the record names the network's numbers
+ * with the key from before still in the frame. A login as the account then fails for want of the key and nothing
+ * says "replaced": the pressed road asks for the account's passkey, which derives the present key and has the frame
+ * take it (`claimByName`). The same remedy as that sentence's, without the sentence.
+ * Where the network does not take the new key, nothing is written.
+ */
+export const replaceKeyHere = async (entry: ListedAccount, does: KeyChange): Promise<void> => {
+    await does.push();
+    rememberOnDevice(entry, false);
+    await does.settled();
+    await does.adopt();
+};
+
 /** Brings the password manager's label up to date, where the browser can. */
 export const refreshPasskeyLabel = async () => {
     const device = loadDevice();
