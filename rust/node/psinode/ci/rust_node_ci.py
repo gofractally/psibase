@@ -327,7 +327,9 @@ def step_admin_config(args):
     """The live phase `admin-config`: live/admin_config_live.py, one Rust node
     and no C++ node (configuration changes, restart and shutdown through
     x-admin)."""
-    check_build(args.build)
+    # It starts no C++ program and reads nothing with one: the build need
+    # not hold the C++ psinode or the C++ psitest.
+    check_build(args.build, psinode=False, psitest=False)
     need(args.psinode_rs, 'psinode-rs')
     # Its nodes listen on https with the development CA's certificate
     # (admin_config_live.py, DEV_CA). A machine without one cannot run the
