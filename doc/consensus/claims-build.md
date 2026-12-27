@@ -5449,8 +5449,10 @@ node asks them is below ("What a check costs a node").
       development set: the first transaction pushed after the boot's first block was
       refused, `a service writes only the pending change and the root of events of
       the status row: the rest is the node's`. So a service of that chain writes the
-      root after a transaction, and no service of those chains writes any other
-      member that is the node's. The refusal does not name the service: that it is
+      root after a transaction, and in those runs (the boots and the tests' own
+      transactions) no service of those chains wrote any other member that is the
+      node's; that no other service under `packages` writes the row is by a search
+      of the sources, not by a run. The refusal does not name the service: that it is
       `Transact` is by reading, the two functions above being the only writers of
       that member in the repository. AND SEEN BY A RUN of the tests of `psizam` and
       `psinode-native` (x86-64 Linux) with the rule in and the root NOT allowed:
