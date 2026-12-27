@@ -17,44 +17,15 @@ use exports::producers::plugin::authorized::Guest as Authorized;
 use producers::plugin::types::*;
 
 use psibase::services;
+use psio::pssz::BoundedList;
 use serde::Deserialize;
 use services::producers::action_structs as Actions;
-
-use psibase::Producer;
+use services::producers::Change;
 
 mod errors;
 use errors::ErrorType::*;
 
 struct ProducersPlugin;
-
-#[derive(Deserialize)]
-struct CandidateLookupClaim {
-    service: String,
-    #[serde(rename = "rawData")]
-    raw_data: String,
-}
-
-#[derive(Deserialize)]
-struct CandidateLookupCandidateInfo {
-    account: String,
-    claim: CandidateLookupClaim,
-    /// The candidate's finality key, if it registered one
-    /// (gofractally/psibase#2399)
-    #[serde(default)]
-    finality: Option<CandidateLookupClaim>,
-}
-
-#[derive(Deserialize)]
-struct CandidateLookupResponse {
-    #[serde(default)]
-    data: CandidateLookupData,
-}
-
-#[derive(Default, Deserialize)]
-struct CandidateLookupData {
-    #[serde(rename = "candidatesInfo")]
-    candidates_info: Vec<CandidateLookupCandidateInfo>,
-}
 
 #[derive(Deserialize)]
 struct ProducerName {
@@ -97,83 +68,6 @@ fn parse_account(name: &str) -> Result<psibase::AccountNumber, Error> {
 }
 
 impl ProducersPlugin {
-    fn candidates_claims(
-        accounts: &Vec<String>,
-    ) -> Result<Vec<(String, psibase::Claim, Option<psibase::Claim>)>, Error> {
-        let query = format!(
-            r#"query {{
-            candidatesInfo(names: [{names}]) {{
-                account
-                claim {{
-                    service
-                    rawData
-                }}
-                finality {{
-                    service
-                    rawData
-                }}
-            }}
-        }}"#,
-            names = accounts
-                .iter()
-                .map(|name| format!("\"{}\"", name))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-
-        let response = post_graphql_get_json(&query)?;
-        let response: CandidateLookupResponse =
-            serde_json::from_str(&response).map_err(|e| InvalidResponse(e.to_string()))?;
-        let claims = response.data.candidates_info;
-
-        if claims.len() != accounts.len() {
-            return Err(InvalidResponse(format!("Some candidate(s) not found")).into());
-        }
-
-        let mut result: Vec<(String, psibase::Claim, Option<psibase::Claim>)> = vec![];
-        for candidate_info in claims {
-            let der_bytes = hex::decode(&candidate_info.claim.raw_data)
-                .map_err(|e| InvalidResponse(format!("Invalid hex in candidate data: {}", e)))?;
-            let spki = SubjectPublicKeyInfo(der_bytes);
-
-            let claim = psibase::Claim {
-                service: candidate_info.claim.service.parse().unwrap(),
-                rawData: spki.0.into(),
-            };
-
-            // A producer's finality key is the one the candidate registered:
-            // the service takes no other.
-            let finality = match candidate_info.finality {
-                None => None,
-                Some(finality) => Some(psibase::Claim {
-                    service: finality.service.parse().unwrap(),
-                    rawData: hex::decode(&finality.raw_data)
-                        .map_err(|e| {
-                            InvalidResponse(format!("Invalid hex in candidate data: {}", e))
-                        })?
-                        .into(),
-                }),
-            };
-
-            result.push((candidate_info.account, claim, finality));
-        }
-
-        Ok(result)
-    }
-
-    fn lookup_candidates(accounts: &Vec<String>) -> Result<Vec<psibase::Producer>, Error> {
-        let account_claims = Self::candidates_claims(accounts)?;
-
-        Ok(account_claims
-            .into_iter()
-            .map(|(account, auth, finality)| Producer {
-                name: account.parse().unwrap(),
-                auth,
-                finality,
-            })
-            .collect())
-    }
-
     /// The names of the producers of the current consensus
     fn current_producers() -> Result<Vec<String>, Error> {
         let response = post_graphql_get_json("query { producers { name } }")?;
@@ -187,73 +81,55 @@ impl ProducersPlugin {
             .collect())
     }
 
-    fn add_producer_action(name: &str) -> Result<(), Error> {
+    /// Adds to the transaction the sender's proposal of `change`
+    /// (`producers.propose`, gofractally/psibase#2484): the producers
+    /// decide a change of their set by the votes of their accounts, so
+    /// the chain takes it from a producer in force and from nobody else.
+    fn propose(change: Change) -> Result<(), Error> {
         add_action_to_transaction(
-            <Actions::addProducer as psio::interface::Method>::NAME,
-            &psio::to_pssz(&Actions::addProducer {
-                name: parse_account(name)?,
-            }),
+            <Actions::propose as psio::interface::Method>::NAME,
+            &psio::to_pssz(&Actions::propose { change }),
         )
     }
 
-    fn remove_producer_action(name: &str) -> Result<(), Error> {
-        add_action_to_transaction(
-            <Actions::removeProducer as psio::interface::Method>::NAME,
-            &psio::to_pssz(&Actions::removeProducer {
-                name: parse_account(name)?,
-            }),
-        )
-    }
-
-    fn set_consensus_internal(consensus_data: psibase::ConsensusData) -> Result<(), Error> {
-        let set_consensus = Actions::setConsensus {
-            consensus: consensus_data,
-        };
-
-        add_action_to_transaction(
-            <Actions::setConsensus as psio::interface::Method>::NAME,
-            &psio::to_pssz(&set_consensus),
-        )
+    /// The whole set `prods`, in this order, under BFT or else CFT.
+    fn propose_set(bft: bool, prods: &[String]) -> Result<(), Error> {
+        let mut producers = Vec::new();
+        for name in prods {
+            producers.push(parse_account(name)?);
+        }
+        Self::propose(Change::Set {
+            bft,
+            producers: BoundedList(producers),
+        })
     }
 }
 
 impl Api for ProducersPlugin {
     fn set_cft_consensus(prods: Vec<String>) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        Self::set_consensus_internal(psibase::ConsensusData::CftConsensus(
-            psibase::CftConsensus {
-                producers: Self::lookup_candidates(&prods)?,
-            },
-        ))
+        Self::propose_set(false, &prods)
     }
 
     fn set_bft_consensus(prods: Vec<String>) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        Self::set_consensus_internal(psibase::ConsensusData::BftConsensus(
-            psibase::BftConsensus {
-                producers: Self::lookup_candidates(&prods)?,
-            },
-        ))
+        Self::propose_set(true, &prods)
     }
 
     fn set_producers(prods: Vec<String>) -> Result<(), Error> {
-        assert!(Client::get_sender() == "config");
-        add_action_to_transaction(
-            <Actions::setProducers as psio::interface::Method>::NAME,
-            &psio::to_pssz(&Actions::setProducers {
-                producers: Self::lookup_candidates(&prods)?,
-            }),
-        )
+        // (the set `prods` in the form in force: what `change-producers`
+        // proposes, one decision for each account that joins or leaves)
+        Self::change_producers(prods)
     }
 
     fn add_producer(name: String) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        Self::add_producer_action(&name)
+        Self::propose(Change::Admit(parse_account(&name)?))
     }
 
     fn remove_producer(name: String) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        Self::remove_producer_action(&name)
+        Self::propose(Change::Remove(parse_account(&name)?))
     }
 
     fn change_producers(prods: Vec<String>) -> Result<(), Error> {
@@ -264,10 +140,10 @@ impl Api for ProducersPlugin {
         }
         // Additions first: the set is never left without a producer.
         for name in &add {
-            Self::add_producer_action(name)?;
+            Self::propose(Change::Admit(parse_account(name)?))?;
         }
         for name in &remove {
-            Self::remove_producer_action(name)?;
+            Self::propose(Change::Remove(parse_account(name)?))?;
         }
         Ok(())
     }
@@ -313,12 +189,7 @@ impl Api for ProducersPlugin {
 
     fn set_max_prods(max_prods: u8) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        add_action_to_transaction(
-            <Actions::setMaxProds as psio::interface::Method>::NAME,
-            &psio::to_pssz(&Actions::setMaxProds {
-                maxProds: max_prods,
-            }),
-        )
+        Self::propose(Change::MaxProducers(max_prods))
     }
 }
 

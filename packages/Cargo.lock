@@ -2439,7 +2439,6 @@ dependencies = [
 name = "producers"
 version = "0.29.0"
 dependencies = [
- "hex",
  "psibase",
  "psibase-plugin-workspace-hack",
  "psio",
