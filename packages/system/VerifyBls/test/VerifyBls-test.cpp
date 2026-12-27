@@ -138,15 +138,11 @@ namespace
          }}));
          if (!trace.error)
          {
-            // `verifySys` and `verifyPop` accept by answering `true`, the
-            // one byte 01, and by nothing else: whoever asks takes that and
-            // does not go on for "it returned"
-            // (doc/consensus/claims-build.md, 3.2 and 3.3). `verifyAgg` has
-            // no caller among the services and still accepts by returning.
-            if (method == "verifyAgg")
-               REQUIRE(answerOf(trace).empty());
-            else
-               REQUIRE(answerOf(trace) == std::vector<char>{'\x01'});
+            // Each action accepts by answering `true`, the one byte 01, and
+            // by nothing else: whoever asks takes that and does not go on
+            // for "it returned" (doc/consensus/claims-build.md, 3.2 and
+            // 3.3).
+            REQUIRE(answerOf(trace) == std::vector<char>{'\x01'});
             return {};
          }
          REQUIRE(!trace.error->empty());

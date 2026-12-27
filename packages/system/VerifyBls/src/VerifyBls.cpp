@@ -81,11 +81,9 @@ extern "C" void called(AccountNumber sender,
                        std::uint32_t argsLen)
 {
    psibase::EntryArguments given{args, argsLen};
-   // Accepted: the answer is `true`, the one byte 01. A refusal is an abort;
-   // "it returned" alone is taken for nothing by whoever asked
-   // (doc/consensus/claims-build.md, 3.2 and 3.3). `verifyAgg` has no caller
-   // among the services and still accepts by returning: it moves with the
-   // producers' claims.
+   // Accepted: the answer is `true`, the one byte 01, of each of the three
+   // actions. A refusal is an abort; "it returned" alone is taken for
+   // nothing by whoever asked (doc/consensus/claims-build.md, 3.2 and 3.3).
    auto accept = []
    {
       const char accepted = 1;
@@ -121,6 +119,7 @@ extern "C" void called(AccountNumber sender,
       check(!blst_p1_affine_is_inf(&all), "invalid public key");
       auto sig = signature(bytes(data.proof));
       verify(all, sig, {data.hash.data(), data.hash.size()}, bytes(VerifyBls::signatureTag));
+      accept();
    }
    else if (method == MethodNumber{"verifyPop"})
    {

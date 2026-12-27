@@ -92,8 +92,12 @@ pub mod service {
     }
 
     /// One signature of `hash` by the sum of `keys`
+    ///
+    /// It returns `true` or aborts with the refusal's text, as `verifySys`
+    /// does: whoever asks takes `true` and nothing else for a yes
+    /// (doc/consensus/claims-build.md, 3.3 and 5.3).
     #[action]
-    fn verifyAgg(hash: Checksum256, keys: Vec<Vec<u8>>, proof: Vec<u8>) {
+    fn verifyAgg(hash: Checksum256, keys: Vec<Vec<u8>>, proof: Vec<u8>) -> bool {
         check(!keys.is_empty(), "no public keys");
         let mut sum = blst_p1::default();
         let mut first = true;
@@ -117,6 +121,7 @@ pub mod service {
         }
         let sig = signature(&proof);
         verify(&all, &sig, &hash[..], SIGNATURE_TAG);
+        true
     }
 
     /// A proof that the holder of `key` signed for `account` with it: a

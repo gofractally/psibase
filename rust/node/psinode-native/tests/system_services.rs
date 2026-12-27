@@ -9338,7 +9338,8 @@ fn verify_bls_accepts_and_refuses() {
         service: named,
         rawData: key.to_vec().into(),
     };
-    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    // (each action accepts by answering `true`, the one byte 01)
+    let ok: Result<Vec<u8>, String> = Ok(vec![1]);
     let invalid = "signature invalid";
     let bad_key = "invalid public key";
     let mut infinity_key = vec![0u8; 48];

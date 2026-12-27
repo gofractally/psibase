@@ -1436,3 +1436,69 @@ fn a_state_with_limits_no_block_could_have_written_is_not_made_final() {
         "the node's own failure, not a block's: {failure:?}"
     );
 }
+
+/// Verify code that answers every call alike: with the one byte `answer`,
+/// or with nothing.
+fn answering(answer: Option<u8>) -> Vec<u8> {
+    let (data, returns) = match answer {
+        Some(byte) => (
+            format!(r#"(data (i32.const 0) "\{byte:02x}")"#),
+            "(call $setRetval (i32.const 0) (i32.const 1))",
+        ),
+        None => (String::new(), ""),
+    };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  {data}
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32) {returns}))"#
+    ))
+    .unwrap()
+}
+
+/// A LISTED CHECKER ACCEPTS BY `true` ONLY (doc/consensus/claims-build.md,
+/// 5.3, P4; 5.10, test 6). What a producer signs is checked by the code
+/// its claim names, and the signature is taken only where that code
+/// returns the one byte 01. Code that returns nothing, and code that
+/// returns 00, refuse it, in the words a transaction's claim is refused
+/// with.
+#[test]
+fn a_listed_checker_accepts_by_true_only() {
+    const REFUSED: &str = "the claim's code did not accept the proof";
+    let mut node = Producing::new("listed-accepts-by-true");
+    let bc = node.start();
+    for (name, answer) in [
+        ("verify-yes", Some(1)),
+        ("verify-no", Some(0)),
+        ("verify-mute", None),
+    ] {
+        node.put(&bc, &Producing::verify_service(name, &answering(answer)));
+    }
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    let state = node.finish(bc).1.expect("block 4 is produced");
+    // The state the signature of block 5 is checked on: the change that
+    // listed the three has ended, and it holds their code.
+    let revision = state.get_next_auth_revision().unwrap();
+    let signed_under = |name: &str| {
+        node.chain
+            .verify_revision(
+                revision.clone(),
+                b"what the producer signed",
+                &Claim {
+                    service: account(name),
+                    rawData: b"a key".to_vec().into(),
+                },
+                b"a signature",
+            )
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(signed_under("verify-yes"), Ok(()));
+    assert_eq!(
+        [signed_under("verify-mute"), signed_under("verify-no")],
+        [Err(REFUSED.to_string()), Err(REFUSED.to_string())],
+        "code that returns nothing, and code that returns 00"
+    );
+}

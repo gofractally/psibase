@@ -1056,6 +1056,11 @@ impl TransactionContext {
     /// entry led here: V1 to V3 are made first, with the claim's texts,
     /// before the code is counted or loaded (claims-build.md, 3.2). What
     /// fails there has the action's trace as any root has.
+    ///
+    /// In both verify modes the root is the code of a claim, a
+    /// transaction's or a producer's, and it accepts by returning the one
+    /// byte 01. That is asked here and nowhere else, so that no entry
+    /// which leads here goes round it.
     fn exec_root_called(&self, caller_flags: u64, action: Action) -> Result<()> {
         let db = &self.block_context.db;
         let service = action.service;
@@ -1073,10 +1078,11 @@ impl TransactionContext {
                 let (ac, result) = ec.exec_called(self, caller_flags, ac);
                 let result = result.and_then(|()| self.fail_if_told());
                 // The code a claim names accepts by returning the one
-                // byte 01 and in no other way (claims-build.md, 3.2, V5).
+                // byte 01 and in no other way: a transaction's claim
+                // (claims-build.md, 3.2, V5) and a producer's (5.3, P4).
                 let result = result.and_then(|()| {
                     check_as(
-                        !self.db_mode.get().verify_by_id() || ac.action_trace.raw_retval == [1],
+                        !self.db_mode.get().verify_only || ac.action_trace.raw_retval == [1],
                         Cause::Refused,
                         crate::execution_context::CLAIM_NOT_ACCEPTED,
                     )

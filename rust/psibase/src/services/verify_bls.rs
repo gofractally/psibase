@@ -22,9 +22,11 @@ mod service {
     }
 
     /// One signature of several keys: `proof` is the sum of the signatures
-    /// that the holders of `keys` each made of the 32 bytes of `hash`.
+    /// that the holders of `keys` each made of the 32 bytes of `hash`. It
+    /// returns `true` or aborts with the refusal's text, as `verifySys`
+    /// does (doc/consensus/claims-build.md, 3.3 and 5.3).
     #[action]
-    fn verifyAgg(hash: Checksum256, keys: Vec<Vec<u8>>, proof: Vec<u8>) {
+    fn verifyAgg(hash: Checksum256, keys: Vec<Vec<u8>>, proof: Vec<u8>) -> bool {
         unimplemented!()
     }
 

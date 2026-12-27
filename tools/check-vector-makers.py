@@ -37,6 +37,8 @@ VECTORS = 'doc/consensus/vectors'
 MAKERS = [
     ('code_entries_vectors.py', ['code-entries.json']),
     ('claim_code_vectors.py', ['claim-code.json']),
+    ('claim_vectors.py', ['signed-transaction.json', 'claim-gas.json', 'code-id.json',
+                          'stored-code.json', 'code-window.json', 'checkers.json']),
 ]
 
 SECONDS = 100
