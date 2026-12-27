@@ -176,6 +176,13 @@ enum Load {
     /// `idxzero` and to `idxone` ([`starting`]); and a call of `idxzero`
     /// in the transaction. None of the three calls a service.
     Starting,
+    /// A request to `idxa`; and `transact`, which is privileged and so may
+    /// open a database by its number, writes the write-only database
+    /// (`events0`) by the size of the transaction's action: with 1,000
+    /// bytes a put of the first key above the table of failed events,
+    /// with 1,600 a put of a key of that table, with 2,200 a remove of
+    /// that key.
+    Events0,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -309,6 +316,25 @@ fn transact(load: Load) -> Vec<u8> {
             psibase::TRANSACTION_SERVICE.value as i64,
             account("idxzero").value as i64,
             psibase::MethodNumber::from("put").value as i64,
+        );
+    } else if load == Load::Events0 {
+        // (a key of the table of failed events is at 320; at 368 ten zero
+        // bytes and a 1, the first key above the table; `hello` at 40)
+        let open = format!(
+            "(call $kvOpen (i32.const {}) (i32.const 0) (i32.const 0) (i32.const 2))",
+            DbId::WriteOnly as u32
+        );
+        let in_table = format!(
+            "{open} (i32.const 320) (i32.const {})",
+            psio::to_key(&psibase::failed_index_event_key(3, 2)).len()
+        );
+        rest += &format!(
+            "(if (i32.gt_u (local.get $size) (i32.const 2000))
+               (then (call $kvRemove {in_table}))
+               (else (if (i32.gt_u (local.get $size) (i32.const 1400))
+                 (then (call $kvPut {in_table} (i32.const 40) (i32.const 5)))
+                 (else (if (i32.gt_u (local.get $size) (i32.const 800))
+                   (then (call $kvPut {open} (i32.const 368) (i32.const 11) (i32.const 40) (i32.const 5))))))))\n"
         );
     } else if load == Load::Memory {
         rest += &format!(
@@ -955,8 +981,10 @@ fn opening(prefix: &[u8]) -> Vec<u8> {
 /// Given an index event it puts row `e` through handle 0, reads the row
 /// `s` of the account beside it through handle 1, and keeps what that
 /// read answered as row `r` (the size in 8 bytes, then 8 bytes of the
-/// value). Called by any other method (in a transaction) it puts row `t`
-/// through handle 0.
+/// value). Before that it calls `importHandles` and fails unless the list
+/// is empty (no bytes): nothing can have been handed to an index service.
+/// Called by any other method (in a transaction) it puts row `t` through
+/// handle 0.
 fn starting(beside: u8) -> Vec<u8> {
     let method_at = method_at();
     assemble(format!(
@@ -969,6 +997,7 @@ fn starting(beside: u8) -> Vec<u8> {
   (func $called (param i64 i64 i32)
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {index}))
       (then
+        (if (i64.ne (call $importHandles (i32.const 61000) (i32.const 256)) (i64.const 0)) (then unreachable))
         (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
         (i64.store (i32.const 64)
           (call $kvGet (i32.const 1) (i32.const 20) (i32.const 2) (i32.const 72) (i32.const 8) (i32.const 0)))
@@ -2877,6 +2906,44 @@ fn an_index_services_starting_handles_are_of_its_threads_database() {
         )),
         "{error}"
     );
+}
+
+/// THE TABLE OF FAILED EVENTS IS THE NODE'S, in every `events` database:
+/// a service's put or remove under the table's prefix is refused
+/// (`check_not_failed_events_table`). No index service reaches the table
+/// to write: handle 0 is under its own account, and handle 1 only reads.
+/// A transaction does. `events0` is the write-only database, and a
+/// service that may open databases opens it by its number and writes it:
+/// its put of a key of the table and its remove of that key are refused
+/// in the guard's words, and its put of the first key above the table is
+/// taken.
+#[test]
+fn a_service_cannot_write_the_table_of_failed_events() {
+    let table = psio::to_key(&psibase::failed_index_event_prefix());
+    let mut above = table.clone();
+    *above.last_mut().unwrap() = 1;
+    let mut node = Node::new("failed-table", Mode::Inline);
+    node.produce_genesis(Load::Events0);
+    let bc = node.begin();
+    // The first key above the table: the put is taken
+    let (trace, result) = bc.push_transaction(transaction_of(1, 1000), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    // A key of the table: the put is refused, and so is the remove
+    for (n, action, what) in [(2, 1600, "put"), (3, 2200, "remove")] {
+        let (_, result) = bc.push_transaction(transaction_of(n, action), true, true);
+        let error = result
+            .expect_err(&format!("the {what} of a key of the table was taken"))
+            .to_string();
+        assert!(
+            error.contains("the table of failed events is written by the node only"),
+            "{what}: {error}"
+        );
+    }
+    let (block, _) = node.finish(&bc);
+    assert_eq!(block.transactions.len(), 1);
+    let rows = node.rows(DbId::WriteOnly);
+    assert_eq!(rows.get(&above).map(Vec::as_slice), Some(&b"hello"[..]));
+    assert!(!rows.keys().any(|key| key.starts_with(&table)));
 }
 
 /// AN INDEX SERVICE IS ALONE WITH ITS DATABASE: EVERY CALL IS REFUSED,
