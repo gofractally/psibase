@@ -832,6 +832,24 @@ def self_test():
         if got != expected:
             failed += 1
             say('self-test: wrong words for a difference: %r, not %r' % (got, expected))
+    # A RUN THAT ENDS IN AN ERROR OF PYTHON'S, with no answer of the tool's, is told as that
+    # and in words. A rule taken out of the tool then shows as a line of this self-test, each
+    # case saying what it found, and not as a traceback that names no rule.
+    def no_answer(argv):
+        return {}['no-such-row']
+
+    tool = globals()['main']
+    globals()['main'] = no_answer
+    try:
+        code, lines = told(['SOURCE_DIR', 'SCRATCH_DIR'])
+    except KeyError:
+        code, lines = None, []
+    finally:
+        globals()['main'] = tool
+    if code != 70 or not lines or 'KeyError' not in lines[-1] or 'no-such-row' not in lines[-1]:
+        failed += 1
+        say('self-test: a run that ended in an error of Python\'s was not told as that, in '
+            'words: ended %r, said %r' % (code, lines[-1:]))
     failed += self_test_on_a_tree()
     if failed:
         return 1
