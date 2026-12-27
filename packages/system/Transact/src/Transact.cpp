@@ -107,11 +107,14 @@ namespace SystemService
       //            before anything of it has run) to the return of its
       //            last action (`closeStorageWindow`);
       //   system   the spans inside the window in which the system works
-      //            on its own account (`SystemStorage`): telling the
-      //            resource service who pays, which may take the payer's
-      //            fuel escrow and make its credit row, the charge for
-      //            bandwidth, and what the resource service brackets
-      //            itself (`systemWrite`), again the taking of an escrow.
+      //            on its own account (`SystemStorage`): every call made
+      //            to the billing service there (telling it that a
+      //            transaction starts, where it may bring its figures up
+      //            to the block being built; telling it who pays, which
+      //            may take the payer's fuel escrow and make its credit
+      //            row; the charge for bandwidth), and what the billing
+      //            service brackets itself (`systemWrite`), again the
+      //            taking of an escrow.
       //
       // The user's is the window less the system's: every write of the
       // transaction's actions and of the checks of their authority, which
@@ -1616,7 +1619,14 @@ namespace SystemService
          // set last holds.
          psibase::raw::setMaxCpuTime(runLimit());
          if (auto service = billing())
+         {
+            // The system's own, like every call of the interface made
+            // inside the window: what a billing service stores in one is
+            // no account's. (It may bring its figures up to the block
+            // being built here, in the first call a block makes of it.)
+            SystemStorage sys;
             to<VirtualServer>(*service).prestartTx(trxSender.value());
+         }
       }
 
       for (auto act : trx.actions())

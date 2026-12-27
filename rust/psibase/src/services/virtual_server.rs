@@ -45,6 +45,16 @@
 //! transaction applied while the service is named, those too. None of 2
 //! to 7 is made in the two transactions of the next section.
 //!
+//! WHAT A BILLING SERVICE STORES IN ANY CALL OF THE INTERFACE IS THE
+//! SYSTEM'S OWN: no account is charged for it. 2, 3 and 4 are made before
+//! a transaction's first action has returned: `transact` takes what the
+//! service stored in them out of what that action is told to have stored,
+//! and tells it in `system` of 6. What it stores in 5 and 6 is told in 7.
+//! What it stores in 7, and in 1, is told to nobody: a service knows its
+//! own rows. (So a service may bring its figures up to the block being
+//! built in the first call a block makes of it, which is 2, and its rows
+//! are nobody's charge.)
+//!
 //! # Two transactions call no billing service
 //!
 //! A call that aborts fails the transaction it is made in, and a billing

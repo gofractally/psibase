@@ -310,7 +310,10 @@ pub fn start_billing(service: AccountNumber) {
 //   window   from the start of the transaction to the return of its last
 //            action;
 //   system   the spans inside the window in which the system works on its
-//            own account.
+//            own account: every call made to the billing service there
+//            (`prestartTx`, `setBillableAcc`, `useNetSys`), the record of
+//            the transaction, and what the billing service brackets
+//            itself (`systemWrite`).
 // The user's is the window less the system's, told root action by root
 // action. Everything after the window is the system's.
 
@@ -948,6 +951,11 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     if enforce_auth {
         arm_run_limit();
         if let Some(billing) = billing() {
+            // The system's own, like every call of the interface made
+            // inside the window: what a billing service stores in one is
+            // no account's. (It may bring its figures up to the block
+            // being built here, in the first call a block makes of it.)
+            let _system = SystemStorage::begin();
             billing.prestartTx(trx_sender);
         }
     }

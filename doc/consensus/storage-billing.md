@@ -190,6 +190,31 @@ kind of execution it is. There is no separate rule for "outside a
 transaction": a callback or a query has a context of its own, which started
 at zero.
 
+## What a billing service stores in its calls
+
+Where its row names a billing service, `transact` tells it at a
+transaction's end what each root action stored and, apart, what the system
+stored on its own account (`finishTx`). **What a billing service stores in
+any call of the interface is the system's own** (gofractally/psibase#3478):
+no account is charged for it.
+
+Three calls of the interface are made before a transaction's first root
+action has returned: `prestartTx`, `setBillableAcc` and `useNetSys`.
+`transact` reads the counters before and after each of the three, takes
+what moved between the two readings out of what the first root action is
+told to have stored, and adds it to the system's bytes of the settlement.
+The other calls come after the last root action has returned, where
+everything is the system's.
+
+(`prestartTx` had no such readings before: what a billing service stored
+in it was told as the first root action's, and charged to its payer. A
+billing service that brings its figures up to the block being built does
+so in the first call a block makes of it, which is `prestartTx`.)
+
+The readings are two native calls and nothing else: no service is called
+for them, and no row is written. Both forms of `transact` read at the same
+points.
+
 ## A block's start
 
 The node's own transaction at the start of a block (its form is given in

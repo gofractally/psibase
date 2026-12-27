@@ -315,6 +315,12 @@ action every billing service answers are listed in one place, the head of
 `rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
 with no change to Transact.
 
+What a billing service stores in any call of the interface is the system's own: no account is
+charged for it. Three of the calls are made before a transaction's first action has returned
+(`prestartTx`, `setBillableAcc`, `useNetSys`); what the service stores in them is taken out
+of what that action is told to have stored and told with the system's bytes of the
+settlement.
+
 ### A billing service cannot stop the chain
 
 A billing service is a network's own code, and a call that fails takes with it the
