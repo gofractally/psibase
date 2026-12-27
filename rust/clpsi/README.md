@@ -481,8 +481,12 @@ view (asked of each candidate's site: those named with `--dev`, and
 tokens, ipfs, vserver, accounts, auth-sig; the chain keeps no list of such
 apps yet), and the accounts whose keys the vault holds. Any other app is
 opened by naming it (`clpsi <app>`), or listed where it is named with
-`--dev`: that is the road meanwhile. An app is opened by its row or
-its number; `F1` comes back to the home screen. Every app that was opened
+`--dev`: that is the road meanwhile. A row reads the name a person knows
+the app by, where the one list of names has one
+(`rust/psibase_client_plugin/apps.txt`: Wallet, Files, Resources, Accounts,
+Sign-in & security), and its account's name where it has none. An app is
+opened by its row or its number; `F1` comes back to the home screen. Every
+app that was opened
 stays live behind the one in front: its plugin keeps its tables current,
 its view keeps its place. When a plugin in the background emits the event
 `notice(text)` (the convention for "the user would want to know": the

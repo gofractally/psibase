@@ -1337,6 +1337,16 @@ impl App {
         };
         line(1, heading, 15, term::style::BOLD);
         let digits = count.to_string().len();
+        // (The names' column: two cells wider than the longest name of the
+        // list, and 14 at least. What is said of an open app stands after
+        // it, in one column in every row.)
+        use psibase_client_plugin::apps::name_of;
+        let names = self
+            .available
+            .iter()
+            .map(|service| name_of(service).chars().count())
+            .max()
+            .map_or(14, |longest| (longest + 2).max(14));
         if self.available.is_empty() {
             line(
                 HOME_FIRST_ROW,
@@ -1350,9 +1360,9 @@ impl App {
             let open = self.open.iter().any(|o| o == service);
             let mark = if i == self.home_selected { "▸" } else { " " };
             // (By the name a person reads, where the app has one: the one list, psibase_client_plugin::apps.)
-            let name = psibase_client_plugin::apps::name_of(service);
+            let name = name_of(service);
             let text = format!(
-                "{mark} {:>digits$}  {name:<14}{}",
+                "{mark} {:>digits$}  {name:<names$}{}",
                 i + 1,
                 if open {
                     "open, live in the background"
@@ -2971,6 +2981,131 @@ mod tests {
             [
                 "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit",
                 "↑↓ Enter or a number: open   u switch   s another account   o sign out   q quit",
+            ]
+        );
+    }
+
+    /// A terminal of 100 columns at clpsi's own list of the apps `listed`,
+    /// alice signed in. `open`: those open behind the list; the person came
+    /// to the list from the first of them by the home key.
+    fn at_a_list_of(
+        name: &str,
+        listed: &[&str],
+        open: &[&str],
+    ) -> (Driver, crate::driver::tests::OwnHome, App) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        let (mut driver, _plugin, home) =
+            crate::driver::tests::a_driver_at(dir, true, "alice", "shop");
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let listed = listed.iter().map(|app| app.to_string()).collect();
+        let mut app = App::new(&mut driver, 1, false, listed, "psibase.test", (100, 24));
+        for view in open {
+            driver.open_view(1, view, Box::new(Fake::default()));
+        }
+        app.open = open.iter().map(|app| app.to_string()).collect();
+        if let Some(front) = open.first() {
+            app.front = Some(front.to_string());
+            app.settle(&mut driver);
+            press(&mut app, &mut driver, &["F1"]);
+        }
+        (driver, home, app)
+    }
+
+    /// The rows of clpsi's own list as the screen has them, from its first
+    /// column on.
+    fn rows_read(app: &App, driver: &Driver) -> Vec<String> {
+        let text = app.grid(driver).to_text();
+        text.lines()
+            .skip_while(|line| !line.trim_start().starts_with("Your apps"))
+            .skip(1)
+            .take_while(|line| !line.trim_start().starts_with("Accounts: "))
+            .filter(|line| !line.trim().is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    /// ON CLPSI'S OWN LIST AN APP READS BY THE NAME A PERSON KNOWS IT BY,
+    /// which the one list of names gives (psibase_client_plugin's apps.txt),
+    /// never by its account's name where it has one there: the five apps
+    /// clpsi looks at unasked, handed over as an open hands them, read
+    /// Wallet, Files, Resources, Accounts, Sign-in & security. THE FAULT:
+    /// a row drawn by the account's name.
+    #[test]
+    fn on_clpsis_own_list_an_app_reads_by_the_name_a_person_knows_it_by() {
+        let listed = ["tokens", "ipfs", "vserver", "accounts", "auth-sig"];
+        let (driver, _home, app) = at_a_list_of("tui-rows-named", &listed, &[]);
+        assert_eq!(
+            rows_read(&app, &driver),
+            [
+                "  ▸ 1  Wallet",
+                "    2  Files",
+                "    3  Resources",
+                "    4  Accounts",
+                "    5  Sign-in & security",
+            ]
+        );
+    }
+
+    /// WHAT THE LIST SAYS OF AN APP THAT IS OPEN STANDS TWO CELLS AFTER THE
+    /// LONGEST NAME SHOWN, IN ONE COLUMN IN EVERY ROW: the wallet and the
+    /// sign-in app are open, and the second's name is 18 letters. THE FAULT:
+    /// the names' column 14 cells wide whatever the names are, so that the
+    /// long name runs into what is said of it.
+    #[test]
+    fn what_the_list_says_of_an_open_app_stands_clear_of_the_longest_name_in_one_column() {
+        let listed = ["tokens", "auth-sig"];
+        let (driver, _home, app) = at_a_list_of("tui-rows-open", &listed, &listed);
+        assert_eq!(
+            rows_read(&app, &driver),
+            [
+                "  ▸ 1  Wallet              open, live in the background",
+                "    2  Sign-in & security  open, live in the background",
+            ]
+        );
+    }
+
+    /// A LIST OF SHORT NAMES KEEPS ITS NAMES' COLUMN OF 14 CELLS: what is
+    /// said of an open app starts where it did before the column followed
+    /// the names. THE FAULT: the column two cells wider than the longest
+    /// name and no wider.
+    #[test]
+    fn a_list_of_short_names_keeps_its_names_column_of_14_cells() {
+        let listed = ["bank", "shop"];
+        let (driver, _home, app) = at_a_list_of("tui-rows-short", &listed, &listed);
+        assert_eq!(
+            rows_read(&app, &driver),
+            [
+                "  ▸ 1  bank          open, live in the background",
+                "    2  shop          open, live in the background",
+            ]
+        );
+    }
+
+    /// THE NAMES' COLUMN KEEPS ITS PLACE WHILE A LONG LIST SCROLLS: its width
+    /// is counted over every row of the list, in view or not. Three apps in
+    /// a window of two rows, the wallet and the files app open: with the
+    /// 18-letter name scrolled out, and with it in view, what is said of an
+    /// open app stands in the same column. THE FAULT: the width counted over
+    /// the rows in view.
+    #[test]
+    fn the_names_column_keeps_its_place_while_the_list_scrolls() {
+        let listed = ["tokens", "ipfs", "auth-sig"];
+        let (mut driver, _home, mut app) = at_a_list_of("tui-rows-scroll", &listed, &listed[..2]);
+        app.resize(&mut driver, (100, 10));
+        let before = rows_read(&app, &driver);
+        press(&mut app, &mut driver, &["Down", "Down"]);
+        assert_eq!(
+            [before, rows_read(&app, &driver)],
+            [
+                [
+                    "  ▸ 1  Wallet              open, live in the background",
+                    "    2  Files               open, live in the background",
+                ],
+                [
+                    "    2  Files               open, live in the background",
+                    "  ▸ 3  Sign-in & security",
+                ],
             ]
         );
     }
