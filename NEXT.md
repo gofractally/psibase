@@ -271,7 +271,7 @@ tests (460 passed, 1 ignored) and its command tests (13); every test program of
 `psibase_broker` (117, 3, 13, 13, 13, 1; none failed); the formatting check and the tree's
 other quick checks. At the merges before those: the `psibase` tool's tests of the guest
 reading and of deploying an app (42); the exchange plugin's and its mock's tests (304, none
-failed); on an x86_64 Linux machine the node's `system_services` (23) and `deployment_root`
+failed); on an x86_64 Linux machine the node's `deployment_root` (23) and `system_services`
 (64 passed, 4 ignored) test programs. The snapshot test was run by its writer on the same
 machine, on the file as it is here. NOT run on this tip when this was written: the whole build
 and every C++ test (ordered on the Linux build machine with this tip), a plugin compiled with
