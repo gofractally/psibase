@@ -193,10 +193,12 @@ const made = (user = "alice") => {
     inner.broker = broker;
     inner.start = async () => undefined;
 
+    /** EVERY PAYLOAD THAT IS SENT ON ANY CHANNEL, in order: the channel's app and the payload's kind. */
+    const told: string[] = [];
     /** A page of `app` (its channel, as the frame makes it for the app's own page). */
     const page = (app: string, over: Partial<Channel> = { page: true }) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, ...over, send: (payload) => void said.push(payload) };
+        const channel: Channel = { app, ...over, send: (payload) => void (said.push(payload), told.push(`${app}: ${payload.kind}`)) };
         let calls = 0;
         const replies = () => said.flatMap((p) => (p.kind === "reply" ? [p.ok ? `${p.id} ok ${p.json}` : `${p.id} ${p.source} ${p.code ?? "-"} ${p.message}`] : []));
         return {
@@ -204,8 +206,6 @@ const made = (user = "alice") => {
             said,
             states: () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : [])),
             replies,
-            /** How often the page was told that its app was updated, and in which blocks. */
-            updated: () => said.flatMap((p) => (p.kind === "app-updated" ? [p.block] : [])),
             events: () => said.flatMap((p) => (p.kind === "event" ? [p.name] : [])),
             /** The requests the app's plugin asked this page to show. */
             presents: () => said.flatMap((p) => (p.kind === "present" ? [p.request] : [])),
@@ -262,7 +262,7 @@ const made = (user = "alice") => {
         inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, confirm: false, method: "cancelled", json: "{}" }] }));
     /** What was sent on the connection now, each request as it was asked. */
     const sent = () => connections.at(-1)!.sent;
-    return { host, inner, node, broker, runs, starts, page, socket, connections, logs, timers, clock, hostCall, subscribes, letsGo, sent };
+    return { host, inner, node, broker, runs, starts, page, told, socket, connections, logs, timers, clock, hostCall, subscribes, letsGo, sent };
 };
 
 /** The app's page is open and answered by version 1; the host hears the node from block 10 on. */
@@ -275,6 +275,7 @@ const running = async (app = "shop", hears = true) => {
     // (What is looked at from here on is what follows.)
     h.node.asked.length = 0;
     open.said.length = 0;
+    h.told.length = 0;
     return { h, open };
 };
 /** The app is upgraded on the network in `block` (`version` null: its site is removed), and the node tells whoever listens. */
@@ -323,7 +324,7 @@ describe("an app's client plugin was upgraded on the network while a host runs t
     });
 });
 
-describe("the node tells of a changed site: the host notes it, tells the app's open pages once, and fetches nothing", () => {
+describe("the node tells of a changed site: the host notes it, sends nothing on any channel, and fetches nothing", () => {
     it("AN APP THIS HOST DOES NOT RUN: nothing is asked of the node, no page is told anything, and nothing is kept of it (anybody can make every host hear one by writing to their own site)", async () => {
         const { h, open } = await running();
         const before = open.said.length;
@@ -339,44 +340,45 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
         expect(await next.call()).toBe('1 ok "v1"');
     });
 
-    it("THE APP IT RUNS: nothing is fetched and nothing restarted for the event itself; the app's open pages are told ONCE that it was updated, and a page of another app is told nothing", async () => {
+    it("THE APP IT RUNS: nothing is fetched and nothing restarted for the event itself, and NOTHING IS SENT ON ANY CHANNEL: not to the app's open pages, not to a page of another app", async () => {
         const { h, open } = await running();
-        const second = h.page("shop");
-        const other = h.page("tokens");
         h.node.serves.set("tokens", 1);
-        await second.connect();
-        await other.connect();
+        // (A second page of the app, and a page of another app.)
+        await h.page("shop").connect();
+        await h.page("tokens").connect();
         h.node.asked.length = 0;
+        h.told.length = 0;
         upgraded(h, "shop", 12);
-        // A second change while the file is still the one from before the first: not told again.
+        // A second change, while the file is still the one from before the first.
         upgraded(h, "shop", 13, 3);
         await idle();
-        expect(open.updated()).toEqual([12]);
-        expect(second.updated()).toEqual([12]);
-        expect(other.updated()).toEqual([]);
+        expect(h.told).toEqual([]);
         expect(h.node.asked).toEqual([]);
         expect(h.starts).toEqual(["shop v1", "tokens v1"]);
         // The page goes on being answered by what runs: the event replaced nothing.
         expect(await open.call()).toBe('1 ok "v1"');
     });
 
-    it("told again for a change that comes AFTER the app's file was asked for again and found the same", async () => {
-        const { h, open } = await running();
+    it("A CHANGE THAT COMES AFTER the app's file was asked for again and found the same: nothing is sent for it either, and the app is marked again (the next page asks at that block)", async () => {
+        const { h } = await running();
         h.socket.events(12, [filesSite("shop")]);
         h.socket.head(12);
         await h.page("shop").connect();
         expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        h.told.length = 0;
         h.socket.events(14, [filesSite("shop")]);
-        expect(open.updated()).toEqual([12, 14]);
+        expect(h.told).toEqual([]);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12', 'shop if not "file-1" at 14']);
     });
 
     it("`sites` tells of ONE FILE: the plugin's path marks the app, an EMPTY path (some file, whose path did not fit) marks it, and any other file of the site does not", async () => {
         for (const [path, asks] of [["/client/client-plugin.wasm", true], ["", true], ["/index.html", false], ["/client/client-plugin.wasm.map", false]] as const) {
-            const { h, open } = await running("profiles");
+            const { h } = await running("profiles");
             h.node.serves.set("profiles", 2);
             h.node.head = 12;
             h.socket.events(12, [sitesFile("profiles", path)]);
-            expect(open.updated(), path).toEqual(asks ? [12] : []);
+            expect(h.told, path).toEqual([]);
             const next = h.page("profiles");
             await next.connect();
             expect(h.node.asked, path).toEqual(asks ? ['profiles if not "file-1" at 12'] : []);
@@ -385,7 +387,7 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
     });
 
     it("an event that is neither (another event of the same services, another service's) marks nothing", async () => {
-        const { h, open } = await running();
+        const { h } = await running();
         const files = filesSite("shop");
         const site = sitesFile("shop", "");
         h.socket.events(12, [
@@ -398,7 +400,7 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
             { ...files, data: Uint8Array.of(1, 2, 3) },
             { ...site, data: Uint8Array.of(1, 2, 3) },
         ]);
-        expect(open.updated()).toEqual([]);
+        expect(h.told).toEqual([]);
         await h.page("shop").connect();
         expect(h.node.asked).toEqual([]);
     });
@@ -614,11 +616,12 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         await dock.connect();
         h.socket.open(10);
         dock.said.length = 0;
+        h.told.length = 0;
         upgraded(h, "shop", 12);
+        // (The change itself sends nothing, on this channel as on every other.)
+        expect(h.told).toEqual([]);
         await h.page("shop", { shell: "home", page: true }).connect();
         expect(dock.states()).toEqual([]);
-        // (Told that the app was updated, as every channel of the app is.)
-        expect(dock.updated()).toEqual([12]);
         expect(await dock.call()).toBe('1 ok "v2"');
     });
 
@@ -911,8 +914,9 @@ describe("an app that had no client plugin has one now; an app whose plugin runs
         expect(open.states()).toEqual(["starting", "stale: shop has no client plugin"]);
         h.socket.open(10, "tokens");
         h.node.asked.length = 0;
+        h.told.length = 0;
         upgraded(h, "shop", 12, 1);
-        expect(open.updated()).toEqual([12]);
+        expect(h.told).toEqual([]);
         const next = h.page("shop");
         await next.connect();
         expect(h.node.asked).toEqual(["shop if not - at 12"]);
@@ -1029,12 +1033,13 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         const wallet = h.page("tokens");
         await wallet.connect();
         wallet.said.length = 0;
+        h.told.length = 0;
         upgraded(h, "tokens", 12);
+        expect(h.told).toEqual([]);
         await h.page("exchange").connect();
         expect(h.node.asked).toEqual([]);
         expect(h.starts).toEqual(["exchange v1", "tokens v1"]);
         expect(wallet.states()).toEqual([]);
-        expect(wallet.updated()).toEqual([12]);
         expect(await wallet.call()).toBe('1 ok "v1"');
     });
 
