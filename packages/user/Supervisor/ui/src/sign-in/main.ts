@@ -926,13 +926,20 @@ const resumeHandOver = async (): Promise<boolean> => {
         try {
             // (The destination is the app the record was kept for: compared above. And this page's record is told of
             // the login where it is made, as everywhere a sign-in page signs an app in.)
-            // AND OF THE KEY THAT SIGNED IT (device.ts `loginProvingKey`; gofractally/psibase#3411): the vault's own
-            // page derived it with the passkey, which was not used on this page, so nothing here wrote the two
-            // numbers the record has for the account. A login the network took proves the key kept here is the
-            // account's present one: the record then names the network's numbers. This line hands the rule the
-            // page's two doings and decides nothing.
+            // AND OF THE KEY THAT SIGNED IT (device.ts `loginProvingKey`; gofractally/psibase#3411, #3418): the vault's
+            // own page derived it with the passkey, which was not used on this page, so nothing here wrote the two
+            // numbers the record has for the account. THIS LOGIN, THE OWED ONE, IS SIGNED ANEW by the key just
+            // placed: the first try failed for want of the key, which leaves no token kept for the app and the
+            // account, and host:login either makes a login from a kept token or signs it (Host plugin
+            // login/src/kept_token.rs). A login the network took that a key signed proves the key kept here is the
+            // account's present one, and the record then names the network's numbers. ONE MADE FROM A KEPT TOKEN
+            // PROVES NOTHING OF THE KEY: the rule is handed the token kept (`tokenFor`), asks for it just before the
+            // login, and tells the record only where there was none. NOT CLOSED: a token another tab on these pages
+            // keeps between that read and the plugin's own, one call wide (the rule's own words say what it would
+            // cost). This line hands the rule the page's three doings and decides nothing.
             await loginProvingKey(account, {
                 keysNow: (name) => fetchRecord(siblingOrigin("auth-sig"), name, loadGuestSession()?.token),
+                keptToken: () => tokenFor(destination.app, account),
                 login: async () => {
                     await loginFor(destination.app, account);
                     rememberChoice(destination.app, account);

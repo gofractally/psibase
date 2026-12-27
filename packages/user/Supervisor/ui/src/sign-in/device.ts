@@ -699,27 +699,68 @@ export const rememberPresentKey = (account: string, now: KeysNow | undefined): v
 export interface OwedLogin {
     /** The account's key record as the network names it now (`fetchRecord`). */
     keysNow(account: string): Promise<KeysNow | undefined>;
-    /** The app's login is made as the account, signed by the key the vault's frame under this page keeps. */
+    /** The token host:auth keeps for the app and the account at this moment (`tokenFor`). Nothing: none is kept. */
+    keptToken(): Promise<string | undefined>;
+    /** The app's login is made as the account (`loginFor`): signed by the key the vault's frame under this page keeps, WHERE NO TOKEN IS KEPT FOR IT. */
     login(): Promise<void>;
 }
 
 /**
  * THE LOGIN THAT WAS OWED IS MADE (main.ts `resumeHandOver`; gofractally/psibase#3252), AND THE RECORD IS TOLD WHAT IT
- * PROVED. The vault's own page derived the account's key with its passkey and handed it to the vault's frame under
- * this page; no passkey was used on this page, so nothing here wrote the record. It kept the numbers from before:
- * after a key change on another device, the numbers of a key this device no longer holds. The accounts' check then
- * marked the account as not held (`recheckDevice`), and the screen for replaced keys was shown on a device that holds
- * the present key.
+ * PROVED (gofractally/psibase#3418). FOR THAT LOGIN ALONE: no other login is to be handed to this function.
  *
- * A LOGIN THE NETWORK TOOK, SIGNED BY THE KEY KEPT HERE, PROVES THAT KEY IS THE ACCOUNT'S PRESENT ONE. So the two
- * numbers are read BEFORE the login is made (a key change after it is then not taken for the key that signed), and
- * written only AFTER it was made. A login that fails proves nothing: its failure is the caller's and the record
- * stands. A network that does not say its numbers stops no login: the record stands, and is told the next time.
+ * The vault's own page derived the account's key with its passkey and handed it to the vault's frame under this page;
+ * no passkey was used on this page, so nothing here wrote the record. It kept the numbers from before: after a key
+ * change on another device, the numbers of a key this device no longer holds. The accounts' check then marked the
+ * account as not held (`recheckDevice`), and the screen for replaced keys was shown on a device that holds the present
+ * key.
+ *
+ * A LOGIN THE NETWORK TOOK, SIGNED BY THE KEY KEPT HERE, PROVES THAT KEY IS THE ACCOUNT'S PRESENT ONE: it is signed
+ * for the key the network names, and the node checks the signature. So the two numbers are read BEFORE the login is
+ * made (a key change after it is then not taken for the key that signed), and written only AFTER it was made.
+ *
+ * NOT EVERY LOGIN IS SIGNED. host:login makes one from the token host:auth keeps for the app and the account wherever
+ * the node still takes it, and then NO KEY SIGNS (Host plugin login/src/kept_token.rs `login`, lines 88 to 99). A LOGIN
+ * MADE FROM A KEPT TOKEN PROVES NOTHING OF THE KEY IN THE FRAME. The owed login is signed anew, by three things read
+ * (the lines are this commit's):
+ * - It is owed only where the first try failed for want of the key (enter.ts `owesLogin`). Those words are said in one
+ *   place, where the vault answers a request to sign with "no key" (supervisor.ts `sign`), and a login comes there
+ *   only by its one signature (Transact plugin query-auth/src/lib.rs 134-135; AuthSig plugin src/lib.rs 109-124; Host
+ *   plugin crypto/src/lib.rs 91-98). Both ways `loginFor` has into host:login go by that one rule (login/src/adopt.rs
+ *   79-106; adopt-tries.ts `loggingIn`).
+ * - The rule signs only where no kept token was taken: none was kept, or the node refused the one kept, and host:auth
+ *   then dropped its row (auth/src/cookie.rs `set_session`, 131-136; auth/src/lib.rs 103-105). So the first try left
+ *   NO token kept.
+ * - That row has one writer, a login the node took (cookie.rs 127-130), which the host's own plugins alone may ask
+ *   for (auth/src/lib.rs 141-144) and host:login alone does (login/src/session.rs 31-33).
+ * So when the visitor is back the row is empty still and the login is signed by the key that was just placed, UNLESS
+ * ANOTHER DOCUMENT that shares this host's storage (another tab on these pages) logged the same account in to the same
+ * app meanwhile.
+ *
+ * THEREFORE THE RULE: the token kept is asked for LAST, just before the login (`keptToken`), and THE RECORD IS TOLD
+ * ONLY WHERE NONE WAS KEPT. Where one was kept, or it could not be asked for, the login is made all the same and the
+ * record stands: nothing proves that a key signed. (One that was kept and is then refused is signed anew as well; the
+ * page cannot tell the two apart, and keeps to the safe side.)
+ *
+ * NOT CLOSED, AND NOT BY CONSTRUCTION: a token another document keeps between this page's read and the plugin's own
+ * read is still taken for none. That is one call wide, where it was as wide as the visit to the vault's own page.
+ * Closing it whole needs host:login to say how it logged in, which it does not (not built).
+ * WHAT IT WOULD COST A PERSON, and only where the key the vault's page handed over is besides not the account's
+ * present one: the record says the key is held when it is not. Nothing says "replaced"; the next thing they sign
+ * fails for want of the key, and the account's passkey puts it right.
+ *
+ * A login that fails proves nothing: its failure is the caller's and the record stands. A network that does not say
+ * its numbers stops no login, and the record stands. (No later login tells it: the ones that follow are signed by the
+ * key now kept, or made from the token this one left, and none of them is owed.)
  */
 export const loginProvingKey = async (account: string, does: OwedLogin): Promise<void> => {
     const now = await does.keysNow(account).catch(() => undefined);
+    const noneKept = await does.keptToken().then(
+        (token) => token === undefined,
+        () => false,
+    );
     await does.login();
-    rememberPresentKey(account, now);
+    if (noneKept) rememberPresentKey(account, now);
 };
 
 /** What `replaceKeyHere` is handed of the page. */

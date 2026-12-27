@@ -7,6 +7,9 @@
 // - THE LOGIN THAT WAS OWED (main.ts `resumeHandOver`; gofractally/psibase#3252). The vault's own page derived the
 //   present key with the passkey and handed it to the vault's frame under the sign-in page, the login was made with
 //   it, and the record kept the numbers from before: `loginProvingKey`, `rememberPresentKey`.
+//   ONLY A LOGIN A KEY SIGNED PROVES THE KEY. host:login makes one from a token host:auth keeps wherever the node
+//   still takes it, and then no key signs (Host plugin login/src/kept_token.rs). So the record is told only where no
+//   token was kept as the login was about to be made: held below against that rule, played.
 // - "SIGN OUT OTHER DEVICES" PRESSED HERE (manage.ts `rotateActive`). The record was told last, after a wait and
 //   after the vault's frame took the key: `replaceKeyHere`.
 //
@@ -125,14 +128,22 @@ describe("what the record is told of a key that proved to be the account's prese
 });
 
 describe("the login that was owed, made with the key the vault's own page handed over (`loginProvingKey`)", () => {
-    /** The page, played: what it was asked to do, in order, and what the record said of alice's signing key as the login was made. */
-    const played = (facts: { now?: KeysNow | "fails"; login?: Error } = {}) => {
+    /**
+     * The page, played: what it was asked to do, in order, and what the record said of alice's signing key as the login
+     * was made. `token`: what host:auth keeps for the app and alice as the login is about to be made (nothing: none).
+     */
+    const played = (facts: { now?: KeysNow | "fails"; token?: string | "fails"; login?: Error } = {}) => {
         const did: string[] = [];
         const run = loginProvingKey("alice", {
             keysNow: async (account) => {
                 did.push(`reads ${account}`);
                 if (facts.now === "fails") throw new Error("Could not read the account.");
                 return "now" in facts ? facts.now : now;
+            },
+            keptToken: async () => {
+                did.push("asks for the token kept");
+                if (facts.token === "fails") throw new Error("The plugins did not answer.");
+                return facts.token;
             },
             login: async () => {
                 did.push(`logs in, the record at ${entry("alice")?.activeSeq}`);
@@ -141,14 +152,51 @@ describe("the login that was owed, made with the key the vault's own page handed
         });
         return { run, did };
     };
+    /** The page's three doings in their order: the numbers, THEN the token kept, and the login straight after it. */
+    const ASKED = ["reads alice", "asks for the token kept", "logs in, the record at 0"];
 
-    it("THE LOGIN WAS MADE: the record names the network's numbers. They are read BEFORE the login and written only AFTER it", async () => {
+    it("THE LOGIN WAS MADE, AND NO TOKEN WAS KEPT FOR IT: a key signed it, and the record names the network's numbers. They are read BEFORE the login and written only AFTER it", async () => {
         put([behind, bob]);
         const { run, did } = played();
         await run;
-        expect(did).toEqual(["reads alice", "logs in, the record at 0"]);
+        expect(did).toEqual(ASKED);
         expect(entry("alice")).toEqual(upToDate);
         expect(entry("bob")).toEqual(bob);
+    });
+
+    it("A TOKEN WAS KEPT for the app and the account as the login was about to be made: the login is made all the same, and THE RECORD STANDS. A login made from a kept token is signed by no key and proves nothing of the one kept here", async () => {
+        for (const before of [behind, { ...behind, held: false }]) {
+            put([before, bob]);
+            const was = kept();
+            const { run, did } = played({ token: "a token another document kept" });
+            await run;
+            expect(did, String(before.held)).toEqual(ASKED);
+            expect(kept(), String(before.held)).toBe(was);
+        }
+    });
+
+    it("THE TOKEN KEPT CANNOT BE ASKED FOR (the plugins do not answer): the login is made all the same, and the record stands. Nothing proves that a key signed", async () => {
+        put([behind, bob]);
+        const was = kept();
+        const { run, did } = played({ token: "fails" });
+        await run;
+        expect(did).toEqual(ASKED);
+        expect(kept()).toBe(was);
+    });
+
+    it("THE TOKEN IS ASKED FOR JUST BEFORE THE LOGIN, after the numbers: one that another document keeps while the network is asked is seen, and the record stands", async () => {
+        put([behind, bob]);
+        const was = kept();
+        let row: string | undefined;
+        await loginProvingKey("alice", {
+            keysNow: async () => {
+                row = "kept while the network was asked";
+                return now;
+            },
+            keptToken: async () => row,
+            login: async () => undefined,
+        });
+        expect(kept()).toBe(was);
     });
 
     it("AN ACCOUNT THE DOCK SIGNED OUT, where this login is made for it all the same: the record names the network's numbers and the account STAYS MARKED AS SIGNED OUT", async () => {
@@ -163,7 +211,7 @@ describe("the login that was owed, made with the key the vault's own page handed
         const failure = new Error("The account is frozen.");
         const { run, did } = played({ login: failure });
         await expect(run).rejects.toBe(failure);
-        expect(did).toEqual(["reads alice", "logs in, the record at 0"]);
+        expect(did).toEqual(ASKED);
         expect(kept()).toBe(before);
     });
 
@@ -173,9 +221,72 @@ describe("the login that was owed, made with the key the vault's own page handed
             const before = kept();
             const { run, did } = played({ now: silent });
             await run;
-            expect(did, String(silent)).toEqual(["reads alice", "logs in, the record at 0"]);
+            expect(did, String(silent)).toEqual(ASKED);
             expect(kept(), String(silent)).toBe(before);
         }
+    });
+});
+
+// HOST:LOGIN'S RULE, PLAYED (Host plugin login/src/kept_token.rs `login`). The token host:auth keeps for the app and the
+// account is used where the node still takes it, AND NO KEY SIGNS. Where none is kept, or the node refuses the one
+// kept (host:auth then drops its row), the login is signed anew by the key the vault's frame keeps for the key the
+// network names; it fails for want of the key where the frame keeps another.
+const hostLogin = (facts: { row?: string; taken?: string[]; frame: string; network: string }) => {
+    let row = facts.row;
+    const signedBy: string[] = [];
+    return {
+        keptToken: async () => row,
+        login: async () => {
+            if (row !== undefined && !(facts.taken ?? []).includes(row)) row = undefined;
+            if (row !== undefined) return;
+            if (facts.frame !== facts.network) throw new Error("No key for this account is kept in this browser (…). Sign in again.");
+            signedBy.push(facts.frame);
+            row = `the token of a login signed by ${facts.frame}`;
+        },
+        /** The keys that signed a login. */
+        signedBy,
+        /** host:auth's row as it stands. */
+        row: () => row,
+    };
+};
+
+describe("ONLY A LOGIN A KEY SIGNED PROVES THE KEY: `loginProvingKey` over host:login's rule, played", () => {
+    const owed = (host: ReturnType<typeof hostLogin>) => loginProvingKey("alice", { keysNow: async () => now, keptToken: host.keptToken, login: host.login });
+
+    it("ANOTHER DOCUMENT KEPT A TOKEN while the visitor was on the vault's own page, AND THE KEY CARRIED TO THE FRAME IS NOT THE NETWORK'S: the login is made, no key signed it, and the record is NOT told that the present key is held", async () => {
+        for (const before of [behind, { ...behind, held: false }]) {
+            put([before, bob]);
+            const was = kept();
+            const host = hostLogin({ row: "another tab's token", taken: ["another tab's token"], frame: "the key from before", network: "the present key" });
+            await owed(host);
+            expect([host.signedBy, host.row()], String(before.held)).toEqual([[], "another tab's token"]);
+            expect(kept(), String(before.held)).toBe(was);
+        }
+    });
+
+    it("NO TOKEN KEPT, and the frame keeps the present key: the login is signed anew by it, and the record is told", async () => {
+        put([behind, bob]);
+        const host = hostLogin({ frame: "the present key", network: "the present key" });
+        await owed(host);
+        expect(host.signedBy).toEqual(["the present key"]);
+        expect(entry("alice")).toEqual(upToDate);
+    });
+
+    it("NO TOKEN KEPT, and the frame was handed a key that is not the network's: the login fails for want of the key, and the record stands", async () => {
+        put([behind, bob]);
+        const was = kept();
+        const host = hostLogin({ frame: "the key from before", network: "the present key" });
+        await expect(owed(host)).rejects.toThrow(/No key for this account/);
+        expect(kept()).toBe(was);
+    });
+
+    it("A TOKEN KEPT THAT THE NODE NO LONGER TAKES: the login is signed anew, yet the page saw a token and cannot know that it was refused. THE SAFE SIDE: the record is not told", async () => {
+        put([behind, bob]);
+        const was = kept();
+        const host = hostLogin({ row: "a token from before", taken: [], frame: "the present key", network: "the present key" });
+        await owed(host);
+        expect(host.signedBy).toEqual(["the present key"]);
+        expect(kept()).toBe(was);
     });
 });
 
@@ -221,8 +332,8 @@ describe("THE FAULT THIS ENDS: the accounts' check (`recheckDevice`) on a device
         vi.unstubAllGlobals();
     });
 
-    /** The owed login as the page makes it: the numbers are the node's. */
-    const owedLogin = (login: () => Promise<void>) => loginProvingKey("carol", { keysNow: (account) => fetchRecord(AUTH, account, "t"), login });
+    /** The owed login as the page makes it: the numbers are the node's, and no token is kept for it (the first try's failure left none). */
+    const owedLogin = (login: () => Promise<void>) => loginProvingKey("carol", { keysNow: (account) => fetchRecord(AUTH, account, "t"), keptToken: async () => undefined, login });
 
     it("AFTER THE OWED LOGIN the check leaves the account HELD, with the network's numbers: the device holds its present key", async () => {
         await owedLogin(async () => undefined);
