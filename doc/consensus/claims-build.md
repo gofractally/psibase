@@ -5484,7 +5484,18 @@ node asks them is below ("What a check costs a node").
       `a_change_is_numbered_for_the_block_it_is_asked_in` in the producers.
     - A row of a state delta is not held to the row before it: the status row of a
       delta is the node's own write of the block that made it, where the consensus in
-      office may have changed. It is held to its form and its key, as before.
+      office may have changed. It is held to its form and its key, as before. AND A
+      DELTA DOES NOT REMOVE IT (gofractally/psibase#3430): the node writes the row
+      where every block ends and no service removes it in a block, so the delta of
+      no block has its removal, and a delta that has it is refused where a joiner
+      applies it, as the removal of a row the node alone writes is (`state delta:
+      native table 1: Unrecognized key in nativeConstrained`;
+      `native_functions::verify_native_row_of_delta`). It is the row's own key that
+      is refused, as in a block: a block's removal at another key of the table is
+      taken and leaves a remove record (`state-deltas.md`, "a removal of a row that
+      never was"), which a joiner takes too. Test (`tests/state_deltas.rs`):
+      `a_delta_does_not_remove_the_status_row`. The native node program written in
+      C++ takes the removal (4.9).
 
     A NODE READING ITS OWN STATE asks the same of the limits its state's consensus
     announces, as a change from the all-zero limits a chain starts with
@@ -7756,7 +7767,10 @@ step, from this text and the vector files:
   pending with the number the put wrote (`oldNext->blockNum != status.current.blockNum`
   in `verifyStatusChange`), asks nothing of the number of a change, and holds no
   member of the row but the debug status to the row before. Until it does, it takes
-  the two puts of 4.3's runs, which the Rust node program refuses;
+  the two puts of 4.3's runs, which the Rust node program refuses; and A STATE
+  DELTA'S REMOVAL OF THE STATUS ROW REFUSED where a joiner applies the delta (4.3, "A
+  row of a state delta"): that program's check of a delta's removal takes any key of
+  the status row's table (`verifyNativeRemovalOfDelta`);
 - the limits (4.3, "B2a to B2d" and "Where limits are held"). THE FLOOR OF THE STACK AT
   THE WRITE of a row of limits is WRITTEN in the native node program written in C++ and
   NOT COMPILED (`verifyWasmConfigRow`, `checkStackFloor`, the two floors as the numbers

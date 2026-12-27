@@ -1130,7 +1130,10 @@ pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Recor
 /// The row of the claim gas record (32), which a service writes, is held
 /// to its form and its key and is never removed; that the record changed
 /// by its rule needs the row before and the block, and is held by the
-/// nodes that ran the blocks.
+/// nodes that ran the blocks. The status row (1) is held to its form and
+/// its key and is never removed either; what a service's put of it may
+/// change needs the row before and the block ([`verify_status_change`]),
+/// and is held by the nodes that ran the blocks.
 ///
 /// A code row is held to its account too, as a put of it in a block is:
 /// no row is of a number that is no account ([`CODE_ROW_OF_NO_ACCOUNT`]).
@@ -1151,8 +1154,13 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
             return crate::deployments::validate(key, value);
         }
         let Some(value) = value else {
+            // (The status row is never removed either: the node writes
+            // it where every block ends, so the delta of no block has
+            // its removal, and no service removes it in a block.)
             return check_as(
-                (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
+                (service_written_native_table(table)
+                    && table != nt::CLAIM_GAS_TABLE
+                    && key != psio::to_key(&nt::status_key()).as_slice())
                     || table == nt::DELTA_COMMIT_TABLE
                     || table == nt::DELTA_ATTEST_TABLE,
                 Cause::Argument,
