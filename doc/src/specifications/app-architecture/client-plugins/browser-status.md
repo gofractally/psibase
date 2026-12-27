@@ -195,7 +195,7 @@ Set `PLAYWRIGHT_CORE` to the installed driver path if needed. To compare two bui
 
 Home asks once when a foreground app requests a feature. A request includes a short
 explanation of the benefit. After denial the app can offer a link to **Home → Settings →
-Privacy → Background apps**. Home also suppresses the old closed-page wake mechanism for
+Apps → Background apps**. Home also suppresses the old closed-page wake mechanism for
 an app that has asked for this permission. Privileges belong to the installed app on
 this device, network and signed-in account. Permission records are stored as PSSZ in
 Home's IndexedDB. Apps do not inherit approval on a second device.
@@ -216,7 +216,7 @@ A read receipt is an application assertion about an explicit open. A transport
 acknowledgement only means the recipient's plugin accepted the transfer.
 
 By default, contacts can send requests, see status and trigger in-Home notices.
-Read receipts start off. Each category has Everyone, Contacts and Nobody audiences,
+Read receipts start off. Each category has Everyone, My contacts and Nobody audiences,
 with per-account overrides. Blocking wins. Do Not Disturb and per-app notification
 switches silence notices while delivery continues. Away is manual. A status query
 is explicit and a hidden peer gives no status reply. A peer authorized to exchange
