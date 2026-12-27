@@ -1,10 +1,30 @@
-//! The service on a tester chain (`cargo-psibase test`, started in this
-//! folder): what the producers decide, who may, and what is said of it.
+//! The service on a tester chain: what the producers decide, who may,
+//! and what is said of it.
+//!
+//! Run by `cargo-psibase --manifest-path <this crate's Cargo.toml> test`
+//! STARTED OUTSIDE THIS CRATE'S FOLDER: started inside it, the test
+//! module is given the service's own 16 KiB stack (.cargo/config.toml).
+//! The service the chain runs is the one of the Producers package in the
+//! package set the tester is given, not this crate as it is being
+//! tested: the package is built from this crate first.
+//!
+//! The tests know the service from outside only: what a sender packs
+//! (`door`: a method's name and its arguments in their order), the
+//! records as they lie in the service's tables (read by key, in the
+//! shapes written here), the chain's status record, and the events a
+//! node would deliver. Each test names in its comment the fault of the
+//! service it is there to catch.
 #![allow(non_snake_case)]
 
+use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
+use p256::pkcs8::EncodePublicKey;
+use producers_core::{
+    Change, ProducersUi, APPLIED, EXPIRED, NO, NONE, REFUSED, VOID, WITHDRAWN, YES,
+};
 use psibase::services::accounts::{self, NewAccountMode};
-use psibase::services::{auth_delegate, transact};
+use psibase::services::{auth_delegate, auth_sig, staged_tx, transact};
 use psibase::*;
+use psio::pssz::{BoundedList, BoundedString};
 
 /// The service's own account.
 const PRODUCERS: AccountNumber = account!("producers");
@@ -14,7 +34,1315 @@ const TRANSACT: AccountNumber = account!("transact");
 const ROOT: AccountNumber = account!("root");
 const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
 const AUTH_NONE: AccountNumber = account!("auth-none");
+
+/// The producer a tester chain is booted with: an open account (whoever
+/// sends as it is taken at its word) with no block key.
+const A: AccountNumber = PRODUCER_ACCOUNT;
+const B: AccountNumber = account!("bob");
+const C: AccountNumber = account!("carol");
+const D: AccountNumber = account!("dave");
+const E: AccountNumber = account!("erin");
+const X: AccountNumber = account!("xavier");
+const Y: AccountNumber = account!("yolanda");
+
+/// A decision lives this many seconds.
+const LIFETIME: u32 = 604_800;
+
+// What the chain says when it refuses (a part of each text).
 const NOT_AUTHORIZED: &str = "runAs: caller is not authorized";
+const NOT_A_PRODUCER: &str = "only a producer in force";
+const PENDING: &str = "a change of consensus is pending";
+const NOT_THE_SENDERS: &str = "Authorization for";
+
+// ---------------------------------------------------------------------
+// The service's records, as they lie in its tables.
+
+/// Table 0: a candidate.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Candidate {
+    account: AccountNumber,
+    endpoint: String,
+    claim: Claim,
+    finality: Option<Claim>,
+    proven: bool,
+}
+
+/// Table 1: the one record of the most producers a set may name.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Most {
+    maxProds: u8,
+}
+
+/// Table 3: an open decision. The votes are accounts, each list in the
+/// order of the accounts' numbers.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Decision {
+    id: u32,
+    change: Change,
+    proposer: AccountNumber,
+    proposed: u32,
+    expires: u32,
+    yes: Vec<AccountNumber>,
+    no: Vec<AccountNumber>,
+}
+
+/// Table 5: how a decision ended. Counts, no names.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Outcome {
+    id: u32,
+    change: Change,
+    outcome: u8,
+    yes: u8,
+    no: u8,
+    block: u32,
+    at: u32,
+}
+
+fn candidate_row(chain: &Chain, account: AccountNumber) -> Option<Candidate> {
+    chain
+        .kv_get(DbId::Service, &(PRODUCERS, 0u16, 0u8, account))
+        .unwrap()
+}
+
+/// The most producers a set may name, if the producers ever decided it.
+fn most(chain: &Chain) -> Option<u8> {
+    chain
+        .kv_get::<Most, _>(DbId::Service, &(PRODUCERS, 1u16, 0u8))
+        .unwrap()
+        .map(|row| row.maxProds)
+}
+
+fn decision_bytes(chain: &Chain, id: u32) -> Option<Vec<u8>> {
+    chain.kv_get_bytes(DbId::Service, &psio::to_key(&(PRODUCERS, 3u16, 0u8, id)))
+}
+
+fn decision(chain: &Chain, id: u32) -> Option<Decision> {
+    decision_bytes(chain, id).map(|row| psio::from_pssz(&row).expect("a decision"))
+}
+
+fn outcome_bytes(chain: &Chain, id: u32) -> Option<Vec<u8>> {
+    chain.kv_get_bytes(DbId::Service, &psio::to_key(&(PRODUCERS, 5u16, 0u8, id)))
+}
+
+fn outcome(chain: &Chain, id: u32) -> Option<Outcome> {
+    outcome_bytes(chain, id).map(|row| psio::from_pssz(&row).expect("a result"))
+}
+
+/// How decision `id` ended, with the counts of yes and no.
+fn ended(chain: &Chain, id: u32) -> Option<(u8, u8, u8)> {
+    outcome(chain, id).map(|row| (row.outcome, row.yes, row.no))
+}
+
+// ---------------------------------------------------------------------
+// The chain.
+
+fn status(chain: &Chain) -> StatusRow {
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap()
+}
+
+fn names(consensus: &Consensus) -> Vec<AccountNumber> {
+    consensus.data.producers().iter().map(|p| p.name).collect()
+}
+
+/// The producers in force.
+fn in_force(chain: &Chain) -> Vec<AccountNumber> {
+    names(&status(chain).consensus.current)
+}
+
+/// The producers of a decided set that has not taken over yet.
+fn pending(chain: &Chain) -> Option<Vec<AccountNumber>> {
+    status(chain)
+        .consensus
+        .next
+        .map(|next| names(&next.consensus))
+}
+
+fn is_bft(consensus: &Consensus) -> bool {
+    matches!(consensus.data, ConsensusData::BftConsensus(_))
+}
+
+/// The block being built, in which the next transaction runs: its number
+/// and its time in seconds.
+fn here(chain: &Chain) -> (u32, u32) {
+    let status = status(chain);
+    (status.current.blockNum, status.current.time.ticks())
+}
+
+/// Finishes blocks until no decided set is waiting to take over.
+fn settle(chain: &Chain) {
+    for _ in 0..20 {
+        chain.start_block();
+        if status(chain).consensus.next.is_none() {
+            return;
+        }
+    }
+    panic!("a decided set did not take over in 20 blocks");
+}
+
+fn sorted(accounts: &[AccountNumber]) -> Vec<AccountNumber> {
+    let mut accounts = accounts.to_vec();
+    accounts.sort_by_key(|account| account.value);
+    accounts
+}
+
+// ---------------------------------------------------------------------
+// What is sent.
+
+/// An action of the service as a sender packs it: the method's name and
+/// its arguments in their order.
+fn door<Args: psio::pssz::PsszPack<psio::Pssz>>(
+    sender: AccountNumber,
+    method: &str,
+    args: &Args,
+) -> Action {
+    Action {
+        sender,
+        service: PRODUCERS,
+        method: MethodNumber::from(method),
+        rawData: psio::to_pssz(args).into(),
+    }
+}
+
+/// What came of a transaction of one action that returns nothing.
+struct Sent(TransactionTrace);
+
+impl Sent {
+    #[track_caller]
+    fn get(self) -> Result<(), psibase::Error> {
+        self.0.ok()?;
+        Ok(())
+    }
+
+    /// The chain refused it, and said `text`.
+    #[track_caller]
+    fn match_error(self, text: &str) -> Result<(), psibase::Error> {
+        self.0.match_error(text)?;
+        Ok(())
+    }
+}
+
+/// What came of a `propose`.
+struct Proposed(TransactionTrace);
+
+impl Proposed {
+    /// The number of the decision.
+    #[track_caller]
+    fn get(self) -> Result<u32, psibase::Error> {
+        let trace = self.0.ok()?;
+        // Transact returns what the transaction's actions returned, one
+        // entry for each action.
+        let top = trace.action_traces.last().expect("the transaction's trace");
+        let mut results = psio::from_pssz::<Vec<Vec<u8>>>(&top.raw_retval)?;
+        Ok(psio::from_pssz(&results.swap_remove(0))?)
+    }
+
+    #[track_caller]
+    fn match_error(self, text: &str) -> Result<(), psibase::Error> {
+        self.0.match_error(text)?;
+        Ok(())
+    }
+}
+
+/// Sends one action, unsigned, in a block of its own.
+fn send(chain: &Chain, action: Action) -> Sent {
+    Sent(push_signed(chain, vec![action], &[]))
+}
+
+fn registering(account: AccountNumber, endpoint: &str, claim: &Claim, proof: &[u8]) -> Action {
+    door(
+        account,
+        "regCandidate",
+        &(endpoint.to_string(), claim.clone(), proof.to_vec()),
+    )
+}
+
+/// `account` registers, or registers again, with no block key.
+fn register(chain: &Chain, account: AccountNumber, endpoint: &str) -> Sent {
+    send(
+        chain,
+        registering(account, endpoint, &Claim::default(), &[]),
+    )
+}
+
+fn unregister(chain: &Chain, account: AccountNumber) -> Sent {
+    send(chain, door(account, "unregCand", &()))
+}
+
+fn address(account: AccountNumber) -> String {
+    format!("https://{account}.example")
+}
+
+/// A new open account, registered as a candidate with no block key.
+fn candidate(chain: &Chain, account: AccountNumber) -> Result<(), psibase::Error> {
+    chain.new_account(account)?;
+    register(chain, account, &address(account)).get()
+}
+
+fn proposing(sender: AccountNumber, change: &Change) -> Action {
+    door(sender, "propose", &(change.clone(),))
+}
+
+fn propose(chain: &Chain, sender: AccountNumber, change: Change) -> Proposed {
+    Proposed(push_signed(chain, vec![proposing(sender, &change)], &[]))
+}
+
+fn voting(sender: AccountNumber, id: u32, vote: u8) -> Action {
+    door(sender, "vote", &(id, vote))
+}
+
+fn vote(chain: &Chain, sender: AccountNumber, id: u32, vote: u8) -> Sent {
+    send(chain, voting(sender, id, vote))
+}
+
+fn withdraw(chain: &Chain, sender: AccountNumber, id: u32) -> Sent {
+    send(chain, door(sender, "withdraw", &(id,)))
+}
+
+fn set_of(bft: bool, producers: &[AccountNumber]) -> Change {
+    Change::Set {
+        bft,
+        producers: BoundedList(producers.to_vec()),
+    }
+}
+
+/// Makes the chain's producers `prod` and `others`, in that order, under
+/// BFT or else CFT: the others register, the one producer decides the
+/// set, and blocks are finished until it is in force.
+fn network(chain: &Chain, others: &[AccountNumber], bft: bool) -> Result<(), psibase::Error> {
+    let mut all = vec![A];
+    for account in others {
+        candidate(chain, *account)?;
+        all.push(*account);
+    }
+    propose(chain, A, set_of(bft, &all)).get()?;
+    settle(chain);
+    let now = status(chain).consensus.current;
+    assert_eq!(names(&now), all, "the set did not take over");
+    assert_eq!(is_bft(&now), bft);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// What is said.
+
+/// One UI event of the service: the block it was emitted in, who is sent
+/// it (`None`: anybody; the accounts in the order of their numbers), and
+/// what it says.
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    block: u32,
+    readers: Option<Vec<AccountNumber>>,
+    event: ProducersUi,
+}
+
+/// The service's UI events of the blocks finished since the last look.
+fn said(chain: &Chain) -> Vec<Said> {
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == PRODUCERS && e.kind == 0)
+        .map(|e| {
+            let event = unpack_event(&e.event).expect("a UI event");
+            Said {
+                block: e.blockNum,
+                readers: event.readers.map(|readers| sorted(&readers)),
+                event: ProducersUi::decode(event.r#type, &event.data).expect("a declared event"),
+            }
+        })
+        .collect()
+}
+
+fn to(block: u32, readers: &[AccountNumber], event: ProducersUi) -> Said {
+    Said {
+        block,
+        readers: Some(sorted(readers)),
+        event,
+    }
+}
+
+fn to_anybody(block: u32, event: ProducersUi) -> Said {
+    Said {
+        block,
+        readers: None,
+        event,
+    }
+}
+
+/// The registration of a candidate with no block key, as it is said.
+fn keyless(account: AccountNumber, endpoint: &str) -> ProducersUi {
+    ProducersUi::CandidateSet {
+        account,
+        endpoint: BoundedString(endpoint.into()),
+        keyService: AccountNumber::new(0),
+        keyId: sha256(&psio::to_pssz(&Claim::default())),
+        proven: false,
+        finality: false,
+    }
+}
+
+// ---------------------------------------------------------------------
+// Keys. Public, deterministic test keys; never keys of anything real.
+
+fn key(n: u8) -> SigningKey {
+    SigningKey::from_bytes((&[n; 32]).into()).unwrap()
+}
+
+fn public(key: &SigningKey) -> Vec<u8> {
+    key.verifying_key()
+        .to_public_key_der()
+        .unwrap()
+        .as_bytes()
+        .to_vec()
+}
+
+fn sign(key: &SigningKey, digest: &[u8]) -> Vec<u8> {
+    let signature: Signature = key.sign_prehash(digest).unwrap();
+    // The verifiers only accept the low-S form.
+    signature
+        .normalize_s()
+        .unwrap_or(signature)
+        .to_bytes()
+        .to_vec()
+}
+
+/// Pushes `actions` as one transaction signed with `keys` (and carrying
+/// their claims): with none, unsigned, with no claim at all. Into the
+/// block being built, which stays open: what is pushed next is in the
+/// same block.
+fn push_in_block(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> TransactionTrace {
+    let mut tx = Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: keys.iter().map(|k| chain.key_claim(&public(k))).collect(),
+    };
+    chain.fill_tapos(&mut tx, 2);
+    let verifiers: Vec<_> = keys
+        .iter()
+        .map(|k| verifier_for(&public(k)).unwrap())
+        .collect();
+    tx.tapos.claimBudget = chain.signature_budget(&verifiers);
+    let bytes = psio::to_pssz(&tx);
+    // The keys sign for the block the header names (the head), by its
+    // whole id.
+    let digest = chain.signed_hash(&bytes);
+    let proofs = keys.iter().map(|k| sign(k, &digest[..]).into()).collect();
+    chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::unchecked(bytes),
+        proofs,
+        subjectiveData: None,
+    })
+}
+
+/// `push_in_block`, and the block is finished: every transaction of
+/// these tests is in a block of its own unless a test says otherwise.
+fn push_signed(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> TransactionTrace {
+    let trace = push_in_block(chain, actions, keys);
+    chain.start_block();
+    trace
+}
+
+/// Puts `account` on `auth-sig` with the one key `key`: from here on the
+/// chain takes a transaction as the account's only with that key's
+/// signature.
+fn keyed(chain: &Chain, account: AccountNumber, key: &SigningKey) {
+    let spec = || auth_sig::KeySpec::of(public(key).into());
+    push_signed(
+        chain,
+        vec![
+            auth_sig::Wrapper::pack_from(account).setKeys(spec(), spec()),
+            accounts::Wrapper::pack_from(account).setAuthServ(auth_sig::SERVICE),
+        ],
+        &[],
+    )
+    .ok()
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------
+// The tests.
+
+/// S1. WHO DECIDES: a producer in force, and nobody else. A stranger's
+/// and a candidate's `propose` and `vote` are refused and change nothing;
+/// a producer's same vote then carries the decision, so the refusals
+/// were of the sender and of nothing else.
+///
+/// Fault it catches: the check of the sender dropped from `propose` or
+/// from `vote` (anybody opens decisions, or a candidate votes itself in).
+#[psibase::test_case(packages("Producers"))]
+fn only_a_producer_opens_or_votes(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, X)?;
+    let stranger = account!("stranger");
+    chain.new_account(stranger)?;
+
+    propose(&chain, stranger, Change::MaxProducers(20)).match_error(NOT_A_PRODUCER)?;
+    propose(&chain, X, Change::Admit(X)).match_error(NOT_A_PRODUCER)?;
+    // (the service's own account is not a producer either)
+    propose(&chain, PRODUCERS, Change::MaxProducers(20)).match_error(NOT_A_PRODUCER)?;
+
+    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    let open = decision(&chain, id).expect("an open decision");
+    assert_eq!(open.yes, vec![A]);
+    vote(&chain, stranger, id, YES).match_error(NOT_A_PRODUCER)?;
+    vote(&chain, X, id, YES).match_error(NOT_A_PRODUCER)?;
+    vote(&chain, PRODUCERS, id, YES).match_error(NOT_A_PRODUCER)?;
+    assert_eq!(decision(&chain, id), Some(open));
+    assert_eq!(most(&chain), None);
+
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(most(&chain), Some(20));
+    Ok(())
+}
+
+/// S2. ONE PRODUCER DECIDES ALONE, AT ONCE: its proposal is the one yes
+/// the change needs, so the change is made in the same transaction. The
+/// set it decided is pending from that block, the decision is not kept,
+/// its result is, and both events are said. Until the set has taken over
+/// a second change of the set cannot be made: the vote that would make
+/// it is refused whole and leaves nothing.
+///
+/// Fault it catches: a number of needed votes that one producer cannot
+/// reach (n/2 + 2), or a proposal that does not count its own yes.
+#[psibase::test_case(packages("Producers"))]
+fn one_producer_decides_at_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    candidate(&chain, B)?;
+    candidate(&chain, C)?;
+    said(&chain);
+
+    let (block, at) = here(&chain);
+    let id = propose(&chain, A, Change::Admit(B)).get()?;
+    let consensus = status(&chain).consensus;
+    assert_eq!(names(&consensus.current), vec![A]);
+    let next = consensus.next.expect("the decided set is pending");
+    assert_eq!(names(&next.consensus), vec![A, B]);
+    assert_eq!(next.blockNum, block);
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(
+        outcome(&chain, id),
+        Some(Outcome {
+            id,
+            change: Change::Admit(B),
+            outcome: APPLIED,
+            yes: 1,
+            no: 0,
+            block,
+            at,
+        })
+    );
+    assert_eq!(
+        said(&chain),
+        vec![
+            to(
+                block,
+                &[A, B],
+                ProducersUi::Proposed {
+                    id,
+                    change: Change::Admit(B),
+                    proposer: A,
+                    proposed: at,
+                    expires: at + LIFETIME,
+                }
+            ),
+            to_anybody(
+                block,
+                ProducersUi::Decided {
+                    id,
+                    change: Change::Admit(B),
+                    outcome: APPLIED,
+                    yes: 1,
+                    no: 0,
+                    block,
+                    at,
+                }
+            ),
+        ]
+    );
+
+    // The next block: the set is still pending.
+    propose(&chain, A, Change::Admit(C)).match_error(PENDING)?;
+    assert_eq!(decision(&chain, id + 1), None);
+    assert_eq!(outcome(&chain, id + 1), None);
+    assert_eq!(pending(&chain), Some(vec![A, B]));
+
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B]);
+    // Of two, one yes is not enough any more. (And the refused proposal
+    // took no number.)
+    let second = propose(&chain, A, Change::Admit(C)).get()?;
+    assert_eq!(second, id + 1);
+    assert_eq!(decision(&chain, second).expect("open").yes, vec![A]);
+    assert_eq!(pending(&chain), None);
+    Ok(())
+}
+
+/// S3. UNDER CFT A MAJORITY CARRIES: of three producers one yes changes
+/// nothing and the second makes the change.
+///
+/// Fault it catches: a majority counted as n/2 (one of three decides).
+#[psibase::test_case(packages("Producers"))]
+fn a_majority_carries_under_cft(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, D)?;
+
+    let id = propose(&chain, A, Change::Admit(D)).get()?;
+    assert_eq!(pending(&chain), None);
+    assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
+    assert_eq!(outcome(&chain, id), None);
+
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(pending(&chain), Some(vec![A, B, C, D]));
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, D]);
+    assert!(!is_bft(&status(&chain).consensus.current));
+    Ok(())
+}
+
+/// S4. UNDER BFT TWO THIRDS AND ONE CARRY: of three producers two yes
+/// change nothing and the third makes the change. (Three, not four: of
+/// four the two forms need the same three, and a service counting by the
+/// wrong form would pass.) The set it decides keeps the form.
+///
+/// Fault it catches: the CFT rule used under BFT (two of three decide).
+#[psibase::test_case(packages("Producers"))]
+fn two_thirds_plus_one_carries_under_bft(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], true)?;
+    candidate(&chain, D)?;
+
+    let id = propose(&chain, A, Change::Admit(D)).get()?;
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(pending(&chain), None);
+    assert_eq!(decision(&chain, id).expect("open").yes, sorted(&[A, B]));
+    assert_eq!(outcome(&chain, id), None);
+
+    vote(&chain, C, id, YES).get()?;
+    let next = status(&chain).consensus.next.expect("the decided set");
+    assert_eq!(names(&next.consensus), vec![A, B, C, D]);
+    assert!(is_bft(&next.consensus));
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
+    Ok(())
+}
+
+/// S5. ONE ACCOUNT, ONE VOTE: a producer that votes yes on its own
+/// proposal, or proposes the same change again, has still voted once.
+/// The repeat writes nothing (the record is the same bytes), says
+/// nothing, and the decision is not carried by it; the yes of a second
+/// ACCOUNT carries it, with two counted.
+///
+/// Fault it catches: a vote appended without looking for the account
+/// (one producer carries a decision by repeating itself).
+#[psibase::test_case(packages("Producers"))]
+fn one_account_one_vote(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    let change = Change::MaxProducers(20);
+    let id = propose(&chain, A, change.clone()).get()?;
+    let record = decision_bytes(&chain, id).expect("an open decision");
+    said(&chain);
+
+    vote(&chain, A, id, YES).get()?;
+    assert_eq!(decision_bytes(&chain, id), Some(record.clone()));
+    assert_eq!(propose(&chain, A, change).get()?, id);
+    assert_eq!(decision_bytes(&chain, id), Some(record));
+    assert_eq!(said(&chain), vec![]);
+    assert_eq!(most(&chain), None);
+
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    Ok(())
+}
+
+/// S6. A VOTE IS COUNTED WHILE ITS ACCOUNT IS A PRODUCER IN FORCE, AND
+/// NOT AFTER. Of five, A and B say yes to a change (three are needed).
+/// The others remove B. Of the four that remain three are needed still:
+/// C's yes makes two (A, C), not three, the decision stays open, and B
+/// is gone from its record. D's yes is the third.
+///
+/// Fault it catches: the stored list counted as it stands (a producer
+/// that was removed still decides).
+#[psibase::test_case(packages("Producers"))]
+fn a_vote_of_an_account_that_left_does_not_count(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C, D, E], false)?;
+    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(decision(&chain, id).expect("open").yes, sorted(&[A, B]));
+
+    let removal = propose(&chain, C, Change::Remove(B)).get()?;
+    vote(&chain, D, removal, YES).get()?;
+    vote(&chain, E, removal, YES).get()?;
+    assert_eq!(ended(&chain, removal), Some((APPLIED, 3, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, C, D, E]);
+
+    vote(&chain, C, id, YES).get()?;
+    assert_eq!(most(&chain), None);
+    assert_eq!(
+        decision(&chain, id).expect("still open").yes,
+        sorted(&[A, C])
+    );
+
+    vote(&chain, D, id, YES).get()?;
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
+    Ok(())
+}
+
+/// S7. THE NUMBER NEEDED IS THAT OF THE SET IN FORCE WHEN THE VOTE IS
+/// COUNTED. A decision opened among three (two needed) has one yes. The
+/// set grows to five (three needed): the second yes does not carry it,
+/// the third does.
+///
+/// Fault it catches: the number needed kept from when the decision was
+/// opened.
+#[psibase::test_case(packages("Producers"))]
+fn needed_follows_the_set_in_force(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, D)?;
+    candidate(&chain, E)?;
+    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
+
+    let growth = propose(&chain, A, set_of(false, &[A, B, C, D, E])).get()?;
+    vote(&chain, B, growth, YES).get()?;
+    assert_eq!(ended(&chain, growth), Some((APPLIED, 2, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, D, E]);
+
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(most(&chain), None);
+    assert_eq!(
+        decision(&chain, id).expect("still open").yes,
+        sorted(&[A, B])
+    );
+
+    vote(&chain, C, id, YES).get()?;
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
+    Ok(())
+}
+
+/// S8. A DECIDED SET CHANGES NOTHING UNTIL IT HAS TAKEN OVER. The set
+/// {A, B, C} decides {A, B, D}. In the same block, before anything can
+/// have taken over, D's vote on another decision is refused (it is not a
+/// producer in force yet) and C's is counted and carries it (it still
+/// is). After the take-over it is the other way round.
+///
+/// Fault it catches: the pending set read where there is one.
+#[psibase::test_case(packages("Producers"))]
+fn a_pending_set_changes_nothing(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, D)?;
+    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    let replacement = propose(&chain, A, set_of(false, &[A, B, D])).get()?;
+
+    // One block for the three that follow.
+    let in_this_block = |action| push_in_block(&chain, vec![action], &[]);
+    in_this_block(voting(B, replacement, YES)).ok()?;
+    in_this_block(voting(D, id, YES)).match_error(NOT_A_PRODUCER)?;
+    in_this_block(voting(C, id, YES)).ok()?;
+    chain.start_block();
+
+    assert_eq!(in_force(&chain), vec![A, B, C]);
+    assert_eq!(pending(&chain), Some(vec![A, B, D]));
+    assert_eq!(ended(&chain, replacement), Some((APPLIED, 2, 0)));
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    assert_eq!(most(&chain), Some(20));
+
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, D]);
+    let later = propose(&chain, A, Change::MaxProducers(21)).get()?;
+    vote(&chain, C, later, YES).match_error(NOT_A_PRODUCER)?;
+    assert_eq!(most(&chain), Some(20));
+    vote(&chain, D, later, YES).get()?;
+    assert_eq!(most(&chain), Some(21));
+    Ok(())
+}
+
+/// S9. ONE OPEN DECISION FOR ONE CHANGE. A second producer that proposes
+/// a change that is open is given the open decision's number, and its
+/// proposal is its yes there; no second decision is made and no number
+/// is used up. Under BFT of three, so that the second yes decides
+/// nothing; the third proposal of the same change is the third yes.
+///
+/// Fault it catches: the lookup of an open decision by its change
+/// dropped (the same change is open twice, each with a part of the
+/// votes).
+#[psibase::test_case(packages("Producers"))]
+fn the_same_change_is_one_decision(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], true)?;
+    let change = Change::MaxProducers(20);
+    let id = propose(&chain, A, change.clone()).get()?;
+
+    assert_eq!(propose(&chain, B, change.clone()).get()?, id);
+    assert_eq!(decision(&chain, id).expect("open").yes, sorted(&[A, B]));
+    assert_eq!(decision(&chain, id + 1), None);
+    // Another change is another decision, with the next number.
+    assert_eq!(propose(&chain, C, Change::MaxProducers(21)).get()?, id + 1);
+
+    assert_eq!(propose(&chain, C, change).get()?, id);
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
+    Ok(())
+}
+
+/// S10. A DECISION THAT CAN NO LONGER CARRY IS CLOSED. Of three (two
+/// needed) one no leaves it open: the other two can still carry it. The
+/// second no closes it as refused: its record is gone, its result is
+/// kept with the counts, it is said, and nothing changed. The same
+/// change can be proposed again, as a new decision.
+///
+/// Fault it catches: the no votes held against the number needed and not
+/// against what is left of the set (two no of three do not close it).
+#[psibase::test_case(packages("Producers"))]
+fn a_decision_that_cannot_carry_is_closed(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    let change = Change::MaxProducers(20);
+    let id = propose(&chain, A, change.clone()).get()?;
+    vote(&chain, B, id, NO).get()?;
+    let open = decision(&chain, id).expect("one no of three leaves it open");
+    assert_eq!((open.yes, open.no), (vec![A], vec![B]));
+    said(&chain);
+
+    let (block, at) = here(&chain);
+    vote(&chain, C, id, NO).get()?;
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(
+        outcome(&chain, id),
+        Some(Outcome {
+            id,
+            change: change.clone(),
+            outcome: REFUSED,
+            yes: 1,
+            no: 2,
+            block,
+            at,
+        })
+    );
+    assert_eq!(most(&chain), None);
+    assert_eq!(
+        said(&chain),
+        vec![
+            to(
+                block,
+                &[A, B, C],
+                ProducersUi::Voted {
+                    id,
+                    voter: C,
+                    vote: NO,
+                }
+            ),
+            to_anybody(
+                block,
+                ProducersUi::Decided {
+                    id,
+                    change: change.clone(),
+                    outcome: REFUSED,
+                    yes: 1,
+                    no: 2,
+                    block,
+                    at,
+                }
+            ),
+        ]
+    );
+
+    let again = propose(&chain, A, change).get()?;
+    assert_eq!(again, id + 1);
+    assert!(decision(&chain, again).is_some());
+    Ok(())
+}
+
+/// S11. A DECISION IS OPEN FOR SEVEN DAYS AND NOT A SECOND MORE. In the
+/// block whose time is its last moment a yes that would have carried it
+/// changes nothing: the decision is retired as expired, with the votes
+/// it had. Decisions past their time are retired by whatever `propose`
+/// or `vote` comes next, the oldest first and two at most in one action;
+/// one that is still open is not touched and can still be carried.
+///
+/// Fault it catches: `vote` not looking at the time (a decision is
+/// carried after its life).
+#[psibase::test_case(packages("Producers"))]
+fn an_expired_decision_is_retired_and_never_counted(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    let (_, opened) = here(&chain);
+    let first = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    let open = decision(&chain, first).expect("open");
+    assert_eq!((open.proposed, open.expires), (opened, opened + LIFETIME));
+    let second = propose(&chain, A, Change::MaxProducers(21)).get()?;
+    let third = propose(&chain, A, Change::MaxProducers(22)).get()?;
+    let fourth = propose(&chain, A, Change::MaxProducers(23)).get()?;
+    said(&chain);
+
+    // The block at the first one's last moment: the others, opened a
+    // second and more after it, have that much left.
+    chain.start_block_at(block_time_from_seconds(i64::from(open.expires)).unwrap());
+    let (block, at) = here(&chain);
+    assert_eq!(at, open.expires);
+    vote(&chain, B, first, YES).get()?;
+    assert_eq!(most(&chain), None);
+    assert_eq!(decision(&chain, first), None);
+    let expired = |id, most, block, at| Outcome {
+        id,
+        change: Change::MaxProducers(most),
+        outcome: EXPIRED,
+        yes: 1,
+        no: 0,
+        block,
+        at,
+    };
+    assert_eq!(outcome(&chain, first), Some(expired(first, 20, block, at)));
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(
+            block,
+            ProducersUi::Decided {
+                id: first,
+                change: Change::MaxProducers(20),
+                outcome: EXPIRED,
+                yes: 1,
+                no: 0,
+                block,
+                at,
+            }
+        )]
+    );
+    for id in [second, third, fourth] {
+        assert!(decision(&chain, id).is_some(), "{id} is still open");
+    }
+
+    // A week on, all three are past. A proposal retires two of them, the
+    // oldest first, and is itself open.
+    chain.start_block_after(MicroSeconds::from_ticks(i64::from(LIFETIME) * 1_000_000));
+    let (block, at) = here(&chain);
+    let fifth = propose(&chain, C, Change::MaxProducers(24)).get()?;
+    assert_eq!(
+        outcome(&chain, second),
+        Some(expired(second, 21, block, at))
+    );
+    assert_eq!(outcome(&chain, third), Some(expired(third, 22, block, at)));
+    assert_eq!(decision(&chain, second), None);
+    assert_eq!(decision(&chain, third), None);
+    assert!(decision(&chain, fourth).is_some());
+    assert_eq!(outcome(&chain, fourth), None);
+    assert_eq!(decision(&chain, fifth).expect("open").yes, vec![C]);
+
+    // A yes on the one that is left retires it and counts for nothing.
+    let (block, at) = here(&chain);
+    vote(&chain, B, fourth, YES).get()?;
+    assert_eq!(
+        outcome(&chain, fourth),
+        Some(expired(fourth, 23, block, at))
+    );
+    assert_eq!(decision(&chain, fourth), None);
+    assert_eq!(most(&chain), None);
+
+    vote(&chain, B, fifth, YES).get()?;
+    assert_eq!(most(&chain), Some(24));
+    Ok(())
+}
+
+/// S12. A CANDIDATE THAT LEAVES TAKES ITS OPEN ADMISSION WITH IT: the
+/// decision to admit it is retired as void in the same action, with the
+/// votes it had, and both are said.
+///
+/// Fault it catches: the decision left open (the producers go on voting
+/// on an account that is no candidate).
+#[psibase::test_case(packages("Producers"))]
+fn leaving_voids_the_open_admission(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, X)?;
+    let id = propose(&chain, A, Change::Admit(X)).get()?;
+    assert!(decision(&chain, id).is_some());
+    said(&chain);
+
+    let (block, at) = here(&chain);
+    unregister(&chain, X).get()?;
+    assert_eq!(candidate_row(&chain, X), None);
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(
+        outcome(&chain, id),
+        Some(Outcome {
+            id,
+            change: Change::Admit(X),
+            outcome: VOID,
+            yes: 1,
+            no: 0,
+            block,
+            at,
+        })
+    );
+    assert_eq!(
+        said(&chain),
+        vec![
+            to_anybody(block, ProducersUi::CandidateGone { account: X }),
+            to_anybody(
+                block,
+                ProducersUi::Decided {
+                    id,
+                    change: Change::Admit(X),
+                    outcome: VOID,
+                    yes: 1,
+                    no: 0,
+                    block,
+                    at,
+                }
+            ),
+        ]
+    );
+    assert_eq!(pending(&chain), None);
+    Ok(())
+}
+
+/// S13. THE DOORS THAT TOOK THE SERVICE'S OWN ACCOUNT AS SENDER ARE GONE.
+/// `addProducer`, `removeProducer`, `setConsensus`, `setFinality` and
+/// `setMaxProds` are no actions of the service. `setProducers` is the
+/// chain's first block's and is refused after it: sent as `producers` on
+/// a chain whose one producer is an open account (which stands behind
+/// every transaction), sent with that producer's signature once its
+/// account answers to a key, and as a staged transaction it proposed and
+/// so accepted. Nothing of it changes the set or the maximum.
+///
+/// Fault it catches: `setProducers` let through while the chain has
+/// producers (the producers' account, and so a staged transaction,
+/// replaces the set past every decision).
+#[psibase::test_case(packages("Producers", "StagedTx"))]
+fn the_old_doors_are_gone(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const GONE: &str = "unknown service action";
+    const BY_DECISIONS: &str = "the producers are changed by their own decisions";
+    candidate(&chain, B)?;
+    let seat = |name| Producer {
+        name,
+        auth: Claim::default(),
+        finality: None,
+    };
+    let both = || vec![seat(A), seat(B)];
+    let cft = ConsensusData::CftConsensus(CftConsensus { producers: both() });
+    let none: Option<AccountNumber> = None;
+
+    send(&chain, door(PRODUCERS, "addProducer", &(B,))).match_error(GONE)?;
+    send(&chain, door(PRODUCERS, "removeProducer", &(A,))).match_error(GONE)?;
+    send(&chain, door(PRODUCERS, "setConsensus", &(cft,))).match_error(GONE)?;
+    send(&chain, door(PRODUCERS, "setFinality", &(none,))).match_error(GONE)?;
+    send(&chain, door(PRODUCERS, "setMaxProds", &(5u8,))).match_error(GONE)?;
+
+    let set = door(PRODUCERS, "setProducers", &(both(),));
+    send(&chain, set.clone()).match_error(BY_DECISIONS)?;
+
+    // The producer's account answers to a key from here on: unsigned,
+    // the chain does not take the transaction as the producers' at all;
+    // signed, it does, and the service refuses it.
+    let producers_key = key(3);
+    keyed(&chain, A, &producers_key);
+    push_signed(&chain, vec![set.clone()], &[]).match_error(NOT_THE_SENDERS)?;
+    push_signed(&chain, vec![set.clone()], &[&producers_key]).match_error(BY_DECISIONS)?;
+    // Staged by the producer, to run as soon as it is accepted: its
+    // proposal is its acceptance, and it is all the producers there are.
+    push_signed(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(A).propose(vec![set], true)],
+        &[&producers_key],
+    )
+    .match_error(BY_DECISIONS)?;
+
+    assert_eq!(in_force(&chain), vec![A]);
+    assert_eq!(pending(&chain), None);
+    assert_eq!(most(&chain), None);
+    Ok(())
+}
+
+/// S14. A BLOCK KEY DOES NOT VOTE. B is a producer whose block key is K2
+/// (registered with its proof, and in force as B's claim); B's ACCOUNT
+/// answers to another key, K1. A vote sent as B and signed with K2 alone
+/// is refused by the chain before the service sees it, as an unsigned
+/// one is; signed with K1 the same vote is counted and carries.
+///
+/// Fault it catches (planted in this test, in the line marked): the
+/// account given K2. Then the vote signed with the block key passes,
+/// which is what a service that took a producer's block key for its
+/// authority would allow.
+#[psibase::test_case(packages("Producers"))]
+fn a_block_key_does_not_vote(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let account_key = key(1);
+    let block_key = key(2);
+    chain.new_account(B)?;
+    // A producer's claim names its checker by account.
+    let claim = Claim {
+        service: verifier_for(&public(&block_key)).unwrap(),
+        rawData: public(&block_key).into(),
+    };
+    let proof = sign(&block_key, &candidate_key_digest(B, &claim));
+    send(&chain, registering(B, &address(B), &claim, &proof)).get()?;
+    propose(&chain, A, Change::Admit(B)).get()?;
+    settle(&chain);
+    let seats = status(&chain).consensus.current.data.producers().clone();
+    assert_eq!(seats.len(), 2);
+    assert_eq!((seats[1].name, &seats[1].auth), (B, &claim));
+
+    // THE ACCOUNT'S KEY (the fault: `&block_key` here).
+    keyed(&chain, B, &account_key);
+
+    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    let yes = || vec![voting(B, id, YES)];
+    push_signed(&chain, yes(), &[]).match_error(NOT_THE_SENDERS)?;
+    push_signed(&chain, yes(), &[&block_key]).match_error(NOT_THE_SENDERS)?;
+    assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
+    assert_eq!(most(&chain), None);
+
+    push_signed(&chain, yes(), &[&account_key]).ok()?;
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    Ok(())
+}
+
+/// S15. EVERY CHANGE IS SAID ONCE, TO THOSE IT IS FOR, AND NOTHING IS
+/// SAID OF AN ACTION THAT CHANGED NOTHING. After each action the events
+/// of its block are exactly these: a registration, whole, to anybody; a
+/// decision opened and each vote on it, to the producers in force and
+/// the candidate it admits; a decision's end, to anybody. A registration
+/// repeated, a vote repeated, a vote never cast taken back, a refused
+/// action, and the take-over of a decided set say nothing.
+///
+/// Fault it catches: `Voted` emitted before the vote is found unchanged
+/// (a reader is told of votes that were not cast; in a client that moves
+/// a vote it never held).
+#[psibase::test_case(packages("Producers"))]
+fn every_change_is_said_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    chain.new_account(X)?;
+    chain.new_account(Y)?;
+    said(&chain);
+
+    // A candidate: its registration, whole, each time it changes.
+    let (block, _) = here(&chain);
+    register(&chain, X, "https://x.example").get()?;
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(block, keyless(X, "https://x.example"))]
+    );
+    register(&chain, X, "https://x.example").get()?;
+    assert_eq!(said(&chain), vec![]);
+    let (block, _) = here(&chain);
+    register(&chain, X, "https://x.example:8080").get()?;
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(block, keyless(X, "https://x.example:8080"))]
+    );
+
+    // A decision opens: its proposer's yes is in `Proposed`.
+    let (block, at) = here(&chain);
+    let id = propose(&chain, A, Change::Admit(X)).get()?;
+    let readers = [A, B, C, X];
+    assert_eq!(
+        said(&chain),
+        vec![to(
+            block,
+            &readers,
+            ProducersUi::Proposed {
+                id,
+                change: Change::Admit(X),
+                proposer: A,
+                proposed: at,
+                expires: at + LIFETIME,
+            }
+        )]
+    );
+
+    // Votes: one event for each vote that changed, none for the rest.
+    vote(&chain, A, id, YES).get()?;
+    assert_eq!(said(&chain), vec![]);
+    vote(&chain, B, id, NONE).get()?;
+    assert_eq!(said(&chain), vec![]);
+    let voted = |vote| ProducersUi::Voted { id, voter: B, vote };
+    let (block, _) = here(&chain);
+    vote(&chain, B, id, NO).get()?;
+    assert_eq!(said(&chain), vec![to(block, &readers, voted(NO))]);
+    vote(&chain, B, id, NO).get()?;
+    assert_eq!(said(&chain), vec![]);
+    let (block, _) = here(&chain);
+    vote(&chain, B, id, NONE).get()?;
+    assert_eq!(said(&chain), vec![to(block, &readers, voted(NONE))]);
+
+    // The vote that carries it: the vote, then the end.
+    let (block, at) = here(&chain);
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![
+            to(block, &readers, voted(YES)),
+            to_anybody(
+                block,
+                ProducersUi::Decided {
+                    id,
+                    change: Change::Admit(X),
+                    outcome: APPLIED,
+                    yes: 2,
+                    no: 0,
+                    block,
+                    at,
+                }
+            ),
+        ]
+    );
+    // The take-over is the node's act: no action runs, nothing is said.
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, X]);
+    assert_eq!(said(&chain), vec![]);
+
+    // Taken back, by its proposer and by nobody else.
+    let (block, at) = here(&chain);
+    let taken = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![to(
+            block,
+            &[A, B, C, X],
+            ProducersUi::Proposed {
+                id: taken,
+                change: Change::MaxProducers(20),
+                proposer: A,
+                proposed: at,
+                expires: at + LIFETIME,
+            }
+        )]
+    );
+    withdraw(&chain, B, taken).match_error("only its proposer")?;
+    assert_eq!(said(&chain), vec![]);
+    assert!(decision(&chain, taken).is_some());
+    let (block, at) = here(&chain);
+    withdraw(&chain, A, taken).get()?;
+    assert_eq!(decision(&chain, taken), None);
+    assert_eq!(ended(&chain, taken), Some((WITHDRAWN, 1, 0)));
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(
+            block,
+            ProducersUi::Decided {
+                id: taken,
+                change: Change::MaxProducers(20),
+                outcome: WITHDRAWN,
+                yes: 1,
+                no: 0,
+                block,
+                at,
+            }
+        )]
+    );
+    withdraw(&chain, A, taken).match_error("no such decision")?;
+
+    // A candidate leaves: once.
+    register(&chain, Y, "https://y.example").get()?;
+    said(&chain);
+    let (block, _) = here(&chain);
+    unregister(&chain, Y).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(block, ProducersUi::CandidateGone { account: Y })]
+    );
+    unregister(&chain, Y).get()?;
+    assert_eq!(said(&chain), vec![]);
+    Ok(())
+}
+
+/// S16. THE RESULTS KEPT ARE THE LAST 32. One producer decides 32
+/// changes: 32 results. The 33rd erases the first and no other. A result
+/// is the change, how it ended, the counts of yes and no, and when: its
+/// record is exactly that, and holds no account.
+///
+/// Fault it catches: no result ever erased (state that grows with every
+/// decision for as long as the chain lives).
+#[psibase::test_case(packages("Producers"))]
+fn results_are_the_last_32(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (block, at) = here(&chain);
+    let mut ids = Vec::new();
+    for n in 0..32u8 {
+        ids.push(propose(&chain, A, Change::MaxProducers(20 + n)).get()?);
+    }
+    for id in &ids {
+        assert!(outcome(&chain, *id).is_some(), "the result of {id}");
+    }
+    assert_eq!(
+        outcome_bytes(&chain, ids[0]),
+        Some(psio::to_pssz(&Outcome {
+            id: ids[0],
+            change: Change::MaxProducers(20),
+            outcome: APPLIED,
+            yes: 1,
+            no: 0,
+            block,
+            at,
+        }))
+    );
+
+    let last = propose(&chain, A, Change::MaxProducers(60)).get()?;
+    assert_eq!(outcome(&chain, ids[0]), None);
+    for id in &ids[1..] {
+        assert!(outcome(&chain, *id).is_some(), "the result of {id}");
+    }
+    assert_eq!(ended(&chain, last), Some((APPLIED, 1, 0)));
+    assert_eq!(most(&chain), Some(60));
+    Ok(())
+}
+
+/// S18. THE MOST PRODUCERS A SET MAY NAME IS BOUNDED BOTH WAYS: a number
+/// below the producers in force, and one above 128, are refused when
+/// proposed; the two ends are taken. And the maximum holds: with three
+/// in force and three the most, the yes that would admit a fourth is
+/// refused whole (its vote is not recorded), and is taken once the
+/// maximum is higher.
+///
+/// Fault it catches: either bound dropped.
+#[psibase::test_case(packages("Producers"))]
+fn maximum_producers_is_bounded(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, D)?;
+    propose(&chain, A, Change::MaxProducers(2))
+        .match_error("below the number of producers in force")?;
+    propose(&chain, A, Change::MaxProducers(129)).match_error("at most 128")?;
+    assert_eq!(most(&chain), None);
+
+    let low = propose(&chain, A, Change::MaxProducers(3)).get()?;
+    vote(&chain, B, low, YES).get()?;
+    assert_eq!(most(&chain), Some(3));
+
+    let admission = propose(&chain, A, Change::Admit(D)).get()?;
+    vote(&chain, B, admission, YES).match_error("Maximum producers (3) exceeded")?;
+    assert_eq!(decision(&chain, admission).expect("open").yes, vec![A]);
+    assert_eq!(pending(&chain), None);
+
+    let high = propose(&chain, A, Change::MaxProducers(128)).get()?;
+    vote(&chain, B, high, YES).get()?;
+    assert_eq!(most(&chain), Some(128));
+    vote(&chain, B, admission, YES).get()?;
+    assert_eq!(pending(&chain), Some(vec![A, B, C, D]));
+    Ok(())
+}
+
+/// S20. THE CHAIN'S FIRST BLOCK STILL SETS THE PRODUCERS. A tester chain
+/// is booted by `create_boot_transactions`, whose first block ends with
+/// `setProducers` sent by the service's own account: the producer it
+/// names is in force, under CFT, and nothing is pending.
+///
+/// Fault it catches: `setProducers` refused always (no chain can be
+/// started).
+#[psibase::test_case(packages("Producers"))]
+fn the_first_block_still_sets_the_producers(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let consensus = status(&chain).consensus;
+    assert_eq!(names(&consensus.current), vec![A]);
+    assert!(!is_bft(&consensus.current));
+    assert!(consensus.next.is_none());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The route through `root` (the snapshot interval is decided by it).
 
 /// Transact's record of the snapshots: its table 6, one record.
 #[derive(Debug, psio::PsszPack, psio::PsszUnpack)]
