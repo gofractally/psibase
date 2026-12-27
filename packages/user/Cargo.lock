@@ -231,6 +231,7 @@ dependencies = [
  "async-graphql",
  "ipfs",
  "ipfs-core",
+ "p256",
  "profiles",
  "psibase",
  "psibase-user-workspace-hack",

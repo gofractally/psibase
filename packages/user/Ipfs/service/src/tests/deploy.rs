@@ -1,1 +1,1 @@
-../../../app/platform/service/src/tests/deploy.rs
+../../../app/rust/ipfs/src/tests/deploy.rs

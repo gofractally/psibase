@@ -251,15 +251,19 @@ pub fn get_initial_actions<
     // is named (the event of the site, its proof), are in place whatever
     // the order of the packages was. A site's need for the file store
     // orders only this step (PackagedService::order_services). Each is
-    // its chunks, file trees, folders and the `setPath` that names it,
-    // from the app's account.
+    // its chunks, file trees, folders and THE SWITCH that makes it the
+    // account's pages (its path, the app's own code entry, the file
+    // store's follow: SitePlan::switch_actions), from the app's account.
+    // The switch is pushed as ONE GROUP: the builder cuts a transaction
+    // between groups and never inside one, and the three publish nothing
+    // apart.
     for s in &mut service_packages[..] {
         if (install_ui || s.needs_ui()) && s.has_site() {
             builder.set_label(format!("Storing the site of {}", s.name()));
-            let mut actions = Vec::new();
-            s.store_site(&mut actions, None)?;
-            for act in actions {
-                builder.push(act)?;
+            let mut groups = Vec::new();
+            s.store_site(&mut groups, None)?;
+            for group in groups {
+                builder.push(group)?;
             }
         }
     }
@@ -711,6 +715,85 @@ mod tests {
         assert!(actions[..created]
             .iter()
             .all(|a| a.sender != producer.number()));
+    }
+
+    /// THE SWITCH OF A SITE KEPT IN FILES IS ONE TRANSACTION OF A BOOT.
+    /// Its path, the app's own code entry and the file store's follow
+    /// publish nothing apart, so the boot pushes them as one group, and
+    /// the builder, which cuts between groups where the size says, never
+    /// cuts inside one. Shown with a builder that cuts at every group.
+    #[test]
+    fn a_boot_keeps_the_switch_of_a_site_in_one_transaction() {
+        use crate::services::{ipfs, setcode};
+        use crate::MethodNumber;
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("meta.json", SimpleFileOptions::DEFAULT)
+            .unwrap();
+        out.write_all(br#"{"name":"Dock","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":["dock"],"services":[],"exports":[]}"#)
+            .unwrap();
+        out.start_file("site/dock/index.html", SimpleFileOptions::DEFAULT)
+            .unwrap();
+        out.write_all(b"<p>the page</p>").unwrap();
+        let mut packages = [PackagedService::new(out.finish().unwrap()).unwrap()];
+
+        let mut builder = TransactionBuilder::new(1, |actions| {
+            Ok(SignedTransaction {
+                transaction: psio::pssz::Nested::new(&without_tapos(
+                    actions,
+                    TimePointSec::default(),
+                ))
+                .unwrap(),
+                proofs: vec![],
+                subjectiveData: None,
+            })
+        });
+        get_initial_actions(
+            ProducerAccount::Open,
+            "prod".parse::<AccountName>().unwrap(),
+            true,
+            &mut packages,
+            &EssentialServices::empty(),
+            0,
+            &mut builder,
+            &SchemaMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let transactions: Vec<Vec<(AccountNumber, AccountNumber, MethodNumber)>> = builder
+            .finish()
+            .unwrap()
+            .iter()
+            .flat_map(|(_, transactions, _)| transactions)
+            .map(|trx| {
+                psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .map(|a| (a.sender, a.service, a.method))
+                    .collect()
+            })
+            .collect();
+
+        let dock: AccountNumber = "dock".parse().unwrap();
+        let method = |name: &str| MethodNumber::from(name);
+        let switch = [
+            (dock, ipfs::SERVICE, method("setPath")),
+            (dock, setcode::SERVICE, method("setEntry")),
+            (dock, ipfs::SERVICE, method("followEntry")),
+        ];
+        assert_eq!(
+            transactions.iter().filter(|t| t[..] == switch).count(),
+            1,
+            "{transactions:?}"
+        );
+        assert!(
+            !transactions
+                .iter()
+                .filter(|t| t[..] != switch)
+                .flatten()
+                .any(|sent| switch.contains(sent)),
+            "{transactions:?}"
+        );
     }
 
     /// A package may list the producer's name among its accounts (one of

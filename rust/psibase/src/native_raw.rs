@@ -312,3 +312,15 @@ extern "C" {
     /// Waits for more of them; see the C++ declaration for the result.
     pub fn eventsWait(region: *mut u8, size: u32, consumed: u32) -> u32;
 }
+
+#[link(wasm_import_module = "env")]
+extern "C" {
+    /// [kvOpen] with the mode as a number that is not yet a `KvMode`, which
+    /// a number that is no mode cannot be made (a `KvMode` is passed as
+    /// the same `u8`). The library's own, behind
+    /// `KvHandle::open_direct_mode_number` of [crate::native]: a service
+    /// gets the closing type from it and never the bare handle.
+    #[link_name = "kvOpen"]
+    #[allow(clashing_extern_declarations)]
+    pub(crate) fn kvOpenModeNumber(db: DbId, prefix: *const u8, len: u32, mode: u8) -> KvHandle;
+}

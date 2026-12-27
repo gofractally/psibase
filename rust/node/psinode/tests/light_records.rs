@@ -23,7 +23,7 @@ use psibase::{
 use psinode_native::db::Database;
 use psinode_native::fork_db::{
     build_state_checksum, check_producer_change_shape, consensus_state_hash, light_header_bytes,
-    read_light_header, BlockConfirmBytes, ForkDb, TestExecutor,
+    read_light_header, BlockConfirmBytes, ForkDb, ForkError, SnapshotLoader, TestExecutor,
 };
 use psinode_native::system_context::SystemContext;
 use psinode_net::{BlockConfirm, BlockMessage, Message, ProducerConfirm};
@@ -722,6 +722,17 @@ fn join(
 /// bounds, and its rows.
 type Part = (u32, Vec<u8>, Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>);
 
+/// What a new node holds when the headers and the parts of a snapshot
+/// have come and nothing is applied yet: the loader, and the checksum and
+/// the signatures the sender's last message would carry.
+struct Received {
+    loader: SnapshotLoader,
+    hash: StateChecksum,
+    signatures: Vec<StateSignature>,
+    /// The block the snapshot is of.
+    info: BlockInfo,
+}
+
 /// `join`, with `parts` after the parts of `service` and `native`, and
 /// with `claimed` as the state checksum the producers signed (`None`: the
 /// checksum of what was loaded). Returns the checksum that was given to
@@ -733,10 +744,29 @@ fn join_with(
     parts: &[Part],
     claimed: Option<&StateChecksum>,
 ) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
+    let (dir, mut chain, received) = receive_with(source, headers, head, parts, claimed);
+    let result = received.and_then(|received| {
+        let applied = chain
+            .apply_snapshot(received.loader, &received.hash, &received.signatures)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(applied, Some(received.info.blockId));
+        Ok(received.hash)
+    });
+    (dir, chain, result)
+}
+
+/// `join_with` up to where the snapshot is applied, and not that.
+fn receive_with(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<Received, String>) {
     let dir = tempfile::tempdir().unwrap();
     let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
-    let mut chain = ForkDb::new(system_context.clone()).unwrap();
-    let result = (|| -> Result<StateChecksum, String> {
+    let chain = ForkDb::new(system_context.clone()).unwrap();
+    let result = (|| -> Result<Received, String> {
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
@@ -814,11 +844,12 @@ fn join_with(
                 rawData: Vec::new(),
             })
             .collect();
-        let applied = chain
-            .apply_snapshot(loader, &hash, &signatures)
-            .map_err(|e| e.to_string())?;
-        assert_eq!(applied, Some(info.blockId));
-        Ok(hash)
+        Ok(Received {
+            loader,
+            hash,
+            signatures,
+            info,
+        })
     })();
     (dir, chain, result)
 }
@@ -1194,6 +1225,49 @@ fn a_snapshot_cannot_invent_a_deployment_root_or_come_without_one() {
         assert!(error.contains(why), "{error}");
         nothing_recorded(&chain);
     }
+}
+
+/// A SNAPSHOT WHOSE STATE IS NOT THE STATE OF ITS HEAD IS REFUSED FOR
+/// THAT, FIRST, AND AS WHAT A PEER SENT. The head of the state that came
+/// names a root the state's tree does not have, and the one signature
+/// that came with it is of an account that is no producer.
+///
+/// - The time of the head is what the rows say, whatever else is wrong
+///   with them: a snapshot dated ahead is refused as dated ahead.
+/// - The snapshot is refused for its head, not for its signature: the
+///   node checks no signature and hashes no state for a snapshot that one
+///   row refuses.
+/// - It is a refusal of what a peer sent: not the store's failure, and
+///   nothing a node stops on.
+#[test]
+fn a_snapshot_whose_state_fails_the_head_check_is_refused_for_that_first() {
+    let mut source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let time = source.header(10).time;
+    source.blocks[10 - 2].block.header.deploymentRoot = Some([8; 32]);
+    let (_dir, mut chain, received) = receive_with(&source, &headers, 10, &[], None);
+    let received = received.unwrap();
+    assert_eq!(chain.snapshot_head_time(&received.loader), Some(time));
+
+    let no_producer = [StateSignature {
+        account: account("x"),
+        claim: Claim::default(),
+        rawData: Vec::new(),
+    }];
+    let result = chain.apply_snapshot(received.loader, &received.hash, &no_producer);
+    let Err(ForkError::Other(error)) = result else {
+        panic!("the snapshot was taken: {result:?}");
+    };
+    assert!(
+        error.to_string().contains("deployment directory disagrees"),
+        "{error}"
+    );
+    assert!(
+        matches!(error, psinode_native::Error::Other(_)),
+        "{error:?}"
+    );
+    assert_eq!(chain.store_failed(), None);
+    nothing_recorded(&chain);
 }
 
 /// The `finality` part of a producer change record: the first confirm the
@@ -1873,11 +1947,23 @@ fn the_worked_examples_of_the_write_up() {
             .collect()
     };
     // The cases with the root of the deployment tree are headers a record
-    // can hold. The seven without it are the codec's cases (the bytes
-    // hashed and the id are as the file says) and no record's: a header
-    // without the root is refused where a record's header is read.
+    // can hold. The seven without it are the codec's cases and no
+    // record's: the bytes a record would hold are the bytes hashed, as the
+    // file says, and a header without the root is refused where a
+    // record's header is read, so no id is read from one here. (That the
+    // id of each of the seven is the file's is held where the codec is,
+    // psinode-net `tests/block_header_v2.rs`,
+    // `headers_and_their_ids_are_as_the_vectors_say`.)
+    //
+    // Each of the seven WITH a root put on is a header a record can hold,
+    // and is read back from a record's bytes member for member, with the
+    // id of the header it was made from: `previousDelta` is kept in the
+    // four that have one, `newConsensus` in the three that have one, and
+    // `authCode`, which no record holds, is absent.
     let mut with_delta = 0;
     let mut without_root = 0;
+    let mut delta_kept = 0;
+    let mut consensus_kept = 0;
     for case in vectors["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let header: BlockHeader =
@@ -1894,8 +1980,21 @@ fn the_worked_examples_of_the_write_up() {
             "{name}: {refusal}"
         );
         without_root += 1;
+
+        let mut rooted = header.clone();
+        rooted.deploymentRoot = Some([0x44; 32]);
+        let read =
+            psinode_native::fork_db::read_light_header(&light_header_bytes(&rooted)).unwrap();
+        assert_eq!(read.blockId, psibase::block_id(&rooted), "{name}");
+        assert_ne!(read.blockId, psibase::block_id(&header), "{name}");
+        let mut without_code = rooted.clone();
+        without_code.authCode = None;
+        assert_eq!(read.header, without_code, "{name}");
+        delta_kept += usize::from(read.header.previousDelta.is_some());
+        consensus_kept += usize::from(read.header.newConsensus.is_some());
     }
     assert_eq!(without_root, 7);
+    assert_eq!((delta_kept, consensus_kept), (4, 3));
     let mut with_root = 0;
     for case in vectors["deploymentCases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -2883,6 +2982,45 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
             "{what}: kept"
         );
     }
+}
+
+/// A SNAPSHOT FILE IS HELD TO THE DEPLOYMENT ROOT, AND REFUSED IN THE
+/// PLAIN WORDS. A file whose head names a root that its state has no tree
+/// for, and a file one of whose headers has no root, are each refused, in
+/// the words of the check itself. They are not the words of the store's
+/// failure ("deployment tree: ..."), which a node has for a state of its
+/// own store: a file is somebody else's, and the program that loads one
+/// says what is wrong with it and ends.
+#[test]
+fn a_file_is_held_to_the_deployment_root_and_refused_in_the_plain_words() {
+    let refused = |source: &Script| {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut notes = Vec::new();
+        psinode::load_snapshot::load_snapshot(
+            &system_context,
+            &file_inside_a_change(source, &[]),
+            &mut notes,
+        )
+        .err()
+        .map(|refused| refused.0)
+    };
+    // The file as it is made is taken.
+    assert_eq!(refused(&bft_chain_with_a_change_pending()), None);
+    // The head (block 6) names a root; the state has no row of the tree.
+    let mut source = bft_chain_with_a_change_pending();
+    source.blocks[6 - 2].block.header.deploymentRoot = Some([8; 32]);
+    assert_eq!(
+        refused(&source).as_deref(),
+        Some("deployment directory disagrees with head commitment")
+    );
+    // A header of the block log (block 5) has no root.
+    let mut source = bft_chain_with_a_change_pending();
+    source.blocks[5 - 2].block.header.deploymentRoot = None;
+    assert_eq!(
+        refused(&source).as_deref(),
+        Some("the header has no deploymentRoot")
+    );
 }
 
 // ---- the consensus data stored under a block's id (gofractally/psibase#2503) ----

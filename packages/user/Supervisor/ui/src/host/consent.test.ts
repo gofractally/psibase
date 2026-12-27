@@ -1075,3 +1075,30 @@ describe("the pinned memo is the resource app's client plugin's ONE constant", (
         expect(topUp.slice(0, topUp.indexOf("\n    }\n"))).toMatch(/wallet\s*\.refuel\(tx, token, missing\.to_string\(\), REFILL_MEMO\.to_string\(\)\)/);
     });
 });
+
+// The unchanged host checks the plugin stamps and sessions. The service
+// plugins and the chain, not the host, interpret these action arguments.
+describe("publication through ordinary joined transactions", () => {
+    const joins = (services: string[]) => services.map((service) => ({service, how: "once"}));
+    const basic = [act("setcode", "setEntry"), act("ipfs", "setPathIf"), act("ipfs", "deploy"), act("ipfs", "followEntry")];
+    const release = [act("setcode", "authCode"), ...basic, act("appstore", "list")];
+    const all = ["accounts","ipfs","appstore"];
+    it("allows all six variants on an app page and in Home without a special permission", async () => {
+        for (const page of ["shop","pside"]) for (const count of [0,1,2]) for (const listed of [true,false]) {
+            const actions = [...Array.from({length: count}, () => act("setcode", "authCode")), ...basic];
+            if (listed) actions.push(act("appstore","list"));
+            const joined = joins(listed ? all : all.slice(0,2));
+            expect(await check(actions, {page, joined})).toBe("joined");
+            expect(await check(actions, {page, joined, shell:"home"})).toBe("joined");
+        }
+    });
+    it("refuses a missing participant, a mismatched login, forged authority and unrelated guarded actions", async () => {
+        for (const missing of all)
+            expect(await check(release,{joined:joins(all.filter(s=>s!==missing))})).not.toBe("joined");
+        const joined = joins(all);
+        expect(await check(release, {joined}, {entered:{shop:"alice", accounts:"alice", ipfs:"alice", appstore:"bob"}})).toMatch(/not-signed-in/);
+        expect(await check(release, {joined:[{service:"accounts",how:"deployment"}]})).toMatch(/is not a way/);
+        for (const [service, method] of [["packages","setSchema"],["auth-delg","actAs"]])
+            expect(await check([...release,act(service, method)], {joined:joins([...all, service])})).toMatch(/own page only/);
+    });
+});

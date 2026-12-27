@@ -144,6 +144,9 @@ const toSignIn = (confirmed = false): Promise<never> => {
         step: "account",
         ...(ACCOUNT_NAME.test(wanted) ? { switch: wanted } : {}),
         ...(destination.explicit ? { app: destination.app, path: destination.path } : {}),
+        // (ONE OF THE NODE'S OWN SERVICES, which this page took for no app (node-own.ts; gofractally/psibase#3386):
+        // the sign-in page is given the name the address had, without its path, and says that it is no app.)
+        ...(destination.refused ? { app: destination.refused } : {}),
         ...(enter ? { enter } : {}),
     });
     window.location.replace(`/sign-in.html?${to}`);

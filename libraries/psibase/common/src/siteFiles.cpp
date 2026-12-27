@@ -166,14 +166,25 @@ namespace psibase::site_files
       };
 
       inline constexpr AccountNumber ipfs{"ipfs"};
+      inline constexpr AccountNumber setcode{"setcode"};
 
+      template <typename... T>
+      Action actionOf(AccountNumber           service,
+                      AccountNumber           sender,
+                      std::string_view        method,
+                      const std::tuple<T...>& args)
+      {
+         return Action{.sender  = sender,
+                       .service = service,
+                       .method  = MethodNumber{method},
+                       .rawData = psio::to_pssz(args)};
+      }
+
+      // An action of the `ipfs` service.
       template <typename... T>
       Action action(AccountNumber sender, std::string_view method, const std::tuple<T...>& args)
       {
-         return Action{.sender  = sender,
-                       .service = ipfs,
-                       .method  = MethodNumber{method},
-                       .rawData = psio::to_pssz(args)};
+         return actionOf(ipfs, sender, method, args);
       }
    }  // namespace
 
@@ -393,7 +404,25 @@ namespace psibase::site_files
       id      = folders.back().cid;
    }
 
-   void SitePlan::actions(std::vector<Action>& out) const
+   std::vector<Action> publishActions(AccountNumber account, const Cid& id)
+   {
+      return {
+          actionOf(setcode, account, "setEntry", std::tuple{account, siteKind, id.digest}),
+          actionOf(ipfs, account, "followEntry", std::tuple{account}),
+      };
+   }
+
+   std::vector<Action> SitePlan::switchActions() const
+   {
+      std::vector<Action> out;
+      out.push_back(
+          action(account, "setPath", std::tuple{std::string{sitePath}, cidToString(id)}));
+      for (auto& act : publishActions(account, id))
+         out.push_back(std::move(act));
+      return out;
+   }
+
+   std::size_t SitePlan::actions(std::vector<Action>& out) const
    {
       for (std::size_t i = 0; i < chunks.size(); i += maxChunksPerAction)
       {
@@ -412,7 +441,9 @@ namespace psibase::site_files
             entries.push_back({entry.name, cidToString(entry.cid)});
          out.push_back(action(account, "putFolder", std::tuple{std::move(entries)}));
       }
-      out.push_back(
-          action(account, "setPath", std::tuple{std::string{sitePath}, cidToString(id)}));
+      auto last = switchActions();
+      for (auto& act : last)
+         out.push_back(std::move(act));
+      return last.size();
    }
 }  // namespace psibase::site_files

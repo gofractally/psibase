@@ -48,6 +48,7 @@ mod plugin_error;
 mod rpc;
 mod scan_result;
 mod schema;
+pub mod secret_text;
 pub mod semver;
 mod serve_http;
 mod service;
@@ -111,7 +112,7 @@ pub use service_entry::*;
 pub use sha256::*;
 #[cfg(not(target_family = "wasm"))]
 pub use site_files::{files_stored, files_tiers};
-pub use site_files::{remove_site_action, SitePlan, UploadSize, SITE_TIER};
+pub use site_files::{publish_actions, remove_site_actions, SitePlan, UploadSize, SITE_TIER};
 pub use table::*;
 pub use tester::*;
 pub use time::*;

@@ -530,6 +530,8 @@ describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the 
             ["it bills, and the balance is refused", { billing: bills, resources: "refused" }],
             ["it bills, and the balance's answer is an error", { billing: bills, resources: { data: null, errors: [{ message: "permission denied" }] } }],
             ["it bills, and the account has no resources", { billing: bills, resources: { data: { userResources: null } } }],
+            ["it bills, and the balance is refused beside its error", { billing: bills, resources: { data: { userResources: null }, errors: [{ message: "permission denied: 'alice' must authorize your app to make this query." }] } }],
+            ["it bills, and a figure comes beside an error", { billing: bills, resources: { data: { userResources: { balance: "50.0000" } }, errors: [{ message: "permission denied" }] } }],
             ["it bills, and the balance is not a figure", { billing: bills, resources: { data: { userResources: { balance: "x" } } } }],
             ["figures of two precisions", { billing: bills, resources: { data: { userResources: { balance: "50" } } } }],
         ];

@@ -11,12 +11,14 @@
 // FOR A SIGN-IN THE CHAIN BEARS OUT (`claimByName`) THE NODE IS STOOD IN FOR AS device-record.test.ts STANDS IN FOR
 // IT: the account signed in to is one of the auth service's own vectors
 // (packages/system/AuthSig/test/vectors/record-pql.json, read, not copied: each answer was written by the running
-// service). The node has two doors and answers each for what it is: the prepared query at the service's `/pql`, with
-// the file's packed bytes for the account asked, and the recovery requests at its `/graphql`, of which none waits. A
-// request to any other address fails with words that name the address, and is noted (`strays`): the accounts' check
-// takes a read that failed as "could not ask" and leaves the entry, so every test also holds that no request went
-// astray. The vault's frame says the account's keys under what was used are the two that record names, made with the
-// record's two numbers.
+// service). The node has ONE door, the service's `/pql`, and answers there the two prepared queries the pages ask of
+// an account of the file, each for what it is: the record's, with the file's packed bytes for the account asked, and
+// the one for the recovery requests that wait, with the file's packed answer for a record of which none waits. Any
+// other question at that door is not answered (404), and the last test below holds the stand-in to that. A request to
+// any other address fails with words that name the address, and is noted (`strays`): the accounts' check takes a read
+// that failed as "could not ask" and leaves the entry, so every test also holds that no request went astray. The
+// vault's frame says the account's keys under what was used are the two that record names, made with the record's two
+// numbers.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -24,7 +26,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type PlainKey = { key: string; seq: number };
 type Case = { account: string; answer: string; record: null | { owner: PlainKey; active: PlainKey } };
-const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
+type RequestsCase = { ids: number[] | null; answer: string };
+const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[]; recovery: { requests: { cases: RequestsCase[] } } };
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 /** The account the sign-ins are made to: one of the file's that is in use. */
@@ -54,7 +57,7 @@ vi.mock("@psibase/common-lib", async (original) => ({
     getSupervisor: () => ({ functionCall: async () => undefined }),
 }));
 
-import { recordRequest } from "../auth-record";
+import { recordRequest, requestsRequest } from "../auth-record";
 import { chooserRow } from "./chooser-row";
 import { type Network, chooseWayFor, claimByName, credentialFor, fetchRecord, keptKeyReplaced, loadDevice, openedHereBy, recheckDevice, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
 import { vaultPageAddress } from "./enter";
@@ -96,6 +99,20 @@ const logIn = (name: string) =>
         return readPasskey(credentialFor(name), { kind: "signin", name }, false, name);
     });
 
+/**
+ * The file's packed answer to the question for the recovery requests that wait, in the case whose stored ids are
+ * `ids` (null: no record). Such an answer names no account, so it stands for any account's whose requests are those.
+ */
+const waiting = (ids: number[] | null) => file.recovery.requests.cases.find((each) => JSON.stringify(each.ids) === JSON.stringify(ids))!.answer;
+/**
+ * The answer to `asked` (a question's bytes as hex) where it is the question for the recovery requests that wait of
+ * an account of the file: none waits (and of the account the file has no record of: no record). Else nothing.
+ */
+const requestsAnswer = (asked: string) => {
+    const of = file.cases.find((each) => hex(requestsRequest(each.account)) === asked);
+    return of && waiting(of.record ? [] : null);
+};
+
 /** The addresses asked at that are no door of the stand-in's. */
 let strays: string[] = [];
 beforeEach(() => {
@@ -103,14 +120,14 @@ beforeEach(() => {
     window.sessionStorage.clear();
     leaveWayToVault();
     strays = [];
-    // (The chain, by door: the account's record as the auth service packed it, and no recovery request that waits.)
+    // (The chain, at its one door: the account's record as the auth service packed it, and no recovery request that
+    // waits, each to its own question; any other question is not answered.)
     vi.stubGlobal("fetch", async (url: string, init: { body: Uint8Array | string }) => {
         if (url === `${AUTH}/pql`) {
             const asked = typeof init.body === "string" ? "" : hex(init.body);
-            const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
-            return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
+            const answer = file.cases.find((each) => hex(recordRequest(each.account)) === asked)?.answer ?? requestsAnswer(asked);
+            return { ok: answer !== undefined, status: answer === undefined ? 404 : 200, arrayBuffer: async () => bytesOf(answer ?? "").slice().buffer };
         }
-        if (url === `${AUTH}/graphql`) return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
         strays.push(url);
         throw new Error(`The stand-in for the node has no door at ${url}.`);
     });
@@ -289,5 +306,15 @@ describe("A KEY ACCOUNT WHOSE KEYS WERE REPLACED is told so as any other account
     it("AND THE SCREEN THAT SAYS SO NAMES ITS SECRET KEY: after the check it is still an account that signs in here with its key", async () => {
         await recheckDevice(net);
         expect(replacedWords(SIGNED, signsInHere(SIGNED))).toBe(`The keys of ${SIGNED} were replaced on another device, so this browser can no longer sign as ${SIGNED}. Log in with ${SIGNED}'s secret key to use it here again.`);
+    });
+});
+
+// THE STAND-IN ITSELF. The tests above are worth what the node's stand-in refuses: were any question answered at its
+// door, a page that asked another question than the two it has would be answered too, and pass.
+describe("the stand-in for the node, at its one door", () => {
+    it("A QUESTION THAT IS NEITHER OF THE TWO FOR AN ACCOUNT OF THE FILE IS NOT ANSWERED: the record's and the requests' for an account the file does not have, and a question asked as text", async () => {
+        const questions = [recordRequest("unlisted"), requestsRequest("unlisted"), "query { account }"];
+        const answers = await Promise.all(questions.map((body) => fetch(`${AUTH}/pql`, { method: "POST", body: body as BodyInit })));
+        expect(answers.map((answer) => `${answer.ok} ${answer.status}`)).toEqual(["false 404", "false 404", "false 404"]);
     });
 });

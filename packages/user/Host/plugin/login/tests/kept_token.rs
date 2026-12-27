@@ -21,6 +21,10 @@
 mod cookie;
 #[path = "../src/kept_token.rs"]
 mod kept_token;
+// (The log-in's refusal of one of the node's own services is under
+// tests/adopt.rs.)
+#[path = "../src/node_own.rs"]
+mod node_own;
 
 use cookie::Node;
 use kept_token::Host;
@@ -209,6 +213,10 @@ impl Host for Played {
     }
 
     fn new_token_refused(&mut self, words: String) -> String {
+        words
+    }
+
+    fn not_an_app(&mut self, words: String) -> String {
         words
     }
 }

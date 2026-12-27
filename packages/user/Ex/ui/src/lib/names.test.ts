@@ -1,0 +1,1 @@
+../../../app/platform/ui/src/lib/names.test.ts.in

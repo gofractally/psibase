@@ -1,1 +1,1 @@
-../../app/platform/service/src/lib.rs
+../../app/rust/ipfs/src/lib.rs

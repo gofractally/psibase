@@ -61,6 +61,15 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         "set_name_from",
         1,
     ),
+    // An atomic publication uses the existing joined-transaction protocol.
+    // Each participant consumes an exact, short-lived approval from its OWN
+    // view. These are source audit entries, never host permissions.
+    // Accounts fronts only setcode.authCode and setcode.setEntry.
+    ("packages/system/Accounts/client-plugin/src/publication.rs", "request", 1),
+    // Files pins the staged CID and changes its own site and retention.
+    ("packages/user/Ipfs/client-plugin/src/apps.rs", "add_approved_publication", 1),
+    // App Store appends its own strict list action.
+    ("packages/user/AppStore/client-plugin/src/listing.rs", "list_into", 1),
     // accounts, the front of setcode: `setcode.setCode` for the calling app's transaction. 1. `Allowed::Once`:
     // after `erase_if` used up the record of exactly this request (this app, this account, the SHA-256 of these
     // bytes), approved by the person in accounts' own view. 2. `Allowed::Standing`: after the row of `Trusted`
@@ -70,6 +79,19 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
     (
         "packages/system/Accounts/client-plugin/src/lib.rs",
         "add_for_app",
+        2,
+    ),
+    // accounts, the front of setcode: `setcode.setEntry` (an account's pages: the entry of the pages' kind is this
+    // hash) for the calling app's transaction. The twin of `add_for_app`, over rows of its own. 1. `Allowed::Once`:
+    // only where the person approved exactly this (this app, this account, this kind, this hash) in accounts' own
+    // view, and after `erase_asked_entry_if` used that approval up, before the action is added. 2.
+    // `Allowed::Standing`: only where a `TrustedEntry` row for this account, app and kind is on record, which the
+    // person's own "always" in accounts' own view wrote; NEVER FOR A REMOVAL (taking pages down is asked every
+    // time). Before either: the account is the signed-in one, the entry is an account's pages with a hash of 32
+    // bytes, and the caller is an app's own plugin on that app's own page.
+    (
+        "packages/system/Accounts/client-plugin/src/lib.rs",
+        "add_entry_for_app",
         2,
     ),
     // Files, an app's folder in the user's files (`app_write_into`, `app_remove_from`): `putChunks` and

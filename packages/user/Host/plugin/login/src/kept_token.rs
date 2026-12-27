@@ -23,10 +23,17 @@
 //! app was recorded as logged in as the account, with no session at its
 //! host, and the token of the account logged in before it was retired.)
 //!
-//! This file names nothing else of the plugin: what it asks of the host's
-//! plugins and of `transact:query-auth` is the trait `Host`. So it is under a
-//! test on the build machine's own target (tests/kept_token.rs), where a
-//! played host answers; the rest of the plugin is built for wasm only.
+//! NO ACCOUNT IS LOGGED IN TO ONE OF THE NODE'S OWN SERVICES (node_own.rs,
+//! gofractally/psibase#3386): such a log-in fails in words before anything
+//! above is asked or done.
+//!
+//! This file names nothing else of the plugin but that rule: what it asks of
+//! the host's plugins and of `transact:query-auth` is the trait `Host`. So it
+//! is under a test on the build machine's own target (tests/kept_token.rs,
+//! and tests/adopt.rs for that refusal), where a played host answers; the
+//! rest of the plugin is built for wasm only.
+
+use crate::node_own::refused;
 
 /// What a log-in asks of the host's plugins and of `transact:query-auth`.
 pub trait Host {
@@ -53,6 +60,9 @@ pub trait Host {
     /// The error for: the node refused the token of a log-in signed a moment
     /// ago. `words`: `refused_words`.
     fn new_token_refused(&mut self, words: String) -> Self::Failed;
+    /// The error for: the app named is one of the node's own services.
+    /// `words`: node_own.rs `refused`.
+    fn not_an_app(&mut self, words: String) -> Self::Failed;
 }
 
 /// What a log-in says where the node refused the token it had just signed.
@@ -64,6 +74,12 @@ pub fn refused_words(user: &str, app: &str) -> String {
 
 /// `user` is logged in to `app`.
 pub fn login<H: Host>(host: &mut H, user: &str, app: &str) -> Result<(), H::Failed> {
+    // NOT TO ONE OF THE NODE'S OWN SERVICES: refused before the token kept
+    // is looked for, so no cookie is asked for and nothing is signed.
+    if let Some(words) = refused(app) {
+        return Err(host.not_an_app(words));
+    }
+
     let previous = host.current_user(app).filter(|p| p != user);
 
     // The app's cookie is set before the log-in is recorded, so that a

@@ -1,1 +1,1 @@
-../../app/platform/service/src/tests.rs
+../../app/service/src/tests.rs

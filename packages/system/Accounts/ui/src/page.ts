@@ -1,1 +1,1 @@
-../../app/platform/ui/src/page.mts
+../../app/platform/ui/src/page.ts.in

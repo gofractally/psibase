@@ -1,0 +1,1 @@
+../../app/rust/ex-model/tests/fuzz2.rs

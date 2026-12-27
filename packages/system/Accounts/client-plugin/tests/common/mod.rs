@@ -1,1 +1,1 @@
-../../../app/platform/client-plugin/tests/common/mod.rs
+../../../app/rust/accounts-client-plugin/tests/common/mod.rs

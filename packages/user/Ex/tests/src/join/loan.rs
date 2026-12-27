@@ -1,0 +1,1 @@
+../../../app/rust/tests/src/join/loan.rs

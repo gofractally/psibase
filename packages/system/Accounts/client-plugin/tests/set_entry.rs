@@ -1,0 +1,1 @@
+../../app/rust/accounts-client-plugin/tests/set_entry.rs

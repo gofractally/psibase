@@ -1,1 +1,1 @@
-../../app/platform/ui/src/plugin-live.test.mts
+../../app/platform/ui/src/plugin-live.test.ts.in

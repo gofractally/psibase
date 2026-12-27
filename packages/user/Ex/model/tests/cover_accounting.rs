@@ -1,0 +1,1 @@
+../../app/rust/ex-model/tests/cover_accounting.rs

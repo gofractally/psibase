@@ -1,0 +1,1 @@
+../../../app/rust/ex-model/tests/common/per_borrower.rs

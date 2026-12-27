@@ -1,1 +1,1 @@
-../../app/platform/client-plugin/src/lib.rs
+../../app/client-plugin/src/lib.rs

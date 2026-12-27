@@ -1,1 +1,1 @@
-../../../app/platform/service/src/tests/store_listings.rs
+../../../app/rust/ipfs/src/tests/store_listings.rs

@@ -1,0 +1,1 @@
+../../app/platform/ui/src/address.test.tsx.in

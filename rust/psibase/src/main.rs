@@ -465,8 +465,10 @@ enum FilesCommand {
     /// List a folder of an account's files (default: the top one, where
     /// its releases are)
     ///
-    /// A folder that holds an app.json is marked as an app folder, and the
-    /// one whose site is the account's site now as live.
+    /// A folder that holds an app.json is marked as an app folder, and
+    /// such a folder whose id is the id of the folder kept at /site as
+    /// kept at /site. The mark is of the path: what the account's
+    /// address serves is not read here.
     Ls(FilesLsArgs),
 
     /// Print the IPFS handle of each file: what the Files app names a
@@ -2095,6 +2097,9 @@ async fn upload_steps(
 ) -> Result<(), anyhow::Error> {
     let account = args.sender;
     let plan = &folder.plan;
+    // (Said last: an upload below /site changes the folder kept there and
+    // publishes nothing.)
+    let not_published = upload.not_published(account.number());
     // Chunks: any order, each action (at most two chunks) a transaction of its own.
     for group in upload.chunks.chunks(4) {
         try_join_all(
@@ -2111,19 +2116,30 @@ async fn upload_steps(
         send_actions(args, client, batch).await?;
         *structure_done += n;
     }
-    // The folder gets its name in the account's files: one write.
-    match upload.name {
-        None => println!(
+    // The folder gets its name in the account's files and, where that
+    // name is /site, is published as the account's pages: one transaction.
+    let (names, publishes) = (upload.names, upload.publishes);
+    if !upload.last.is_empty() {
+        send_actions(args, client, upload.last).await?;
+    }
+    if names {
+        println!(
+            "Uploaded. {account}{} is now folder {}",
+            folder.path, plan.id
+        );
+    } else if publishes {
+        println!("{account}{} is this folder already", folder.path);
+    } else {
+        println!(
             "{account}{} is this folder already: nothing to do",
             folder.path
-        ),
-        Some(action) => {
-            send_actions(args, client, vec![action]).await?;
-            println!(
-                "Uploaded. {account}{} is now folder {}",
-                folder.path, plan.id
-            );
-        }
+        );
+    }
+    if publishes {
+        println!("Published. The code entry of {account}'s pages names this folder and the file store holds it: it is what the address of {account} serves");
+    }
+    if let Some(line) = not_published {
+        println!("{line}");
     }
     Ok(())
 }
@@ -2391,7 +2407,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         &code,
         site_before.as_deref(),
         listed.as_deref(),
-    );
+    )?;
     let actions = deploy.actions.clone();
     if let Err(error) = send_actions(args, &client, actions).await {
         eprintln!(
@@ -2421,6 +2437,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     } else {
         println!("  site   {app_name}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
+    println!("  pages  published: the code entry of {app_name}'s pages names this folder and the file store holds it");
     {
         use psibase::app_deploy::StoreOutcome;
         // What the store shows is asked again after the deploy (a
@@ -2563,7 +2580,8 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let account = args.sender;
     let path = format!("/{}", args.path.as_deref().unwrap_or("").trim_matches('/'));
-    let site_now = folder_at(api, &mut client, account, "/site").await?;
+    // The folder kept at /site: the path, not what is published.
+    let kept_at_site = folder_at(api, &mut client, account, "/site").await?;
     let mut after = String::new();
     let mut first = true;
     loop {
@@ -2599,11 +2617,11 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
                     stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await?
                 {
                     if kind == "file" {
-                        notes.push("app folder".to_string());
-                        // Live: it is the account's site now (the same folder under the name /site).
-                        if entry.name != "site" && Some(&entry.handle) == site_now.as_ref() {
-                            notes.push("live".to_string());
-                        }
+                        notes = psibase::app_deploy::app_folder_notes(
+                            &inside,
+                            &entry.handle,
+                            kept_at_site.as_deref(),
+                        );
                     }
                 }
             }

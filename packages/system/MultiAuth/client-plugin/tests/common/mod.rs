@@ -770,11 +770,13 @@ impl Host {
                                     block,
                                     answer: Some(self.answer(&query).into_bytes()),
                                     events: vec![],
+                                    time: None,
                                 },
                                 Update {
                                     block: block + 1,
                                     answer: None,
                                     events: vec![],
+                                    time: None,
                                 },
                             ] {
                                 broker::reply(
@@ -861,6 +863,7 @@ impl Host {
             block: self.node.block,
             answer: Some(self.answer(&query).into_bytes()),
             events: vec![],
+            time: None,
         });
     }
 
@@ -871,6 +874,7 @@ impl Host {
             block: self.node.block,
             answer: None,
             events,
+            time: None,
         });
     }
 

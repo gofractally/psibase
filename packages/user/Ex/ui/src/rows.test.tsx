@@ -1,0 +1,1 @@
+../../app/platform/ui/src/rows.test.tsx.in

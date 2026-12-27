@@ -1,1 +1,1 @@
-../../app/platform/ui/src/spec-status.mts
+../../app/platform/ui/src/spec-status.ts.in

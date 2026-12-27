@@ -1,1 +1,1 @@
-../../app/platform/ui/src/hooks-mock.mts
+../../app/platform/ui/src/hooks-mock.ts.in

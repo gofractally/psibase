@@ -39,17 +39,19 @@ pub const NO_DEPLOYMENT_ROOT: &str = "the header has no deploymentRoot";
 /// header, or the refusal.
 ///
 /// It is asked at every place a header is taken: where a block's header
-/// is read before the block is held (`BlockHeaderState::next`) and where
-/// the block is executed (`BlockContext::start_block`); where a light
+/// is read, before the block has a state (`BlockHeaderState::next`), and
+/// where the block is executed (`BlockContext::start_block`); where a light
 /// record's header is read (`read_light_header`); where a header comes
 /// before a snapshot (`ForkDb::push_light_header`) and from a snapshot's
 /// file (psinode `load_snapshot.rs`); where a state is taken as the state
-/// of its head (`check_deployment_head`: a store that is opened, a
-/// snapshot, a state that is signed); and where a state delta or a set of
-/// them makes a head and is named by the header of the block after
-/// (`state_deltas.rs`). What the root must BE is another rule: the block
-/// that is executed has the root its own end computes, and a state that
-/// is taken has the root row its head names.
+/// of its head (`check_deployment_head` for a snapshot, from a peer or
+/// from a file; `check_own_deployment_head` for a store that is opened
+/// and for a stored state that is signed, where a failure is this node's
+/// own damage); and where a state delta or a set of them makes a head and
+/// is named by the header of the block after (`state_deltas.rs`). What
+/// the root must BE is another rule: the block that is executed has the
+/// root its own end computes, and a state that is taken has the root row
+/// its head names.
 pub fn deployment_root(header: &BlockHeader) -> Result<Checksum256> {
     header
         .deploymentRoot

@@ -1,0 +1,1 @@
+../../app/platform/ui/src/figure.test.tsx.in

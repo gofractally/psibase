@@ -1,0 +1,1 @@
+../../app/platform/ui/e2e/ex-page.mjs

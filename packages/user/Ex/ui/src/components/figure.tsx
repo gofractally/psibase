@@ -1,0 +1,1 @@
+../../../app/ui/src/components/figure.tsx

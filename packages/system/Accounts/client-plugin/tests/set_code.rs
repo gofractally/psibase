@@ -1,1 +1,1 @@
-../../app/platform/client-plugin/tests/set_code.rs
+../../app/rust/accounts-client-plugin/tests/set_code.rs

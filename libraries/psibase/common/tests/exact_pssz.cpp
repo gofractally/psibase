@@ -395,7 +395,7 @@ TEST_CASE("exact bytes: an id is of the bytes received", "[block][header-v2][exa
       // (and the guard is on again)
       CHECK_THROWS(packedHeaderBlockId(bytes));
    }
-   CHECK(shown == 8);
+   CHECK(shown == 10);
 
    // The headers of the file, with authCode too: the id of the bytes as
    // they lie in a signed block and in a stored row is the file's

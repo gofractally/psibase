@@ -1,1 +1,1 @@
-../../../app/platform/client-plugin/api/src/lib.rs
+../../../app/rust/accounts-client-api/src/lib.rs

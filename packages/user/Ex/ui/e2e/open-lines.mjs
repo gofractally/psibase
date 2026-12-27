@@ -1,0 +1,1 @@
+../../app/platform/ui/e2e/open-lines.mjs

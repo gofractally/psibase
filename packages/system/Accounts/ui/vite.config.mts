@@ -34,7 +34,7 @@ export default defineConfig((config) => ({
         sourcemap: false,
         modulePreload: false,
         rollupOptions: {
-            input: { main: path.resolve(appDirectory, "index.html") },
+            input: { main: path.resolve(appDirectory, "index.html"), approve: path.resolve(appDirectory, "approve.html") },
         },
     },
 }));

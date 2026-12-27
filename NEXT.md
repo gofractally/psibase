@@ -129,21 +129,47 @@ second reader against the code. What a builder meets:
   matching `setEntry` through, once. An account's own `setEntry` needs no consent and uses
   none up. A change is told to pages as the UI event `EntryChanged` and kept for proofs as
   the merkle event `EntrySet`.
-- NOT YET: nothing writes an entry at boot, and the file store does not yet serve by the
-  entry. Pages and plugins are served as before this tip. The file store's side (what is
-  served is the folder the account's entry names; publishing is the store's path change and
-  the account's own `setEntry` in one transaction) is this branch's next move.
+- New in this tip: THE FILE STORE SERVES WHAT THE ENTRY NAMES. An account's pages and
+  plugins are the folder its entry of kind 1 names, and no path. The store serves them only
+  while what it holds as published is that folder; `ipfs.followEntry(account)`, which anyone
+  may send, makes the store hold what the account's own entry names and nothing else. While
+  the two differ the address answers 404 in plain words, never the folder published before.
+  So the root can name pages that are not served; pages are never served that the root does
+  not name. Two rows are read for a page where two were read before.
+- To publish: the path's change (`ipfs.setPath("/site", id)`), the account's own
+  `setcode.setEntry(account, 1, <digest of the folder's id>)` and `ipfs.followEntry(account)`
+  in one transaction, the follow last. Boot, a package's install, upgrade and removal, the
+  test chain, `psibase files upload --to site` and `psibase files deploy` send exactly that,
+  as one group that no transaction is cut inside. A shared account publishes by one proposal
+  of the three actions.
+- Moving `/site` of an account's files by hand (`ipfs.setPath`, `cp`, `mv`, an upload to a
+  path below `/site`, or the Files page and its plugin, whose own publish waits for #3385)
+  publishes nothing: the address goes on serving the folder published before, or the node's
+  not-found if none was. The app store judges a listing by the path and reads its bytes from
+  the published folder (#3393), so after such a move it shows a listing as true whose icon,
+  text and signer are those of the folder published before. The Files page, the terminal view
+  and the default page say that `/site` is where a website's files are KEPT, and the tool says
+  after an upload below `/site` that nothing is published by it and how to publish.
 - A node started with `PSIBASE_DEPLOYMENT_PROOFS=1` answers `/native/deployments` (the chain
   id, the head's header, the block's signature), `/native/deployments/<account>` (the same
   and the account's proof) and a feed at `/native/deployments/stream`.
 - The browser's reader of an inclusion proof takes a header that has the root, and its tests
   read the proof files as they are. A header without the root is refused at `header`.
-- Not yet refused: a row for an account that is no account (the rule text says account 0 is
-  refused; the code, and the wider rule that every number whose primary part is 0 is no
-  account, come with the next move).
-- Two of the eleven places that hold the rule are held by reading only, without a test that
-  fails when they are broken: a block of a fork read back from the node's own store
-  (`fork_db.rs`) and the links of a loaded snapshot (`psinode/src/load_snapshot.rs`).
+- New in this tip: a code row and a row of code entries are refused for an account whose
+  number is 0 to 255 (a number whose part above its lowest 8 bits is 0 is no account): by
+  `setcode`'s two actions, at a put by a privileged service, in a state delta and for the
+  first block's services, the same set of numbers at each (a second reader held the doors
+  against each other). Such an account has no leaf. A snapshot's rows are not looked at one
+  by one (#3379): only the signed hash of the whole state holds such a row out.
+- The two places that were held by reading only have tests now: a state of the node's own
+  read back damaged (`a_damaged_stored_state_met_while_running_is_the_stores_failure`, and
+  the node leaving its loop, `a_node_whose_store_fails_leaves_its_loop_and_says_so_once`),
+  and a snapshot file (`a_file_is_held_to_the_deployment_root_and_refused_in_the_plain_words`).
+  A head without a root that a node meets in its own store is the store's failure: the node
+  stops and lays it to no block. Not yet right: met while the node answers a peer, the same
+  damage is first counted as that peer's error, and a store whose head lost its status row
+  is taken at start for a store with no chain (#3397). What a node does not yet tell from
+  another's fault is listed in `rust/node/psinode-native/tests/deployment_root.rs`.
 
 **What the node program written in C++ lacks on this branch.** Stored code is built in it,
 and its tests of stored code pass (the vector file, and the count of a code row written
@@ -184,62 +210,203 @@ Since every header carries `deploymentRoot` (this tip): the C++ libraries pack a
 member (its header tests pass), and NOTHING ELSE of the rule is in the node program written
 in C++. It builds no tree, does not check a block's root, has no native table 34 and its
 `setcode` has no `setEntry` or `authEntry`. It can neither make nor follow a chain of this
-tip. It compiles: the whole build of this tip on the Linux build machine had no error and no
-warning in C++. Expected red there until its twin is built: `IndexBlockVectorsTests` and the
-index test of the tester written in C++ (the recorded blocks have the root). Red for a reason
-of the TEST, not the product: 11 cases of `test_consensus-bft` (the same 11 show again in
-`-record`), one of `-cft` and one of `-rest`. Their helper needs a sibling block with a
-greater id among 19 candidates, and every id changed; the mend is ordered. One case of the
-common tests counts 8 forms of a root where there are now 10 (`exact_pssz.cpp:398`; ordered).
-Seven cases of `test_consensus-snapshot-tools` are red in the words "the claim names code this
-chain does not hold" and "Snapshot is not signed by the block producers"; their cause is not
-yet read. Tracked in #3374.
+tip. Its tests have a boot that publishes each site by its entry, written and not yet
+compiled; started with the tester written in C++ (`PSIBASE_TESTER=cpp`) that boot fails,
+because that program has no table 34 and refuses `setEntry`. Compiled on the Linux build
+machine at the tip before this one (no error, no warning in C++); the C++ lines added since
+(the refusal of a code row for accounts 0 to 255 with its conformance case, the tools'
+publish, one test of a callback's dropped failure brought to this branch's forms) are
+compiled for the first time
+by this tip's whole build. Expected red there until its twin is built:
+`IndexBlockVectorsTests` (3 of 8 cases pass; the recorded blocks have the root) and the
+index test of the tester written in C++. The consensus tests' own faults named at the tip
+before this one are mended (a sibling block chosen among more candidates; the count of a
+root's forms): `test_consensus-bft`, `-record`, `-cft` and `-rest` and the common tests pass
+there. Left: one case of `-deltas` (the fallback vector, as before) and seven of
+`-snapshot-tools`, whose cause is read: the snapshot loader's validator
+(`programs/snapshot/LightValidator.hpp`, `load-snapshot.cpp`) names a claim's checker by its
+account where a claim now names code, so the Rust tester answers "the claim names code this
+chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdCode`,
+`releaseCode` and `setEntry`, so the two `psio_twins` tests are red. Tracked in #3374.
 
-**Where this tip stands.** The code of this tip is `98980d8ae5`'s; the commits after it are
-two stored test modules built again, three data files written again by the whole build, one
-commit of the Supervisor's tests (`55d3f52c55`: the test bridge for headers with a root is
-gone) and this page. It was checked in four places on 26 December.
-(1) An x86-64 Linux machine, the Rust node program's whole test set with warnings denied:
-1378 passed, 37 ignored, and the four tests of the old captures red as named above; the same
-figures before and after the two stored test modules were built again. The Rust library's
-tests there (`cargo test -p psibase`, at `3be24ae0cb`; nothing under `rust/psibase` differs
-after it): 396 passed, 49 not run to an answer for want of a built tree (44 schema checks, 2
-of P-384, 3 of `psio_twins`).
-(2) The Linux build machine: built as a whole (both node programs, every package, warnings
-denied, 2013 seconds, no error and no warning in C++; the C++ lines of this tip that had
-never been compiled compiled as written) and a package set was made of it. Against the set
-of `6006fb2283`, 64 of 121 packages differ. From that build the two proof vector files
+**The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
+`81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
+stopped on two Rust compile errors; all the C++ that had never met a compiler compiled, with
+no error and no warning. Both node programs, the `psibase` tool and the services build from
+those tips; the terminal tool `clpsi` and the plugins do not, so no package set of them exists.
+This tip mends both, mends a third red found beside them, and adds no rule of consensus:
+- `clpsi` read a head's time that this branch's `Head` no longer has: the merge of the main
+  branch had taken one file of the crate from each side, clean by text. `Head` holds the
+  block's time again, taken from the events message's own `time` (the node sends a block's
+  own event in that block's message, with the block's time), not read out of the event's
+  bytes.
+- The login plugin handed a plain text where the key service's plugin asks a named text
+  type. It hands a `String` now, which the bindings of both versions take. This error does
+  not show on macOS: the tree names cargo-component 0.15.0, the Linux build machine has it,
+  and a Mac with 0.21.1 is given looser bindings, under which the same source compiles. A
+  plugin is proven to compile only by a build with the tree's version.
+- One test file of the Supervisor's pages, for a lint rule.
+- The broker's list of the plugin lines that say "the user allowed an action" gains the
+  Accounts client plugin's `add_entry_for_app`, which came with `set_entry` (#3374). The test
+  that holds the list was RED on the two tips before (two cases); the list alone changes.
+- `psibase files ls` notes an app folder as "kept at /site", where it said "live": what an
+  address shows is what the account published, which the listing does not read.
+- The command-line reading as a guest (#3391): where no guest reads the stored keys either,
+  each road is told what is true for it; and a guest's token is held in the process for one
+  minute, for the node that gave it, so a command that pushes many transactions makes one
+  guest sign-in.
+- Four node tests of the deployment tree: a node joined by state deltas, by a delta set and
+  by a snapshot has the tree and ends the next blocks with its root; a node that leaves a
+  fork has the tree of the fork it is on. Tests alone; each was shown red by a planted fault.
+- The exchange plugin's tests of `login`. Two of them were RED on the two tips before: they
+  played another app sending `login`, a road the plugin library closed (#3385).
+- Tests of a transaction that never ends: with a limit set the node cuts it at the limit and
+  the block goes on; on a chain with no billing service, or with billing not enabled, nothing
+  of the node ends it. Those two cases are in the tree ignored, under #3401.
+
+What was run before this tip went out, on 26 December. On macOS, at the last two merges
+under this paragraph's commit: `cargo check --workspace --all-targets` of `rust/` (every crate
+but the test crates that are built for wasm alone); the workspace-hack check; `clpsi`'s unit
+tests (460 passed, 1 ignored) and its command tests (13); every test program of
+`psibase_broker` (117, 3, 13, 13, 13, 1; none failed); the formatting check and the tree's
+other quick checks. At the merges before those: the `psibase` tool's tests of the guest
+reading and of deploying an app (42); the exchange plugin's and its mock's tests (304, none
+failed); on an x86_64 Linux machine the node's `system_services` (23) and `deployment_root`
+(64 passed, 4 ignored) test programs. The snapshot test was run by its writer on the same
+machine, on the file as it is here. NOT run on this tip when this was written: the whole build
+and every C++ test (ordered on the Linux build machine with this tip), a plugin compiled with
+the tree's version of the bindings, `clpsi`'s test with the real vault process (it wants the
+vault module built beside it), a chain, a browser.
+
+Red on the C++ side on this tip, and known: the host conformance test's case "native: code
+entries row format" (the node program written in C++ does not have `setcode`'s entries row
+yet, so it refuses the key where the Rust one refuses the row's form; the same cause number,
+other words). It was red on the two tips before as well and was not named there.
+
+**Where this tip stands.** This tip joins, on `c52474eb5e`: the main branch with the set being
+landed on it (`5d9197d5bc`: thirteen pull requests on `c90480d72f`); the file store's side of
+the deployment root and the node's mends of the rule; three mends of the C++ consensus and
+header tests; the command-line tools' reading as a guest (#3391); and the pages' and plugins'
+branches named in the table under "What is on it". The merge of the main branch was clean by
+text and wrong by meaning in three test files: the main branch's new tests of a callback's
+dropped failure wrote this branch's rows in the main branch's forms. All three are mended; the
+C++ one of them has not been seen by a compiler. What was checked, on 26 December:
+(1) An x86-64 Linux machine, Rust only, warnings denied, at `b21dba20e2`: the Rust node
+program's whole test set, 153 test programs, 1407 passed, 37 ignored, and the four tests of the
+old captures red as before, no other. The Rust library's tests there (`cargo test -p psibase`):
+426 passed; 44 schema checks and 2 tests of P-384 want a built tree, and the 2 of `psio_twins`
+are red as named below. The two commits after `b21dba20e2` are the four tests of point 2's last
+sentence, with one sentence of `doc/consensus/host-api.md`, and this page; the test file they
+are in was run there again by itself at the merged commit: its 63 tests passed, and the 20 of
+the deployment root's file beside it. A test that needs the build's packages or a capture of a
+running chain returns at once on that machine and shows nothing: run once more there with such a
+return made a failure (at `7932d75784`, before the last mends of tests and words), 123 of the
+tests are of that kind. Among them are the two tests that made a block header by hand without
+the root (named under "The tip before this one"); they are mended and were NOT run: the Linux
+build machine's entry `rust-node-crates` is their first run.
+(2) Three second readers, by commit. The node's side (`c52474eb5e..cac86f33bd`) and the file
+store's side (to `6e1a6532f1`) each passed with mends: no door was found where one half refuses
+a row for accounts 0 to 255 and the other takes it; no way was found for a peer or a block to
+make a node treat its own store as failed; no account can make another account's address serve
+anything, and no address goes on serving what its owner's entry no longer names. Their mends are
+in this tip: tests and words, no rule changed. One mend found more than it was asked: a store
+whose head lost its status row is taken at start for a store with no chain, whatever rows it
+still has; by blocks the node then holds its own chain invalid, by state deltas it applies them
+over the old rows (run once by hand; #3397; not mended, and no test holds it). The merge of the
+main branch: the source is sound; the main branch's marks of an abort and this branch's record
+of an open check meet on one road only (a check asked for inside a callback, on a node that
+applies a block) and were put back in the right order by reading. Four tests now hold that road,
+in eleven ways of ending such a check; they passed on the node as it was, and six faults planted
+in the node's source each turned tests red.
+(3) Stored test modules: the node's tests run eighteen service modules kept in the tree as files
+(a nineteenth, written in C++, is made by the CMake build and was not checked). Built again from
+this branch's sources on macOS (at `7932d75784`, the tool `tools/check-stored-modules.py`), two
+are byte for byte what is stored (`transact`, `verify-384`) and sixteen are not. In seven of the
+sixteen every function has the length it has in the stored file (`accounts`, `asker-rs`,
+`auth-any`, `auth-none`, and the three checkers `verify-bls`, `verify-k1`, `verify-r1`, whose
+data is some fifty bytes longer); in nine, functions have another length: `auth-delg` 7,
+`auth-multi` 1, `auth-sig` 18, `cpu-limit` 1, `credentials` 8, `db` 3, `producers` 49,
+`sdkconform-rs` 9, `setcode` 2. What each difference comes from was not looked into. NONE WAS
+STORED AGAIN ON THIS TIP: the next join changes those sources once more, and the files are
+stored once, there, with the two recorded files that follow from them. Until then a node test
+that runs one of the sixteen runs the module as it was stored, not as this tree builds it.
+Whether the ids recorded for the three checkers in `doc/consensus/vectors` are those of the
+stored files or of a fresh build was not checked.
+(4) The builders' own figures at their tips, on macOS: the file store's package tests 72, the
+front-page service's 9, the app store's 24, the shared account's 50, the tools' unit tests 47,
+all passed, and sixteen faults planted one at a time each failed the tests meant to catch it;
+the node's three crates 925 passed with the two of the known four that those crates hold red.
+The mends after the second readings were run by their builders test file by test file (the
+node's deployment tests 20, the file store's tests of the published folder 6, the tool's 8);
+each new test, the node's and the file store's, failed on a fault planted for it.
+(5) A browser (Chromium, macOS) on a chain of the tip before this one, final figures: the
+sign-in run 68 of 69 twice (one step needs hosts outside the machine); the run of key management
+whole with this tip's `psibase` tool, 32 steps, none failed, and in the node's log ONE 401, ONE
+guest sign-in and the keys read again; the sign-in flow 20 and 26; the roles run 34 checks; the
+key service's account page 16; the signed log and a transfer's proof to step 13 of 17 (the last
+four need an app that was not installed); the invite run 13 and 26.
+(6) Tree checks at this tip: Rust formatting, no home paths, consensus twins against the tip
+before this one, the native tables, the service handles, the section sends, the plugin
+workspaces: pass. The workspace-hack check passes again: the generated crate of
+`packages/system` was stale on the main branch's set and is made again here. The schema
+documents' own test passes again: six line numbers of its source list had fallen behind, four of
+them already at the tip before this one.
+NOT run on this tip when this was written: the whole build (ordered on the Linux build machine,
+with the package set and the named entries); any chain; any browser; the C++ lines never
+compiled (the refusal for accounts 0 to 255 and its conformance case, the tools' publish, the
+mended test of a callback's dropped failure); the page tests of the Files app, whose words
+changed in this tip; the hand-run scripts under `packages/user/Ipfs/live`.
+
+**The tip before this one** (`c52474eb5e`). Its code was `98980d8ae5`'s; the commits after it
+are two stored test modules built again, three data files written again by the whole build, one
+commit of the Supervisor's tests (`55d3f52c55`: the test bridge for headers with a root is gone)
+and this page. It was checked in four places on 26 December. (1) An x86-64 Linux machine, the
+Rust node program's whole test set with warnings denied: 1378 passed, 37 ignored, and the four
+tests of the old captures red as named above; the same figures before and after the two stored
+test modules were built again. The Rust library's tests there (`cargo test -p psibase`, at
+`3be24ae0cb`; nothing under `rust/psibase` differs after it): 396 passed, 49 not run to an
+answer for want of a built tree (44 schema checks, 2 of P-384, 3 of `psio_twins`). (2) The Linux
+build machine: built as a whole (both node programs, every package, warnings denied, 2013
+seconds, no error and no warning in C++; the C++ lines of this tip that had never been compiled
+compiled as written) and a package set was made of it. Against the set of `6006fb2283`, 64 of
+121 packages differ. From that build the two proof vector files
 (`doc/consensus/vectors/inclusion-proof.json`, Transact's `tx-proof-vectors.json`) and
 `rust-twins.json` were written again by the C++ test programs, every header in them with the
-root; before, one case of each failed on the old files, and after, both pass. Its first
-test entries on this tip: the consensus tests, 16 entries, 10 passed and 6 red (five named
-under "Since every header carries `deploymentRoot`", and `-deltas` as before); the common
-tests, 100 of 101 cases (the count named there; the case of the inclusion proof green);
-`StorageLayoutTests` passed; the key service's tests, its client's and the plugin hosts'
-passed. Its other entries had not reported when this was written.
-(3) macOS: the Rust node program and the `psibase` tool built by cargo from this tip, and two
-chains booted one after the other from the Linux build machine's package set, each in about
-92 seconds (the developer set installed, sign-up open). A chain with a block-signing key
-answered `/native/deployments` with the head's header (249 bytes, the last 32 the root), the
-block's signature and the consensus, and `/native/deployments/<account>` with a proof for
-`setcode`, `transact` and `tokens`; an account that has deployed nothing got 404. A chain
-without a block-signing key answers 503 "Signed deployment proof unavailable", which is
-right: there is no signature to give. Asked plainly the answers are JSON; with
-`Accept: application/pssz` they are the packed bytes (not asked in this run).
-(4) A browser (Chromium, macOS) on a chain started from the same package set. The sign-in
-run: of 69 steps 68 passed, none failed and one was skipped (it needs hosts outside the
-machine). It was run twice, the second time with the test checker installed: the chain's
-verify service refused a wrong proof in the checker's own words and applied the right one.
-THE RUN OF KEY MANAGEMENT IS RED AT ITS THIRD STEP, a fault of this tip: on a network that
-makes visitors sign in, `psibase login --sign <key file> <account>` cannot sign in
+root; before, one case of each failed on the old files, and after, both pass. Its first test
+entries on this tip: the consensus tests, 16 entries, 10 passed and 6 red (five named under
+"Since every header carries `deploymentRoot`", and `-deltas` as before); the common tests, 100
+of 101 cases (the count named there; the case of the inclusion proof green);
+`StorageLayoutTests` passed; the key service's tests, its client's and the plugin hosts' passed.
+Its later entries: the Rust node program's entry with the captures (`rust-node-crates`), 1381
+passed and 6 failed: the four of the old captures, and two tests that made a block header by
+hand without the root, mended in the tip after it
+(`an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited` and
+`a_true_transfer_with_pauses_under_the_limit_completes`); the capture corpus and the kept
+captures passed; the Rust library's tests with a built tree, 443 passed and the two of
+`psio_twins` red; the common tests 101 of 101 with the count mended; `rs-test-Ipfs` one red
+(mended in the tip after it); the consensus tests as named under "Since every header carries
+`deploymentRoot`". (3) macOS: the Rust node program and the `psibase` tool built by cargo from
+this tip, and two chains booted one after the other from the Linux build machine's package set,
+each in about 92 seconds (the developer set installed, sign-up open). A chain with a
+block-signing key answered `/native/deployments` with the head's header (249 bytes, the last 32
+the root), the block's signature and the consensus, and `/native/deployments/<account>` with a
+proof for `setcode`, `transact` and `tokens`; an account that has deployed nothing got 404. A
+chain without a block-signing key answers 503 "Signed deployment proof unavailable", which is
+right: there is no signature to give. Asked plainly the answers are JSON; with `Accept:
+application/pssz` they are the packed bytes (not asked in this run). (4) A browser (Chromium,
+macOS) on a chain started from the same package set. The sign-in run: of 69 steps 68 passed,
+none failed and one was skipped (it needs hosts outside the machine). It was run twice, the
+second time with the test checker installed: the chain's verify service refused a wrong proof in
+the checker's own words and applied the right one. THE RUN OF KEY MANAGEMENT WAS RED AT ITS
+THIRD STEP, a fault of that tip mended in this one: on a network that makes visitors sign in,
+`psibase login --sign <key file> <account>` cannot sign in
 (https://github.com/gofractally/psibase/issues/3391). The tool reads the signer's stored keys
 before its login, and the node answers a visitor 401 there. The run's 30 later steps did not
 run. A network that lets visitors in is not affected, and a browser is not. The Supervisor's
-unit tests at `55d3f52c55`: 3323 passed, 20 skipped, none failed.
-NOT run on this tip: the whole test set; a chain on the node program written in C++ (it
-cannot follow one); WebKit; `setEntry` on a running chain; the feed at
-`/native/deployments/stream`; the 14 tests of a snapshot on a capture that has the root
-(ordered on the Linux build machine).
+unit tests at `55d3f52c55`: 3323 passed, 20 skipped, none failed. NOT run on that tip: the whole
+test set; a chain on the node program written in C++ (it cannot follow one); WebKit; `setEntry`
+on a running chain; the feed at `/native/deployments/stream`; the 14 tests of a snapshot on a
+capture that has the root (ordered on the Linux build machine).
 
 Stored test modules: `tools/check-stored-modules.py` found the stored `setcode` and Transact
 test modules older than their sources; both were built again from this tree, and the node's
@@ -288,18 +455,23 @@ Red on this tip, and known:
 - `rs-test-Relay` and `rs-test-Bridge`: "the budget is under the setup of its claims" (the
   relay's test library states the old budget; the relay's own checker comes to claims by
   code id in a step of its own).
-- `rs-test-Ipfs`: one test, "no such version" (`Ipfs/service/src/tests/deploy.rs`).
+- No longer red: `rs-test-Ipfs` (the stale test of a consent's version is mended; the
+  package's 72 tests passed on macOS at the file store's own tip). `schema-docs-unit`: four
+  line numbers of its source list were stale at the tip before this one, where it was not
+  named; mended here with two more.
 - `rs-test-VirtualServer`, 29 tests: they count a code row by its stored length where the
   service counts it as the node does. The tests are mended on the budget's branch.
-- `rs-tests`: two tests of `psio_twins` (the C++ list of twins lacks `holdCode` and
-  `releaseCode`). `rs-test-terminal`: one test of the vault process, red on Linux (#2716).
+- `rs-tests`: two tests of `psio_twins` (the C++ declaration of `setcode` lacks `authEntry`,
+  `holdCode`, `releaseCode` and `setEntry`). `rs-test-terminal`: one test of the vault
+  process, red on Linux (#2716).
 - Of the node program written in C++: `IndexBlockVectorsTests` and the index test of the
-  tester written in C++, until the deployment rule's twin is built; of its consensus tests,
-  11 cases of `-bft` (again in `-record`), one of `-cft`, one of `-rest` and one of the
-  common tests, for the tests' own reasons, and seven of `-snapshot-tools` not yet read
-  (above).
-- `psibase login --sign`, and a signed push by somebody not signed in, on a network that
-  makes visitors sign in: #3391. The mend is being built; it opens nothing new to a visitor.
+  tester written in C++, until the deployment rule's twin is built; one case of
+  `test_consensus-deltas` and seven of `-snapshot-tools` (above).
+- No longer red: `psibase login --sign`, and a signed push by somebody not signed in, on a
+  network that makes visitors sign in (#3391). Where the node answers the read of an
+  account's stored keys 401, the tool makes one guest sign-in with a key of its own making
+  and reads again as that guest; it opens nothing new to a visitor. The run of key
+  management passed whole with the mended tool (32 steps, none failed).
 - No longer red: the four unit tests of the Supervisor that the tip before this one named.
   They were tests of a bridge that gave the old proof files' headers a root, and the bridge
   is gone.
@@ -325,7 +497,7 @@ For the agent that owns the branches `codex/pside-next` and `codex/pside-tix31-g
 26 December from a reading of both trees by commit, first at `99a1c33035`. Nothing below was
 built or run. Read again the same day at your later tips, `bc434d22e1` (`codex/pside-next`, 48
 commits of its own) and `aa4856120b` (`codex/pside-tix31-git`, 86): both part from this branch
-at `c0c72ffa6f`, and this branch is 533 commits past that point.
+at `c0c72ffa6f`, and this branch is 1,284 commits past that point at `f980c4e351`.
 
 **Added at the tip that carries the deployment root (26 December).** The root that the branch
 `codex/pside-tix31-git` introduced (read at `19d3af604f`, its consensus part only) is on this
@@ -336,18 +508,24 @@ has a leaf (account, site, code, vm); the proof addresses `/native/deployments`,
 environment has `PSIBASE_DEPLOYMENT_PROOFS=1`. Changed: a leaf is made from the account's code
 row and its row of code entries (native table 34), which only `setcode` writes (`setEntry`);
 the node program never reads the file store's tables; every chain has the rule from its first
-block, and no setting outside the chain chooses it. Not yet on this branch: the file store
-serving by the entry, and the entries written at boot. So a page published today changes no
-leaf, and the `site` of every leaf is 32 zero bytes. The rule text is
+block, and no setting outside the chain chooses it. Since `f980c4e351` the file store serves
+by the entry and boot writes the entries (the section on the deployment root above): a page
+is published by the path's change, `setcode.setEntry` for the account and
+`ipfs.followEntry(account)` in one transaction, the follow last, and the `site` of the
+account's leaf is then the digest of the folder's id. The rule text is
 `doc/consensus/deployment-directory.md`.
 
-**A merge of this tip into `bc434d22e1` has five files in conflict by text** (a trial merge,
-nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's `host/remote.ts`,
-`rust/clpsi/src/node.rs` and `rust/psibase/src/main.rs`. Into `aa4856120b` it has 28: four
-of those five (not `node.rs`), 19 files of the deployment rule (the rule is here in its
-changed form: take this branch's side for the rule, and carry over by hand whatever else
-your branch changed in the same files), two of the billing service and three more of the
-Supervisor's sign-in pages.
+**A merge of `f980c4e351` into `bc434d22e1` has six files in conflict by text** (a trial
+merge, nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's
+`host/remote.ts`, `rust/clpsi/src/node.rs`, `rust/psibase/src/main.rs`, and the file store's
+service, `packages/user/Ipfs/service/src/lib.rs`. Into `aa4856120b` it has 29: five of those
+six (not `node.rs`), 19 files of the deployment rule (the rule is here in its changed form:
+take this branch's side for the rule, and carry over by hand whatever else your branch
+changed in the same files), two of the billing service and three more of the Supervisor's
+sign-in pages. In the file store's service your branches' one change is the action
+`releaseSite` (49 lines added, 3 changed); this branch has rewritten that file around the
+published folder and has no such action: take this branch's side and bring `releaseSite`
+over by hand, to the rule under "Deploy" below.
 At your earlier tip `99a1c33035` no file was in conflict by text. Twelve files had changed
 on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
 `desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
@@ -362,9 +540,18 @@ To follow now, for what is on this branch today:
   `rust/node/psibrowser/Cargo.lock` does not have it, and the Rust node program is built with
   `--locked` (top `CMakeLists.txt`), so that build is expected to refuse. Add it to
   both. Run `sh tools/check-workspace-hack.sh` too: you added 19 workspace members.
-- **Deploy: nothing to change.** Your path stores files and has the App Store release a folder;
-  it sends no code, so `inflatedSize` (code stored as one Brotli stream with a stated size)
-  does not reach it.
+- **Deploy: it changes.** Your path stores files and has the App Store release a folder
+  (`releaseSite`), which makes a folder of the owner's files the owner's site through the
+  store's own `deploy`. On this tip a folder put at the account's `/site` serves nothing
+  new by that alone: an address serves the folder the account's code entry of kind 1 names,
+  and only while the file store holds that folder as published. A deploy has to end, in the
+  same transaction, with `setcode.setEntry(account, 1, <digest of the folder's id>)` and then
+  `ipfs.followEntry(account)`; without them the address goes on serving what was published
+  before. `setEntry` is taken from the account itself, or from another sender when the
+  account has sent `setcode.authEntry` for exactly that account, kind and digest earlier in
+  the transaction (`packages/system/SetCode/service-rs/src/lib.rs`); `followEntry` anyone may
+  send. It still sends no code, so `inflatedSize` (code stored as one Brotli stream with a
+  stated size) does not reach it.
 - **Signing: nothing of yours forms or signs a transaction.** But `ide/source-setup.json` pins
   a built `bin/clpsi`: build it again. The terminal client now takes a stored key's checker
   from the account's record.
@@ -413,7 +600,7 @@ own tests pass; that merge is made on the project lead's word, not before.
 
 | Member | Pull request | Design | On this branch |
 |---|---|---|---|
-| The integration head | | | `adacb95564` |
+| The integration head, with the set being landed there (`5d9197d5bc`: `c90480d72f` and thirteen pull requests) | | | merged in at this tip |
 | The transaction tree in the block header | #3280 | #3278 | whole |
 | The proof of inclusion for the sender | #3289 | #3278 | whole |
 | The browser checks the proof and keeps it | #3285 | #3278 | whole |
@@ -437,7 +624,12 @@ own tests pass; that merge is made on the project lead's word, not before.
 | Claims by code id: both libraries, the Rust node program, the key services, the signers | to come | #3275 | whole in Rust; the node program written in C++ builds, its native rows differ (above) |
 | A record read by a prepared query at `/pql`: the browser's host, the terminal client, the key service's plugins | to come | #3275 | whole for one account's record and for a partner's two lists; the refusal of a list as an answer to come |
 | The tester tells a test chain of a refused proof check | to come | #3275 | whole (Rust tester) |
-| The deployment root in every block header: rule text, vectors, the Rust node program, `setcode`'s entries, the browser's reader | to come | #3374 | whole in the Rust node program and the Rust `setcode`; the file store's side and the entries at boot to come; not in the node program written in C++ |
+| The deployment root in every block header: rule text, vectors, the Rust node program, `setcode`'s entries, the browser's reader | to come | #3374 | whole in the Rust node program and the Rust `setcode`; not in the node program written in C++ |
+| The file store serves the folder an account's entry names; every tool publishes by the entry | to come | #3374 | whole in Rust; the C++ tools' side written, compiled first by this tip's build; the Files page's own publish to come (it waits for #3385) |
+| Code rows and code entries refused for accounts 0 to 255; a node's own damaged state is the store's failure | to come | #3374, #3379, #3397 | whole in the Rust node program; the C++ lines compiled first by this tip's build |
+| The command-line tools read a signer's stored keys as a guest where the node asks a sign-in | to come | #3391 | whole |
+| A client plugin is handed `login` from the host alone | to come | #3385 | whole |
+| The Ex pages and plugin; the terminal client's quiet renewal; the sign-in pages' refusal of node-service names, the recorded prepared query, key roots' askers, the Accounts plugin's `set_entry`, a replaced key said in words | to come | #2599 | whole, each at its builder's tip |
 | The key service's plugins answer a partner's lists to the service's own page only | to come | #3383 | whole |
 | The browser host says in words that a replaced key ended a sign-in; a plugin's status in one request; `psibase code-id` | to come | #3275 | whole |
 | The budget metered and billed | to come | #3275 | not yet (built in Rust on its own branch) |
@@ -459,7 +651,8 @@ own tests pass; that merge is made on the project lead's word, not before.
 | + code stored compressed | whole, Linux, warnings denied (`01e6cd7189`) | see below |
 | + the count mend in the node program written in C++, three test mends, the checker from the record, the restart return | whole, Linux, warnings denied (`1ba28b891d`) | see below |
 | + tail calls for code stored under code version 2 | the Rust node, macOS; NOT yet in a whole build on the Linux build machine | the whole test set of the Rust node: 1259 passed, the four tests of the old captures red; the stack measurements on aarch64 and on x86_64 Linux: passed, the figures the rule text predicts |
-| + the deployment root in every block header, `setcode`'s entries, the key service's plugins' lists, the host's log-in mend | whole, Linux, warnings denied (`98980d8ae5`) | the whole test set of the Rust node on x86-64 Linux: 1378 passed, the four tests of the old captures red; two chains booted on macOS from the set and asked for the root's proofs (see "Where this tip stands") |
+| + the deployment root in every block header, `setcode`'s entries, the key service's plugins' lists, the host's log-in mend | whole, Linux, warnings denied (`98980d8ae5`) | the whole test set of the Rust node on x86-64 Linux: 1378 passed, the four tests of the old captures red; two chains booted on macOS from the set and asked for the root's proofs (see "The tip before this one") |
+| + the main branch with the set being landed, the file store's publish by the entry, the refusal for accounts 0 to 255, the command-line guest reading, the pages' branches | whole build ordered on the Linux build machine at this tip; NOT built as a whole when this was written | the whole test set of the Rust node on x86-64 Linux: 1407 passed, the four tests of the old captures red; the file store's, the app store's and the shared account's package tests on macOS at their builders' tips; the browser runs of the tip before this one (see "Where this tip stands") |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,

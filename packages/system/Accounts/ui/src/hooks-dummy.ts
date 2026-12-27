@@ -1,1 +1,1 @@
-../../app/platform/ui/src/hooks-dummy.mts
+../../app/platform/ui/src/hooks-dummy.ts.in

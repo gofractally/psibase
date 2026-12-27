@@ -1,1 +1,1 @@
-../../app/platform/ui/src/panels-mock.mts
+../../app/platform/ui/src/panels-mock.ts.in

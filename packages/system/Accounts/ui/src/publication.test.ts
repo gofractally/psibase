@@ -1,0 +1,1 @@
+../../app/platform/ui/src/publication.test.ts.in

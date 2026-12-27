@@ -1,1 +1,1 @@
-../../app/platform/service/src/lib.rs
+../../app/service/src/lib.rs

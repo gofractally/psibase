@@ -31,6 +31,7 @@
 // sign-in page they came to, the one that was to give the app its keys.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { openedBy } from "./opened-by";
+import { nodeOwn } from "./sign-in/node-own";
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
@@ -39,6 +40,11 @@ const attributes = `Path=/; SameSite=Strict${secure ? "; Secure" : ""}`;
 /** The account that arrived is an account; the app it arrived at is an app (a letter first), as the arriving frame holds the two (arrive.ts). */
 const ACCOUNT = accountNamePattern;
 const APP = appNamePattern;
+/**
+ * AND NEVER ONE OF THE NODE'S OWN SERVICES (sign-in/node-own.ts; gofractally/psibase#3386): an arrival at one is not
+ * noted, not taken up and not recorded, so the sign-in pages' record never says that one is entered as an account.
+ */
+const atApp = (app: unknown): boolean => typeof app === "string" && APP.test(app) && !nodeOwn(app);
 const MOST = 3;
 const DEVICE_KEY = "psibase.accounts.v1";
 const SESSION_KEY = "psibase.guest-session.v1";
@@ -100,7 +106,7 @@ const read = (): Arrival[] => {
             ? list.filter(
                   (a) =>
                       a &&
-                      APP.test(a.app) &&
+                      atApp(a.app) &&
                       ACCOUNT.test(a.account) &&
                       typeof a.credentialId === "string" &&
                       /^[A-Za-z0-9_-]{0,200}$/.test(a.credentialId) &&
@@ -123,7 +129,7 @@ const write = (list: Arrival[]) => {
 
 /** For the arriving frame: `arrival.account` was made on the way into `arrival.app`, and is entered there. */
 export const noteArrival = (arrival: Arrival): void => {
-    if (!APP.test(arrival.app) || !ACCOUNT.test(arrival.account)) return;
+    if (!atApp(arrival.app) || !ACCOUNT.test(arrival.account)) return;
     write([...read().filter((a) => !(a.app === arrival.app && a.account === arrival.account)), arrival].slice(-MOST));
 };
 
@@ -168,6 +174,7 @@ const record = (arrived: Arrival[], session?: OwnSession): void => {
 
 /** For the arriving frame WHERE ITS STORAGE IS THE SIGN-IN PAGES' OWN: recorded at once, with the session it exchanged. No cookie. */
 export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
+    if (!atApp(arrival.app)) return;
     try {
         record([arrival], session);
     } catch {

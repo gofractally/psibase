@@ -1,1 +1,1 @@
-../../app/platform/cli-view/tests/screen.rs
+../../app/rust/accounts-cli-view/tests/screen.rs

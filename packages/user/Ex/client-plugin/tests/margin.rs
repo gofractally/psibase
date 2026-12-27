@@ -1,0 +1,1 @@
+../../app/rust/ex-client-plugin/tests/margin.rs

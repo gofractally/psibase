@@ -1,1 +1,1 @@
-../../app/platform/cli-view/src/model.rs
+../../app/rust/accounts-cli-view/src/model.rs

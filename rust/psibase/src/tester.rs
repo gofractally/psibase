@@ -1042,8 +1042,10 @@ impl Chain {
         const TARGET_SIZE: usize = 1024 * 1024;
         const COMPRESSION_LEVEL: u32 = 4;
         // The sites kept in Files are stored after every package is
-        // installed (PackagedService::order_services).
-        let mut sites: Vec<Vec<Action>> = Vec::new();
+        // installed (PackagedService::order_services), each in the
+        // groups `store_site` gives: the switch of a site is one group,
+        // which the builder does not cut.
+        let mut sites: Vec<Vec<Vec<Action>>> = Vec::new();
         for op in packages {
             match op {
                 PackageOpFull::Install(mut package) => {

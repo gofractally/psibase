@@ -1,0 +1,1 @@
+../../app/rust/ex/src/trial.rs

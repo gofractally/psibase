@@ -17,7 +17,8 @@
 //
 // (The same few lines are in the three apps whose welcome pages speak of
 // the inviter: Profiles, Contacts, Favor, each `ui/src/invited.ts`; they
-// ask their own plugin, `made_by_invite`.)
+// ask their own plugin, `made_by_invite`. Who paid is held the same way in
+// all of them: the record's text is exactly the name given, `bornOut`.)
 
 /** What the invite gave the account, as the service writes the amounts, with the token's name. */
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
@@ -35,7 +36,22 @@ const ACCOUNT = accountNamePattern;
 /** "100.0000" of "psi": "100 psi". Nothing: "". */
 export const amountOf = (amount: string, label: string) => (amount ? `${amount.includes(".") ? amount.replace(/0+$/, "").replace(/\.$/, "") : amount} ${label}`.trim() : "");
 
-/** The record bears the claim out: a used invite, that made `account` (`made`: the invite service's word for it, to the account itself), paid for by `inviter`. */
+/**
+ * The record bears the claim out: a used invite, that made `account` (`made`: the invite service's word for it, to
+ * the account itself), paid for by `inviter`.
+ *
+ * WHO PAID IS THE RECORD'S OWN TEXT, AND THE ADDRESS HAS TO GIVE EXACTLY THAT TEXT. The invite service says who made
+ * an invite by the account's REGISTERED SPELLING, also where the name has no short number (gofractally/psibase#3157:
+ * it said the text of such an account's number, `#` and thirteen letters, which no name equals, and whoever such an
+ * inviter invited was started no welcome at all). The two are compared as they are written and never as the numbers
+ * they stand for, in the service's own words: "A colliding spelling or the debug literal is never proof of the
+ * name." A name with no short number has a hash for its number, which another spelling can share, and the text of
+ * a number is no name: an address that gives either is started no welcome, and neither is one whose record says
+ * the text of a number.
+ *
+ * WHO IS NAMED, to the welcome's pages and by them to the person, is therefore the registered spelling: the text the
+ * address gave, which is the record's.
+ */
 export const bornOut = (record: Partial<Record> | null | undefined, made: boolean | null | undefined, inviter: string, account: string): record is Record =>
     !!record && !!account && inviter !== account && record.state === "used" && made === true && record.inviter === inviter;
 

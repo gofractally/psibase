@@ -1,0 +1,1 @@
+../../app/platform/client-plugin/tests/publish.rs

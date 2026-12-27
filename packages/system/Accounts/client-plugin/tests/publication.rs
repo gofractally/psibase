@@ -1,0 +1,1 @@
+../../app/rust/accounts-client-plugin/tests/publication.rs
