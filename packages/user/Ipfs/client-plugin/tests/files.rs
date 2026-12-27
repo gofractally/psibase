@@ -2399,13 +2399,18 @@ fn store_event(service: &str, index: u8, account: &str, folder: Option<[u8; 32]>
 /// THE OPEN FOLDER IS READ AGAIN ONLY FOR AN EVENT THAT CONCERNS IT
 /// (gofractally/psibase#2705): "this account's files changed" (index 0)
 /// of the signed-in user, while a folder of theirs is open. "A site
-/// changed" (index 1) is told to everybody, of every account's site: it
-/// must cause no read, or any account makes every open Files app read its
-/// folder again with each change of its own site.
+/// changed" (index 1) is told to everybody, of every account's site: one
+/// of another account must cause no read, or any account makes every open
+/// Files app read its folder again with each change of its own site. The
+/// user's own is a reason only while a folder of their website is open
+/// (gofractally/psibase#3447, the test
+/// `an_open_folder_of_the_site_is_read_again_for_the_users_own_site_event`);
+/// here the top folder is, which shows nothing of what is published.
 ///
 /// The faults this is for: a read for any event at all; a read for an
-/// event of another account; and no read (or more than one) for the
-/// user's own change.
+/// event of another account; a read of a folder that shows nothing of the
+/// site for the user's own site event; and no read (or more than one) for
+/// a change of the user's own files.
 #[test]
 fn the_open_folder_is_read_again_only_for_an_event_of_the_users_own_files() {
     let mut host = Host::start("alice");
@@ -2435,11 +2440,14 @@ fn the_open_folder_is_read_again_only_for_an_event_of_the_users_own_files() {
             .collect(),
     );
     assert_eq!(host.folder_reads, read);
-    // HER OWN SITE CHANGED: no read for that event either. Every action
-    // that changes a site changes the account's files, and says so with
-    // the event of index 0 in the same transaction (below).
+    // HER OWN SITE CHANGED, and the open folder is not one of her
+    // website: no read. Nothing shown of this folder comes from what is
+    // published (its entries and its id are the files').
     host.events(44, vec![store_event("ipfs", 1, "alice", Some([9; 32]))]);
-    assert_eq!(host.folder_reads, read);
+    assert_eq!(
+        host.folder_reads, read,
+        "her site changed, the top folder open: the folder is not read again"
+    );
     // The files of another account (the node sends her no such event; a
     // plugin does not rely on that), an event of another service with the
     // same index and account, and bytes that are no event.
@@ -2596,6 +2604,136 @@ fn an_open_folder_of_the_site_says_what_is_kept_and_what_the_address_shows() {
     host.events(61, vec![store_event("ipfs", 0, "alice", None)]);
     let inside: Opened = host.ok("folder", psio::to_pssz(&()));
     assert_eq!(inside.site_shown, "");
+}
+
+/// A CHANGE OF WHAT IS PUBLISHED THAT CHANGES NO FILE REACHES THE OPEN
+/// FOLDER OF THE WEBSITE (gofractally/psibase#3447). A publish by entry, a
+/// roll-back and a take-down that keeps the files, sent from elsewhere
+/// (another device, the command line), change which folder the account's
+/// address shows and no file: the store's "an account's site changed"
+/// (index 1) is the only event they make. For the signed-in user's own
+/// account, while a folder of their own website is open, that event has
+/// the folder read again, once for a block: its entries, and with them
+/// what is kept and what the address shows.
+///
+/// The event is told to everybody, of every account's site
+/// (gofractally/psibase#2705): one of another account is no reason to
+/// read, whichever folder is open, and the user's own is none while
+/// another account's folder is open.
+// FAULT: the page goes on saying "not published" (or names the folder of
+// before a roll-back) until the folder is opened again; or a read is made
+// for another account's site event, which any account could then make
+// every open Files app do; or another account's folder is read at the
+// user's own event.
+#[test]
+fn an_open_folder_of_the_site_is_read_again_for_the_users_own_site_event() {
+    let mut host = Host::start("alice");
+    let one = keep_site(&mut host, "one");
+    let two = keep_site(&mut host, "two");
+    assert_ne!(one, two);
+    let hash = |id: &str| Cid::parse(id).unwrap().digest;
+    // The questions the node was asked: (for a folder, for the site).
+    let asked = |host: &Host| (host.folder_reads, host.site_reads);
+    // How many times the page was told to list the folder again.
+    let told = |host: &Host| {
+        host.device
+            .events
+            .iter()
+            .filter(|(event, _)| event == "folder_changed")
+            .count()
+    };
+    let says = |host: &mut Host| {
+        let site: Opened = host.ok("folder", psio::to_pssz(&()));
+        (site.site_kept, site.site_shown)
+    };
+
+    let site = open(&mut host, "/site");
+    assert!(site.site && site.found && site.mine);
+    assert_eq!(host.subscriptions.len(), 1, "her files are followed");
+    assert_eq!(says(&mut host), (two.clone(), String::new()));
+    let (folder, shown) = asked(&host);
+    assert_eq!((folder, shown), (1, 1), "read once to open it");
+    let page = told(&host);
+
+    // ANOTHER ACCOUNT'S SITE CHANGED, once and over and over: no read.
+    host.events(70, vec![store_event("ipfs", 1, "bob", Some(hash(&two)))]);
+    assert_eq!(
+        asked(&host),
+        (folder, shown),
+        "another account's site changed: nothing is read"
+    );
+    host.events(
+        71,
+        (0..50)
+            .map(|i| store_event("ipfs", 1, "bob", Some([i; 32])))
+            .collect(),
+    );
+    assert_eq!(asked(&host), (folder, shown));
+    assert_eq!(told(&host), page, "and the page is told nothing");
+
+    // PUBLISHED BY ENTRY, ELSEWHERE: her entry names the folder kept and
+    // the store follows it. No file changed: the site's event is all she
+    // is sent. One read of the folder, and one of the site with it.
+    (host.entry, host.published) = (Some(hash(&two)), Some(hash(&two)));
+    host.events(72, vec![store_event("ipfs", 1, "alice", Some(hash(&two)))]);
+    assert_eq!(
+        asked(&host),
+        (folder + 1, shown + 1),
+        "her site changed: the folder and what is shown are read once"
+    );
+    assert_eq!(told(&host), page + 1, "the page is told once");
+    assert_eq!(says(&mut host), (two.clone(), two.clone()));
+
+    // ROLLED BACK, ELSEWHERE: her entry names the earlier folder again.
+    (host.entry, host.published) = (Some(hash(&one)), Some(hash(&one)));
+    host.events(73, vec![store_event("ipfs", 1, "alice", Some(hash(&one)))]);
+    assert_eq!(asked(&host), (folder + 2, shown + 2));
+    assert_eq!(says(&mut host), (two.clone(), one.clone()));
+
+    // TAKEN DOWN, ELSEWHERE, the files kept: the folder of zeros.
+    (host.entry, host.published) = (None, None);
+    host.events(74, vec![store_event("ipfs", 1, "alice", Some([0; 32]))]);
+    assert_eq!(asked(&host), (folder + 3, shown + 3));
+    assert_eq!(says(&mut host), (two.clone(), String::new()));
+
+    // Her site twice and another account's in one block: one read.
+    (host.entry, host.published) = (Some(hash(&two)), Some(hash(&two)));
+    host.events(
+        75,
+        vec![
+            store_event("ipfs", 1, "bob", Some([7; 32])),
+            store_event("ipfs", 1, "alice", Some(hash(&one))),
+            store_event("ipfs", 1, "alice", Some(hash(&two))),
+        ],
+    );
+    assert_eq!(
+        asked(&host),
+        (folder + 4, shown + 4),
+        "one read for a block"
+    );
+    assert_eq!(told(&host), page + 4);
+    assert_eq!(says(&mut host), (two.clone(), two.clone()));
+
+    // ANOTHER ACCOUNT'S WEBSITE IS OPEN: neither their site's event nor
+    // her own has their folder read.
+    let theirs: Opened = host.ok(
+        "open_folder",
+        psio::to_pssz(&("bob".to_string(), "/site".to_string())),
+    );
+    assert!(theirs.site && !theirs.mine);
+    let before = asked(&host);
+    host.events(76, vec![store_event("ipfs", 1, "bob", Some([7; 32]))]);
+    assert_eq!(
+        asked(&host),
+        before,
+        "another account's site changed, their folder open: nothing is read"
+    );
+    host.events(77, vec![store_event("ipfs", 1, "alice", Some(hash(&one)))]);
+    assert_eq!(
+        asked(&host),
+        before,
+        "her site changed, another account's folder open: nothing is read"
+    );
 }
 
 /// PUBLISHING THE WEBSITE IS ONE TRANSACTION: the account's code entry,
