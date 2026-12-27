@@ -627,6 +627,56 @@ class TestUiEvents(unittest.TestCase):
             await asyncio.sleep(0.13)
 
     @testutil.psinode_test
+    async def test_filter_made_before_the_service_has_code_carries_its_events(self, cluster):
+        # A filter is a standing interest in an ACCOUNT's events, not in
+        # code that happens to be there. One made while the account has no
+        # code (here: while there is no such account at all, and again
+        # while it is an account without code) is accepted like any other,
+        # and what the service emits once it has code arrives on the same
+        # connection, with nothing asked again.
+        #
+        # The browser host rests on this: it counts such a filter as heard
+        # (nothing can come from a service that has no code) and does not
+        # ask again when a chain later gets the service.
+        #
+        # Fails if a node drops a filter whose service had no code when the
+        # filter was made (shown by a planted fault: such a filter is then
+        # not acknowledged and `subscribe` times out), or keeps it and never
+        # matches it (the event does not come and `texts` times out).
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+
+        async with connect() as ws_early, connect() as ws_bare:
+            # No account of that name yet
+            early = Listener(ws_early)
+            await early.subscribe([{'service': EMITTER}])
+            # The account without code, made as an install's own first
+            # step makes it (owned by the one who installs: the install
+            # below then takes it as it is). Mode 2: it must be new.
+            await asyncio.to_thread(
+                transact.push_action, 'root', 'auth-delg', 'newAccount',
+                {'name': EMITTER, 'owner': 'root', 'mode': 2})
+            bare = Listener(ws_bare)
+            await bare.subscribe([{'service': EMITTER}])
+            self.assertTrue(await early.quiet(2))
+            self.assertTrue(await bare.quiet(1))
+
+            # The service gets its code while both sockets stay open
+            await asyncio.to_thread(
+                a.install, sources=[testutil.test_packages()], packages=['UiEmitter'])
+            await asyncio.to_thread(
+                transact.push_action, 'alice', EMITTER, 'pub', {'bit': 0, 'text': 'after the code'})
+            self.assertEqual([t[:2] for t in await early.texts(1)], [('after the code', 1)])
+            self.assertEqual([t[:2] for t in await bare.texts(1)], [('after the code', 1)])
+
+    @testutil.psinode_test
     async def test_subscriber_limit(self, cluster):
         # A node takes so many subscribed sockets (--max-websockets). One
         # more is closed, and told why; the ones that are subscribed go on,
