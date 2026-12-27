@@ -50,7 +50,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
-import { type Goes, type Known, blockAsker, whatGoes } from "./what-goes";
+import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -3037,6 +3037,8 @@ const confirmedRole = () => {
     roleConfirmed = true;
     // (THE STACK IS CONFIRMED: what waited for it is decided, before the pages that waited are shown. `settle`.)
     settle();
+    // (And an `open` that a page of the stack's posted meanwhile is posted now, where its page is still there and the dock speaks for it: carry.ts `confirmed`.)
+    carry?.confirmed();
     // (The person acts as themselves again, and the frame has said so: their figures are watched again. `roleChanged`)
     if (!rolePath.length) watchFigures();
     hearMembers();
@@ -5457,6 +5459,9 @@ const start = (account_: string | null) => {
         // A PAGE is spoken for by the rule its frame is made by (`mayShow`: installed, or the dock's own two): an app
         // the store lists that the account has not added has nothing carried, whatever frame of it there were.
         serves: (app) => mayShow(app) || app === DOCK_APP,
+        // A PAGE IT DOES NOT SPEAK FOR NOW, only because the stack in use is confirmed again, is answered and not left
+        // waiting: what-goes.ts `carrying`, by the same word of `serves` and what the dock knows now.
+        carrying: (app) => carryingFor(app, mayShow(app) || app === DOCK_APP, knownNow()),
         parted: () => apart !== undefined,
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the fuel, the balance, the store itself).
         // So is the Hosts registry, LISTED IN THE STORE OR NOT: the question about a host is put only after the registry

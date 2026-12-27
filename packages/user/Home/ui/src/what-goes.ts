@@ -62,6 +62,13 @@ const framingOf = (app: string, known: Known): Framing =>
     framing({ app, inDock: known.inDock(app), sessionAuth: known.sessionAuth, stackAuth: !known.stack.inUse ? [] : known.stack.confirmed ? known.stack.auth : undefined, networksOwn: known.networksOwn(app) });
 
 /**
+ * A SERVICE OF THE STACK AS LAST CONFIRMED, WHILE THE STACK IN USE IS CONFIRMED AGAIN. ONE READING OF IT for the two
+ * things that rest on it: a loaded frame of such a page is kept until the confirm (`frameGoes`), and what its page asks
+ * of the supervisor meanwhile is answered and not carried (`carrying`). With no stack in use there is none to confirm.
+ */
+const ofStackConfirmedAgain = (app: string, known: Known): boolean => known.stack.inUse && !known.stack.confirmed && known.stack.auth.includes(app);
+
+/**
  * WHETHER A FRAME OF `app` IS TAKEN AWAY. On "may-not", as everything is. ON "NOT KNOWN" TOO, EXCEPT ONE CASE: no
  * frame is made on "not known", so a loaded frame was made by a reason that held, and that reason is known to be
  * gone now. It cannot owe its place to the accounts service's answer (that answer is forgotten only with every frame
@@ -72,8 +79,25 @@ const framingOf = (app: string, known: Known): Framing =>
  */
 const frameGoes = (app: string, known: Known): boolean => {
     const now = framingOf(app, known);
-    return now === "may-not" || (now === "not-known" && !(known.stack.inUse && !known.stack.confirmed && known.stack.auth.includes(app)));
+    return now === "may-not" || (now === "not-known" && !ofStackConfirmedAgain(app, known));
 };
+
+/** What the dock does with what a page asks of the supervisor through it (carry.ts `from`). */
+export type Carrying = "carried" | "answered" | "dropped";
+/**
+ * WHAT THE DOCK DOES WITH A REQUEST OF A PAGE OF `app` (gofractally/psibase#3431). `served`: whether the dock speaks
+ * for the page (main.ts `serves`, the rule a frame is made by). THAT IS GIVING, it has not changed, and it alone has
+ * anything carried.
+ *
+ *   "carried"   the dock speaks for the page: as before;
+ *   "answered"  it does not speak for it NOW, and only because the stack is being confirmed again: a page of a service
+ *               of the stack as last confirmed, whose frame is kept for that long (`frameGoes`). Each request that
+ *               waits for an answer is told at once that there is none (carry.ts `notCarried`), and NOTHING goes to
+ *               the supervisor. Who is signed in is said at the confirm, as to every page, and an `open` is kept
+ *               until then. It used to be dropped in silence: the page's call never ended;
+ *   "dropped"   any other page the dock does not speak for: told nothing, as before.
+ */
+export const carrying = (app: string, served: boolean, known: Known): Carrying => (served ? "carried" : ofStackConfirmedAgain(app, known) ? "answered" : "dropped");
 
 /**
  * WHAT GOES, by what the dock knows now. A block, the offer and the bar's line go only once the store itself has said

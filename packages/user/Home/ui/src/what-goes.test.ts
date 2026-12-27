@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { type AskedOf } from "./arrive";
-import { type Holds, type Known, blockAsker, blockedToAsk, whatGoes } from "./what-goes";
+import { type Holds, type Known, blockAsker, blockedToAsk, carrying, whatGoes } from "./what-goes";
 
 // (alice has `forum` in her list. `auth-sig` is her account's own auth service, as the accounts service answered.
 // No role is in use. `accounts` is a page of the network's own: in nobody's list, and the store does not list it.
@@ -301,5 +301,45 @@ describe("the asking for a block outside the list: the store, then the chain, an
 describe("a frame, and a stack that is NOT IN USE: nothing is kept for a stack that is not there", () => {
     it("whatever was last confirmed, a frame whose reason is gone goes though the accounts service has not answered", () => {
         expect(whatGoes(holds({ loaded: ["auth-multi"] }), knows({ sessionAuth: "not-kept", stack: { inUse: false, confirmed: false, auth: ["auth-multi"] } })).frames).toEqual(["auth-multi"]);
+    });
+});
+
+describe("what a page asks of the supervisor through the dock: carried, answered, or dropped (`carrying`)", () => {
+    // THE FAULT THIS HOLDS (gofractally/psibase#3431): while the stack in use is confirmed again the dock does not speak
+    // for a page that only the stack frames, and what that page asked was dropped in silence: its call never ended.
+    // (`auth-multi` is the auth service of a rung below the one in use: only the stack frames its page.)
+    const again = { inUse: true, confirmed: false, auth: ["auth-sig", "auth-multi"] };
+    it("a page the dock speaks for: carried", () => {
+        expect(carrying("forum", true, knows())).toBe("carried");
+    });
+    it("a page it does not speak for now, of a service of the stack AS LAST CONFIRMED, while the stack in use is confirmed again: ANSWERED", () => {
+        expect(carrying("auth-multi", false, knows({ stack: again }))).toBe("answered");
+    });
+    it("a page that is no service of the stack as last confirmed: dropped, as before", () => {
+        expect(carrying("evil", false, knows({ stack: again }))).toBe("dropped");
+    });
+    it("the stack is confirmed, and the dock does not speak for the page: dropped (there is nothing to wait for)", () => {
+        expect(carrying("auth-multi", false, knows({ stack: { ...again, confirmed: true } }))).toBe("dropped");
+    });
+    it("no stack is in use, whatever was last confirmed: dropped", () => {
+        expect(carrying("auth-multi", false, knows({ stack: { ...again, inUse: false } }))).toBe("dropped");
+    });
+    it("GIVING IS NOT ITS TO SAY: it never says `carried` for a page the dock does not speak for, whatever the stack", () => {
+        for (const inUse of [true, false]) for (const confirmed of [true, false]) for (const auth of [[], ["auth-multi"]]) expect(carrying("auth-multi", false, knows({ stack: { inUse, confirmed, auth } }))).not.toBe("carried");
+    });
+    it("and a page the dock speaks for is carried whatever the stack", () => {
+        for (const inUse of [true, false]) for (const confirmed of [true, false]) for (const auth of [[], ["auth-multi"]]) expect(carrying("auth-multi", true, knows({ stack: { inUse, confirmed, auth } }))).toBe("carried");
+    });
+    it("ONE READING OF THE STACK with the frame rule: what such a page asks is answered exactly where its loaded frame is kept, in every state of the stack", () => {
+        // (The accounts service has answered another service, and the store lists `auth-multi` in nobody's list: the
+        // stack is the one reason left, so the dock speaks for the page only where the stack is confirmed with it.)
+        for (const inUse of [true, false])
+            for (const confirmed of [true, false])
+                for (const auth of [[], ["auth-multi"]]) {
+                    const known = knows({ stack: { inUse, confirmed, auth } });
+                    const served = inUse && confirmed && auth.includes("auth-multi");
+                    const kept = whatGoes(holds({ loaded: ["auth-multi"] }), known).frames.length === 0;
+                    expect([inUse, confirmed, auth, carrying("auth-multi", served, known) !== "dropped"]).toEqual([inUse, confirmed, auth, kept]);
+                }
     });
 });
