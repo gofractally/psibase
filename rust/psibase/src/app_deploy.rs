@@ -452,11 +452,11 @@ mod tests {
         let mut files = vec![
             (
                 "/psibase.json".to_string(),
-                format!(r#"{{"account":"{account}","code":{{"server/service.wasm":""}}}}"#)
+                format!(r#"{{"account":"{account}","code":{{"server/{account}.wasm":""}}}}"#)
                     .into_bytes(),
             ),
-            ("/server/service.wasm".to_string(), b"\0asm-one".to_vec()),
-            ("/server/service.schema.json".to_string(), b"{}".to_vec()),
+            (format!("/server/{account}.wasm"), b"\0asm-one".to_vec()),
+            (format!("/server/{account}.schema.json"), b"{}".to_vec()),
             ("/site/index.html".to_string(), b"<p>hello</p>".to_vec()),
         ];
         if let Some(profile) = profile {
