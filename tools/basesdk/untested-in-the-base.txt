@@ -54,3 +54,13 @@ what:  The theft of a reserve from a credential that the invite service issued: 
 why:   packages/system/Credentials/service/cpp/test/Credentials-test.cpp made the second
        credential with the package Invite (createInvite), which left. Owed where the
        invite service lives.
+
+path:  packages/system/VirtualServer/service/src/lib.rs
+what:  Billing along the road of an invite: an invite paid for out of the inviter's deposit
+       with the invite service; the transaction that creates the account, sent as the
+       credentials' account under the invite's key, paid by the invite's credential and
+       not out of that account's own fuel; the new account holding the fuel the invite held
+       for it; the disk accounting adding up after all of it.
+why:   The test `invites` of packages/system/VirtualServer/service/src/tests/chain.rs
+       booted the package Invite, which left; the test left with its helper
+       `get_invite_cost` (tests/query.rs). Owed where the invite service lives.

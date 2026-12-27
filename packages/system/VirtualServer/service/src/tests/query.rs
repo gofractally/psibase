@@ -225,17 +225,3 @@ pub(super) fn get_billed_history(
         .map(|edge| serde_json::from_value(edge["node"].take()).unwrap())
         .collect()
 }
-
-pub(super) fn get_invite_cost(
-    chain: &psibase::Chain,
-    num_accounts: u16,
-    auth_token: &str,
-) -> Result<String, psibase::Error> {
-    query_auth(
-        chain,
-        psibase::services::invite::SERVICE,
-        "getInviteCost",
-        &format!(r#"query {{ getInviteCost(numAccounts: {num_accounts}) }}"#),
-        auth_token,
-    )
-}
