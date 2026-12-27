@@ -2178,7 +2178,15 @@ plugin the node's list (`key_checkers`). The browser's hosts and pages (Supervis
 Home ui, Vault ui, Invite ui, Accounts ui, MultiAuth ui, AuthSig ui, the common
 library): a role's key comes with the id of its checker's code, never with a name; a key
 no auth service stored is claimed with the code its checker account holds now; the
-host answers a plugin's `key_checkers` from the node every time. What holds them is
+host answers a plugin's `key_checkers` from the node every time. The node's admin page
+(`packages/local/XAdmin/ui`) is moved too (gofractally/psibase#3412): at every sending as
+the producer's account, after the touch of the passkey and beside the signing head, it
+reads `/common/checkers`, and its builder puts into the claim the id that list holds for
+the default checker account of the vault key's type (the reading of row 2 below, as the
+node's hand-over takes the id from state, though the record of `fndrkey` holds the key
+with an id: the two are one id until that checker's account is given other code), and
+where the list cannot be had or has no such entry it says so and builds and signs
+nothing. What holds them is
 their author's own tests and walks, as each commit says; of this tree's own runs only
 the compile of the `rust/` workspace reaches `rust/clpsi`, and no page test or walk
 is among them. What the tools do beyond the table is under

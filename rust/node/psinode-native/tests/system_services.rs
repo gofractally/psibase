@@ -7104,6 +7104,240 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     );
 }
 
+/// One transaction of one action in a block of its own at `now + 1`, with
+/// this one claim, whole as it is given, and this key's signature as its
+/// proof. Its budget is the one the node's admin page states for its
+/// transactions as the producer's account: one setup and
+/// `claim_gas::SIGNATURE_CHECK` under the pair in force (a chain that
+/// wrote none: the default). What the node said of the proof, and what the
+/// action returned or the refusal; the transaction is put to the chain
+/// whatever the node said of its proof.
+fn run_claiming(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    act: Action,
+    claim: Claim,
+    key: &P256Key,
+) -> (Result<(), String>, Result<Vec<u8>, String>) {
+    *now += 1;
+    *nonce += 1;
+    let bc = chain.block_at(*now);
+    bc.call_start_block().unwrap();
+    let head = status(chain).head.unwrap();
+    let tapos = Tapos {
+        expiration: TimePointSec::from_ticks(*now + 1 + (*nonce % 8) as i64),
+        flags: 0,
+        refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+        claimBudget: psibase::claim_gas::budget(
+            psibase::claim_gas::DEFAULT_PAIR,
+            &[psibase::claim_gas::SIGNATURE_CHECK],
+        )
+        .expect("the default limit covers one signature"),
+    };
+    let transaction = psio::pssz::Nested::new(&Transaction {
+        tapos,
+        actions: vec![packed_empty(act)],
+        claims: vec![claim],
+    })
+    .unwrap();
+    let signed = psibase::signed_hash(&head.blockId, &psibase::sha256(transaction.bytes()));
+    let trx = Rc::new(SignedTransaction {
+        transaction,
+        proofs: vec![Signs::P256(key).proof(&signed).into()],
+        subjectiveData: None,
+    });
+    let proofs = proofs_checked(&bc, &trx);
+    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let answer = result.map_err(|e| e.what()).map(|_| {
+        let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+        let results: Vec<Vec<u8>> = if answer.is_empty() {
+            Vec::new()
+        } else {
+            psio::from_pssz(&answer).unwrap()
+        };
+        results.into_iter().next().unwrap_or_default()
+    });
+    chain.finish(bc);
+    (proofs, answer)
+}
+
+// A PRODUCER'S ACCOUNT HELD BY THE NODE ACTS BY A CLAIM THAT NAMES THE
+// CHECKER'S CODE, NEVER ITS ACCOUNT (gofractally/psibase#3412). The chain
+// is booted with the actions the boot library sends for
+// `ProducerAccount::HeldByNode` (`psibase::held_by_node_actions`): `prod`
+// is on auth-delegate, owned by `fndrkey`, which is on auth-sig with the
+// key the node holds. Until the hand-over the node's admin page sends as
+// `prod`, signed by that key ("Pay the miner's pot", "Open sign-up").
+// FAULT (as the page was): its builder took the claim of
+// `AnyPublicKey::from_spki`, which names the checker's ACCOUNT. The chain
+// counts such a claim for no key, and every transaction of the page as
+// `prod` was refused: `Authorization for prod -> tokens::transfer failed`.
+// No test booted such a chain and sent as its producer.
+//
+// IN PLACE OF A TRANSFER: the stored set has no token service. What is
+// sent as `prod` is the smallest ordinary action there is (`accounts`'
+// `getAuthOf`), and then the first action of "Open sign-up" by hand, the
+// making of the sign-up account on a key (`auth-sig`'s `newAccount`, as
+// `psibase::new_account_key_action` packs it). An action of `prod` passes
+// the same question of authority whatever it is.
+//
+// The claim that is taken is formed as the page's builders form theirs:
+// `psibase::key_claim`, with the id of the code that the key type's
+// default checker account holds (what a node lists at `/common/checkers`).
+#[test]
+fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id() {
+    const PROD: &str = "prod";
+    let held = p256_key(81);
+    let held_public = psibase::AnyPublicKey::from_spki(held.spki.clone()).unwrap();
+    let mut chain = Chain::with_transact(
+        "producer-held-by-node",
+        TRANSACT_WASM.to_vec(),
+        true,
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let mut actions = vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                // (the producer's account, made with the auth service it
+                // is left with, as the boot makes it)
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account(PROD),
+                        account("auth-delg"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+            ];
+            actions.extend(psibase::held_by_node_actions(account(PROD), &held_public));
+            actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+            push(bc, boot, actions).unwrap();
+        },
+    );
+    let auth_of = |chain: &mut Chain, name: &str| {
+        chain
+            .call_started(
+                "accounts",
+                "accounts",
+                "getAuthOf",
+                psio::to_pssz(&(account(name),)),
+            )
+            .map(|answer| psio::from_pssz::<AccountNumber>(&answer).unwrap())
+    };
+    // The chain is the one the boot leaves
+    assert_eq!(auth_of(&mut chain, PROD), Ok(account("auth-delg")));
+    assert_eq!(auth_of(&mut chain, "fndrkey"), Ok(account("auth-sig")));
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let mut nonce = 0u32;
+
+    // The id of the code that the key type's checker account holds
+    let checker_account = psibase::verifier_for(&held.spki).unwrap();
+    assert_eq!(checker_account, account("verify-r1"));
+    let checker = code_of(&chain, "verify-r1")
+        .map(|row| psibase::code_id(&row.codeHash))
+        .unwrap();
+    assert_eq!(checker, genesis_id(VERIFY_R1_WASM));
+    let by_id = psibase::key_claim(checker, &held.spki);
+    // The claim the page's builder formed: it names the account
+    let by_account = held_public.key.clone();
+    assert_eq!(
+        (by_account.service, &by_account.rawData[..]),
+        (checker_account, &held.spki[..])
+    );
+
+    let ordinary = || {
+        action(
+            PROD,
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(PROD),)),
+        )
+    };
+    let unauthorized = |method: &str, service: &str| {
+        Err::<Vec<u8>, String>(format!(
+            "Authorization for {PROD} -> {service}::{} failed",
+            MethodNumber::from(method)
+        ))
+    };
+    let not_held = Err::<(), String>("the claim names code this chain does not hold".to_string());
+
+    // TAKEN: claimed by the id of the checker's code, signed by the held key
+    assert_eq!(
+        run_claiming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            ordinary(),
+            by_id.clone(),
+            &held
+        ),
+        (Ok(()), Ok(psio::to_pssz(&account("auth-delg"))))
+    );
+    // REFUSED, in the words the page was told: the same action, the same
+    // key and signature, claimed by the checker's account. The account's
+    // number names no code, and the claim counts for no key.
+    assert_eq!(
+        run_claiming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            ordinary(),
+            by_account.clone(),
+            &held
+        ),
+        (not_held.clone(), unauthorized("getAuthOf", "accounts"))
+    );
+    // (the id alone is not the authority: another key under it, with its
+    // own good signature, is nobody's here)
+    let other = p256_key(82);
+    assert_eq!(
+        run_claiming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            ordinary(),
+            psibase::key_claim(checker, &other.spki),
+            &other
+        ),
+        (Ok(()), unauthorized("getAuthOf", "accounts"))
+    );
+
+    // "OPEN SIGN-UP" BY HAND, its first action: the sign-up account made
+    // on a key, the producer's account its recovery partner. Refused by
+    // the account's number, taken by the id; the refused one made nothing,
+    // or the second would find the name taken.
+    const SIGNUP: &str = "signupsvc";
+    let signup_key = psibase::AnyPublicKey::from_spki(p256_spki(83)).unwrap();
+    let make_signup =
+        || psibase::new_account_key_action(account(PROD), account(SIGNUP), &signup_key);
+    assert_eq!(
+        run_claiming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            make_signup(),
+            by_account,
+            &held
+        ),
+        (not_held, unauthorized("newAccount", "auth-sig"))
+    );
+    let (proof, made) = run_claiming(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        make_signup(),
+        by_id,
+        &held,
+    );
+    assert_eq!((proof, made.map(|_| ())), (Ok(()), Ok(())));
+    assert_eq!(auth_of(&mut chain, SIGNUP), Ok(account("auth-sig")));
+}
+
 /// Code that accepts whatever claim and proof it is handed
 fn accepts_anything() -> Vec<u8> {
     answers(Some(1))
