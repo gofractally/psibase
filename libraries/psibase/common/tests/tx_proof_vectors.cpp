@@ -5,8 +5,13 @@
 //
 // What is written is packages/system/Transact/test/tx-proof-vectors.json, for
 // a reader that is not this code (PSIBASE_WRITE_TX_PROOF_VECTORS=1 writes it
-// again). The answer of outcome "proof" carries a record of
+// again: see the last test for which file that is in each build). The answer
+// of outcome "proof" carries a record of
 // doc/consensus/vectors/inclusion-proof.json, so that the two files join.
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There a
+// refusal ends the program instead of throwing, so the line that expects one
+// is the native build's alone (#ifndef COMPILING_WASM).
 
 #include <services/system/Accounts.hpp>
 #include <services/system/PushRefusal.hpp>
@@ -539,8 +544,10 @@ TEST_CASE("The answer of /tx_proof is packed as written out by hand", "[tx-proof
          TxProofAnswer back;
          REQUIRE(psio::decode_json_checked(psio::ijson{}, std::span<const char>{text}, back).ok());
          CHECK(back == answer);
+#ifndef COMPILING_WASM
          if (answer.block)
             CHECK_THROWS(psio::from_json<TxProofAnswer>(text));
+#endif
       }
       if (c.proof)
       {
@@ -610,6 +617,15 @@ TEST_CASE("A push reply's JSON has the block's id in lower case and the proof's 
    CHECK(text.find("\"proofHash\":\"" + hex(proof.proofHash) + "\"") == std::string::npos);
 }
 
+// The native program reads, and with the variable writes, the tree's file
+// (packages/system/Transact/test/tx-proof-vectors.json). The wasm program
+// reads and writes the build's copy of it,
+// psibase-common-tests-vectors/tx-proof-vectors.json in the build directory.
+// To make the tree's file again where only the wasm program is built: in the
+// build directory, run the tester on psibase-common-tests.wasm with
+// PSIBASE_WRITE_TX_PROOF_VECTORS=1 in its environment, and copy that file
+// over the tree's. (A configure of the build puts the tree's file over the
+// copy again.)
 TEST_CASE("The vector file of /tx_proof is what this test writes, and reads back",
           "[tx-proof-vectors]")
 {
