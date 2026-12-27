@@ -2100,10 +2100,11 @@ const begin = async () => {
     let noKey: string | undefined;
     if (query.has("refresh") && !query.has("pk_state")) {
         // (The page the visitor was on: with no app in the address, or a text that is no name, the dock's, as the rest
-        // of this page reads it. So `app` is a name here whatever the link wrote.)
+        // of this page reads it. So `app` is a name here whatever the link wrote, and there is always a place for the
+        // vault's unlock page to send the visitor back to: this host for its own name, the app's host for any other.)
         const { app, path } = arrivedFrom(query, destination);
         const pathOk = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
-        const origin = app === "supervisor" ? window.location.origin : APP_NAME.test(app) ? siblingOrigin(app) : "";
+        const origin = app === "supervisor" ? window.location.origin : siblingOrigin(app);
         const round = await keyRound({
             dock: isDockRound(query, destination.app),
             why: whyOf(query),
@@ -2111,14 +2112,13 @@ const begin = async () => {
             missing: takeKeyMissing,
             isName: (name) => ANY_NAME_RULE.test(name),
             recorded: accountFor(destination.app) || undefined,
-            unlockable: !!origin,
             // IN A BROWSER THAT KEEPS THE VAULT'S STORAGE APART UNDER EACH APP, "no key" under an app's pages first
             // of all means that those pages were not given the account's keys yet (or the copy there was dropped).
             // That takes no passkey: the visitor goes to the app's entering page, which starts the way in again
             // with a request of the vault's frame there, and the vault's own page places the keys. (If the key the
             // vault has is not the one the network takes, it is the vault's own page that finds that out, from the
             // chain, and asks for the passkey there.)
-            apart: async () => APP_NAME.test(app) && app !== "supervisor" && !(await vaultSharesStorage()),
+            apart: async () => app !== "supervisor" && !(await vaultSharesStorage()),
             // (With a request already in the address — the vault's frame under the app's page made one and the
             // page passed it on — the entering page is not needed to get one: this page goes on as for anyone who
             // is signed in, and the request goes with the visitor to the vault's own page.)

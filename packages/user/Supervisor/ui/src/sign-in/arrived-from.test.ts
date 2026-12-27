@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { arrivedFrom } from "./arrived-from";
-import { readDestination } from "./destination";
+import { APP_NAME, readDestination } from "./destination";
 
 const from = (address: string) => arrivedFrom(new URLSearchParams(address), readDestination(new URLSearchParams(address)));
 
@@ -27,5 +27,12 @@ describe("the page a visitor was on when the tab was sent to the sign-in page fo
     it("A TEXT THAT IS NO NAME IN THE ADDRESS: THE DOCK'S FRONT PAGE TOO, as the rest of the page reads it", () => {
         // FAULT (a text that is no name kept as it is given, the page of nobody): red here.
         expect(from("refresh=1&app=Shop%21&path=/cart")).toEqual({ app: "home", path: "/" });
+    });
+
+    // (main.ts `begin` and key-again.ts lean on this: they ask of no arrival whether there is a host to come back to.)
+    it("WHATEVER THE ADDRESS, THE APP IS A NAME: there is always a host to send the visitor back to", () => {
+        const addresses = ["refresh=1", "refresh=1&app=", "refresh=1&app=shop", "refresh=1&app=supervisor", "refresh=1&app=x-admin", "refresh=1&app=Shop%21", "refresh=1&app=1shop", "refresh=1&app=a.b"];
+        // FAULT (an `app` that is given empty kept as it is given): red here, at `app=`.
+        for (const address of addresses) expect(APP_NAME.test(from(address).app), address).toBe(true);
     });
 });

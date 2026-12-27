@@ -134,11 +134,13 @@ export interface Arrival {
     isName(name: string): boolean;
     /** The account this page's own record has the app entered as (device.ts `accountFor`). */
     recorded: string | undefined;
-    /** The address names a place the vault's unlock page can send the visitor back to. */
-    unlockable: boolean;
 }
 
-/** Where the arrival goes: the vault's unlock page; the account's passkey (`guarded`: by itself, so R3 decides); or nothing of a key. */
+/**
+ * Where the arrival goes: the vault's unlock page; the account's passkey (`guarded`: by itself, so R3 decides); or nothing of a key.
+ * (THERE IS ALWAYS A PLACE for the unlock page to send the visitor back to: the page reads its address so that the app
+ * the visitor was on is a name in every case, arrived-from.ts. No arrival is one that cannot be unlocked for.)
+ */
 export type KeyRoad = { to: "unlock"; account: string } | { to: "passkey"; account: string; guarded: boolean } | { to: "ordinary" };
 
 /**
@@ -161,11 +163,11 @@ export const keyRoad = (arrival: Arrival): KeyRoad => {
         const account = arrival.recorded || (noted && arrival.isName(noted) ? noted : undefined);
         if (!account) return { to: "ordinary" };
         if (arrival.why === "no-key") return { to: "passkey", account, guarded: false };
-        return arrival.unlockable ? { to: "unlock", account } : { to: "ordinary" };
+        return { to: "unlock", account };
     }
     // (NO CAUSE IN THE ADDRESS. The notes' one minute only CHOOSES A ROAD HERE AND DECIDES NO QUESTION: a note that is older is dropped, the arrival goes the ordinary road, and both roads end at the guard.)
     const locked = arrival.locked(false);
-    if (locked && arrival.isName(locked) && arrival.unlockable) return { to: "unlock", account: locked };
+    if (locked && arrival.isName(locked)) return { to: "unlock", account: locked };
     const missing = arrival.missing(false);
     if (missing && arrival.isName(missing)) return { to: "passkey", account: missing, guarded: !arrival.dock };
     return { to: "ordinary" };
