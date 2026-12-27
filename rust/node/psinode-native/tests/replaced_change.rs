@@ -79,6 +79,8 @@ enum Put {
     CodeByHash(CodeByHashRow),
     /// The removal of an account's code row.
     RemoveCode(AccountNumber),
+    /// The removal of the status row.
+    RemoveStatus,
 }
 
 impl Producing {
@@ -249,6 +251,12 @@ impl Producing {
                     bytes(&mut data, &psio::to_key(&psibase::code_key(*account)));
                     continue;
                 }
+                Put::RemoveStatus => {
+                    data.extend_from_slice(&u32le(17));
+                    data.extend_from_slice(&u32le(self.handle));
+                    bytes(&mut data, &psio::to_key(&psibase::status_key()));
+                    continue;
+                }
             };
             data.extend_from_slice(&u32le(16));
             data.extend_from_slice(&u32le(self.handle));
@@ -257,6 +265,33 @@ impl Producing {
             data.extend_from_slice(&u32le(0));
         }
         self.try_run(bc, data).map(|_| ())
+    }
+
+    /// The bytes of the status row in the block being built.
+    fn status_bytes(bc: &Rc<BlockContext>) -> Option<Vec<u8>> {
+        bc.db
+            .kv_get_raw(StatusRow::DB, &psio::to_key(&psibase::status_key()))
+            .unwrap()
+    }
+
+    /// Takes the status row out of the block being built BY THE TEST'S
+    /// OWN HAND, through the database and not through a service's call,
+    /// and gives its bytes: a state the node never makes.
+    fn take_status_row_away(&self, bc: &Rc<BlockContext>) -> Vec<u8> {
+        let key = psio::to_key(&psibase::status_key());
+        let session = bc.db.start_write(self.chain.writer().clone()).unwrap();
+        let row = bc.db.kv_get_raw(StatusRow::DB, &key).unwrap();
+        bc.db.kv_remove_raw(StatusRow::DB, &key).unwrap();
+        session.commit().unwrap();
+        row.expect("a status row")
+    }
+
+    /// Puts it back, by the same hand.
+    fn put_status_row_back(&self, bc: &Rc<BlockContext>, row: &[u8]) {
+        let key = psio::to_key(&psibase::status_key());
+        let session = bc.db.start_write(self.chain.writer().clone()).unwrap();
+        bc.db.kv_put_raw(StatusRow::DB, &key, row).unwrap();
+        session.commit().unwrap();
     }
 
     /// The status row with a consensus pending from the block being
@@ -1524,14 +1559,20 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
             .map(|e| e.to_string())
     };
     // What a node holds as in office that loads the head's state as its
-    // current one.
-    let loaded_as_current = |node: &Producing| -> BlockHeaderWasmConfig {
+    // current one: the verify services and the limits for proofs.
+    type InOffice = (Vec<psibase::BlockHeaderAuthAccount>, BlockHeaderWasmConfig);
+    let loaded_as_current = |node: &Producing| -> InOffice {
         let revision = node.chain.get_head_state().revision.clone().unwrap();
         let db = Database::new(node.shared.clone(), revision);
         let _session = db.start_read().unwrap();
-        BlockAuthState::load_current(&node.system_context, &db, None)
-            .unwrap()
-            .wasm_config
+        let loaded = BlockAuthState::load_current(&node.system_context, &db, None).unwrap();
+        (loaded.services.clone(), loaded.wasm_config.clone())
+    };
+    // What a node holds as in office that followed the chain's headers
+    // to the head.
+    let followed_to_the_head = |node: &Producing| -> InOffice {
+        let followed = &node.chain.get_head_state().producers.consensus;
+        (followed.services.clone(), followed.wasmConfig.clone())
     };
 
     let x = verify_code(1);
@@ -1666,9 +1707,12 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
     assert_eq!(header2.newConsensus.as_ref(), Some(&pending.consensus));
     assert_eq!(header2.eventMerkleRoot, root_of_first);
     // A node that loads this state as its current one holds what a node
-    // that followed the chain's headers holds: no limits.
+    // that followed the chain's headers holds: no verify services and
+    // no limits.
     assert_eq!(followed.wasmConfig, no_limits);
-    assert_eq!(loaded_as_current(&node), followed.wasmConfig);
+    assert!(followed.services.is_empty());
+    assert_eq!(loaded_as_current(&node), followed_to_the_head(&node));
+    assert_eq!(loaded_as_current(&node), (Vec::new(), no_limits.clone()));
     // And the state is one a snapshot may hold.
     assert_eq!(as_a_snapshot(&node), None);
 
@@ -1688,7 +1732,13 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
     assert_eq!(status.consensus.current, pending.consensus);
     assert_eq!(status.consensus.next, None);
     assert_eq!(as_a_snapshot(&node), None);
-    assert_eq!(loaded_as_current(&node), held);
+    // And here too the two hold the same: the verify service and the
+    // limits that the first block announced.
+    assert_eq!(loaded_as_current(&node), followed_to_the_head(&node));
+    assert_eq!(
+        loaded_as_current(&node),
+        (pending.consensus.services.clone(), held.clone())
+    );
 }
 
 /// THE VERIFY SERVICES OF A FIRST BLOCK'S CHANGE ARE THE NODE'S TO
@@ -1816,4 +1866,298 @@ fn a_first_blocks_service_does_not_write_the_verify_services_of_its_change() {
     assert!(state3.is_some(), "block 3 is made");
     assert_eq!(header3.newConsensus, None);
     assert_eq!(node.block(3).signature, b"a signature".to_vec());
+}
+
+/// THE STATUS ROW IS NOT A SERVICE'S TO REMOVE (gofractally/psibase#3430;
+/// doc/consensus/claims-build.md, 4.3, "The status row is not a way
+/// in"). The row is the node's: the node writes it before any service
+/// of a block runs and where the block ends, so its removal by a service
+/// never has a meaning. And it was a way round the rule that a service
+/// does not write the consensus in office: that rule holds a put to the
+/// row before it, and the put after a removal had none. A service that
+/// removed the row and put it again wrote what it liked as in office,
+/// in a chain's first block and in any other.
+///
+/// What the run shows, in a chain's first block and in a later one. The
+/// removal alone is REFUSED. The removal followed, in the same run of
+/// the service, by a put of the row is refused: with the row as it was;
+/// with a verify service that has no code row, in office and in the
+/// change (the road by which a first block announced a service whose
+/// code no header carried); with limits for proofs that no block could
+/// have written, in office and in the change. Nothing of a refused run
+/// is written, and the blocks end as blocks with no such write do.
+#[test]
+fn a_service_does_not_remove_the_status_row() {
+    const STATUS_ROW_NOT_REMOVED: &str = "a service does not remove the status row";
+    let x = verify_code(1);
+    let refused: Result<(), String> = Err(STATUS_ROW_NOT_REMOVED.to_string());
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    // What is tried in a block: the removal alone, and the removal with
+    // a put after it.
+    let tried = |node: &mut Producing, bc: &Rc<BlockContext>, block: &str| {
+        let begun = status_of(bc);
+        let bytes = Producing::status_bytes(bc);
+        assert!(bytes.is_some());
+        assert_eq!(
+            node.try_put(bc, &[Put::RemoveStatus]),
+            refused,
+            "{block}: the removal alone"
+        );
+        assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
+        let in_office_and_asked = |change: &dyn Fn(&mut Consensus)| {
+            let mut row = begun.clone();
+            change(&mut row.consensus.current);
+            row.consensus.next = Some(PendingConsensus {
+                consensus: row.consensus.current.clone(),
+                blockNum: row.current.blockNum,
+            });
+            row
+        };
+        let puts = [
+            ("the row as it was", begun.clone()),
+            (
+                "a verify service with no code row",
+                in_office_and_asked(&|consensus| {
+                    consensus.services.push(psibase::BlockHeaderAuthAccount {
+                        codeNum: account("ghost"),
+                        codeHash: stored_hash(&x),
+                        vmType: 0,
+                        vmVersion: 1,
+                    })
+                }),
+            ),
+            (
+                "limits no block could have written",
+                in_office_and_asked(&|consensus| consensus.wasmConfig.vmOptions.max_pages = 513),
+            ),
+        ];
+        for (name, row) in puts {
+            assert_eq!(
+                node.try_put(bc, &[Put::RemoveStatus, Put::Status(row)]),
+                refused,
+                "{block}: the removal, then a put of {name}"
+            );
+            assert_eq!(Producing::status_bytes(bc), bytes, "{block}: {name}");
+        }
+    };
+    let mut node = Producing::with_first_block("status-row-removed", |node, bc| {
+        node.put(bc, &Producing::verify_service("verify-x", &x));
+        tried(node, bc, "the first block");
+    });
+    assert_eq!(node.stored_head(), 2);
+    let bc = node.start();
+    tried(&mut node, &bc, "block 3");
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert_eq!(header3.newConsensus, None);
+    assert_eq!(node.stored_head(), 3);
+}
+
+/// A WRITE THAT FINDS NO STATUS ROW IS REFUSED, NOT PASSED
+/// (gofractally/psibase#3430). The node writes the status row before any
+/// service of a block runs, and no service removes it
+/// (`a_service_does_not_remove_the_status_row`): a service never finds
+/// the state without one. The checks that read the row before a write
+/// used to pass where there was none. The put of the row was then asked
+/// nothing of the consensus in office; and a verify service could have
+/// its flag taken or its code row removed whatever a producer's claim
+/// named, because the claims are read from the row. Both refuse now:
+/// nothing is passed on a state the node never makes.
+///
+/// THE STATE IS MADE HERE BY THE TEST'S OWN HAND, which takes the row
+/// out of the block being built through the database; a service's call
+/// to remove it is refused. What the run shows, with the row away:
+///
+/// - in a chain's first block and in a later one, a service's put of the
+///   row is refused, whatever it holds (the row as it was; a verify
+///   service with no code row, in office and in the change);
+/// - in the later block, the write that takes the verify flag from a
+///   verify service, and the removal of its code row, are refused. (In
+///   a first block nothing is asked of either: no claim is in office.)
+///
+/// With the row back, by the same hand, the row as it was is taken and
+/// so is the write that takes the flag (no claim names the service), and
+/// the blocks end as others do.
+#[test]
+fn a_write_that_finds_no_status_row_is_refused() {
+    const NO_STATUS_ROW: &str =
+        "the state has no status row: the node writes one before any service runs";
+    let x = verify_code(1);
+    let refused: Result<(), String> = Err(NO_STATUS_ROW.to_string());
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    let puts = |begun: &StatusRow| {
+        let mut ghost = begun.clone();
+        ghost
+            .consensus
+            .current
+            .services
+            .push(psibase::BlockHeaderAuthAccount {
+                codeNum: account("ghost"),
+                codeHash: stored_hash(&x),
+                vmType: 0,
+                vmVersion: 1,
+            });
+        ghost.consensus.next = Some(PendingConsensus {
+            consensus: ghost.consensus.current.clone(),
+            blockNum: ghost.current.blockNum,
+        });
+        [
+            ("the row as it was", begun.clone()),
+            ("a verify service with no code row", ghost),
+        ]
+    };
+    let code_row = |flags: u64| CodeRow {
+        codeNum: account("verify-x"),
+        flags,
+        codeHash: stored_hash(&x),
+        vmType: 0,
+        vmVersion: 1,
+    };
+
+    let mut node = Producing::with_first_block("no-status-row", |node, bc| {
+        node.put(bc, &Producing::verify_service("verify-x", &x));
+        let begun = status_of(bc);
+        let row = node.take_status_row_away(bc);
+        assert_eq!(Producing::status_bytes(bc), None);
+        for (name, put) in puts(&begun) {
+            assert_eq!(
+                node.try_put(bc, &[Put::Status(put)]),
+                refused,
+                "the first block: a put of {name}"
+            );
+            assert_eq!(Producing::status_bytes(bc), None, "{name}");
+        }
+        node.put_status_row_back(bc, &row);
+        node.put(bc, &[Put::Status(begun)]);
+    });
+    assert_eq!(node.stored_head(), 2);
+
+    // A later block. The verify service is in office from here on.
+    let bc = node.start();
+    let begun = status_of(&bc);
+    assert_eq!(
+        begun
+            .consensus
+            .current
+            .services
+            .iter()
+            .map(|service| service.codeNum)
+            .collect::<Vec<_>>(),
+        [account("verify-x")]
+    );
+    let row = node.take_status_row_away(&bc);
+    for (name, put) in puts(&begun) {
+        assert_eq!(
+            node.try_put(&bc, &[Put::Status(put)]),
+            refused,
+            "block 3: a put of {name}"
+        );
+        assert_eq!(Producing::status_bytes(&bc), None, "{name}");
+    }
+    assert_eq!(
+        node.try_put(&bc, &[Put::Code(code_row(0))]),
+        refused,
+        "block 3: the verify flag taken from a verify service"
+    );
+    assert_eq!(
+        node.try_put(&bc, &[Put::RemoveCode(account("verify-x"))]),
+        refused,
+        "block 3: the code row of a verify service removed"
+    );
+    // With the row back: taken, both.
+    node.put_status_row_back(&bc, &row);
+    node.put(&bc, &[Put::Status(begun)]);
+    node.put(&bc, &[Put::Code(code_row(0))]);
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert!(services(&header3).is_empty());
+    assert_eq!(node.stored_head(), 3);
+}
+
+/// A FIRST BLOCK'S PUT THAT ASKS FOR NO CHANGE IS TAKEN, AND THE NODE
+/// MAKES THE CHANGE WHERE THE BLOCK ENDS (gofractally/psibase#3430). The
+/// node begins a chain's first block with a change of the block itself
+/// pending. A put that hands the row back without it (`consensus.next`
+/// absent) writes nothing into the consensus in office and asks for
+/// nothing: it is taken. Where the block ends the node makes the change
+/// again, from the state: its verify services and their limits; and,
+/// since no producers were asked for, with the producer of the block
+/// itself as the one producer, under no key. The block after it begins
+/// with that in office.
+#[test]
+fn a_first_blocks_put_with_no_change_is_taken_and_the_node_makes_the_change() {
+    use psibase::{BlockHeaderWasmConfig, WasmConfigRow, PROOF_WASM_CONFIG_TABLE};
+    let default = WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE);
+    let x = verify_code(1);
+    let status_of = |db: &Database| -> StatusRow {
+        db.kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    let mut node = Producing::with_first_block("first-block-no-change", |node, bc| {
+        node.put(bc, &Producing::verify_service("verify-x", &x));
+        let mut row = status_of(&bc.db);
+        assert_eq!(row.consensus.current, Consensus::default());
+        assert!(row.consensus.next.is_some());
+        row.consensus.next = None;
+        node.put(bc, &[Put::Status(row)]);
+        let written = status_of(&bc.db);
+        assert_eq!(written.consensus.current, Consensus::default());
+        assert_eq!(written.consensus.next, None);
+    });
+
+    // What the node made of it: the state's verify service, the limits
+    // the state holds for proofs (no row is written, so the default of
+    // the proofs' table), and the block's own producer.
+    let mut made = Consensus::default();
+    made.data = producers(&["a"], None);
+    made.services = vec![psibase::BlockHeaderAuthAccount {
+        codeNum: account("verify-x"),
+        codeHash: stored_hash(&x),
+        vmType: 0,
+        vmVersion: 1,
+    }];
+    made.wasmConfig = BlockHeaderWasmConfig {
+        numExecutionMemories: default.numExecutionMemories,
+        vmOptions: default.vmOptions.clone(),
+    };
+    assert_eq!(node.stored_head(), 2);
+    let head = node.chain.get_head_state().clone();
+    assert_eq!(head.info.header.newConsensus, Some(made.clone()));
+    assert_eq!(
+        code_hashes(&node.block(2).block.header),
+        Some(vec![stored_hash(&x)])
+    );
+    {
+        let db = Database::new(node.shared.clone(), head.revision.clone().unwrap());
+        let _session = db.start_read().unwrap();
+        let status = status_of(&db);
+        assert_eq!(status.consensus.current, Consensus::default());
+        assert_eq!(
+            status.consensus.next,
+            Some(PendingConsensus {
+                consensus: made.clone(),
+                blockNum: 2,
+            })
+        );
+    }
+
+    // The block after it begins with the change in office.
+    let bc = node.start();
+    let row = status_of(&bc.db);
+    assert_eq!(row.consensus.current, made);
+    assert_eq!(row.consensus.next, None);
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert_eq!(header3.newConsensus, None);
 }
