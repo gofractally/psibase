@@ -332,6 +332,9 @@ fn by_number(accounts: &[AccountNumber]) -> Vec<AccountNumber> {
     sorted
 }
 
+// The client plugin against this chain: the audit of its picture.
+mod picture;
+
 // ---------------------------------------------------------------------
 // The tests.
 
@@ -1425,5 +1428,34 @@ fn frozen_is_the_record_of_a_decision(chain: psibase::Chain) -> Result<(), psiba
     assert_eq!(frozen(STRANGER), Value::Null);
     propose(&chain, A, Change::Unfreeze(X));
     assert_eq!(frozen(X), Value::Null);
+    Ok(())
+}
+
+/// Q17. ONE SCHEMA FOR THE SERVICE AND ITS APP'S PLUGIN. The file the
+/// Producers app's client plugin is built against
+/// (`../client-plugin/api/schema.bin`: its own queries, a terminal
+/// view's and a page's are compiled for it, and the plugin's own test
+/// holds the root it answers by to it) is the schema this service
+/// publishes, byte for byte.
+///
+/// Fault it catches: a field or a record of the query service changed
+/// and the file left as it was. Every query compiled against the file is
+/// then answered "other definitions" by a chain that runs this service,
+/// and what the plugin answers from its memory is no longer what the
+/// service would answer.
+#[psibase::test_case(packages("Producers"))]
+fn the_schema_the_plugin_is_built_against_is_the_one_published(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const FILE: &[u8] = include_bytes!("../../client-plugin/api/schema.bin");
+    let published = door(&chain, "", Way::Own, psio::graphql::Post::Schema).unwrap();
+    assert!(
+        published == FILE,
+        "the service publishes a schema of {} bytes and the plugin's file has {}: \
+         make the plugin's root agree and write the file again \
+         (PSIO_WRITE_FIXTURES=1, the plugin's tests/schema.rs)",
+        published.len(),
+        FILE.len()
+    );
     Ok(())
 }
