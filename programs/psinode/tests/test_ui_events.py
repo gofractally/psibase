@@ -1450,6 +1450,52 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(await q.told(ws_host), [(8, 'for alice'), (8, 'for all')])
 
     @testutil.psinode_test
+    async def test_query_from_one_apps_page_to_another_apps_service_is_refused_with_no_token_too(
+            self, cluster):
+        # THE REFUSAL DOES NOT GO BY THE TOKEN (gofractally/psibase#3424). A
+        # page of one app's host that asks another app's host is refused
+        # whatever its request carries, with no token as with one: it is
+        # the page that may not ask there, not somebody it speaks for. So a
+        # socket that such a page opened and that has said NO token is
+        # refused the same where it asks another app's service: 403 and
+        # the words of `betweenHosts`, in the ordinary answer frame, as the
+        # same page's own request is. (It was answered as nobody is.) The
+        # socket stays open, and what the page asks of its OWN service on
+        # it is answered, with no token too.
+        #
+        # And a socket that names NO page (a client that is no browser: the
+        # command line tool, another node) is held to no page's rule, as
+        # its request is not: with alice's token it is answered alice's row
+        # at the token service.
+        #
+        # Fails if a page's query to another app's service is refused only
+        # where the socket is somebody (the first status from the socket is
+        # not 403: it is the token service's own answer to nobody), if the
+        # refusal closes the socket or is made for every query of a socket
+        # that a page opened (the query of its own service is not answered
+        # 200), and if a socket that names no page is refused (no row).
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        page = t.page_of(EMITTER)
+
+        # As a request of its own, with no token
+        status, body = q.direct(page)
+        self.assertEqual(status, 403, body)
+        self.assertIn(REFUSED_BETWEEN_HOSTS, body)
+
+        async with open_socket(t.a, t.url, page) as ws_page, \
+                   open_socket(t.a, t.url, {}) as ws_none:
+            # On a socket that the same page opened, which has said no token
+            status, body = await q.of_tokens(ws_page, 5)
+            self.assertEqual(status, 403, body)
+            self.assertIn(REFUSED_BETWEEN_HOSTS, body)
+            # ... and its own service answers it on the same socket
+            self.assertEqual(await q.of_emitter(ws_page, 6), 200)
+            # A socket that names no page, with alice's token
+            self.assertEqual(q.row(await q.of_tokens(ws_none, 7, token=t.alice)),
+                             {'trustee': 'alice'})
+
+    @testutil.psinode_test
     async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
         # A socket is signed in by a `token` message, and what it asks from
         # then on is read as that token's account. A sign-in ends: the
