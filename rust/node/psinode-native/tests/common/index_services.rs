@@ -1,6 +1,11 @@
 //! Test services for index threads, as WebAssembly text: shared by
 //! `tests/index_threads.rs` and the tester's tests
 //! (`psitest/tests/index.rs`).
+//!
+//! Each reads and writes its rows through handle 0, which every service
+//! starts with (gofractally/psibase#3406): on an index thread that is the
+//! thread's `events` database under the service's account. None names a
+//! database and none calls a service.
 #![allow(dead_code)]
 
 use psibase::{AccountNumber, Action, DbId};
@@ -100,55 +105,8 @@ pub fn entry() -> String {
     )
 }
 
-/// The standard database of the service, as an ordinary service's library
-/// opens it: a call to `db::open(service, prefix, mode)` with the
-/// service's own account as the prefix, then `importHandles`. `$own` is
-/// given the service's account and returns the handle. No test index
-/// service names a database: on an index thread the node gives the
-/// thread's `events` database for it.
-pub fn own() -> String {
-    use psibase::ServiceWrapper;
-    const AT: usize = 60000;
-    let prefix = [0xa1u8, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
-    let action = psibase::services::db::Wrapper::pack().open(DbId::Service, prefix.to_vec(), 3);
-    let args: &[u8] = &action.rawData;
-    let prefix_at = AT
-        + args
-            .windows(8)
-            .position(|window| window == prefix)
-            .expect("in the arguments");
-    let (bytes, len) = escaped(args);
-    let key: String = (0..8)
-        .map(|i| {
-            format!(
-                "(i64.store8 (i32.const {}) (i64.shr_u (local.get $self) (i64.const {})))\n",
-                prefix_at + i,
-                56 - 8 * i
-            )
-        })
-        .collect();
-    format!(
-        r#"
-  (data (i32.const {AT}) "{bytes}")
-  (func $own (param $self i64) (result i32)
-    (local $size i32)
-    {key}
-    (if (i64.lt_s
-          (call $call (local.get $self) (i64.const {service}) (i64.const {method})
-                      (i32.const {AT}) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64))
-          (i64.const 0))
-      (then unreachable))
-    (local.set $size (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256))))
-    ;; (one handle was given: the last of the list)
-    (i32.load (i32.add (i32.const 60996) (local.get $size))))
-"#,
-        service = action.service.value as i64,
-        method = action.method.value as i64,
-    )
-}
-
-/// A module from its text. `$own` is put before its memory, and
-/// [`entry`] with it if the module defines `$called`.
+/// A module from its text. [`entry`] is put before its memory if the
+/// module defines `$called`.
 pub fn assemble(text: String) -> Vec<u8> {
     let at = text.find("(memory (export \"memory\")").expect("a memory");
     let entry = if text.contains("(func $called ") {
@@ -156,7 +114,7 @@ pub fn assemble(text: String) -> Vec<u8> {
     } else {
         String::new()
     };
-    wat::parse_str(format!("{}{}{}{}", &text[..at], own(), entry, &text[at..]))
+    wat::parse_str(format!("{}{}{}", &text[..at], entry, &text[at..]))
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -191,21 +149,14 @@ pub fn store(_db: DbId, root: bool) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (local $h i32)
-    ;; (opened once: the instance, and the handle with it, is kept for
-    ;; the block)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get $self)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (i32.store8 (i32.const 23) (i32.const 101))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     {report}))
 "#,
     ))
@@ -223,21 +174,18 @@ pub fn tree(trap_at: u32, turns: u32) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "nb")
   (func $load (param $key i32) (param $to i32)
     (i32.store (local.get $to) (i32.const 0))
-    (drop (call $kvGet (global.get $opened) (local.get $key) (i32.const 1) (local.get $to) (i32.const 4) (i32.const 0))))
+    (drop (call $kvGet (i32.const 0) (local.get $key) (i32.const 1) (local.get $to) (i32.const 4) (i32.const 0))))
   (func $called (param $self i64) (param $sender i64) (param $size i32)
     (local $i i32) (local $x i32)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get $self)))))
     (call $load (i32.const 16) (i32.const 64))
     (call $load (i32.const 17) (i32.const 68))
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block}))
       (then
         (i32.store (i32.const 68) (i32.add (i32.load (i32.const 68)) (i32.const 1)))
-        (call $kvPut (global.get $opened) (i32.const 17) (i32.const 1) (i32.const 68) (i32.const 4))
+        (call $kvPut (i32.const 0) (i32.const 17) (i32.const 1) (i32.const 68) (i32.const 4))
         (block $done
           (loop $turn
             (br_if $done (i32.ge_u (local.get $i) (i32.const {turns})))
@@ -249,7 +197,7 @@ pub fn tree(trap_at: u32, turns: u32) -> Vec<u8> {
           (then unreachable)))
       (else
         (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
-        (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
+        (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
         (call $indexSetRoot (i32.const 64) (i32.const 32))))))
 "#,
         end_block = psibase::MethodNumber::from("endBlock").value as i64,
@@ -267,7 +215,7 @@ pub fn failing(_db: DbId, how: &str) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 16) "x")
   (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (call $kvPut (call $own (local.get $self))
+    (call $kvPut (i32.const 0)
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
     {how}))
 "#,

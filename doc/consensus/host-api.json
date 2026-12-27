@@ -58,8 +58,8 @@
    "status": "proposed"
   },
   "MAX_OPEN_HANDLES": {
-   "value": null,
-   "status": "proposed"
+   "value": 64,
+   "status": "set"
   },
   "MAX_FILE_READ": {
    "value": 8388608,
@@ -156,7 +156,7 @@
     "i64"
    ],
    "gate": "chain",
-   "indexGas": "HOST_CALL",
+   "indexGas": "refused",
    "arguments": "(sender, service, method, args, argsLen, flags, dest, destSize)"
   },
   {

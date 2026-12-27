@@ -8,6 +8,7 @@
 //! itself enforces only what `usePsitri.cpp` enforces: a write needs a write
 //! session, and a write to a node-local database needs a section.
 
+use crate::bucket_set::{Bucket, KvMode};
 use psibase::{AccountNumber, DbId, RunMode};
 
 /// C++ `DbMode`: what the databases are to the code that is running.
@@ -247,46 +248,50 @@ pub fn check_db_access(
     }
 }
 
-/// THE RULE OF THE `db` SERVICE, WRITTEN A SECOND TIME. Whether `caller`
-/// may open the prefix `prefix` of its standard database with `mode` (1
-/// read, 2 write, 3 both).
+/// The handles an instance of `account` starts with, in the run mode it
+/// is made in (gofractally/psibase#3406; doc/consensus/host-api.md, "The
+/// two handles a service starts with"). They are the first entries of its
+/// table, numbers 0 and 1, before any of its code runs:
 ///
-/// It is `Db::open` for `DbId::service` in
-/// `packages/system/Db/src/Db.cpp`, and must say what that says:
+/// * 0: the service's own rows, read and write. The prefix is the
+///   account's number as 8 bytes, most significant first.
+/// * 1: its family's rows, read only. The prefix is the first 7 of those
+///   bytes: the account whose last byte is 0 and its sub-accounts.
 ///
-/// * to write, the prefix begins with the caller's account (its 8 bytes
-///   as a key);
-/// * to read only, the prefix begins with the first 7 of those bytes
-///   (the accounts that share them read each other's rows).
+/// Both are of the service database; on an index thread, of that thread's
+/// `events` database in its place. A verify run has neither: such code
+/// reads no database.
 ///
-/// An ordinary service reaches its rows by calling `db::open`. An index
-/// service may call no service, so on an index thread the node answers
-/// that one call itself (`native_functions.rs`, `standard_open`) and
-/// needs the rule here. The vectors in
-/// `tests/data/standard-open-vectors.txt` hold both to the same answers.
-pub fn standard_open_allowed(
-    caller: AccountNumber,
-    prefix: &[u8],
-    mode: u32,
-) -> Result<(), String> {
-    let mut expected = psio::to_key(&caller);
-    match mode {
-        2 | 3 => {
-            if !prefix.starts_with(&expected) {
-                return Err(format!("{caller} cannot write to another service's prefix"));
-            }
-        }
-        1 => {
-            expected.pop();
-            if !prefix.starts_with(&expected) {
-                return Err(format!(
-                    "{caller} cannot read from another service's prefix"
-                ));
-            }
-        }
-        _ => return Err("invalid mode".to_string()),
+/// The rule names index threads 1 to 3, and no other is made
+/// (`index_threads.rs`). For thread 0 this gives the two on the write-only
+/// database, which [`check_db_access`] refuses every use of there, and for
+/// a number above 3 it panics: no run mode names either.
+///
+/// Nothing is asked and nothing is read to make them: they follow from
+/// the account and the run mode. What may be done through them is decided
+/// where it is for every handle, at each use: the handle's mode, then
+/// [`check_db_access`] in the run mode of that moment.
+pub fn starting_handles(account: AccountNumber, db_mode: &DbMode) -> Vec<Bucket> {
+    if db_mode.verify_only {
+        return Vec::new();
     }
-    Ok(())
+    let db = match db_mode.index {
+        Some(thread) => DbId::events(u32::from(thread)).expect("an index thread"),
+        None => DbId::Service,
+    };
+    let own = account.value.to_be_bytes();
+    vec![
+        Bucket {
+            db,
+            prefix: own.to_vec(),
+            mode: KvMode::ReadWrite,
+        },
+        Bucket {
+            db,
+            prefix: own[..7].to_vec(),
+            mode: KvMode::Read,
+        },
+    ]
 }
 
 /// The checks of `kvOpen(db, prefix, mode)` after "key is too big" (which
@@ -402,30 +407,41 @@ mod tests {
         assert_eq!(DbMode::from(RunMode(4)), Err("Unknown RunMode"));
     }
 
-    /// `tests/data/standard-open-vectors.txt`: caller, prefix (hex), mode,
-    /// and whether `db::open` of the `service` database allows it.
+    /// The two handles of `alice`, whose number is 09 17 8F 00 00 00 00 00
+    /// as a key, in each run mode.
     #[test]
-    fn standard_open_vectors() {
-        let mut count = 0;
-        for line in include_str!("../tests/data/standard-open-vectors.txt").lines() {
-            if line.starts_with('#') || line.trim().is_empty() {
-                continue;
-            }
-            let fields: Vec<&str> = line.split('\t').collect();
-            let [caller, prefix, mode, allowed] = fields[..] else {
-                panic!("{line}");
-            };
-            let caller = AccountNumber::new(caller.parse().unwrap());
-            let prefix = if prefix == "-" {
-                Vec::new()
-            } else {
-                psio::hex::from_hex(prefix).unwrap()
-            };
-            let got = standard_open_allowed(caller, &prefix, mode.parse().unwrap()).is_ok();
-            assert_eq!(got, allowed == "allowed", "{line}");
-            count += 1;
+    fn the_handles_an_instance_starts_with() {
+        let alice = AccountNumber::from_exact("alice").unwrap();
+        let own = vec![0x09, 0x17, 0x8F, 0, 0, 0, 0, 0];
+        let two = |db: DbId| {
+            vec![
+                Bucket {
+                    db,
+                    prefix: own.clone(),
+                    mode: KvMode::ReadWrite,
+                },
+                Bucket {
+                    db,
+                    prefix: own[..7].to_vec(),
+                    mode: KvMode::Read,
+                },
+            ]
+        };
+        for mode in [
+            DbMode::transaction(),
+            DbMode::speculative(),
+            DbMode::callback(),
+            DbMode::rpc(),
+        ] {
+            assert_eq!(starting_handles(alice, &mode), two(DbId::Service));
         }
-        assert_eq!(count, 25);
+        for (thread, db) in [(1, DbId::Events1), (2, DbId::Events2), (3, DbId::Events3)] {
+            assert_eq!(starting_handles(alice, &DbMode::index(thread)), two(db));
+            assert_eq!(db as u32, 16 + u32::from(thread));
+        }
+        for mode in [DbMode::verify(), DbMode::verify_listed()] {
+            assert_eq!(starting_handles(alice, &mode), Vec::new());
+        }
     }
 
     #[test]
