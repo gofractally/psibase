@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { noteSignedOut, takeSignedOut } from "../left-list";
-import { appsEnteredAs, loadDevice, markSignedOut, sameAccount, signedOutHere, withSignedOut } from "./device";
+import { accountFor, appsEnteredAs, inHere, loadDevice, markSignedOut, noteTerminal, rememberOnDevice, sameAccount, signedInAs, signedOutHere, withSignedOut } from "./device";
 
 /** A name that is stored hashed (its code does not fit the number), and the other way it is written: the text of its number. */
 const HASHED = "zzyzx-quartz-vortex-9917";
@@ -101,6 +101,118 @@ describe("an account that is logged in to again is no longer noted as signed out
         noteSignedOut("bobby2");
         markSignedOut("alice1", true);
         expect(new Set(takeSignedOut())).toEqual(new Set(["alice1", "bobby2"]));
+    });
+});
+
+// WHO IS IN (gofractally/psibase#3409). An account the dock signed out stays listed, and its record may still say that
+// its key is held: IT IS IN AGAIN ONLY BY ITS OWN LOG-IN ON THE SIGN-IN PAGE. One rule says who is in, `inHere`, and
+// the three that admit an account ask it: `signedInAs` (here), the switching page (switch.test.ts) and the chooser's
+// own entering (account-rows.test.ts).
+describe("whether an account is in on this browser (`inHere`): held, and not signed out by the dock", () => {
+    beforeEach(() => window.localStorage.clear());
+
+    it("IN: listed with its key and no mark. Not in: listed with no key here, and a name that is not listed", () => {
+        keep(two());
+        expect([inHere("alice1"), inHere("bobby2"), inHere("carol3")]).toEqual([true, false, false]);
+    });
+
+    it("NOT IN ONCE THE DOCK SIGNED IT OUT, though the record still says its key is held", () => {
+        keep(two());
+        markSignedOut("alice1", true);
+        expect([inHere("alice1"), loadDevice().accounts[0].held]).toEqual([false, undefined]);
+    });
+});
+
+describe("who this browser is signed in as (`signedInAs`), which is who the wallet, the network's front page and the dock are entered as while none is chosen for them (`accountFor`)", () => {
+    beforeEach(() => window.localStorage.clear());
+
+    /** Two accounts with their keys, alice1 in front; no app has an account chosen for it. */
+    const both = () => ({
+        current: "alice1",
+        accounts: [
+            { name: "alice1", sequence: 0, credentialId: "aa" },
+            { name: "bobby2", sequence: 0, credentialId: "bb" },
+        ],
+        apps: {},
+    });
+    const doors = () => [signedInAs(), accountFor("tokens"), accountFor("www"), accountFor("home")];
+
+    it("the account in front, while it is in", () => {
+        keep(both());
+        expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
+    });
+
+    it("NOBODY ONCE THE DOCK SIGNED THAT ACCOUNT OUT: not that account, whose key the record still says is held, and not the other one, who is in", () => {
+        keep(both());
+        markSignedOut("alice1", true);
+        expect(doors()).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
+    it("ANOTHER account's sign-out changes nothing for the one in front", () => {
+        keep(both());
+        markSignedOut("bobby2", true);
+        expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
+    });
+});
+
+// THE MECHANISM. Every road that brings an account's key to this browser writes its entry ANEW through
+// `rememberOnDevice`: a log-in with the passkey or with the secret key typed, a key file, a recovery, the passkey's
+// list, a signing key replaced on the accounts' page. The entry written anew has no mark; and WRITTEN AS HELD, THE NOTE
+// OF THE ACCOUNT'S SIGN-OUT IS DROPPED WITH IT (../left-list.ts `forgetSignedOut`): a sign-in page that was open before
+// the sign-out can bring the key in while the note stands, and the next page to start would mark the account again.
+describe("an entry written anew (`rememberOnDevice`) for an account the dock signed out", () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        takeSignedOut();
+    });
+
+    const anew = { name: "alice1", ownerSeq: "0", activeSeq: "0" };
+    /** alice1 and bobby2, both marked and both noted as signed out. */
+    const out = () => {
+        keep({
+            current: "alice1",
+            accounts: [
+                { name: "alice1", ownerSeq: "0", activeSeq: "0", credentialId: "aa", signedOut: true },
+                { name: "bobby2", ownerSeq: "0", activeSeq: "0", credentialId: "bb", signedOut: true },
+            ],
+            apps: {},
+        });
+        noteSignedOut("alice1");
+        noteSignedOut("bobby2");
+    };
+
+    it("WRITTEN AS HELD: its mark is gone and it is in; the other account's mark stays", () => {
+        out();
+        rememberOnDevice(anew, false);
+        expect([inHere("alice1"), signedOutHere("alice1"), signedOutHere("bobby2")]).toEqual([true, false, true]);
+    });
+
+    it("WRITTEN AS HELD: THE NOTE OF ITS SIGN-OUT IS DROPPED, and the other account's note stays", () => {
+        out();
+        rememberOnDevice(anew, false);
+        expect(takeSignedOut()).toEqual(["bobby2"]);
+    });
+
+    it("WRITTEN AS NOT HELD (its keys were replaced; it is paused or frozen): its mark is gone too, and it is not in", () => {
+        out();
+        rememberOnDevice(anew, false, false);
+        expect([inHere("alice1"), signedOutHere("alice1")]).toEqual([false, false]);
+    });
+
+    it("WRITTEN AS NOT HELD: THE NOTE STAYS: nothing logged the account in", () => {
+        out();
+        rememberOnDevice(anew, false, false);
+        expect(new Set(takeSignedOut())).toEqual(new Set(["alice1", "bobby2"]));
+    });
+
+    it("NOTING THAT A TERMINAL WAS HANDED ITS KEY (`noteTerminal`) IS NO LOG-IN: the entry is kept with its mark, it is not in, and its note stays", () => {
+        out();
+        noteTerminal("alice1", "0", 1_700_000_000);
+        expect({ entry: loadDevice().accounts.find((a) => a.name === "alice1"), in: inHere("alice1"), noted: new Set(takeSignedOut()) }).toEqual({
+            entry: { name: "alice1", ownerSeq: "0", activeSeq: "0", credentialId: "aa", signedOut: true, terminal: { at: 1_700_000_000, activeSeq: "0" } },
+            in: false,
+            noted: new Set(["alice1", "bobby2"]),
+        });
     });
 });
 

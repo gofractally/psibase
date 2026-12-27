@@ -1,0 +1,205 @@
+// THE CHOOSER'S ROWS AS THE PAGE DRAWS AND PRESSES THEM (account.ts `runAccountStep`), for an account the dock signed
+// out (gofractally/psibase#3409): such an account is in again only by its own log-in, which is its passkey, its secret
+// key typed, or its key file, by this browser's record of it.
+//
+// The step is run as the page runs it, at its address and over the page's own markup (sign-in.html), with this
+// browser's record where the pages keep it. The page around the step (main.ts, `PageContext`), the vault's frame and
+// the plugins are stand-ins that record what they were asked; the node answers nothing (the accounts' check then
+// leaves every entry as it is). A press is a click on the button the step drew. Nothing is waited for by the clock.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** What the vault's frame was asked (its ops), and the accounts the plugins say the app was entered as before. */
+const seen = vi.hoisted(() => ({ vault: [] as string[], connected: [] as string[] }));
+vi.mock("../vault-client", () => ({
+    shareVaultFrame: () => undefined,
+    warmVault: () => undefined,
+    vaultRequest: async (_service: string, _account: string, request: { op: string }) => {
+        seen.vault.push(request.op);
+        return { ok: true, value: {} };
+    },
+}));
+vi.mock("./in-dock", () => ({
+    leave: () => undefined,
+    topAddress: () => new URL(window.location.href),
+}));
+vi.mock("@psibase/common-lib", async (original) => ({
+    ...(await original<typeof import("@psibase/common-lib")>()),
+    getSupervisor: () => ({ functionCall: async (call: { method: string }) => (call.method === "getConnectedAccounts" ? seen.connected : undefined) }),
+}));
+
+import type { PageContext } from "./context";
+
+const DEVICE = "psibase.accounts.v1";
+/** Ids as the vault says them (base64url): a passkey's own, and what stands in for a typed secret key. */
+const PASSKEY = "cGFzc2tleS1pZA";
+const STAND_IN = "c3RhbmQtaW4taWQ";
+const listed = (name: string, more: object = {}) => ({ name, ownerSeq: "0", activeSeq: "0", held: true, ...more });
+/** The three kinds: a passkey account, one that signs in here with its secret key, and one whose key was brought in from a key file. */
+const PAT = listed("pat", { credentialId: PASSKEY });
+const KAY = listed("kay", { credentialId: STAND_IN, byKey: true });
+const KIT = listed("kit", { source: "imported" });
+const out = <E extends object>(entry: E) => ({ ...entry, signedOut: true });
+const keep = (accounts: { name: string }[], more: object = {}) => window.localStorage.setItem(DEVICE, JSON.stringify({ accounts, current: accounts[0]?.name, apps: {}, ...more }));
+/** THE DOCK SIGNS `name` OUT while the page stands: this browser's record marks it, as the frame under the dock's page writes it (host/sign-out.ts `leftIn`). */
+const signOut = (name: string) => {
+    const record = JSON.parse(window.localStorage.getItem(DEVICE)!) as { accounts: { name: string }[] };
+    window.localStorage.setItem(DEVICE, JSON.stringify({ ...record, accounts: record.accounts.map((a) => (a.name === name ? out(a) : a)) }));
+};
+
+/** The page's own markup, without its scripts. */
+const BODY = readFileSync(resolve(import.meta.dirname, "../../sign-in.html"), "utf8")
+    .replace(/^[\s\S]*<body[^>]*>/, "")
+    .replace(/<\/body>[\s\S]*$/, "")
+    .replace(/<script[\s\S]*?<\/script>/g, "");
+
+/** What the step asked of the page around it. */
+let did: string[] = [];
+/** As the page shows a view: that one, and no other. */
+const show = (view: string) => {
+    for (const each of document.querySelectorAll<HTMLElement>(".si-view")) each.hidden = each.id !== `view-${view}`;
+};
+const context = (): PageContext => ({
+    session: { token: "t", guest: "g", exp: Math.floor(Date.now() / 1000) + 3600, publicKey: "30", credentialId: PASSKEY },
+    app: "tokens",
+    path: "/",
+    rootName: "net.test",
+    net: { siblingOrigin: (service) => `https://${service}.net.test`, token: "t" },
+    $: <T extends HTMLElement>(id: string) => document.getElementById(id) as T,
+    show,
+    // (While the page works, its "working" view stands in the step's place.)
+    working: () => show("working"),
+    unlock: async () => {
+        did.push("passkey asked for");
+        throw new Error("no passkey in this test");
+    },
+    carried: () => undefined,
+    enterApp: async (account) => void did.push(`app entered as ${account}`),
+    signupOptions: async () => [],
+    isCancelled: () => false,
+    logIn: async (account, other) => void did.push(`log in ${account}${other ? ", with its secret key" : ""}`),
+    go: (step, extra) => void did.push(`go ${step} ${JSON.stringify(extra ?? {})}`),
+    listed: () => undefined,
+});
+
+/** The accounts step, loaded at its address (`more`: the rest of it) and run to where it stands. */
+const run = async (more = "") => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.net.test/sign-in.html?step=account&app=tokens&path=%2F${more}`);
+    document.body.innerHTML = BODY;
+    vi.resetModules();
+    const { runAccountStep } = await import("./account");
+    await runAccountStep(context());
+};
+const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>("#acct-list button"));
+const labels = () => rows().map((row) => row.textContent);
+/** The press is over: the page was asked for something, or the step stands on a screen of its own again. */
+const settled = () => did.length > 0 || !document.getElementById("view-account")!.hidden;
+/**
+ * A press of the row that reads `label`, and everything the press starts, to its end. (A row that is not there is not
+ * pressed, and a press that never ends is not waited for beyond the runner's own patience: what the test then holds
+ * of the page says so at its own line.)
+ */
+const press = async (label: string) => {
+    rows()
+        .find((each) => each.textContent === label)
+        ?.click();
+    await vi.waitFor(() => expect(settled()).toBe(true)).catch(() => undefined);
+};
+/** The form for a key file, as it stands: its title, whose key the name's field says it is, and where the caret is. */
+const form = () => ({
+    title: document.getElementById("acct-title")!.textContent,
+    name: (document.getElementById("import-for") as HTMLInputElement | null)?.value,
+    focus: document.activeElement?.id,
+});
+
+beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    did = [];
+    seen.vault.length = 0;
+    seen.connected = [];
+    vi.stubGlobal("fetch", async () => {
+        throw new Error("the node answers nothing in this test");
+    });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("THE ROWS OF ACCOUNTS THE DOCK SIGNED OUT, one of each kind, drawn by the page", () => {
+    beforeEach(() => keep([out(PAT), out(KAY), out(KIT)]));
+
+    it("each says its own way back in", async () => {
+        await run();
+        expect(labels()).toEqual(["Log in as pat", "Log in as kay with a secret key", "Log in as kit with a key file", "Log in to another account"]);
+    });
+
+    it("the passkey account's press: its log-in, with the passkey", async () => {
+        await run();
+        await press("Log in as pat");
+        expect(did).toEqual(["log in pat"]);
+    });
+
+    it("the key account's press: its log-in, with the secret key in the passkey's place", async () => {
+        await run();
+        await press("Log in as kay with a secret key");
+        expect(did).toEqual(["log in kay, with its secret key"]);
+    });
+
+    it("THE KEY-FILE ACCOUNT'S PRESS: THE FORM FOR A KEY FILE, WITH ITS NAME FILLED IN AND THE KEY'S FIELD READY. Nothing is asked of the page around it (no log-in, no passkey, no app entered) and nothing of the vault", async () => {
+        await run();
+        await press("Log in as kit with a key file");
+        expect({ form: form(), did, vault: seen.vault }).toEqual({ form: { title: "Import an account with its key", name: "kit", focus: "import-key" }, did: [], vault: [] });
+    });
+});
+
+describe("A ROW DRAWN WHILE THE ACCOUNT WAS IN, AND PRESSED AFTER THE DOCK SIGNED IT OUT, does what the row drawn now does (device.ts `inHere`)", () => {
+    it("a passkey account: its log-in. The app is NOT entered, and the vault is not told that the account was chosen for it", async () => {
+        keep([PAT]);
+        await run();
+        signOut("pat");
+        await press("Continue as pat");
+        expect({ did, vault: seen.vault }).toEqual({ did: ["log in pat"], vault: [] });
+    });
+
+    it("an account that signs in here with its secret key: its log-in with the key", async () => {
+        keep([KAY]);
+        await run();
+        signOut("kay");
+        await press("Continue as kay");
+        expect({ did, vault: seen.vault }).toEqual({ did: ["log in kay, with its secret key"], vault: [] });
+    });
+
+    it("a key-file account: the form for its key file, with its name filled in", async () => {
+        keep([KIT]);
+        await run();
+        signOut("kit");
+        await press("Continue as kit");
+        expect({ form: form(), did, vault: seen.vault }).toEqual({ form: { title: "Import an account with its key", name: "kit", focus: "import-key" }, did: [], vault: [] });
+    });
+
+    it("AN ACCOUNT THAT IS STILL IN is entered as before, and the vault is told it was chosen for the app", async () => {
+        keep([PAT]);
+        await run();
+        await press("Continue as pat");
+        expect({ did, vault: seen.vault }).toEqual({ did: ["app entered as pat"], vault: ["pk/chosen"] });
+    });
+});
+
+describe("AN ADDRESS'S WORD FOR AN ACCOUNT THE DOCK SIGNED OUT (`switch=<name>`, with the switching page's yes for it still noted)", () => {
+    it("is nobody's press: the app is not entered and nothing is asked. The accounts are shown, the signed-out one with its log-in", async () => {
+        keep([out(PAT), KAY], { apps: { tokens: "kay" } });
+        seen.connected = ["pat", "kay"];
+        (await import("./switch-sent")).noteSent("tokens", "pat", true);
+        await run("&switch=pat");
+        expect({ did, vault: seen.vault, shown: labels() }).toEqual({ did: [], vault: [], shown: ["Log in as pat", "Continue as kay", "Log in to another account"] });
+    });
+
+    it("AN ACCOUNT THAT IS IN, by the same word: entered", async () => {
+        keep([PAT, KAY], { apps: { tokens: "kay" } });
+        seen.connected = ["pat", "kay"];
+        (await import("./switch-sent")).noteSent("tokens", "pat", true);
+        await run("&switch=pat");
+        expect(did).toEqual(["app entered as pat"]);
+    });
+});

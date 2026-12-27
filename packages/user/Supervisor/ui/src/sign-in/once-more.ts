@@ -93,7 +93,7 @@
 //   is kept and the login fails all the same (the node does not answer), the
 //   session is ended and none is made, as before. A login made while the
 //   kept one stands is host:login's to offer.
-import type { SignsInBy } from "../opened-by";
+import type { SignsInBy, WayBack } from "../opened-by";
 
 /** What the page does with a visitor an app sent straight back, the node honouring this browser's own session. */
 export type OnceMore = "anew" | "goes-on" | "stops";
@@ -123,9 +123,13 @@ export const refusedWords = (host: string, keyKept: boolean | undefined, by: Sig
  * back in, which is what the log-in under it asks for (`by`: how the account
  * signs in on this browser): its secret key for an account that signs in
  * here with that, its passkey for every other.
+ * AND ITS KEY FILE for an account whose key was brought in from one
+ * (`key-file`: device.ts `wayBackHere`; gofractally/psibase#3409): the
+ * log-in under the sentence opens the form for a key file (main.ts
+ * `toKeyFile`), and no passkey is asked for such an account.
  */
-export const replacedWords = (account: string, by: SignsInBy): string =>
-    `The keys of ${account} were replaced on another device, so this browser can no longer sign as ${account}. Log in with ${account}'s ${by === "key" ? "secret key" : "passkey"} to use it here again.`;
+export const replacedWords = (account: string, by: WayBack): string =>
+    `The keys of ${account} were replaced on another device, so this browser can no longer sign as ${account}. Log in with ${account}'s ${by === "key-file" ? "key file" : by === "key" ? "secret key" : "passkey"} to use it here again.`;
 
 /**
  * "A KEY IS KEPT", for `onceMore` and `refusedWords`: the vault's frame in

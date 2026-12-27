@@ -2,7 +2,7 @@
 // for one signed in with a key in its place, so no passkey is named.
 import { describe, expect, it } from "vitest";
 
-import { CONFIRM_TITLE, accountsLede, notTheOwner, removedHere, signedOutOthers } from "./manage-words";
+import { CONFIRM_TITLE, accountsLede, logInAgainLink, notTheOwner, removedHere, signedOutOthers } from "./manage-words";
 
 describe("what the accounts screen says of every account: no passkey is named", () => {
     it('the line under "Your accounts": each account has its own keys, and nothing about what made them', () => {
@@ -48,5 +48,18 @@ describe("an account was removed from this browser: what brings it back, by how 
         expect(removedHere("alice", false)).not.toMatch(/passkey/i);
         // FAULT: the sentence says something else of the way back.
         expect(removedHere("alice", false)).toBe("alice is no longer on this browser. Signing in again brings it back.");
+    });
+});
+
+// (gofractally/psibase#3409: the log-in that link leads to opens the form for a key file, for an account whose key was
+// brought in from one: main.ts `toKeyFile`. The link says "passkey" of no such account.)
+describe('the link under "the keys were replaced on another device": it names the log-in it leads to', () => {
+    it("ON A KEY BROUGHT IN FROM A KEY FILE: its key file", () => {
+        // FAULT: how the account was held is not looked at (the link says "passkey" of an account that has none).
+        expect(logInAgainLink("alice", true)).toBe("Log in to alice with its key file");
+    });
+    it("any other account: its passkey, word for word what the link said", () => {
+        // FAULT: every account is told what the account on a key file is.
+        expect(logInAgainLink("alice", false)).toBe("Log in to alice with its passkey");
     });
 });

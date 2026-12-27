@@ -3,13 +3,70 @@
 // never noted as "the passkey this browser uses" (passkey-hint.ts).
 import { describe, expect, it } from "vitest";
 
-import { chooserOther, chooserRow } from "./chooser-row";
+import { chooserOther, chooserRow, pressRow } from "./chooser-row";
 import { noPasskeyNotice, sendingWords } from "./no-passkey";
 import { HAS_PASSKEY_KEY, notePasskeyUsed } from "./passkey-hint";
 
 /** Signed out of the dock: each is listed, and its row logs in. */
 const KAY = { name: "kay", signedOut: true, credentialId: "c3RhbmQtaW4", byKey: true as const };
 const PAT = { name: "pat", signedOut: true, credentialId: "cGFzc2tleS1pZA" };
+/** And one whose key was brought in from a key file (gofractally/psibase#3409): it has no passkey, and no secret key that makes its keys. */
+const KIT = { name: "kit", signedOut: true, source: "imported" as const };
+
+/** What a press of a row did, at the three doors the chooser gives it (account.ts `rowDoors`). */
+const pressed = (row: ReturnType<typeof chooserRow>, name: string): string[] => {
+    const did: string[] = [];
+    pressRow(row, name, {
+        enter: (who) => void did.push(`enter ${who}`),
+        logIn: (who, other) => void did.push(`log in ${who}${other ? ", with its secret key" : ""}`),
+        keyFile: (who) => void did.push(`key file ${who}`),
+    });
+    return did;
+};
+
+describe("the chooser's row of an account whose key was brought in from a key file", () => {
+    it("SAYS WHAT THE PRESS IS: its key file, in the page's own words for one", () => {
+        expect(chooserRow(KIT)).toEqual({ label: "Log in as kit with a key file", how: "log-in-key-file" });
+    });
+    it("the same once the small link was pressed: it has neither of the two the link changes between", () => {
+        expect(chooserRow(KIT, true)).toEqual({ label: "Log in as kit with a key file", how: "log-in-key-file" });
+    });
+    it("and the same where an id is noted beside the brought-in key, of either kind", () => {
+        expect([chooserRow({ ...KIT, credentialId: PAT.credentialId }), chooserRow({ ...KIT, credentialId: KAY.credentialId, byKey: true }, true)].map((row) => row.how)).toEqual(["log-in-key-file", "log-in-key-file"]);
+    });
+    it("held by the vault (not signed out), it is entered like any other: nothing is asked for", () => {
+        expect(chooserRow({ ...KIT, signedOut: false })).toEqual({ label: "Continue as kit", how: "enter" });
+    });
+    it("NO SMALL LINK FOR IT: alone, none is offered", () => {
+        expect([chooserOther([KIT], false), chooserOther([KIT], true)]).toEqual([undefined, undefined]);
+    });
+    it("beside other rows that log in the link reads as it would without it: by the passkey account's row, and by the key account's", () => {
+        expect([chooserOther([KIT, PAT], false), chooserOther([KIT, KAY], false), chooserOther([KIT, PAT], true), chooserOther([KIT, KAY], true)]).toEqual([
+            { label: "Other options" },
+            { label: "Use a passkey" },
+            { label: "Use a passkey" },
+            { label: "Other options" },
+        ]);
+    });
+});
+
+describe("WHAT A PRESS OF A ROW DOES (`pressRow`), for each of the three kinds signed out of the dock", () => {
+    it("a passkey account: its log-in, with the passkey", () => {
+        expect(pressed(chooserRow(PAT), "pat")).toEqual(["log in pat"]);
+    });
+    it("an account that signs in here with its secret key: its log-in, with the key in the passkey's place", () => {
+        expect(pressed(chooserRow(KAY), "kay")).toEqual(["log in kay, with its secret key"]);
+    });
+    it("A KEY-FILE ACCOUNT: THE FORM FOR ITS KEY FILE, and no log-in that asks for a passkey or a secret key", () => {
+        expect(pressed(chooserRow(KIT), "kit")).toEqual(["key file kit"]);
+    });
+    it("the small link pressed: the passkey account's with its secret key, the key account's with a passkey, the key-file account's as before", () => {
+        expect([pressed(chooserRow(PAT, true), "pat"), pressed(chooserRow(KAY, true), "kay"), pressed(chooserRow(KIT, true), "kit")]).toEqual([["log in pat, with its secret key"], ["log in kay"], ["key file kit"]]);
+    });
+    it("an account that is in: entered", () => {
+        expect(pressed(chooserRow({ ...PAT, signedOut: false }), "pat")).toEqual(["enter pat"]);
+    });
+});
 
 describe("the chooser's row of an account that signs in here with its secret key", () => {
     it("SAYS WHAT THE PRESS IS, and the press goes to the key in the passkey's place", () => {

@@ -27,10 +27,12 @@ const BODY = readFileSync(resolve(import.meta.dirname, "../../switch.html"), "ut
 /** THE DEVICE'S RECORD AND THE PLUGINS: shop is entered as alice; bob is held here and shop was entered as bob before. */
 /** (AND THE SAME IS RECORDED OF `x-events`, one of the node's own services, as a browser has it that entered one before that was refused.) */
 const ENTERED = vi.hoisted(() => ["shop", "x-events"]);
-const device = vi.hoisted(() => ({ token: undefined as string | undefined, logins: [] as [string, string][] }));
+/** (`in`: who is IN, device.ts `inHere`: held, and not signed out by the dock. The record says the keys of both are HELD throughout, `heldAccounts`.) */
+const device = vi.hoisted(() => ({ token: undefined as string | undefined, logins: [] as [string, string][], in: ["alice", "bob"] }));
 vi.mock("./device", () => ({
     accountFor: (app: string) => (ENTERED.includes(app) ? "alice" : undefined),
     heldAccounts: () => ["alice", "bob"],
+    inHere: (name: string) => device.in.includes(name),
     connectedAccounts: async (app: string) => (ENTERED.includes(app) ? ["alice", "bob"] : []),
     loginFor: async (app: string, account: string) => void device.logins.push([app, account]),
     rememberChoice: () => undefined,
@@ -95,6 +97,7 @@ beforeEach(() => {
     window.sessionStorage.clear();
     node.seen.length = 0;
     device.logins.length = 0;
+    device.in = ["alice", "bob"];
     closed.length = 0;
 });
 afterEach(() => vi.useRealTimers());
@@ -135,6 +138,18 @@ describe("THE SWITCH IN THE SAME WINDOW: the account's session goes to the app's
         const ends = await switchOut("same");
         for (const id of Object.keys(OUT)) expect(ends[id], id).toEqual({ kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" });
         expect(posts()).toEqual([]);
+    });
+});
+
+describe("THE ACCOUNT ASKED FOR IS ONE THE DOCK SIGNED OUT (device.ts `inHere`; gofractally/psibase#3409)", () => {
+    it("nothing is switched, though the record still says its key is held, its session has an hour left and \"Don't ask again\" is set: no log-in is made, nothing is posted to any host, and the round is the sign-in page's, which is NOT told that the visitor said yes", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        device.in = ["alice"];
+        const end = await load("signed-out-of-the-dock");
+        const sent = (await import("./switch-sent")).takeSent("shop", "bob");
+        // FAULT (the switching page asks whether the key is held, as before): red here: bob is logged in to shop and the session posted to its host.
+        // FAULT (the switching page sends the visit on as one the visitor said yes to): red here: `sent` says confirmed, and the sign-in page would enter the app as bob.
+        expect({ end, logins: device.logins, posts: posts(), sent }).toEqual({ end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" }, logins: [], posts: [], sent: { confirmed: false } });
     });
 });
 

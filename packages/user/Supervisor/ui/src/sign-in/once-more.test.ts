@@ -59,6 +59,10 @@ describe("the screen that says an account's keys were replaced, in words: it nam
     it("an account of which this browser does not know how it signs in: the passkey's sentence, as ever", () => {
         expect(replacedWords("bobby2", "unknown")).toBe("The keys of bobby2 were replaced on another device, so this browser can no longer sign as bobby2. Log in with bobby2's passkey to use it here again.");
     });
+    // (gofractally/psibase#3409: the log-in under it opens the form for the account's key file, main.ts `toKeyFile`.)
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE: the way back in is its key file", () => {
+        expect(replacedWords("alice", "key-file")).toBe("The keys of alice were replaced on another device, so this browser can no longer sign as alice. Log in with alice's key file to use it here again.");
+    });
 });
 
 // A KEPT KEY THAT WAS REPLACED (gofractally/psibase#3369). Whether it was is device.ts's to say (`keptKeyReplaced`,

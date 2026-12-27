@@ -694,7 +694,9 @@ describe("the chooser's row", () => {
     it("the page draws its rows by it, and logs in with the passkey with nothing typed (account.ts, main.ts)", () => {
         const account = readFileSync(new URL("../sign-in/account.ts", import.meta.url), "utf8");
         expect(account).toMatch(/const row = chooserRow\(account, otherWay\);\s*button\.textContent = row\.label;/);
-        expect(account).toMatch(/row\.how === "enter" \? enter\(account\.name, true\) : ctx\.logIn\(account\.name, row\.how === "log-in-other"\)/);
+        // (WHAT A PRESS OF A ROW DOES is held where it is run, not read here: the page's own rows drawn and pressed in
+        // sign-in/account-rows.test.ts, and the rule of a press, chooser-row.ts `pressRow`, in
+        // sign-in/key-account-words.test.ts. gofractally/psibase#3409.)
         const main = readFileSync(new URL("../sign-in/main.ts", import.meta.url), "utf8");
         expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
         // The mark is taken away by a log-in that opened the account, and set from the frame's note as the page starts.

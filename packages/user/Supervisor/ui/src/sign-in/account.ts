@@ -13,7 +13,7 @@
 //
 // A new account's active key then goes into the supervisor's key store.
 import { noteTakeover, reloginParams } from "./switch-sent";
-import { chooserOther, chooserRow } from "./chooser-row";
+import { type RowDoors, chooserOther, chooserRow, pressRow } from "./chooser-row";
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
@@ -42,6 +42,7 @@ import {
     keysFor,
     dropFromDevice,
     heldAccounts,
+    inHere,
     loadDevice,
     recheckDevice,
     noteCredential,
@@ -167,6 +168,17 @@ export const runAccountStep = async (ctx: PageContext) => {
     // to do, and not for the page that signs in.
     /** The person pressed the chooser's "Other options": its log-in rows ask for the secret key (chooser-row.ts). This page load's; not kept. */
     let otherWay = false;
+    /**
+     * WHERE A PRESS OF A ROW GOES (chooser-row.ts `pressRow`): into the app as the account; to the account's log-in on
+     * the first screen, with its passkey or its secret key; or, for an account whose key was brought in from a key
+     * file, to the form for one, with its name filled in (gofractally/psibase#3409): such an account has no passkey
+     * to log in with, and nothing is asked for by itself.
+     */
+    const rowDoors: RowDoors = {
+        enter: (name) => void enter(name, true),
+        logIn: (name, other) => void ctx.logIn(name, other),
+        keyFile: (name) => showImport(false, name),
+    };
     const showChooser = () => {
         const device = loadDevice();
         const single = device.accounts.length === 1;
@@ -187,7 +199,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             const row = chooserRow(account, otherWay);
             button.textContent = row.label;
             button.dataset.how = row.how;
-            button.addEventListener("click", () => void (row.how === "enter" ? enter(account.name, true) : ctx.logIn(account.name, row.how === "log-in-other")));
+            button.addEventListener("click", () => pressRow(row, account.name, rowDoors));
             list.append(button);
         });
         // An account that exists and is not listed here (it was made on
@@ -261,6 +273,12 @@ export const runAccountStep = async (ctx: PageContext) => {
             }
             return ctx.go("manage", { account: name });
         }
+        // THE DOCK SIGNED THE ACCOUNT OUT (device.ts `inHere`; gofractally/psibase#3409): it is in again only by its own
+        // log-in, though this browser's record may still say its key is held. A ROW DRAWN WHILE IT WAS IN AND PRESSED
+        // SINCE DOES WHAT THE ROW DRAWN NOW DOES: the account's log-in, by its own way (its row AS ONE SIGNED OUT,
+        // whatever else the record says of it: a press here never comes back to entering). AN ADDRESS'S WORD FOR IT
+        // (not `pressed`) is nobody's press: the accounts are shown, and nothing is asked for by itself.
+        if (entry && !inHere(name)) return pressed ? pressRow(chooserRow({ ...entry, signedOut: true }, otherWay), name, rowDoors) : refresh();
         try {
             ctx.working("Signing you in", `as ${name}`);
             setCurrent(name);
@@ -744,8 +762,13 @@ export const runAccountStep = async (ctx: PageContext) => {
     // account itself is not changed, because the key may be in use
     // elsewhere. `convert`: the visitor asked to move the account's signing
     // key to their passkey instead, which the owner key authorises once.
+    //
+    // `forName`: whose key it is, filled in: the account the address names on this page's own word (`subject`), or
+    // the one whose row was pressed, an account whose key was brought in from a key file and that signed out of the
+    // dock since (`rowDoors`; gofractally/psibase#3409). With a name filled in the key's field is the one to type in,
+    // and the caret is put there.
 
-    const showImport = (convert: boolean) => {
+    const showImport = (convert: boolean, forName = subject) => {
         frame(
             convert ? "Change it to your passkey" : "Import an account with its key",
             convert
@@ -758,7 +781,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         const name = quietField(document.createElement("input"), IMPORT_WORDS);
         name.className = "si-input";
         name.maxLength = 24;
-        name.value = subject;
+        name.value = forName;
         const key = document.createElement("textarea");
         key.className = "si-input si-textarea";
         key.id = "import-key";
@@ -782,6 +805,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         // (What is said is above the fields: a list a browser draws under one covers none of it.)
         list.append(hint, name, key, go);
         list.hidden = false;
+        if (forName) key.focus();
         links(loadDevice().accounts.length ? backLink : guestLink);
     };
 

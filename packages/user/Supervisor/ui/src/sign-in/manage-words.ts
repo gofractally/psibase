@@ -27,3 +27,12 @@ export const notTheOwner = (name: string): string => `What you confirmed with do
  */
 export const removedHere = (name: string, fromKeyFile: boolean): string =>
     `${name} is no longer on this browser. ${fromKeyFile ? "Its key file brings it back; your passkey cannot." : "Signing in again brings it back."}`;
+
+/**
+ * THE LINK UNDER "The keys of <name> were replaced on another device": it names the log-in it leads to. `fromKeyFile`:
+ * the account's signing key was brought in from a key file (device.ts `wayBackHere`), and the log-in that follows opens
+ * the form for one and asks for no passkey (main.ts `toKeyFile`; gofractally/psibase#3409): the link says its key
+ * file. Any other account: "its passkey", word for word what the link has said. (Of an account that signs in here with
+ * its secret key that word is an older one, and not this change's: the screen the link leads to names the secret key.)
+ */
+export const logInAgainLink = (name: string, fromKeyFile: boolean): string => `Log in to ${name} with its ${fromKeyFile ? "key file" : "passkey"}`;

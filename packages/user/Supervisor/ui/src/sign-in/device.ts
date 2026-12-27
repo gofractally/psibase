@@ -10,7 +10,7 @@ import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, re
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { nodeOwn } from "./node-own";
 import { forgetSignedOut } from "../left-list";
-import { type SignsInBy, openedBy, signsInBy } from "../opened-by";
+import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -55,6 +55,7 @@ export interface DeviceEntry extends ListedAccount {
      * The person signed out of the dock as this account (host/sign-out.ts): it stays listed, the vault has forgotten
      * its signing key in this browser, and the way back is its passkey ("Log in as <name>"). Taken away when the
      * account is logged in to again (`markSignedOut`). Not `held === false`: nothing of the account changed anywhere.
+     * WHILE IT IS THERE THE ACCOUNT IS NOT IN (`inHere`), whatever `held` says.
      */
     signedOut?: boolean;
     /**
@@ -152,6 +153,21 @@ const saveDevice = (device: DeviceAccounts) => {
     markSigned(device.accounts.length > 0);
 };
 
+/**
+ * THE ENTRY OF AN ACCOUNT IS WRITTEN ANEW, from the facts in `entry`. Every road that brings an account's key to this
+ * browser writes through here: a log-in with its passkey or with its secret key typed (`claimByName`), a key file
+ * (account.ts `importAccount`), a recovery and a new account (account.ts `settle`), the passkey's list
+ * (`syncAccounts`), a signing key replaced on the accounts' page (manage.ts `rotateActive`).
+ *
+ * AN ENTRY WRITTEN ANEW HAS NO MARK "signed out of the dock" (`signedOut`); and WRITTEN AS HELD, THE NOTE OF THE
+ * ACCOUNT'S SIGN-OUT IS DROPPED WITH IT (../left-list.ts `forgetSignedOut`; gofractally/psibase#3409). The key was
+ * brought in after the sign-out, whichever road brought it: a sign-in page that was open before the sign-out never
+ * took the note up, and the next page to start would mark the account again, and refuse it at every door (`inHere`)
+ * although its key was just brought in. Written as NOT held, nothing logged the account in, and the note stays.
+ * (Every road that writes an entry as held hands the chain's facts alone: a name and two numbers. One road hands the
+ * entry it found, whole, and writes it as not held: manage.ts `dropHeld`, for an account that was frozen. What that
+ * entry carried, its mark too, stays with it.)
+ */
 export const rememberOnDevice = (
     entry: ListedAccount,
     makeCurrent: boolean,
@@ -187,6 +203,7 @@ export const rememberOnDevice = (
         pendingName: device.pendingName === entry.name ? undefined : device.pendingName,
         pendingMade: device.pendingName === entry.name ? undefined : device.pendingMade,
     });
+    if (held) forgetSignedOut(entry.name);
 };
 
 export const setCurrent = (name: string | undefined) =>
@@ -237,6 +254,19 @@ export const signedOutAccounts = (): string[] =>
         .map((a) => a.name);
 
 /**
+ * WHETHER `name` IS IN ON THIS BROWSER: this browser's record has it with a key that is held, AND THE DOCK HAS NOT
+ * SIGNED IT OUT (gofractally/psibase#3409). An account the dock signed out stays listed, and its entry may still say
+ * `held`: the vault was asked to forget its key and the record of that is the mark, nothing else. IT IS IN AGAIN ONLY
+ * BY ITS OWN LOG-IN ON THE SIGN-IN PAGE (its passkey, its secret key typed, or its key file), which writes its entry
+ * anew (`rememberOnDevice`). No other road admits it, and none opens on the vault's word.
+ *
+ * THE ONE RULE OF EVERY DOOR THAT ADMITS AN ACCOUNT BY THE RECORD ALONE: who this browser is signed in as
+ * (`signedInAs`), the switching page (switch.ts), and the accounts' own entering (account.ts `enter`). False for a
+ * name that is not listed.
+ */
+export const inHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.held !== false && a.signedOut !== true);
+
+/**
  * Notes which passkey opened `name` here. Nothing if the account is not on this browser.
  * `byKey`: THE VAULT'S WORD of what was just used (passkey.ts `Unlocked.byKey`): no passkey, but the account's secret
  * key typed in one's place, whose id only stands in for a passkey's. The kind is noted with the id (../opened-by.ts):
@@ -259,6 +289,17 @@ export const noteCredential = (name: string, credentialId: string, byKey: boolea
 export const signsInHere = (name: string): SignsInBy => signsInBy(loadDevice().accounts.find((a) => a.name === name));
 
 /**
+ * THE WAY BACK IN TO `name` ON THIS BROWSER, by its record here (../opened-by.ts `WayBack`): ITS KEY FILE where the
+ * key this browser keeps for it was brought in from one (`source: "imported"`), whatever id is noted beside it: that
+ * key is made by no passkey and by no secret key typed in one's place. For every other account, how it signs in here
+ * (`signsInHere`).
+ */
+export const wayBackHere = (name: string): WayBack => {
+    const entry = loadDevice().accounts.find((a) => a.name === name);
+    return entry?.source === "imported" ? "key-file" : signsInBy(entry);
+};
+
+/**
  * Whether what was just used is what this browser's record says opened `name` here: the same id, of the same kind.
  * For an account that signs in here with its secret key this is "the same key was typed again": the vault gives one
  * key one id (Vault passkey/secret-key.ts).
@@ -277,8 +318,19 @@ export const openedHereBy = (name: string, used: { credentialId: string; byKey: 
  *
  * For every other account NOTHING is said of the way (passkey.ts `leaveWayToVault`): the vault's page asks as its own
  * record of the account says, a passkey unless the vault itself was last opened with the key.
+ *
+ * AND IT ANSWERS THE ACCOUNT'S WAY BACK IN (`wayBackHere`; gofractally/psibase#3409). A LOG-IN reads the answer: for
+ * an account whose key was brought in from a key file (`key-file`) it opens the accounts' form for one, with the name
+ * filled in, and makes no visit to the vault's page, where such an account would be asked for a passkey it does not
+ * have (main.ts `askPasskey`, and the first screen's "Log in"). What is no log-in does not read it and goes to the
+ * vault's page as before, with nothing said of the way: an owner action's passkey (main.ts `unlock`), and the page
+ * that shows a signing key (manage.ts `exportKey`).
  */
-export const chooseWayFor = (name: string): void => (signsInHere(name) === "key" ? chooseOtherWay() : leaveWayToVault());
+export const chooseWayFor = (name: string): WayBack => {
+    if (signsInHere(name) === "key") chooseOtherWay();
+    else leaveWayToVault();
+    return wayBackHere(name);
+};
 
 /**
  * A ROW'S PRESS FOR A PASSKEY, said to the vault's page only where it goes against this browser's record of `name`:
@@ -397,13 +449,17 @@ const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
  * The account this browser is signed in as: the one last signed in or
  * switched to, if it is still an account this browser holds the key of.
  * Unlike `loadDevice().current` it is never a guess (the first account).
+ *
+ * NOBODY WHERE THE DOCK SIGNED THAT ACCOUNT OUT (`inHere`; gofractally/psibase#3409): the wallet, the network's front
+ * page and the dock, which are entered as this account while none is chosen for them (`accountFor`), are then entered
+ * as nobody, and the sign-in page shows the accounts. Never the next account in the list.
  */
 export const signedInAs = (): string | undefined => {
     try {
         const { current } = JSON.parse(
             window.localStorage.getItem(DEVICE_KEY) ?? "{}",
         ) as Partial<DeviceAccounts>;
-        return typeof current === "string" && heldAccounts().includes(current)
+        return typeof current === "string" && inHere(current)
             ? current
             : undefined;
     } catch {

@@ -47,7 +47,8 @@
 //   - after "Sign out" in Home's menu nobody gets back in as the account by a
 //     key the sign-out left in this browser: that holds for an account that
 //     was brought here by its key too (gofractally/psibase#3409: the last
-//     step but one).
+//     step but one); and such an account's way back in is its key file: its
+//     row on the sign-in page says so, and opens the form for one.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run. No check of this walk is open (open-lines.mjs).
 import {
@@ -102,12 +103,14 @@ const wrong = [];
 /**
  * THE HOLD LINES A WHOLE WALK MAKES, with PLANTS and without: another number at the walk's end is a line that holds
  * something and was NOT REACHED, or one made twice, and the walk fails there, saying both numbers.
- * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the six of the
- * step "brought to a second browser by its key" (each browser's page shows the key no more, and each browser's log
- * holds it nowhere; Home's host has nobody's session after the sign-out; the tab does not end in the wallet as the
- * account).
+ * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the fourteen of
+ * the step "brought to a second browser by its key". Six up to the sign-out: each browser's page shows the key no
+ * more, and each browser's log holds it nowhere; Home's host has nobody's session after the sign-out; the tab does not
+ * end in the wallet as the account. Eight of the way back in: the account's row on the sign-in page; the form its
+ * press opens; that the press asked for no passkey; the page and the log once more, after the key was pasted a second
+ * time; the wallet's session; the row on a sign-in page started anew; the wallet's own address once more.
  */
-const HOLDS_WHOLE = 15;
+const HOLDS_WHOLE = 23;
 let holdsMade = 0;
 /** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
 const same = (found, expected) => JSON.stringify(found) === JSON.stringify(expected);
@@ -970,8 +973,22 @@ await step(c, `a well-formed password that is not ${C}'s opens nothing, and the 
 // answered with a status of 400 or more, from before the key could be on the page. What the log keeps is the first
 // 300 characters of a line: a key a page wrote further on in a line is in no line the walk can print, and is not seen
 // by this hold.
+// THE WAY BACK IN, AFTER THAT (gofractally/psibase#3409): an account the dock signed out is in again only by its own
+// log-in on the sign-in page, and for ${K} in the second browser that is its key file: it has no passkey there. The
+// sign-in page's accounts are opened for the wallet in that tab. HELD, by `hold`: the row for ${K} reads "Log in as
+// ${K} with a key file"; its press opens the form for one with the name filled in and the caret in the key's field,
+// and asks for no passkey; with the key pasted there (the window marked from before it is typed; the page and the log
+// held as above before the mark comes off) the wallet's host has ${K}'s session. THEN A SIGN-IN PAGE IS STARTED ANEW
+// (its accounts, opened for the wallet once more) AND THE WALLET'S OWN ADDRESS IS OPENED ONCE MORE, nothing pressed and
+// no passkey question answered. HELD: the row reads "Continue as ${K}", and the tab ends in the wallet as ${K}. The
+// log-in ended the sign-out, and a sign-in page that starts later does not sign the account out again.
+// WHAT THOSE LAST TWO LINES DO NOT SHOW: the note the dock's sign-out leaves for the sign-in pages (left-list.ts) is
+// taken up by the first of them that starts, and in this step one starts before the key is pasted. That a log-in made
+// on a page loaded BEFORE the sign-out drops a note no page has taken up yet (device.ts `rememberOnDevice`) is with
+// the pages' unit tests, and is not walked.
 // NOT WALKED: a browser that keeps a framed origin's storage apart under each site (the key is then under the sign-in
-// pages only); an app the account chose by the accounts' own list; the switching page.
+// pages only); an app the account chose by the accounts' own list; the switching page; the first screen's "Log in"
+// for such an account, where the sign-in pages hold no session of their own.
 
 const K = readableName("fl1");
 const HOME = `${S}://home.${root}`;
@@ -1012,7 +1029,7 @@ const showsSecret = async (p, secret) => {
 /** The account's epoch as the vault's host keeps it in `p`'s browser (its cookie there); "none" where there is none. */
 const epochOf = async (p, name) => (await p.context.cookies(`${S}://vault.${root}/`)).find((cookie) => cookie.name === `__Host-VE-${name}`)?.value ?? "none";
 
-await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S MENU (gofractally/psibase#3409): ${K} is made in one browser and its signing key exported there; in a second browser the key is pasted on the sign-in page, ${K} is used in the app and in Home, and "Sign out" is pressed in Home's menu. Then the wallet's own address is opened in that second browser: nothing is pressed, no key is pasted, and the device answers no passkey question. HELD AS THE RULE SAYS (signing out removes keys): the tab does not end in the wallet as ${K} without the key being asked for again`, async () => {
+await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S MENU (gofractally/psibase#3409): ${K} is made in one browser and its signing key exported there; in a second browser the key is pasted on the sign-in page, ${K} is used in the app and in Home, and "Sign out" is pressed in Home's menu. Then the wallet's own address is opened in that second browser: nothing is pressed, no key is pasted, and the device answers no passkey question. HELD AS THE RULE SAYS (signing out removes keys): the tab does not end in the wallet as ${K} without the key being asked for again. AND ITS WAY BACK IN IS ITS KEY FILE: the sign-in page's row for ${K} says so, its press opens the form for one with the name filled in and asks for no passkey, the key pasted there puts ${K} in the wallet, and a sign-in page started anew leaves it in`, async () => {
     // IN THE FIRST BROWSER: the account, and its signing key as text (on the vault's page, after the passkey).
     await toFirstScreen(k.page);
     await signUp(k, K);
@@ -1041,6 +1058,15 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
     // key file"; a passkey is made for the visitor on the vault's page; then the key is asked for, and pasted.
     goesOnIn(l);
     const tab = l.page;
+    /**
+     * An import that did not carry on, in the step's words. What the sign-in page says of an import that failed is the
+     * line a person reads, and the one thing of this window a failure here may tell: told only where it does not hold
+     * the key.
+     */
+    const importFailed = async (e) => {
+        const said = ((await tab.locator("#acct-notice").innerText({ timeout: 2000 }).catch(() => "")) ?? "").trim();
+        throw new Error(`${String(e?.message ?? e).split("\n")[0]}; the sign-in page's notice: ${said.includes(key) ? "(not repeated: it holds the key)" : `"${said}"`}`);
+    };
     await toFirstScreen(tab);
     await tab.fill("#start-name", K);
     await buttonSays(tab, "Log in");
@@ -1066,12 +1092,7 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
         throw new Error("the key could not be typed into its field in the second browser");
     });
     await tab.click("#import-go");
-    await carryOn(l, K).catch(async (e) => {
-        // (What the sign-in page says of an import that failed is the line a person reads, and the one thing of this
-        // window a failure here may tell: told only where it does not hold the key.)
-        const said = ((await tab.locator("#acct-notice").innerText({ timeout: 2000 }).catch(() => "")) ?? "").trim();
-        throw new Error(`${String(e?.message ?? e).split("\n")[0]}; the sign-in page's notice: ${said.includes(key) ? "(not repeated: it holds the key)" : `"${said}"`}`);
-    });
+    await carryOn(l, K).catch(importFailed);
     hold(`whether the second browser's page still shows the key once ${K} is in the app by it (in a frame's text, or in a field)`, await showsSecret(l, key), false, true);
     // (Its log was never emptied: every line since that browser was made is in it.)
     hold(`whether the second browser's log holds the key, or a piece of it, from before the key was typed until ${K} is in the app by it (a console line, a page error, a refused request)`, logHoldsSecret(l, key), false, true);
@@ -1122,19 +1143,13 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
     // THE WALLET'S OWN ADDRESS, IN THAT BROWSER. From here the device answers no passkey question by itself, nothing
     // is pressed, and no key is pasted.
     const answers = (on) => l.cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: l.authenticatorId, enabled: on });
-    await answers(false);
-    let rest;
-    let asked;
-    let names;
-    let picture;
-    try {
-        l.log.length = 0;
-        l.visited.length = 0;
+    /** The wallet's own address is opened in the second browser's tab, and nothing is pressed: where the tab comes to rest (REST_MS, STILL_MS), and whose session the wallet's host has there. */
+    const walletOpened = async () => {
         const began = Date.now();
         await tab.goto(`${S}://${wallet}.${root}/`).catch(() => undefined);
         let last = tab.url();
         let movedAt = Date.now();
-        for (; !rest; await tab.waitForTimeout(250)) {
+        for (; ; await tab.waitForTimeout(250)) {
             const now = tab.url();
             if (now !== last) {
                 last = now;
@@ -1144,9 +1159,19 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
             const inWallet = at.host === `${wallet}.${root}` && !at.pathname.startsWith("/common/");
             const whose = inWallet ? ((await sessionSub(l, wallet)) ?? null) : null;
             const still = Date.now() - movedAt;
-            if (inWallet && whose === K && still > 2000) rest = { inWallet, as: whose, at: "the wallet", ms: Date.now() - began };
-            else if (still > STILL_MS || Date.now() - began > REST_MS) rest = { inWallet, as: whose, at: inWallet ? "the wallet's own page" : `${at.host.split(".")[0]}${at.pathname}`, ms: Date.now() - began };
+            if (inWallet && whose === K && still > 2000) return { inWallet, as: whose, at: "the wallet", ms: Date.now() - began };
+            if (still > STILL_MS || Date.now() - began > REST_MS) return { inWallet, as: whose, at: inWallet ? "the wallet's own page" : `${at.host.split(".")[0]}${at.pathname}`, ms: Date.now() - began };
         }
+    };
+    await answers(false);
+    let rest;
+    let asked;
+    let names;
+    let picture;
+    try {
+        l.log.length = 0;
+        l.visited.length = 0;
+        rest = await walletOpened();
         asked = { passkey: prompts(l).get + prompts(l).create, keyForm: await visible(tab, "#import-key") };
         names = ((await tab.locator("body").innerText().catch(() => "")) ?? "").includes(K);
         picture = await snap(l, "wallet-after-sign-out-in-home", { fullPage: false });
@@ -1163,7 +1188,68 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
         false,
         true,
     );
-    return `${K} made in a first browser, its signing key exported there (the passkey asked for ${exportAsked} time(s)); in a second browser the key pasted on the sign-in page (passkeys made there: ${made}), in the app as ${K}, the vault keeping there: ${keptAfterKey}; into Home by way of ${toHome}, ${answered.length ? `answering ${answered.map((title) => `"${title}"`).join(", ")}` : "nothing asked"}; "Sign out" in Home's menu: the account's epoch ${epochBefore} -> ${epochAfter}, Home's session nobody's, the app's session ${appAfter ? `${appAfter}'s` : "nobody's"}, the vault keeping: ${keptAfterSignOut}; then the wallet's own address, nothing pressed: ${found}; picture ${picture}`;
+
+    // THE WAY BACK IN IS THE ACCOUNT'S OWN LOG-IN, AND FOR ${K} IN THIS BROWSER THAT IS ITS KEY FILE
+    // (gofractally/psibase#3409): it has no passkey here. The sign-in page's accounts are opened for the wallet.
+    /** The sign-in page's rows for its accounts, as it draws them: each a button a person reads and presses. */
+    const ROWS = "#view-account:not([hidden]) #acct-list button[data-how]";
+    /** A SIGN-IN PAGE IS STARTED ANEW in the second browser's tab, its accounts opened for the wallet: the words of each row that names ${K}. */
+    const accountsSay = async () => {
+        await tab.goto(`${SIGN_IN}?step=account&app=${wallet}&path=/`).catch(() => undefined);
+        await tab.waitForSelector(ROWS, { timeout: T }).catch(() => {
+            throw new Error("in the second browser the sign-in page shows no row for an account where its accounts were opened for the wallet");
+        });
+        return (await tab.locator(ROWS).allInnerTexts()).map((says) => says.trim()).filter((says) => says.split(/\s+/).includes(K));
+    };
+    const rowSaid = await accountsSay();
+    hold(`what the sign-in page's accounts offer ${K} in the second browser after "Sign out" in Home's menu (the words of each row that names it)`, rowSaid, [`Log in as ${K} with a key file`], [`Log in as ${K}`]);
+    const rowPicture = await snap(l, "accounts-after-sign-out-in-home", { fullPage: false });
+    const askedBeforeRow = prompts(l).get + prompts(l).create;
+    await tab.locator(ROWS, { hasText: `Log in as ${K} with a key file` }).first().click({ timeout: T });
+    await tab.waitForSelector("#view-account:not([hidden]) #import-key", { timeout: T });
+    hold(
+        `what the press of that row opens in the second browser: whose name is in the form for a key file, and which field the caret is in`,
+        { name: await tab.inputValue("#import-for"), caret: await tab.evaluate(() => document.activeElement?.id ?? "") },
+        { name: K, caret: "import-key" },
+        { name: "", caret: "" },
+    );
+    hold(`how many passkey questions the press of that row asked in the second browser`, prompts(l).get + prompts(l).create - askedBeforeRow, 0, 1);
+    l.visited.length = 0;
+    // (FROM HERE THE KEY IS ON THE SECOND BROWSER'S PAGE ONCE MORE, in its field: no picture of that window, and no text of it at a failure.)
+    secretOn(l);
+    await tab.fill("#import-key", key).catch(() => {
+        throw new Error("the key could not be typed into its field in the second browser, the second time");
+    });
+    await tab.click("#import-go");
+    await carryOn(l, K, { host: `${wallet}.${root}` }).catch(importFailed);
+    hold(`whether the second browser's page still shows the key once ${K} is in the wallet by it, pasted a second time (in a frame's text, or in a field)`, await showsSecret(l, key), false, true);
+    // (Its log was emptied before the wallet's own address was opened, above: every line since then is in it.)
+    hold(`whether the second browser's log holds the key, or a piece of it, from before the wallet's own address was opened until ${K} is in the wallet by the key pasted a second time (a console line, a page error, a refused request)`, logHoldsSecret(l, key), false, true);
+    noSecretOn(l);
+    const backIn = roadOf(l.visited);
+    const askedOnTheWayIn = prompts(l).get + prompts(l).create - askedBeforeRow;
+    hold(`whose session the wallet's host has in the second browser once the key was pasted in the form that row opened`, (await sessionSub(l, wallet)) ?? null, K, null);
+
+    // A SIGN-IN PAGE STARTED ANEW, ITS ACCOUNTS OPENED FOR THE WALLET; THEN THE WALLET'S OWN ADDRESS ONCE MORE, nothing
+    // pressed and no passkey question answered by the device. The log-in ended the sign-out: ${K} is still in.
+    const rowAnew = await accountsSay();
+    hold(`what the accounts of a sign-in page started anew offer ${K} in the second browser, once it is back in by its key file (the words of each row that names it)`, rowAnew, [`Continue as ${K}`], [`Log in as ${K} with a key file`]);
+    await answers(false);
+    let again;
+    let askedAgain;
+    try {
+        l.visited.length = 0;
+        const askedBefore = prompts(l).get + prompts(l).create;
+        again = await walletOpened();
+        askedAgain = prompts(l).get + prompts(l).create - askedBefore;
+    } finally {
+        await answers(true).catch(() => {});
+    }
+    const foundAgain = `the tab came to rest after ${again.ms} ms at ${again.at}, ${again.as ? `with ${again.as}'s session` : "with nobody's session"}, by way of ${roadOf(l.visited)}; passkey questions on the way: ${askedAgain}`;
+    // (Said here too, before the line is judged.)
+    console.log(`     back in by the key file, a sign-in page started anew, the wallet's own address opened once more in the second browser, nothing pressed: ${foundAgain}`);
+    hold(`where the wallet's own address ends in the second browser, nothing pressed, once ${K} is back in by its key file and a sign-in page was started anew`, { inWallet: again.inWallet, as: again.as }, { inWallet: true, as: K }, { inWallet: false, as: null });
+    return `${K} made in a first browser, its signing key exported there (the passkey asked for ${exportAsked} time(s)); in a second browser the key pasted on the sign-in page (passkeys made there: ${made}), in the app as ${K}, the vault keeping there: ${keptAfterKey}; into Home by way of ${toHome}, ${answered.length ? `answering ${answered.map((title) => `"${title}"`).join(", ")}` : "nothing asked"}; "Sign out" in Home's menu: the account's epoch ${epochBefore} -> ${epochAfter}, Home's session nobody's, the app's session ${appAfter ? `${appAfter}'s` : "nobody's"}, the vault keeping: ${keptAfterSignOut}; then the wallet's own address, nothing pressed: ${found}; picture ${picture}; THE WAY BACK IN: the sign-in page's accounts, opened for the wallet, say "${rowSaid.join('", "')}" (picture ${rowPicture}); that row pressed, the form for a key file with ${K} filled in, the key pasted: in the wallet as ${K} by way of ${backIn} (passkey questions from the press on: ${askedOnTheWayIn}); a sign-in page started anew says "${rowAnew.join('", "')}"; the wallet's own address once more, nothing pressed: ${foundAgain}`;
 });
 
 await step(a, "in the whole run a passkey was asked for on the vault's host only, and no sign-up left its own session behind", async () => {
