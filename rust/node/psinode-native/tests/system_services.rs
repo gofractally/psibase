@@ -7251,22 +7251,56 @@ fn auth_sig_keys_and_the_states_of_an_account() {
 // no longer its to act on); one that tells a partner of what no list
 // shows; an event for a refused action; an event to everybody.
 //
-// RED UNTIL THE STORED MODULE IS REBUILT (tests/data/auth-sig-service.wasm:
-// once, where this work and the work on sign-ins are joined): the module
-// stored today emits nothing. Its last step holds the body a subscriber is
-// sent to packages/system/AuthSig/test/vectors/ui-changed.json, which the
-// C++ build's test writes on the Linux build machine: until that run the
-// file has no bytes, and the step says so.
+// AN EVENT IS READ HERE AS THE NODE DELIVERS IT, NOT AS THE BLOCK'S BUFFER
+// HOLDS IT. The buffer (`BlockContext::events`) keeps the record as the
+// service packed it: the node has written nothing in it yet, so the
+// service in its body is 0 and its type has no kind's bit. The
+// node's own check, `psinode_native::ui_events::check_event`, by which it
+// delivers, writes the service and the kind bit in the body: what it
+// returns is what a subscriber is sent, and what the C++ tester's
+// `takeEvents` hands the C++ build's case. Each event of the story goes
+// through that check, and its service, its type, its readers and its
+// whole body are held to what the check returns.
 //
-// AFTER IT, THE FIVE ACTIONS OF A RECOVERY PARTNER are held to
-// packages/system/AuthSig/test/vectors/partner-actions.json, which the same
-// run writes: an action with each case's name and packed arguments was
-// applied in the story. A fault there: the two builds of the service take
-// different bytes for one action, and a client that builds it for one is
-// refused by the other.
+// THE STORED MODULE (tests/data/auth-sig-service.wasm) HAS TO BE A BUILD
+// OF THE SERVICE WITH THE EVENT: one from before it emits nothing, and the
+// first step fails with no event where one is due.
+//
+// The story is a function of its own, for the two tests after this one
+// hold what it leaves to the two files of vectors, which have no bytes
+// until the C++ build's test writes them on the Linux build machine.
 #[test]
 fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
+    let (bodies, actions) = auth_sig_changed_story();
+    // Something was said of both accounts the first file names, and the
+    // five actions of a partner were applied: what the two tests of the
+    // files compare is there
+    for name in ["keyholder", "abcdefghijklmnopqrstuvwx"] {
+        assert!(bodies.iter().any(|(named, _)| *named == account(name)));
+    }
+    for method in [
+        "confirm",
+        "reject",
+        "endPause",
+        "rejectRecovery",
+        "unfreeze",
+    ] {
+        assert!(
+            actions
+                .iter()
+                .any(|(applied, _)| *applied == MethodNumber::from(method)),
+            "{method}"
+        );
+    }
+}
+
+/// The story of auth-sig's one UI event, each step held as it is taken.
+/// What it leaves: the body a subscriber is sent of every event auth-sig
+/// emitted, by the account its data names; and every action that was
+/// applied, by its name and its packed arguments.
+fn auth_sig_changed_story() -> (Vec<(AccountNumber, Vec<u8>)>, Vec<(MethodNumber, Vec<u8>)>) {
     use psinode_native::block_context::EmittedEvent;
+    use psinode_native::ui_events::{check_event, Audience};
     const USER: &str = "keyholder";
     const ALONE: &str = "nopartner";
     // (its number is a hash of its spelling)
@@ -7308,33 +7342,43 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
     let mut now = seconds(status(&chain).head.unwrap().header.time);
     let mut nonce = 0u32;
 
-    // Every event auth-sig emitted in this test, by the account its data
-    // names: whole, as the node holds it (for the last step)
+    // The body a subscriber is sent of every event auth-sig emitted in the
+    // story, by the account its data names (for the test of the file)
     let seen: std::cell::RefCell<Vec<(AccountNumber, Vec<u8>)>> = Default::default();
     // What auth-sig emitted in a block: of each event the account its data
-    // names and who is sent it, in the order they are named. Every one of
-    // them is the service's one UI event: bit 0 as the node holds a UI
-    // event's type, readers that are named, and as its data the record of
-    // one account (the record's size in one byte, then the account) and
-    // nothing else.
+    // names and who is sent it, in the order they are named. Each is read
+    // as the node delivers it (`check_event`; the buffered record itself
+    // names no service yet), and every one of them is the service's one UI
+    // event: emitted by auth-sig, bit 0 with the UI kind's bit and no mark,
+    // readers that are named, and a body that is, whole,
+    //   [u16 18][u64 auth-sig][u64 type][u16 18] and the data,
+    // the data being the record of one account (the record's size in one
+    // byte, then the account) and nothing else.
     let told = |events: &[EmittedEvent]| -> Vec<(AccountNumber, Vec<AccountNumber>)> {
         events
             .iter()
             .filter(|e| e.service == account("auth-sig"))
             .map(|e| {
                 assert_eq!(e.kind, 0, "a UI event");
-                let event = psibase::unpack_event(&e.event).expect("an event the node takes");
-                assert_eq!(event.service, account("auth-sig"));
+                let event =
+                    check_event(e.service, e.kind, &e.event).expect("an event the node delivers");
+                assert_eq!(event.service, account("auth-sig").value);
                 assert_eq!(event.r#type, psibase::UI_EVENT_KIND_BIT | 1);
-                assert_eq!(event.data.len(), 9, "{:?}", event.data);
-                assert_eq!(event.data[0], 8);
+                assert_eq!(event.body.len(), 29, "{:?}", event.body);
                 let named =
-                    AccountNumber::new(u64::from_le_bytes(event.data[1..].try_into().unwrap()));
-                seen.borrow_mut().push((named, e.event.clone()));
-                (
-                    named,
-                    event.readers.expect("not public: its readers are named"),
-                )
+                    AccountNumber::new(u64::from_le_bytes(event.body[21..].try_into().unwrap()));
+                let mut body = vec![18, 0];
+                body.extend_from_slice(&account("auth-sig").value.to_le_bytes());
+                body.extend_from_slice(&(psibase::UI_EVENT_KIND_BIT | 1).to_le_bytes());
+                body.extend_from_slice(&[18, 0, 8]);
+                body.extend_from_slice(&named.value.to_le_bytes());
+                assert_eq!(event.body, body);
+                seen.borrow_mut().push((named, event.body));
+                let readers = match event.audience {
+                    Audience::Readers(readers) => readers,
+                    other => panic!("not public: its readers are named, not {other:?}"),
+                };
+                (named, readers.into_iter().map(AccountNumber::new).collect())
             })
             .collect()
     };
@@ -7742,10 +7786,27 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
         "setKeys over a record that named a partner"
     );
 
-    // THE BODY A SUBSCRIBER IS SENT IS THE FILE'S, for each account the
-    // file has: both builds of the service write these bytes, and the one
-    // reader of them (packages/system/AuthSig/record) is held to the file.
-    // The body is the last part of a packed event.
+    (seen.take(), applied.take())
+}
+
+// THE BODY A SUBSCRIBER IS SENT IS THE FILE'S, for each account the file
+// has (packages/system/AuthSig/test/vectors/ui-changed.json): both builds
+// of the service write these bytes, and the one reader of them
+// (packages/system/AuthSig/record) is held to the file. The body is the
+// one the node's check returns, whole. A fault: the two builds emit
+// different bytes for one change, and a page that reads one build's event
+// reads nothing of the other's.
+//
+// NOT RUN UNTIL THE FILE HAS ITS BYTES: the C++ build's test writes them on
+// the Linux build machine (AuthSig-events-test, run with
+// PSIO_WRITE_FIXTURES=1). Until then the story holds each body to its
+// layout.
+#[test]
+#[ignore = "needs the cases' bytes from the Linux run"]
+fn auth_sig_sends_the_event_its_vector_has() {
+    const USER: &str = "keyholder";
+    const HASHED: &str = "abcdefghijklmnopqrstuvwx";
+    let (seen, _) = auth_sig_changed_story();
     let file: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../packages/system/AuthSig/test/vectors/ui-changed.json"
     ))
@@ -7759,7 +7820,6 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
         [USER, HASHED]
     );
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let seen = seen.borrow();
     for case in cases {
         let name = case["account"].as_str().unwrap();
         let body = case["body"].as_str().unwrap_or_else(|| {
@@ -7768,26 +7828,32 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
                  (AuthSig-events-test, run with PSIO_WRITE_FIXTURES=1)"
             )
         });
-        let events: Vec<&Vec<u8>> = seen
+        let sent: Vec<&Vec<u8>> = seen
             .iter()
             .filter(|(named, _)| *named == account(name))
-            .map(|(_, event)| event)
+            .map(|(_, body)| body)
             .collect();
-        assert!(!events.is_empty(), "{name}");
-        for event in events {
-            assert!(
-                hex(event).ends_with(body),
-                "{name}: {} does not end with {body}",
-                hex(event)
-            );
+        assert!(!sent.is_empty(), "{name}");
+        for sent in sent {
+            assert_eq!(hex(sent), body, "{name}");
         }
     }
+}
 
-    // THE FIVE ACTIONS OF A RECOVERY PARTNER, AS A TRANSACTION CARRIES
-    // THEM, ARE THE SECOND FILE'S: an action with each case's name and
-    // bytes was applied above, by this build of the service as by the
-    // other. Who builds one of them elsewhere (auth-sig's client plugin)
-    // is held to the file.
+// THE FIVE ACTIONS OF A RECOVERY PARTNER, AS A TRANSACTION CARRIES THEM,
+// ARE THE SECOND FILE'S (packages/system/AuthSig/test/vectors/
+// partner-actions.json): an action with each case's name and bytes was
+// applied in the story, by this build of the service as by the other. Who
+// builds one of them elsewhere (auth-sig's client plugin) is held to the
+// file. A fault: the two builds of the service take different bytes for
+// one action, and a client that builds it for one is refused by the other.
+//
+// NOT RUN UNTIL THE FILE HAS ITS BYTES, which the same run writes.
+#[test]
+#[ignore = "needs the cases' bytes from the Linux run"]
+fn auth_sig_takes_a_partners_actions_as_their_vector_has_them() {
+    const USER: &str = "keyholder";
+    let (_, applied) = auth_sig_changed_story();
     let file: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../packages/system/AuthSig/test/vectors/partner-actions.json"
     ))
@@ -7806,7 +7872,7 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
             "unfreeze"
         ]
     );
-    let applied = applied.borrow();
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     for case in cases {
         let name = case["method"].as_str().unwrap();
         assert_eq!(case["account"], USER, "{name}");
