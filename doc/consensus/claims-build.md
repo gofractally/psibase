@@ -6215,7 +6215,17 @@ list):
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
       both for every code, under each of its four rules. It is what the rule rests on
       where it says neither, and it fails if admission ever admits one.
-    - `admission_for_a_claim_follows_the_vectors`: the 89 modules of
+    - `a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code_at_all`:
+      the bound on references that is admission's and not the rule's (`claims.md`,
+      section 7). A table of externref, an element segment of externref that is put into
+      a table of funcref, and a `select` that states no type and is given two references
+      are each refused in admission's words, as code and for a claim, under each of its
+      four rules; and the table of funcref, the same segment of funcref and the same
+      `select` with its type stated are each admitted for a claim. These three are no
+      cases of the vector file, whose every module admission admits, so that a refusal
+      in it is the rule's: they are admission's, for a service's code as for a claim's,
+      and this test is where they are held.
+    - `admission_for_a_claim_follows_the_vectors`: the 102 modules of
       `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
       refused in the file's words as the file says of it. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
@@ -6224,7 +6234,11 @@ list):
       result, a local, a global, the result of a block, of a loop and of an `if`, the
       type of a `select` that states one, and a parameter of a function type that no
       function has (27: in each of the last four the type is written nowhere else in the
-      module, and the module holds no operator of the rule); the operator at each end
+      module, and the module holds no operator of the rule); each of the three as the
+      type of a group of NO locals (3, refused: a body of the bytes `01 00` and the type
+      where it states its locals, and no operator; a tool that prints the module shows a
+      function with no local, and a reading that went by the locals a function has would
+      admit all three); the operator at each end
       of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
       (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
       number is written in two bytes; 0xFE 3 and 0xFE 16; a module of integers alone with
@@ -6235,7 +6249,13 @@ list):
       reference types, funcref and externref, in each of the nine places (18, accepted:
       the same modules again with the type alone changed and, in the global, its value,
       the null of the type; a reading of the rule that let i32 and i64 alone be written
-      would refuse every one); and a module whose custom section `target_features` names
+      would refuse every one); funcref where no value type is written, and the operators
+      of references (10, accepted: a table of funcref; an element segment that writes
+      that type, with one item, its null, with the flags 5, 6 and 7; `ref.null` of
+      funcref, `ref.is_null`, `ref.func`, `table.get` and `table.set`, each between two
+      `unreachable`; and one module in which every one of those operators is reached.
+      No case of these holds externref); and a module whose custom section
+      `target_features` names
       `simd128` and that holds no vector operator and no vector type, which is accepted
       (`claims.md`, section 7: the rule takes nothing from a custom section, and of this
       one admission reads the name alone). The test names every case that differs, and
@@ -6260,7 +6280,22 @@ list):
     this item the file's cases alone hold a loop or an `if` that gives an integer. And
     with the rule made to refuse a reference type in one of the nine places, a run for
     each place: each run named the two accepted cases of its place, of funcref and of
-    externref, and no other case, and failed no other test of this item.)
+    externref, and no other case, and failed no other test of this item. And with the
+    rule made to skip a group of 0 locals: it named the three cases of such a group and
+    no other, and failed no other test. And with the rule made to refuse, a run for
+    each: a table; an element segment that writes its type; `ref.null` in a function;
+    `ref.is_null`; `ref.func`; `table.get`; `table.set`. Each run named the accepted
+    cases that hold what it refused and no other case: five for the table (the table
+    alone, the segment that is put into it, `table.get`, `table.set`, and the module in
+    which every operator is reached); the three segments; and for each of the five
+    operators its own case and that module. The runs of the table and of the five
+    operators failed `the_first_found_is_said_and_code_with_none_is_admitted` as well,
+    whose module of integers holds each, and those of the table, of the segment and of
+    `ref.null` failed the test of what admission refuses of references too, where it
+    asks that what stands beside each refusal is admitted. That test: with the first
+    pass made to admit a table of externref; with an element segment let be of another
+    type than its table; with a `select` that states no type let take any two values of
+    one type: each run failed it at its case, and failed no other test.)
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -6366,7 +6401,7 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 89 of them by their bytes, for that program's test to
+  `vectors/claim-code.json` has 102 of them by their bytes, for that program's test to
   read as the Rust one does: every module of the file is admitted as code, and is then
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
