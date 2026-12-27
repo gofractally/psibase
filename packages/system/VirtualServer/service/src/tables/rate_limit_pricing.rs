@@ -221,7 +221,7 @@ impl RateLimitPricing {
     }
 
     /// The price of a billable unit now: the adjuster's value at the time
-    /// of the block being built (one read of the node's status row, no
+    /// of the block this run is in (one read of the node's status row, no
     /// call). The row is not changed.
     pub fn price(&self) -> u64 {
         self.adjuster.value(crate::db::block_time())

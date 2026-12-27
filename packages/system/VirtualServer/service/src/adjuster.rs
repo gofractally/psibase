@@ -22,9 +22,9 @@
 //!
 //! * THE TIME IS HANDED IN. That service asked `transact` for the block
 //!   being built at every operation, by a call. Here every operation
-//!   takes `now`: the time of the block being built, in seconds, which
-//!   this service reads from the node's status row (`db::block_time`),
-//!   the row `transact` answers from.
+//!   takes `now`: the time of the block the run is in, in seconds,
+//!   which this service reads from the node's status row
+//!   (`db::block_time`), the row `transact` answers from.
 //! * NOTHING IS WRITTEN HERE. An operation changes the record it is
 //!   given; whoever holds the row writes it. (That service wrote its
 //!   record only when an operation had changed it; the rows these

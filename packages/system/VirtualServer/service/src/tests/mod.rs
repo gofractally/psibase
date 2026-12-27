@@ -21,6 +21,7 @@ mod published;
 mod query;
 mod redeem_held;
 mod resource_providers;
+mod status_row;
 mod storage;
 mod trace_size;
 mod utils;

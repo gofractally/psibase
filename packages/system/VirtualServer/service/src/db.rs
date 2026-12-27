@@ -24,48 +24,64 @@ pub fn write<T: Table<R>, R: TableRecord>() -> T {
     open(KvMode::ReadWrite)
 }
 
-/// The block being built and its time, from the node's status row: read
-/// as this service may read it, with no call.
-fn status() -> Option<psibase::StatusRow> {
+/// The node's status row: the header of the block this run is in. Read as
+/// this service may read it, with no call.
+///
+/// WHICH BLOCK THAT IS. In a transaction, and in the report of a block's
+/// start, it is the block being built: the node writes the row, with
+/// that block's header in it, when it begins the block, before any
+/// service runs in it. In any other run (a query, a trial run) it is THE
+/// BLOCK THAT WOULD COME NEXT, the number after the head's and the
+/// second after the head's time: the node leaves the row so when a
+/// block ends, and writes the same again where it begins a block of the
+/// run's own (which it throws away).
+///
+/// NO ROW, AND A ROW THAT CANNOT BE READ, ARE NO BLOCK AND NO TIME, and
+/// the two are told apart: the run fails with `missing status record`,
+/// or with `the status record cannot be read` and why. Nothing here
+/// answers with a 0 in their place: a price moved from a time of 0 would
+/// be a wrong price, and a record of block 0 a wrong record.
+/// (`tests/status_row.rs` holds both, through a quote of a price.)
+fn status() -> psibase::StatusRow {
     use psibase::{kv_get, DbId, KvHandle, KvMode};
     let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
-    kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key())
-        .ok()
-        .flatten()
+    match kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()) {
+        Ok(Some(status)) => status,
+        Ok(None) => psibase::abort_message("missing status record"),
+        Err(why) => psibase::abort_message(&format!("the status record cannot be read: {why}")),
+    }
 }
 
-/// The block being built and its time in seconds since 1970: one read.
+/// The block this run is in (see `status` for which that is) and its
+/// time in seconds since 1970: one read.
 pub fn now() -> (u32, u32) {
-    status().map_or((0, 0), |status| {
-        (
-            status.current.blockNum,
-            status
-                .current
-                .time
-                .floor::<psibase::psio::time::Seconds>()
-                .ticks()
-                .max(0) as u32,
-        )
-    })
+    let status = status();
+    (
+        status.current.blockNum,
+        status
+            .current
+            .time
+            .floor::<psibase::psio::time::Seconds>()
+            .ticks()
+            .max(0) as u32,
+    )
 }
 
+/// The number of the block this run is in: one read.
 pub fn current_block() -> u32 {
-    status().map_or(0, |status| status.current.blockNum)
+    status().current.blockNum
 }
 
-/// The time of the block being built, for the price adjusters
-/// (`adjuster.rs`): one read of the node's status row, and no call.
+/// The time of the block this run is in (see `status` for which that
+/// is), for the price adjusters (`adjuster.rs`): one read of the node's
+/// status row, and no call.
 ///
 /// IT IS THE TIME `transact` ANSWERS `currentBlock` WITH, which is what
 /// the adjusters were moved by while another service kept them:
-/// `transact` answers from this row, and the node writes the row, with
-/// the header of the block being built in it, at the block's start,
-/// before any service runs. As there, no row is no time: `missing status
-/// record`. (`now` above gives a 0 instead: its callers only tell the
-/// time. A price moved from a time of 0 would be a wrong price.)
+/// `transact` answers from this row. Where there is no row this fails
+/// in the words the `transact` written in Rust fails with, `missing
+/// status record`. (The one written in C++ looks whether the row is
+/// there only in a build for tests.)
 pub fn block_time() -> psibase::TimePointSec {
-    match status() {
-        Some(status) => psibase::seconds_of(status.current.time),
-        None => psibase::abort_message("missing status record"),
-    }
+    psibase::seconds_of(status().current.time)
 }
