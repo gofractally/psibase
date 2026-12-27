@@ -3090,11 +3090,13 @@ counts another total for the same run, and accepts a transaction the others refu
 THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. The count is not there to say what
 a checker usually takes. With weights `w` and worst times `t`, what a budget of `B`
 units bounds is `B` times the largest `t / w`. Weights that follow the worst row make
-that factor a nanosecond; any flatter table makes it the largest `t` there is (a call
-through a table, 58 ns), and so lets a hostile checker run that much longer against the
-count of the same honest one. So the counts of the honest checkers rising several times
-is no loss: a budget is set from their new counts, and what shrinks is the room a
-hostile checker has over an honest one.
+that factor a nanosecond; a flatter table makes it more, and a table of 1 for every
+operator makes it the largest `t` there is (of the rows measured, a `memory.fill` of
+nothing in memory that was never written: about 120 ns on the x86-64 server; a call
+through a table is 58 ns there), and so lets a hostile checker run that much longer
+against the count of the same honest one. So the counts of the honest checkers rising
+several times is no loss: a budget is set from their new counts, and what shrinks is the
+room a hostile checker has over an honest one.
 
 The row that sets each weight, at the highest of the runs that count (what a round of the
 row took and so one operator of it; what a unit of the row then takes at the weight,
@@ -3104,15 +3106,15 @@ host does nothing else, which the test's plain rows show.
 | Operator | Weight | The row | Host | ns a round | ns an operator | ns a unit |
 |---|---|---|---|---|---|---|
 | a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 997.8 | 15.6 | 0.965 |
-| a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.830 |
+| a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.826 |
 | `call` | 64 | a chain of 19,999 functions, each a call of another in no order | x86-64 | 1,002,489 | 50.1 | 0.771 |
 | `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 477,999 | 58.3 | 0.884 |
 | `if` | 8 | 100,000 `if`, each over 2 stores of an `else` that never runs | x86-64 | 615,624 | 6.2 | 0.684 |
-| `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.911 |
+| `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.910 |
 | `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 328,692 | 11.0 | 0.995 |
 | `memory.copy` | 32 | 128 copies of 2 bytes from across the end of a 16 KiB page to across another | arm64 | 3,259.1 | 25.5 | 0.687 |
-| `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.741 |
-| `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.778 |
+| `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.740 |
+| `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.775 |
 | `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 904.6 | 7.1 | 0.877 |
 
 (`div` and `rem` 4, `popcnt` 4, `elem.drop` 8, `table.grow` 16, `memory.grow` 32 and
@@ -3144,13 +3146,13 @@ host does nothing else, which the test's plain rows show.
   bound: an honest checker's count is several times what its time is.
 
 AT 1, AND NAMED HERE BECAUSE A CLAIM'S CODE MAY HOLD EACH OF THEM and no row of the
-table above is theirs: both `select`s; `table.get`, `table.set`, `table.size` and
-`table.fill` (its elements count 1 each besides); `ref.null`, `ref.is_null` and
-`ref.func`; `data.drop` (where `elem.drop` is 8); and the wide arithmetic, `i64.add128`,
-`i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19 to 22). What each is held
-to, by its row of the same test where it has one (ns a unit at 1, the other operators
-of the row counted in; each host at the highest of its runs with these weights compiled
-in, six on the x86-64 server and three on the arm64 host):
+table above is theirs: both `select`s; `memory.size` (where `memory.grow` is 32);
+`table.get`, `table.set`, `table.size` and `table.fill` (its elements count 1 each
+besides); `ref.null`, `ref.is_null` and `ref.func`; `data.drop` (where `elem.drop` is 8);
+and the wide arithmetic, `i64.add128`, `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u`
+(0xFC 19 to 22). What each is held to, by its row of the same test where it has one (ns a
+unit at 1, the other operators of the row counted in; each host at the highest of its runs
+with these weights compiled in, six on the x86-64 server and three on the arm64 host):
 
 | Operator | The row | x86-64 | arm64 |
 |---|---|---|---|
@@ -3161,6 +3163,7 @@ in, six on the x86-64 server and three on the arm64 host):
 | `table.fill` | 128, each of one element in every 512 | 0.391 | 0.145 |
 | `table.get` and `ref.is_null` | 128 `table.get`, each of one element in every 512 and asked whether it is null | 0.147 | 0.067 |
 | `table.get` | 8 of one element, each dropped | 0.079 | 0.061 |
+| `memory.size` | 16, added up | 0.041 | 0.043 |
 | `ref.func` | 8, each dropped | 0.038 | 0.020 |
 | `data.drop` | 8 | 0.028 | 0.029 |
 
@@ -3716,12 +3719,18 @@ tests depend on nothing more for them.
 - A BUILD MEASURES THE MODULES OF ITS OWN PACKAGES by naming them to the test in the
   environment: `CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS` and `_384` are each the path of a
   module that takes the stored one's place, and `CLAIM_GAS_VERIFY_BR1` is the module of
-  `verify-br1`, which is then measured with the keys and the signatures of R1. Nothing
-  is pinned for a module that was named. WHAT A SIGNER STATES MUST COVER IT ALL THE
-  SAME, or the test fails; for `verify-br1`, which has no number, the test prints the
-  largest seen and what the rule of the numbers makes of it. A package is a zip archive
-  that holds its module as `service/<account>.wasm`. The one line, in `rust/node`, with
-  `B` the folder of a whole build (NOT RUN HERE: this machine has no whole build):
+  `verify-br1`, which is given the keys and the signatures of R1. A NAMED MODULE IS HELD
+  TO THE RULE FOR A CLAIM'S CODE LIKE ANY OTHER, and of `verify-br1` both have been seen:
+  a module that holds a vector type or operator, as the C++ build of services makes it
+  while it asks for vector instructions, is refused before anything of it runs, and the
+  test fails at its first check with the rule's words (`the type v128: a claim's code may
+  hold none`); a module that holds none, built from the same sources without asking for
+  them, is admitted and measured. Nothing is pinned for a module that was named. WHAT A
+  SIGNER STATES MUST COVER IT ALL THE SAME, or the test fails; for `verify-br1`, which has
+  no number, the test prints the largest seen and what the rule of the numbers makes of
+  it. A package is a zip archive that holds its module as `service/<account>.wasm`. The
+  one line, in `rust/node`, with `B` the folder of a whole build (NOT RUN HERE: this
+  machine has no whole build):
 
   ```
   for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm > /tmp/verify-${v#*:}.wasm; done; CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
@@ -6206,7 +6215,7 @@ list):
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
       both for every code, under each of its four rules. It is what the rule rests on
       where it says neither, and it fails if admission ever admits one.
-    - `admission_for_a_claim_follows_the_vectors`: the 63 modules of
+    - `admission_for_a_claim_follows_the_vectors`: the 71 modules of
       `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
       refused in the file's words as the file says of it. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
@@ -6218,12 +6227,15 @@ list):
       module, and the module holds no operator of the rule); the operator at each end
       of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
       (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
-      number is written in two bytes; 0xFE 3 and 0xFE 16; a module of integers alone
-      with a value type in each of the five places; and a module whose custom section
-      `target_features` names `simd128` and that holds no vector operator and no vector
-      type, which is accepted (`claims.md`, section 7: the section is not read). The
-      test names every case that differs, and fails on a line of the file that it
-      cannot read.
+      number is written in two bytes; 0xFE 3 and 0xFE 16; a module of integers alone with
+      an integer type as a parameter, a result, a local, a global and the result of a
+      block; each of i32 and i64 in each of the other four places (8, accepted: the
+      modules of the refused types in those places with the type alone changed, so what is
+      refused there is the type that is written and not the place); and a module whose
+      custom section `target_features` names `simd128` and that holds no vector operator
+      and no vector type, which is accepted (`claims.md`, section 7: the section is not
+      read). The test names every case that differs, and fails on a line of the file that
+      it cannot read.
 
     (Seen failing: the first five with the rule not built, each finding nothing. With
     one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
@@ -6234,7 +6246,14 @@ list):
     the module of integers alone being one, which holds 0xA7. And with the rule made to
     see no type: it named all 27 cases of a type, the 12 of the four places that were
     added later among them. And with admission made to refuse a module whose
-    `target_features` names `simd128`: it named that one case and no other.)
+    `target_features` names `simd128`: it named that one case and no other. And with
+    the rule made to refuse whatever type is written in one of the last four places, a
+    run for each place (a loop that states a type; an `if` that does; a `select` that
+    does; a parameter of any function type after the first): each run named the two
+    accepted cases of its place, of i32 and of i64, and no refused case. The last two
+    runs failed `the_first_found_is_said_and_code_with_none_is_admitted` as well, whose
+    module of integers has such a `select` and a second function type; of the tests of
+    this item the file's cases alone hold a loop or an `if` that gives an integer.)
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -6261,9 +6280,10 @@ NOT SHOWN by a test: a vector operator or an atomic one for each of their number
 rule is of the prefix, and fourteen and eight of them are run); the three checkers of
 this chain that the node's tests store no module of, under the rule (`claims.md`,
 section 7: `VerifyFalcon` and `VerifyMlDsa` read, and run by hand: admitted; `VerifyBr1`
-as it is built today REFUSED, for the 78 vector operators the C++ compiler put into it,
-gofractally/psibase#3410. CORRECTED: this said "read, not run" of all three, which was
-wrong of `VerifyBr1`: another file had been read for it).
+as it is built today REFUSED, at the type of the three v128 locals the C++ compiler put
+into one function of it, which is read before any operator; the 78 vector operators it put
+in would be refused too, gofractally/psibase#3410. CORRECTED: this said "read, not run" of
+all three, which was wrong of `VerifyBr1`: another file had been read for it).
 
 BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase#3399):
 
@@ -6339,7 +6359,7 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 63 of them by their bytes, for that program's test to
+  `vectors/claim-code.json` has 71 of them by their bytes, for that program's test to
   read as the Rust one does: every module of the file is admitted as code, and is then
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
@@ -6482,13 +6502,14 @@ step, from this text and the vector files:
   move the part of its own key that says what it admits, or begin with an empty store, so
   that nothing compiled before the rule is loaded after it.
 - `verify-br1` AS THE C++ SERVICES BUILD IT TODAY IS REFUSED BY THAT RULE (`claims.md`,
-  section 7): the module holds 78 vector operators, the compiler's own, because the C++
-  build of services asks for vector instructions. THE RULE IS UNCHANGED; the build stops
-  asking for them (gofractally/psibase#3410). So with the rule built, the native node
-  program written in C++ refuses every claim that names `verify-br1` from a set of
-  packages built before that change, as the Rust node program does: that is the rule and
-  no fault of it, and a check by `verify-br1` under the rule needs the module built after
-  the change.
+  section 7): the module holds three locals of the type v128 and 78 vector operators, the
+  compiler's own, because the C++ build of services asks for vector instructions. It is
+  refused at the type of the locals, which is read before any operator; the operators
+  would be refused too. THE RULE IS UNCHANGED; the build stops asking for them
+  (gofractally/psibase#3410). So with the rule built, the native node program written in
+  C++ refuses every claim that names `verify-br1` from a set of packages built before that
+  change, as the Rust node program does: that is the rule and no fault of it, and a check
+  by `verify-br1` under the rule needs the module built after the change.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

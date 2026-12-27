@@ -62,7 +62,15 @@
   {"name": "the operator 0xfd 174 (i32x4.add)", "wasm": "0061736d010000000104016000000302010005030100010a0901070000fdae01000b", "verdict": "refuse", "text": "the vector operator 0xfd 174: a claim's code may hold none"},
   {"name": "the operator 0xfe 3 (atomic.fence)", "wasm": "0061736d010000000104016000000302010005030100010a0901070000fe0300000b", "verdict": "refuse", "text": "the atomic operator 0xfe 3: a claim's code may hold none"},
   {"name": "the operator 0xfe 16 (i32.atomic.load)", "wasm": "0061736d010000000104016000000302010005030100010a0a01080000fe100200000b", "verdict": "refuse", "text": "the atomic operator 0xfe 16: a claim's code may hold none"},
-  {"name": "no float, no vector and no atomic operator: integers in each of the five places", "wasm": "0061736d0100000001070160027f7e017e0302010005030100010606017e0142000b0a17011501017f027e20012000ad7ca72202ac0b240023000b", "verdict": "accept"},
+  {"name": "no float, no vector and no atomic operator: integers as a parameter, a result, a local, a global and the result of a block", "wasm": "0061736d0100000001070160027f7e017e0302010005030100010606017e0142000b0a17011501017f027e20012000ad7ca72202ac0b240023000b", "verdict": "accept"},
+  {"name": "the type i32 as the result of a loop", "wasm": "0061736d01000000010401600000030201000a0a01080000037f000b1a0b", "verdict": "accept"},
+  {"name": "the type i32 as the result of an if", "wasm": "0061736d01000000010401600000030201000a0c010a0000047f0005000b1a0b", "verdict": "accept"},
+  {"name": "the type i32 as the type of a select that states one", "wasm": "0061736d01000000010401600000030201000a09010700001c017f1a0b", "verdict": "accept"},
+  {"name": "the type i32 as a parameter of a function type that no function has", "wasm": "0061736d0100000001080260000060017f00030201000a040102000b", "verdict": "accept"},
+  {"name": "the type i64 as the result of a loop", "wasm": "0061736d01000000010401600000030201000a0a01080000037e000b1a0b", "verdict": "accept"},
+  {"name": "the type i64 as the result of an if", "wasm": "0061736d01000000010401600000030201000a0c010a0000047e0005000b1a0b", "verdict": "accept"},
+  {"name": "the type i64 as the type of a select that states one", "wasm": "0061736d01000000010401600000030201000a09010700001c017e1a0b", "verdict": "accept"},
+  {"name": "the type i64 as a parameter of a function type that no function has", "wasm": "0061736d0100000001080260000060017e00030201000a040102000b", "verdict": "accept"},
   {"name": "a feature list that names simd128 and no vector operator or type anywhere", "wasm": "0061736d01000000010401600000030201000a040102000b001a0f7461726765745f6665617475726573012b0773696d64313238", "verdict": "accept"}
  ]
 }

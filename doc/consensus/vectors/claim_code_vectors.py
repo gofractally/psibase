@@ -29,6 +29,8 @@ I32, I64, F32, F64, V128 = 0x7F, 0x7E, 0x7D, 0x7C, 0x7B
 
 # The value types that code named by its id holds nowhere a value type is written.
 REFUSED_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
+# The two integer types, in which the rule finds nothing wherever they are written.
+INTEGER_TYPES = {I32: "i32", I64: "i64"}
 
 # The one-byte operators of floats: the loads, the stores, the constants, the comparisons, the
 # arithmetic, and the conversions from a float and to one (0xA7, 0xAC and 0xAD between them
@@ -327,7 +329,8 @@ def cases():
         case("the operator 0xfe %d (%s)" % (number, name), around(operator),
              [("operator", operator)])
 
-    # A module with none of it, which has a value type in each of the five places:
+    # A module with none of it, which has an integer type in each of five of the nine
+    # places: as a parameter, a result, a local, a global and the result of a block:
     #
     #   (module
     #     (type (func (param i32 i64) (result i64)))
@@ -352,7 +355,8 @@ def cases():
         bytes([0x24, 0]),    # global.set 0
         bytes([0x23, 0]),    # global.get 0
     ]
-    case("no float, no vector and no atomic operator: integers in each of the five places",
+    case("no float, no vector and no atomic operator: integers as a parameter, a result, "
+         "a local, a global and the result of a block",
          module(type_section([I32, I64], [I64]), ONE_FUNCTION, ONE_MEMORY,
                 section(6, vector([bytes([I64, 0x01]) + ZERO[I64] + END])),
                 code_section([I32], b"".join(operators))),
@@ -360,6 +364,21 @@ def cases():
          [("type", I32), ("type", I64), ("type", I64), ("type", I64),
           ("operator", ZERO[I64]), ("type", I32), ("type", I64)]
          + [("operator", operator) for operator in operators])
+
+    # THE INTEGER TYPES IN THE OTHER FOUR PLACES, where the module above has no type: each
+    # of i32 and i64 as the result of a loop, the result of an `if`, the type of a `select`
+    # that states one, and a parameter of a function type that no function has. Each module
+    # is the one of a refused type in the same place with the type alone changed, so what
+    # is refused there is the type that is written and not the place.
+    others = [place for place in PLACES if place[0] in (
+        "the result of a loop", "the result of an if",
+        "the type of a select that states one",
+        "a parameter of a function type that no function has")]
+    assert len(others) == 4
+    for value_type in (I32, I64):
+        for place, built, besides in others:
+            case("the type %s as %s" % (INTEGER_TYPES[value_type], place), built(value_type),
+                 [("type", value_type)] + besides(value_type))
 
     # THE RULE GOES BY WHAT A MODULE HOLDS, NOT BY WHAT IT SAYS IT MAY USE. A module whose
     # custom section `target_features` names `simd128`, and that holds no vector operator

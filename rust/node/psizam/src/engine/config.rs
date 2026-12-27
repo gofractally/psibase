@@ -201,14 +201,17 @@ pub mod claim_draws {
 /// THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. With weights w
 /// and worst times t, what a budget of B units bounds is B times the
 /// largest t/w. Weights that follow the worst row make that factor 1 ns;
-/// any flatter table makes it the largest t there is (a call through a
-/// table: 58 ns), and so lets a hostile checker run that much longer
-/// against the count of the same honest one. An honest checker's loads
-/// are from memory at hand and its jumps are foreseen, and it counts 16
-/// and 8 for them all the same: its count is several times what its time
-/// is, and that is no loss, because a budget is set from the honest
-/// checkers' counts and what shrinks is the room a hostile one has over
-/// them. The usual cost is not what the count is for.
+/// a flatter table makes it more, and a table of 1 for every operator
+/// makes it the largest t there is (of the rows measured, a `memory.fill`
+/// of nothing in memory that was never written: about 120 ns on the
+/// x86-64 host; a call through a table is 58 ns there), and so lets a
+/// hostile checker run that much longer against the count of the same
+/// honest one. An honest checker's loads are from memory at hand and its
+/// jumps are foreseen, and it counts 16 and 8 for them all the same: its
+/// count is several times what its time is, and that is no loss, because
+/// a budget is set from the honest checkers' counts and what shrinks is
+/// the room a hostile one has over them. The usual cost is not what the
+/// count is for.
 ///
 /// WHAT THE BOUND IS OF: the two hosts measured, by the rows of that test.
 /// The two highest rows stand at 0.965 (a load, on the arm64 host) and
@@ -2104,8 +2107,9 @@ mod tests {
 
         // The engine's own table, which is the gas of the index threads
         // and not a claim's, counts nothing for `nop`, `drop`, `block`,
-        // `loop`, `return` and `unreachable`: the same modules, and what
-        // it gives for each.
+        // `loop`, `return`, `unreachable`, `else` and `end` (a claim's
+        // counts nothing for the last two alone): the same modules, and
+        // what it gives for each.
         let engine = EngineOptions::unpooled(FloatProfile::Strict, false).metered();
         let by_the_engines_table = [
             ("one operator", 1 + 1),

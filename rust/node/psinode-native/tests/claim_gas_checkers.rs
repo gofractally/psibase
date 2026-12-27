@@ -15,7 +15,12 @@
 //! count: a build measures the modules of its own packages by naming them
 //! in the environment (`CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS`, `_384`: each
 //! the path of a module that takes the stored one's place; `_BR1`: the
-//! module of verify-br1, which has no Rust build and is measured only so).
+//! module of verify-br1, which has no Rust build and no stored module).
+//! A NAMED MODULE IS HELD TO THE RULE FOR A CLAIM'S CODE LIKE ANY OTHER. A
+//! module of verify-br1 that holds a vector type or operator (as its
+//! build makes it while that build asks for vector instructions) is
+//! refused before anything of it runs, and this test fails at its first
+//! check with the rule's words; one that holds none is measured.
 //! Nothing is pinned for a module that was named, and what a signer states
 //! must cover it all the same. A count is the engine's (the module's
 //! `start` export, `psibase_alloc` for the arguments, and the check
@@ -800,7 +805,8 @@ fn what_the_stored_checkers_use() {
     let bls_module = module("CLAIM_GAS_VERIFY_BLS", Some(VERIFY_BLS_WASM)).unwrap();
     let p384_module = module("CLAIM_GAS_VERIFY_384", Some(VERIFY_384_WASM)).unwrap();
     // verify-br1 takes the keys and the proofs verify-r1 takes. It has no
-    // Rust build and no stored module: it is measured where one is named.
+    // Rust build and no stored module: it is run where one is named, and
+    // measured if the rule for a claim's code admits the module.
     let br1_module = module("CLAIM_GAS_VERIFY_BR1", None);
     let k1 = checker(&k1_module.bytes);
     let r1 = checker(&r1_module.bytes);

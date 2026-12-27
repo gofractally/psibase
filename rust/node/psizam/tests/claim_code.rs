@@ -569,7 +569,10 @@ fn vector_cases() -> Vec<Case> {
 /// function type that no function has; the operators at each end of each
 /// range of the rule's numbers, and the operator just outside each end
 /// (0xA7 among them); two operators of the prefix 0xFD and two of the
-/// prefix 0xFE; a module of integers alone; and a module whose custom
+/// prefix 0xFE; a module of integers alone, with an integer type as a
+/// parameter, a result, a local, a global and the result of a block; each
+/// of i32 and i64 in each of the other four places, accepted, so what is
+/// refused there is the type and not the place; and a module whose custom
 /// section `target_features` names `simd128` and that holds no vector
 /// operator and no vector type, which is accepted: the rule goes by what a
 /// module holds, and reads no custom section. Every case that differs is
