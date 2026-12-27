@@ -78,6 +78,12 @@ namespace TestService
       /// Tries to open the service database itself, under `other`, for
       /// writing, without the `db` service
       void openDirect(psibase::AccountNumber other);
+      /// The length of the text of row `id` of the `NoteTable` under the
+      /// account `other`, read through the table classes with the table
+      /// opened for reading only; nothing if there is no such row. `other`
+      /// may be the service's own account: every other action here opens
+      /// its tables for reading and writing (`Tables{}`), or for writing.
+      std::optional<std::uint32_t> readOther(psibase::AccountNumber other, std::uint32_t id);
 
       /// POST /note with a JSON `NoteRow`: the body is validated, then stored
       std::optional<psibase::HttpReply> serveSys(const psibase::HttpRequest& request);
@@ -95,5 +101,6 @@ namespace TestService
                 method(viewTagCount, id),
                 method(writeOther, other, db),
                 method(openDirect, other),
+                method(readOther, other, id),
                 method(serveSys, request))
 }  // namespace TestService
