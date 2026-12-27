@@ -2,7 +2,7 @@
 // unpacked by psio's JS: the records of services/local/XEvents.hpp and
 // psibase/UiEvent.hpp. Nothing on the socket is JSON.
 //
-// These are the declarations of live/psio.ts once more, imported STATICALLY:
+// psio is imported STATICALLY:
 // the host also runs in a worker, whose script is one file and cannot load a
 // part of itself later.
 import * as psio from "../../../../../../external/psio/js/src/index";

@@ -17,7 +17,6 @@ import { AppInterface } from "./app-interface";
 import { camelToKebab } from "./case";
 import { loadClientKey } from "./client-key";
 import { createDeviceStorage } from "./device-storage";
-import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
@@ -102,11 +101,6 @@ registerOwnEvents(
     chainMoved,
     // And what the page reads through its client plugin because of it is asked for at that block (host/floor.ts).
     (origin, block) => void clientPluginHost?.then((host) => host.sawEvent(origin, block)),
-);
-// The feed of the user's installed apps (#2311), for the home page and for
-// the apps the user granted it to. See live/home-page.ts.
-registerLiveApps(callHandlers, (origin, app, run) =>
-    supervisor.asPage(origin, app, run),
 );
 // The host of client plugins (host/): an app's `/client/client-plugin.wasm` under
 // `supervisor.wasm`, for the pages that ask for it. It is fetched when the

@@ -99,4 +99,20 @@ describe("the doors of the supervisor's frame for the page that embeds it (main.
         // FAULT (a handler kept in main.ts only to tell the page no): red here, its answer.
         expect(told).toEqual([]);
     });
+
+    // (Each request the feed of installed apps answered, as a page built with the library of before sends it.)
+    it.each([["subscribe"], ["list"], ["access"], ["granted"], ["install", "shop"], ["remove", "shop"], ["retry", "shop"], ["revoke", "shop"]])(
+        "THE OLD INSTALLED-APPS MESSAGE `%s` REACHES NO ENTRY AND IS ANSWERED NOTHING",
+        async (action, app?: string) => {
+            // (Beside it a request the frame does take, by the same door.)
+            const json = buildGetJsonRequest({ service: "shop", plugin: "plugin" });
+            say({ type: "LIVE_APPS_REQUEST", id: `l-${action}`, action, ...(app ? { app } : {}) });
+            say(json);
+            await settled();
+            // FAULT (a handler for that message back in main.ts, to any entry): red here, that entry before the other.
+            expect(calls).toEqual([["getJson", PAGE, json.id, json.payload.plugin]]);
+            // FAULT (a handler kept in main.ts only to tell the page no): red here, its answer.
+            expect(told).toEqual([]);
+        },
+    );
 });
