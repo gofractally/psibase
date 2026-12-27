@@ -369,6 +369,13 @@ mod tests {
             card: largest_card(),
         };
         assert!(card.into_data().len() <= MAX_CARD_DATA);
+        let named = ProducersUi::ReleaseNamed {
+            id: [0xff; 32],
+            label: BoundedString("x".repeat(MAX_LABEL)),
+            by: account!("alice"),
+            named: u32::MAX,
+        };
+        assert!(named.into_data().len() <= MAX_NAMED_DATA);
     }
 
     fn largest_card() -> Card {
@@ -473,13 +480,226 @@ mod tests {
             ProducersUi::CardGone {
                 account: account!("bob"),
             },
+            ProducersUi::ReleaseNamed {
+                id: [5; 32],
+                label: BoundedString("0.30.1".into()),
+                by: account!("bob"),
+                named: 100,
+            },
+            ProducersUi::ReleaseGone { id: [5; 32] },
         ];
-        assert_eq!(ProducersUi::MASK, 0b11111111);
+        assert_eq!(ProducersUi::MASK, 0b11_1111_1111);
         for (bit, event) in events.into_iter().enumerate() {
             assert_eq!(event.ui_event_bit(), bit as u8);
             let data = event.clone().into_data();
             assert_eq!(ProducersUi::decode(1 << bit, &data), Some(event));
         }
+    }
+
+    fn code(sub: u8, name: &str) -> CodeOf {
+        CodeOf {
+            sub,
+            name: BoundedString(name.into()),
+            hash: [sub.wrapping_add(1); 32],
+        }
+    }
+
+    fn of(account: AccountNumber, code: Vec<CodeOf>) -> AccountRelease {
+        AccountRelease {
+            account,
+            folder: [0x11; 32],
+            code: BoundedList(code),
+        }
+    }
+
+    /// A release of three accounts, in the order of their numbers: one
+    /// with a service and a query service, one with a service, one
+    /// with pages alone.
+    fn a_release() -> Release {
+        let mut accounts = vec![
+            of(
+                account!("accounts"),
+                vec![code(0, "server/service.wasm"), code(1, "server/query.wasm")],
+            ),
+            of(account!("tokens"), vec![code(0, "server/service.wasm")]),
+            of(account!("homepage"), vec![]),
+        ];
+        accounts.sort_by_key(|of| of.account.value);
+        Release {
+            folder: [0x22; 32],
+            label: BoundedString("0.30.1".into()),
+            node: Some([0, 30, 1]),
+            accounts: BoundedList(accounts),
+        }
+    }
+
+    /// The release of the most accounts, each with the most code files
+    /// of the longest names. (Held to its lengths alone: no folder has
+    /// code files of such names.)
+    fn largest_release() -> Release {
+        let files = || {
+            (0..MAX_CODE_FILES as u8)
+                .map(|sub| code(sub, &"x".repeat(MAX_CODE_NAME)))
+                .collect()
+        };
+        Release {
+            folder: [0xff; 32],
+            label: BoundedString("x".repeat(MAX_LABEL)),
+            node: Some([u16::MAX; 3]),
+            accounts: BoundedList(
+                (1..=MAX_RELEASE_ACCOUNTS as u64)
+                    .map(|number| of(AccountNumber::new(number << 8), files()))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// A RELEASE IS HELD TO ITS FORM by the one function the service and
+    /// whoever builds a release both ask, and to its lengths by its
+    /// types. Its accounts stand in the order of their numbers, each
+    /// once, so the same release is the same bytes whoever writes it;
+    /// each is a primary account; of an account's code each file is for
+    /// another of its accounts, is named as the folder's rule names the
+    /// code of that account, and names its hash.
+    ///
+    /// Fault it catches: accounts taken in any order (two producers
+    /// that name the same release get two ids, and vote on two
+    /// decisions).
+    #[test]
+    fn a_release_is_held_to_its_form() {
+        const ORDER: &str = "a release names its accounts in the order of their numbers, each once";
+        const NAME: &str = "a code file is named as the code of its account is";
+        assert_eq!(a_release().refused(), None);
+        let with = |change: &dyn Fn(&mut Release)| {
+            let mut release = a_release();
+            change(&mut release);
+            release.refused()
+        };
+        assert_eq!(
+            with(&|release| release.accounts.0.clear()),
+            Some("a release names at least one account")
+        );
+        assert_eq!(with(&|release| release.accounts.0.reverse()), Some(ORDER));
+        assert_eq!(
+            with(&|release| {
+                let again = release.accounts.0[1].clone();
+                release.accounts.0.insert(1, again)
+            }),
+            Some(ORDER)
+        );
+        assert_eq!(
+            with(&|release| {
+                let last = release.accounts.0.last_mut().unwrap();
+                last.account = last.account.with_subaccount(psibase::Subaccount(1))
+            }),
+            Some("a release names primary accounts")
+        );
+        // The code of an account: whichever of the three has some.
+        let coded = |release: &mut Release, change: &dyn Fn(&mut Vec<CodeOf>)| {
+            let of = release.accounts.0.iter_mut();
+            change(&mut of.max_by_key(|of| of.code.0.len()).unwrap().code.0)
+        };
+        assert_eq!(
+            with(&|release| coded(release, &|files| files[1].sub = 0)),
+            Some("an account is given one code file")
+        );
+        for name in [
+            "server/query.wasm",
+            "service.wasm",
+            "site/index.html",
+            "server/nodelocal.wasm",
+            "",
+        ] {
+            assert_eq!(
+                with(&|release| coded(release, &|files| files[0].name.0 = name.into())),
+                Some(NAME),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            with(&|release| coded(release, &|files| files[0].hash = [0; 32])),
+            Some("a code file names its hash")
+        );
+        // An index service and a validator are code of the account too.
+        assert_eq!(
+            with(&|release| coded(release, &|files| {
+                files.push(code(2, "server/index1.wasm"));
+                files.push(code(255, "server/validate.wasm"))
+            })),
+            None
+        );
+
+        // ITS LENGTHS, by its types: one over any of them is no release.
+        let whole = largest_release();
+        let packed = psio::to_pssz(&whole);
+        assert!(packed.len() <= MAX_RELEASE_DATA, "{}", packed.len());
+        assert_eq!(psio::from_pssz::<Release>(&packed).unwrap(), whole);
+        let over = |change: &dyn Fn(&mut Release)| {
+            let mut release = largest_release();
+            change(&mut release);
+            psio::from_pssz::<Release>(&psio::to_pssz(&release)).is_err()
+        };
+        assert!(over(&|release| release.label.0.push('x')));
+        assert!(over(&|release| {
+            let one_more = release.accounts.0[0].clone();
+            release.accounts.0.push(one_more)
+        }));
+        assert!(over(&|release| {
+            let files = &mut release.accounts.0[0].code.0;
+            let one_more = files[0].clone();
+            files.push(one_more)
+        }));
+        assert!(over(
+            &|release| release.accounts.0[0].code.0[0].name.0.push('x')
+        ));
+    }
+
+    /// THE ID OF A RELEASE IS THE SHA-256 OF ITS PACKING: a vote for a
+    /// release is for exactly those bytes, every one of them.
+    ///
+    /// Fault it catches: an id of the label alone (a release of other
+    /// code under the same label is voted in on the votes of the first).
+    #[test]
+    fn the_id_of_a_release_is_of_all_it_says() {
+        let release = a_release();
+        assert_eq!(release.id(), psibase::sha256(&psio::to_pssz(&release)));
+        let other = |change: &dyn Fn(&mut Release)| {
+            let mut other = a_release();
+            change(&mut other);
+            other.id()
+        };
+        let ids = [
+            release.id(),
+            other(&|release| release.label.0.push('a')),
+            other(&|release| release.folder[31] ^= 1),
+            other(&|release| release.node = None),
+            other(&|release| release.accounts.0[0].folder[0] ^= 1),
+            other(&|release| {
+                let of = release.accounts.0.iter_mut();
+                of.max_by_key(|of| of.code.0.len()).unwrap().code.0[1].hash[31] ^= 1
+            }),
+            other(&|release| {
+                release.accounts.0.pop();
+            }),
+        ];
+        for (at, id) in ids.iter().enumerate() {
+            assert!(!ids[..at].contains(id), "{at}");
+        }
+    }
+
+    /// THE BYTES OF A PROPOSAL OF AN UPGRADE, as a sender in any
+    /// language packs the one argument of `propose`: the kind, and the
+    /// 32 bytes of the release's id.
+    #[test]
+    fn a_proposal_of_an_upgrade_is_these_bytes() {
+        let release: [u8; 32] = core::array::from_fn(|at| at as u8 + 1);
+        let mut expected: Vec<u8> = vec![
+            2, 0, // of the arguments, two bytes are fixed:
+            2, 0, //   where the change begins
+            5, // the kind: an upgrade
+        ];
+        expected.extend_from_slice(&release);
+        assert_eq!(psio::to_pssz(&(Change::Upgrade { release },)), expected);
     }
 
     /// A KEY IS SHOWN AS TWELVE LETTERS AND DIGITS, never as hex: the
