@@ -178,14 +178,21 @@ export const leftIn = (record: string, app: string, account?: string, keyStands?
 };
 
 /**
+ * WHO THE RECORD'S LIST `keyStands` NAMES, as it is found in a record: an account's names only, each once, in the
+ * list's order; what is found there that is no list names nobody. ITS ONE READER, for the frame that writes the list
+ * (`keyStandsWith`) and for the sign-in pages that act on it (sign-in/device.ts `keyStandsAccounts`).
+ */
+export const keyStandsIn = (found: unknown): string[] => [...new Set((Array.isArray(found) ? found : []).filter((name): name is string => typeof name === "string" && isAccountName(name)))];
+
+/**
  * THE RECORD'S LIST OF THE ACCOUNTS WHOSE KEY THE VAULT DID NOT SAY IT FORGOT (`keyStands`, beside `accounts`), with
  * `account` named in it, last (`stands`), or taken out of it. NAMES, NOT A MARK ON AN ENTRY: an entry is made anew
  * from the chain's facts and dropped by roads that ask the vault nothing (sign-in/device.ts), and the key stands
  * whatever became of the entry. An account's names only, each once; what is found there that is no list counts as
- * none. Undefined: nobody is named, and no list is kept.
+ * none (`keyStandsIn`). Undefined: nobody is named, and no list is kept.
  */
 export const keyStandsWith = (found: unknown, account: string, stands: boolean): string[] | undefined => {
-    const others = (Array.isArray(found) ? found : []).filter((name): name is string => typeof name === "string" && isAccountName(name) && name !== account);
+    const others = keyStandsIn(found).filter((name) => name !== account);
     const names = [...new Set(stands ? [...others, account] : others)];
     return names.length ? names : undefined;
 };

@@ -4,12 +4,14 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
+import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { keyStandsIn } from "../host/sign-out";
 import { nodeOwn } from "./node-own";
-import { forgetLeft, forgetSignedOut, notedSignedOut } from "../left-list";
+import { forgetKeyStands, forgetLeft, forgetSignedOut, notedSignedOut } from "../left-list";
 import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
@@ -123,6 +125,12 @@ export interface DeviceAccounts {
      * keep the accounts they use elsewhere to themselves.
      */
     apps?: Record<string, string>;
+    /**
+     * The accounts whose key the vault did not say it forgot when they signed out of the dock (gofractally/
+     * psibase#3400): names, listed above or not. Read by `keyStandsAccounts` only, which takes nothing on trust of
+     * what is found here; written by `markKeyStands` and by the frame that did the sign-out (../host/sign-out.ts).
+     */
+    keyStands?: unknown;
 }
 
 /**
@@ -252,13 +260,47 @@ export const sameAccount = (a: unknown, b: unknown): boolean => {
 };
 
 /**
+ * THE ACCOUNTS WHOSE KEY THE VAULT DID NOT SAY IT FORGOT WHEN THEY SIGNED OUT OF THE DOCK (gofractally/psibase#3400):
+ * who the record's list `keyStands` names. NAMES BESIDE `accounts`, NOT A MARK ON AN ENTRY (../host/sign-out.ts
+ * `keyStandsWith`, by which the frame that did the sign-out writes the same list): an entry is made anew from the
+ * chain's facts (`rememberOnDevice`) and leaves by roads that ask the vault nothing (`dropFromDevice`), and the key
+ * stands whatever became of the entry. So an account is named here whether this browser lists it or not.
+ */
+export const keyStandsAccounts = (): string[] => keyStandsIn(loadDevice().keyStands);
+
+/**
+ * `name`'s key stands in the vault although it signed out of the dock (true: a sign-in page took the frame's note up,
+ * ../left-list.ts `takeUpLeft`), or stands so no longer (false): the vault said it forgot the key, or a key of the
+ * account was stored here since and the key there is that one. The record's part, and nothing else of the record
+ * changes. BY THE ACCOUNT'S NUMBER (`sameAccount`): the note may write a hashed name the other way than the list
+ * does. AND NO LONGER STANDING, AN OLDER NOTE OF IT IS DROPPED TOO (../left-list.ts `forgetKeyStands`), as
+ * `forgetSignedOut` is for the other mark: a page that never took the note up has no name to remove, and the next
+ * page to start would take the note up and have the vault forget the key that is there now. (What is no account's
+ * name is not written, and takes no name out.)
+ */
+export const markKeyStands = (name: string, stands: boolean) => {
+    if (!stands) forgetKeyStands(name);
+    else if (!isAccountName(name)) return;
+    const device = storedDevice();
+    const was = keyStandsIn(device.keyStands);
+    const others = was.filter((each) => !sameAccount(each, name));
+    const now = stands ? [...others, name] : others;
+    if (now.length === was.length && now.every((each, at) => each === was[at])) return;
+    const { keyStands: _was, ...rest } = device;
+    saveDevice({ ...rest, ...(now.length ? { keyStands: now } : {}) });
+};
+
+/**
  * `name` signed out of the dock (true), or was logged in to again with its passkey (false). The record's part: nothing
  * if the account is not on this browser. AND LOGGED IN TO AGAIN, IT IS NO LONGER NOTED AS SIGNED OUT, whatever the
  * record said of it (a page that was open before the sign-out, kept apart from the frame that did it, never took
  * the note up and has no mark to remove): ../left-list.ts `forgetSignedOut` says what an older note would do.
+ * NOR IS IT ANY LONGER ONE WHOSE KEY THE VAULT DID NOT SAY IT FORGOT (`markKeyStands`): the key the vault keeps for it
+ * now is the one this log-in put there, and a forget asked for after it would sign the account out again.
  */
 export const markSignedOut = (name: string, out: boolean) => {
     if (!out) forgetSignedOut(name);
+    if (!out) markKeyStands(name, false);
     const device = storedDevice();
     const entry = device.accounts.find((a) => sameAccount(a.name, name));
     if (!entry || !!entry.signedOut === out) return;

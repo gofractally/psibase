@@ -200,6 +200,8 @@ export const takeKeyStands = (): string[] => {
 // dock's sign-out is the person's (host/sign-out.ts), and the frame that did it, kept apart from this record, could
 // not know which apps those are. An app entered as another account is not touched. Answers the apps whose sessions
 // the page then ends (its key store's part and the host's cookie), each once: those noted, then those found so.
+// AND EACH ACCOUNT WHOSE KEY THE VAULT DID NOT SAY IT FORGOT IS NAMED SO IN THE RECORD (`stands`), the third note taken
+// once, by a page that has that door.
 export type TakeUpDoors = {
     /** The apps the sign-in pages' record says are entered as `account` (sign-in/device.ts `appsEnteredAs`). */
     entered(account: string): string[];
@@ -207,6 +209,12 @@ export type TakeUpDoors = {
     leave(app: string): void;
     /** The record marks `account` as signed out (sign-in/device.ts `markSignedOut`). */
     mark(account: string): void;
+    /**
+     * The record names `account` as one whose key the vault did not say it forgot (sign-in/device.ts `markKeyStands`;
+     * gofractally/psibase#3400): the page then asks the vault again (sign-in/key-stands.ts). WHERE THIS DOOR IS NOT
+     * GIVEN THE THIRD NOTE IS NOT TAKEN: it stays for a page that has the door.
+     */
+    stands?(account: string): void;
 };
 
 export const takeUpLeft = (doors: TakeUpDoors): string[] => {
@@ -224,6 +232,8 @@ export const takeUpLeft = (doors: TakeUpDoors): string[] => {
     // them (back from the vault's page, sent on to it, a key round) hands them to the next sign-in page. Those the
     // record named for an account with the rest: the record names them no longer. (The note holds the last sixteen.)
     for (const app of apps) noteLeft(app);
+    // (The third note names accounts and nothing else: no app is left for it, and none is among those answered.)
+    if (doors.stands) for (const account of takeKeyStands()) doors.stands(account);
     return apps;
 };
 
