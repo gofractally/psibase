@@ -122,9 +122,12 @@
 //     step 3. Kept apart under the dock's page that record is this frame's own copy, and it is gone when the frame's
 //     storage is (the installed app, ended and started again): the person who signed out was taken to the sign-in
 //     page at the next start. So the dock's sign-out says it in a note of this host as well, WHICH STANDS until the
-//     frame finds the dock entered as an account again (../left-list.ts `noteAskerLeft`; frame.ts `enter`): whoever
-//     is named as leaving, or nobody; with a record here or without one; and where the vault's step failed. Not
-//     where step 1 failed: the dock's session stands, and the person is still entered.
+//     frame finds the dock entered as an account again (../left-list.ts `noteAskerLeft`; frame.ts `enter`), OR UNTIL
+//     THE PERSON COMES BACK TO THE DOCK BY THEIR OWN DOING, which is known before that frame enters (a choice made on
+//     a sign-in page, sign-in/passkey.ts `personChose`; the end of a sign-up, ../arrive.ts `finish`;
+//     gofractally/psibase#3452). It is said whoever is named as leaving, or nobody; with a record here or without
+//     one; and where the vault's step failed. Not where step 1 failed: the dock's session stands, and the person is
+//     still entered.
 import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 
 import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";

@@ -128,7 +128,7 @@ import {
     takeReturn,
     warmForLogIn,
     readPasskey,
-    tellVaultChosen,
+    personChose,
     tellVaultEntered,
     vaultHoldsRequestFor,
     vaultEnterAs,
@@ -1769,7 +1769,11 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             // NOT WHERE THIS PAGE ASKED FOR THE PASSKEY BY ITSELF (the dock's key round, an arrival nobody pressed
             // for): nobody chose anything for the app then. Nothing is told, and the vault's own page, where the
             // round goes by it, asks what it asks.
-            if (pressed && accountFor(destination.app) === name) await tellVaultChosen(destination.app, name);
+            // BY THE PAGE'S ONE DOOR FOR A CHOICE (passkey.ts `personChose`; gofractally/psibase#3452), which FIRST
+            // DROPS THE STANDING NOTE THAT THE DOCK WAS LEFT where the choice is for the dock: the dock's page names
+            // the account before the frame under it has entered, and a tab that left then never reached that frame's
+            // drop. A log-in nobody pressed for drops nothing here: the frame's drop is the one for that road.
+            if (pressed && accountFor(destination.app) === name) await personChose(destination.app, name, isQuiet);
             await goToDestination(session, true);
             return;
         }
@@ -2063,8 +2067,9 @@ const pageContext = (session: GuestSession): PageContext => ({
         })),
     // `signedIn`: the account step has just signed the visitor in as the account they made,
     // recovered or brought in there (account.ts): their act, which the vault's page is told of.
+    // (By the page's one door for a choice, which first drops the note that the dock was left: `personChose`.)
     enterApp: async (account, signedIn) => {
-        if (signedIn && account) await tellVaultChosen(destination.app, account);
+        if (signedIn && account) await personChose(destination.app, account, isQuiet);
         await enterApp(session, account, signedIn);
     },
     isCancelled: (e) => e instanceof Cancelled,
@@ -2082,6 +2087,7 @@ const pageContext = (session: GuestSession): PageContext => ({
         listSays = undefined;
         if (say) void redraw(say);
     },
+    quiet: isQuiet,
 });
 
 // Which network this browser's sign-in data belongs to. Accounts, the
