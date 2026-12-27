@@ -193,6 +193,8 @@ pub const MAX_CODE_NAME: usize = 64;
 /// is the code of the account (`sub` 0) or of its numbered sub-account
 /// `sub`, and `hash` is what that account then runs: the hash `setCode`
 /// records for the file (`psibase::app_deploy::deployed_code_hash`).
+/// `sub` alone says whose code the file is, as the folder's own
+/// statement does; the name says where the file is, and nothing more.
 #[derive(
     Debug,
     Clone,
@@ -286,9 +288,6 @@ impl Release {
             for (at, file) in files.iter().enumerate() {
                 if files[..at].iter().any(|other| other.sub == file.sub) {
                     return Some("an account is given one code file");
-                }
-                if crate::app_folder::code_sub(&file.name.0) != Some(file.sub) {
-                    return Some("a code file is named as the code of its account is");
                 }
                 if file.hash == [0; 32] {
                     return Some("a code file names its hash");
