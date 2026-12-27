@@ -1,7 +1,8 @@
 //! What the plugin decides and packs (`src/logic.rs`), asked directly on
 //! the host: who may act as an owned account, the one `actAs` an owned
-//! account's actions become, and what such an action says. Each test names
-//! the fault it is there to catch.
+//! account's actions become, what such an action says, and which apps add
+//! a new account without the person being asked. Each test names the fault
+//! it is there to catch.
 
 #[allow(dead_code)]
 #[path = "../src/logic.rs"]
@@ -216,4 +217,28 @@ fn an_act_as_names_every_action_inside_it_in_order() {
         )),
         "Give this account to bob"
     );
+}
+
+// FAULT: an app adds `newAccount` to a person's transaction unasked by a
+// NAME that no package of the chain makes an account of. `workshop` was
+// one: its package is not in the tree, the name has 8 characters, so
+// anybody may register it, and the right came with the name
+// (gofractally/psibase#3442). Home's dock is the one app that is not
+// asked first; `workshop` is asked as any other app is.
+#[test]
+fn no_app_but_homes_dock_adds_a_new_account_unasked() {
+    let unasked = |app: &str| NEW_ACCOUNT_CALLERS.contains(&app);
+    assert!(unasked("home"));
+    for app in [
+        "workshop",
+        "auth-rcovr",
+        "shop",
+        "home2",
+        "Home",
+        " home",
+        "",
+    ] {
+        assert!(!unasked(app), "{app:?} adds newAccount unasked");
+    }
+    assert_eq!(NEW_ACCOUNT_CALLERS.to_vec(), ["home"]);
 }

@@ -134,26 +134,27 @@ mod tests {
     /// WHAT AN APP THAT IS NOT A CALLER IS ANSWERED: these words and no
     /// others. They are written out here, not taken from what is tested.
     const NOT_A_CALLER: &str =
-        "authorized.graphql is for the Workshop and Explorer apps (the code an account holds): \
-         no other app is answered";
+        "authorized.graphql is for the Explorer app (the code an account holds): no other app \
+         is answered";
 
     /// The kind of that refusal: its number among this plugin's errors.
     fn not_a_caller() -> u32 {
         Error::from(ErrorType::NotAQueryCaller).code
     }
 
-    /// The apps the query is for, as the host names the app that calls:
-    /// Workshop's page asks directly; Explorer's plugin asks for Explorer's
-    /// own page.
-    const CALLERS: [&str; 2] = ["workshop", "explorer"];
+    /// The app the query is for, as the host names the app that calls:
+    /// Explorer's plugin asks for Explorer's own page.
+    const CALLERS: [&str; 1] = ["explorer"];
 
     /// Callers the query is not for, as the host names the app that calls:
-    /// another app, the app this plugin lets in elsewhere (`packages`, for
+    /// another app, a name that no package of the chain makes an account of
+    /// (`workshop`), the app this plugin lets in elsewhere (`packages`, for
     /// staging code), this plugin's own app (it has no page), the account
     /// page and the dock's, the sign-in page, the host's own plugins,
     /// transact, nobody, and names that only look like a caller's.
-    const OTHER_APPS: [&str; 13] = [
+    const OTHER_APPS: [&str; 14] = [
         "shop",
+        "workshop",
         "packages",
         "setcode",
         "accounts",
@@ -208,10 +209,14 @@ mod tests {
     /// THE FAULT THIS CATCHES: the query answered to any app (it was: the
     /// call had no check of who asks), so that an app the person only has
     /// open has its own text posted to this service as that person and is
-    /// handed the answer. And the other way: a rule that refuses the two
-    /// apps the call is for, or that changes what they ask.
+    /// handed the answer. Or answered to an app by a NAME that no package of
+    /// the chain makes an account of: `workshop` was one, its package is
+    /// not in the tree, and anybody may register a name of 8 characters, so
+    /// the answer went with the name (gofractally/psibase#3442). And the
+    /// other way: a rule that refuses the app the call is for, or that
+    /// changes what it asks.
     #[test]
-    fn the_query_is_answered_to_workshop_and_explorer_and_to_no_other_app() {
+    fn the_query_is_answered_to_explorer_and_to_no_other_app() {
         // All that was wrong, and not the first: an app that was answered,
         // one refused under another kind, by another plugin's name or in
         // other words, one for whom the service was asked anything.
