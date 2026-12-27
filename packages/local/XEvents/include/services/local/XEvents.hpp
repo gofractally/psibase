@@ -64,9 +64,25 @@ namespace LocalService
       // but is somebody the node knows, which matters on a node that
       // answers only whom it can bill.
       bool guest = false;
-      PSIO_REFLECT(EventSocket, socket, user, token, host, filters, guest)
+      // THE TOKEN THE SOCKET IS HELD TO (gofractally/psibase#3381) is
+      // `token`: the one of its last `token` message that the node took.
+      // What is kept of it, from the look that took it, so that the
+      // socket's sign-in ends when that token ends:
+      // - what the token is retired under (r-transact, BoundSession).
+      //   Empty: the socket holds no token, or one that cannot be given up;
+      std::string tokenId;
+      // - the second the token expires in (as far as 32 bits reach);
+      std::uint32_t until = 0;
+      // - the first block in which a move of the account's sign-in
+      //   number ends the socket: the block after the one the token was
+      //   looked at in. It stands for the number the socket was bound
+      //   under, which is the number as that look found it.
+      std::uint32_t from = 0;
+      using ByToken      = psibase::CompositeKey<&EventSocket::tokenId, &EventSocket::socket>;
+      PSIO_REFLECT(EventSocket, socket, user, token, host, filters, guest, tokenId, until, from)
    };
-   using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
+   using EventSocketTable =
+       psibase::Table<EventSocket, &EventSocket::socket, EventSocket::ByToken{}>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
 
    /// WHO A SOCKET IS, AND WHAT BECOMES OF A TOKEN: THE WHOLE RULE.
@@ -253,10 +269,16 @@ namespace LocalService
           -> std::optional<psibase::HttpReply>;
       void recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, std::uint32_t flags);
       void close(std::int32_t socket);
+      /// A token was given up (gofractally/psibase#3381): every socket
+      /// that is held to it is closed, `tokenNotTakenCode` and
+      /// `tokenNotTakenReason`. `id` is what the token was retired under.
+      /// Called by r-transact, which retires tokens, and by nobody else.
+      void tokenRetired(std::string id);
    };
    PSIO_REFLECT(XEvents,
                 method(serveSys, request, socket),
                 method(recv, socket, data, flags),
-                method(close, socket))
+                method(close, socket),
+                method(tokenRetired, id))
    PSIBASE_REFLECT_TABLES(XEvents, XEvents::Session)
 }  // namespace LocalService

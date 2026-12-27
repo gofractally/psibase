@@ -4,7 +4,12 @@
 #include <psibase/dispatch.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/RTransact.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <limits>
 
 using namespace psibase;
 using namespace LocalService;
@@ -26,16 +31,61 @@ namespace
    }
 
    // What the node takes `token` for, checked as the same token on a
-   // request to `host` would be. The token is a session, an account's or
-   // a guest's, where the answer is `identified()`.
-   SessionInfo sessionOf(const std::string& host, const std::string& token)
+   // request to `host` would be, and what a socket that is held to the
+   // token keeps of it. The token is a session, an account's or a
+   // guest's, where the answer's `session` is `identified()`.
+   BoundSession sessionOf(const std::string& host, const std::string& token)
    {
-      return to<RTransact>().getSession(HttpRequest{
+      return to<RTransact>().getBoundSession(HttpRequest{
           .host    = host,
           .method  = "GET",
           .target  = "/",
           .headers = {{"authorization", "Bearer " + token}},
       });
+   }
+
+   // Whether the token the socket is held to has expired, by the bound
+   // that was kept when the token was looked at: no read.
+   bool expired(const EventSocket& socket)
+   {
+      auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                     std::chrono::system_clock::now().time_since_epoch())
+                     .count();
+      return now > static_cast<std::int64_t>(socket.until);
+   }
+
+   // What a client's filter asks of a service's events: the kinds there
+   // are and the service's event types. No bit above the kinds: matching
+   // never read them, and one of them marks the end filter (below).
+   std::uint64_t maskOf(std::optional<std::uint8_t> kinds, std::optional<std::uint64_t> types)
+   {
+      return ((std::uint64_t{kinds.value_or(0xff)} << eventKindShift) & eventRealKindBits) |
+             (types.value_or(eventTypeBits) & eventTypeBits);
+   }
+
+   // WHAT THE NODE IS GIVEN FOR A SOCKET (gofractally/psibase#3381): its
+   // filters and, where it holds a token and has a filter, THE END FILTER,
+   // which says when the socket's sign-in ends. This service is not run
+   // when an event is delivered, so the node holds the socket to it: it
+   // closes the socket, `tokenNotTakenCode` and `tokenNotTakenReason`,
+   // - when a block that is the head carries the accounts service's event
+   //   that the account's sign-in number moved (AuthSeqMoved), at or
+   //   after `from`: every token made under the number before has ended;
+   // - when it has something to send the socket and the clock is past
+   //   `until`: the token has expired.
+   // It is said in the members a filter has: the service and the type of
+   // that event, a mask with the spare bit and NO kind (so it matches no
+   // event, and a node that does not know it sends nothing for it), the
+   // account as `user` (none for a guest, whom no event ends), the bound
+   // of the expiry as `sub` and the block as `from`.
+   std::vector<UiEventFilter> given(const EventSocket& socket)
+   {
+      auto result = socket.filters;
+      if (!result.empty() && !socket.token.empty())
+         result.push_back({SystemService::Accounts::service,
+                           eventSpareBit | SystemService::AuthSeqMoved::eventBit, socket.user,
+                           socket.until, socket.from});
+      return result;
    }
 
    // Closes a socket whose token the node does not take, and says so in
@@ -45,6 +95,18 @@ namespace
    {
       to<XHttp>().send(socket, closePayload(tokenNotTakenCode, tokenNotTakenReason),
                        WebSocketFlags::close);
+   }
+
+   // Closes a socket of this service from a run that is not the socket's
+   // own (tokenRetired: the run of the request that gives a token up). The
+   // socket may be closing by itself by then, and a send to it would fail
+   // that run: so the run first asks to hold the socket open. Where that
+   // is refused the socket is on its way out and nothing is to be done.
+   void closeFromOutside(std::int32_t socket)
+   {
+      if (socketSetFlags(socket, SocketFlags::lockClose, SocketFlags::lockClose) != 0)
+         return;
+      closeTokenNotTaken(socket);
    }
 
    // The number of the head block: the block an answer is read at. A call
@@ -157,8 +219,9 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       to<XHttp>().asyncClose(socket);
       return;
    }
-   // To tell whether this message changed what the socket receives
-   const auto before = psio::to_pssz(row->filters);
+   // To tell whether this message changed what the node is given for
+   // the socket
+   const auto before = psio::to_pssz(given(*row));
    // ... and whether it changed who the socket is
    const auto wasUser  = row->user;
    const bool wasGuest = row->guest;
@@ -169,11 +232,15 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       row->user  = {};
       row->guest = false;
       row->token.clear();
+      row->tokenId.clear();
+      row->until = 0;
+      row->from  = 0;
    }
    else if (request.token)
    {
       // Checked as the same token on a request to this host would be
-      auto session = sessionOf(row->host, *request.token);
+      auto  bound   = sessionOf(row->host, *request.token);
+      auto& session = bound.session;
       if (!session.identified())
       {
          // Not "nobody instead": the client believes it is reading as an
@@ -189,7 +256,18 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       // the account it was made under, where it is kept (below).
       row->user  = session.user.value_or(AccountNumber{});
       row->guest = !session.user;
-      row->token = *request.token;
+      // THE SOCKET IS HELD TO THIS TOKEN from here on, and to no other
+      // (gofractally/psibase#3381): a close for an ended sign-in speaks of
+      // the token the socket was last given. The token it has, said
+      // again, leaves what was kept of it as it is.
+      if (row->token != *request.token)
+      {
+         row->token   = *request.token;
+         row->tokenId = std::move(bound.id);
+         row->until   = static_cast<std::uint32_t>(
+             std::clamp<std::int64_t>(bound.exp, 0, std::numeric_limits<std::uint32_t>::max()));
+         row->from = headBlock() + 1;
+      }
    }
    else if ((request.subscribe || request.query) && !row->token.empty())
    {
@@ -210,7 +288,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       //
       // A message that only unsubscribes asks for nothing to be read as
       // anybody. It gets no look, and is applied below.
-      if (!sessionOf(row->host, row->token).identified())
+      // (Past the bound kept with the token the look is not needed.)
+      if (expired(*row) || !sessionOf(row->host, row->token).session.identified())
       {
          closeTokenNotTaken(socket);
          return;
@@ -256,8 +335,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    {
       for (const auto& filter : *request.subscribe)
       {
-         std::uint64_t mask = (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
-                              (filter.mask.value_or(eventTypeBits) & eventTypeBits);
+         std::uint64_t mask = maskOf(filter.kinds, filter.mask);
          if (!mayRead(filter.service, mask))
          {
             to<XHttp>().asyncClose(socket);
@@ -270,8 +348,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    if (request.query)
    {
       const auto&   q    = *request.query;
-      std::uint64_t mask = (std::uint64_t{q.kinds.value_or(0xff)} << eventKindShift) |
-                           (q.mask.value_or(eventTypeBits) & eventTypeBits);
+      std::uint64_t mask = maskOf(q.kinds, q.mask);
       if (!mayRead(q.service, mask))
       {
          to<XHttp>().asyncClose(socket);
@@ -308,21 +385,44 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
       row->filters.push_back({q.service, mask, row->user, q.sub, block + 1});
    }
-   check(row->filters.size() <= maxUiEventFilters, "Too many subscriptions");
+   // (the end filter is one of the filters the node counts)
+   auto wanted = given(*row);
+   check(wanted.size() <= maxUiEventFilters, "Too many subscriptions");
    PSIBASE_SUBJECTIVE_TX
    {
       table.put(*row);
    }
-   // A message that leaves the socket's filters as they were changes
-   // nothing on the node
-   if (psio::to_pssz(row->filters) == before)
+   // A message that leaves what the node is given for the socket as it
+   // was changes nothing on the node. (A renewed token does change it:
+   // the end of the socket's sign-in is another.)
+   if (psio::to_pssz(wanted) == before)
       return;
    // The node takes the whole set each time; it replaces the socket's
    // subscription between two blocks, so nothing already subscribed to is
    // missed, and what goes on is not sent again. It fails on a node that
    // keeps no events: nothing to wait for.
-   if (!subscribe(socket, row->filters))
+   if (!subscribe(socket, std::move(wanted)))
       to<XHttp>().asyncClose(socket);
+}
+
+void XEvents::tokenRetired(std::string id)
+{
+   check(getSender() == RTransact::service, "Wrong sender");
+   // (a socket that holds no token has no id, and none is retired under none)
+   if (id.empty())
+      return;
+   std::vector<std::int32_t> held;
+   auto                      table = open<EventSocketTable>();
+   PSIBASE_SUBJECTIVE_TX
+   {
+      held.clear();
+      for (auto row : table.getIndex<1>().subindex(id))
+         held.push_back(row.socket);
+   }
+   // Each is closed as a socket is whose own message brings a token the
+   // node does not take: its row goes when the socket has closed (close).
+   for (auto socket : held)
+      closeFromOutside(socket);
 }
 
 void XEvents::close(std::int32_t socket)

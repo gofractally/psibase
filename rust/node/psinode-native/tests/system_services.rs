@@ -63,6 +63,8 @@ struct Chain {
     system_context: Rc<SystemContext>,
     writer: WriterPtr,
     revision: ConstRevisionPtr,
+    /// The events of the block of the last action run by itself (`act_in`)
+    events: Vec<psinode_native::block_context::EmittedEvent>,
 }
 
 impl Chain {
@@ -118,6 +120,7 @@ impl Chain {
             system_context,
             writer,
             revision,
+            events: Vec::new(),
         };
         let service = |name: AccountNumber, flags: u64, code: Vec<u8>| {
             GenesisService::of_module(name, flags, 1, &code)
@@ -329,6 +332,7 @@ impl Chain {
             }
         };
         drop(tc);
+        self.events = bc.events.borrow().clone();
         self.finish(bc);
         answer
     }
@@ -807,6 +811,26 @@ use psibase::services::accounts::{Account, NewAccountMode};
 
 fn acc(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
     chain.call(sender, "accounts", method, args)
+}
+
+/// The accounts whose `authSequence` the last action said moved
+/// (gofractally/psibase#3381): the accounts service's UI events in that
+/// action's block, in order. Each is the event of bit 3 (`AuthSeqMoved`),
+/// names one account and is for that account alone.
+fn auth_seq_moved(chain: &Chain) -> Vec<AccountNumber> {
+    chain
+        .events
+        .iter()
+        // (a UI event: kind 0)
+        .filter(|e| e.service == account("accounts") && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("an event the node takes");
+            assert_eq!(event.r#type, 1 << 3);
+            let (said,): (AccountNumber,) = psio::from_pssz(&event.data).unwrap();
+            assert_eq!(event.readers, Some(vec![said]), "for the account alone");
+            said
+        })
+        .collect()
 }
 
 fn new_account(
@@ -1385,6 +1409,8 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         nothing
     );
+    // ... and says that the number moved, to the account
+    assert_eq!(auth_seq_moved(&chain), [account("alice")]);
     assert_eq!(
         get_account(&mut chain, "alice"),
         Some((account("alice"), account("auth-none"), 1, 5))
@@ -1408,6 +1434,8 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         nothing
     );
+    // (nothing moved, and nothing is said)
+    assert_eq!(auth_seq_moved(&chain), []);
     assert_eq!(
         get_account(&mut chain, "alice"),
         Some((account("alice"), account("auth-none"), 1, 5))
@@ -1421,6 +1449,7 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         nothing
     );
+    assert_eq!(auth_seq_moved(&chain), [account("alice")]);
     assert_eq!(
         get_account(&mut chain, "alice"),
         Some((account("alice"), account("auth-none"), 2, 5))
@@ -1446,11 +1475,15 @@ fn accounts_its_rows_checks_and_texts() {
         "account zed does not exist",
     );
     assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
+    // (frozen: its auth service is set, so its number moves)
+    assert_eq!(auth_seq_moved(&chain), [account("longname1")]);
     assert_eq!(
         get_account(&mut chain, "longname1"),
         Some((account("longname1"), account("auth-none"), 1, 0))
     );
     assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
+    // (frozen already: nothing moves)
+    assert_eq!(auth_seq_moved(&chain), []);
     assert_eq!(
         get_account(&mut chain, "longname1"),
         Some((account("longname1"), account("auth-none"), 1, 0))
