@@ -332,9 +332,9 @@ fn an_authors_defer_start_changes_nothing() {
 /// Custom sections an author can write, by their names: the two of which
 /// the compiler refuses a module, the two the node writes itself (of a
 /// length the compiler refuses, and of the right one), those the compiler
-/// reads where it is set to (the names of functions, debugging
-/// information, branch hints: one that admission reads too, and holds to
-/// its form), and two it reads nowhere.
+/// reads (the names of functions on every engine; debugging information
+/// and branch hints where it is set to: one that admission reads too, and
+/// holds to its form), and two it reads nowhere.
 fn authors_sections() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("webidl-bindings", vec![]),

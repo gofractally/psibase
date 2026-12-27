@@ -80,12 +80,13 @@ fn leb_u32(bytes: &[u8], mut at: usize) -> Result<(usize, usize), String> {
 /// its form). The engine's compiler reads custom sections by their names:
 /// it refuses a module that has a `webidl-bindings` or a
 /// `wasm-interface-types`; it holds every `psizam.stack-costs` to the
-/// number of the module's functions; it takes `psizam.defer-start`; and
-/// where an engine is set to, it reads `name`, the `.debug_` sections and
-/// `metadata.code.branch_hint`. So that none of it is ever a node's
-/// answer, the compiler is handed none of it: every section of id 0 is
-/// left out, whatever its name, but the one that admission judged and the
-/// run needs. Every other section is handed on as it is, in its place.
+/// number of the module's functions; it takes `psizam.defer-start`; it
+/// reads `name` on every engine; and where an engine is set to, it reads
+/// the `.debug_` sections and `metadata.code.branch_hint`. So that none of
+/// it is ever a node's answer, the compiler is handed none of it: every
+/// section of id 0 is left out, whatever its name, but the one that
+/// admission judged and the run needs. Every other section is handed on
+/// as it is, in its place.
 ///
 /// What is stored, and the id of code, are of the module as its author
 /// wrote it: this is of what a compiler is handed, and of nothing else.

@@ -790,7 +790,13 @@ block, a loop or an `if`; the type of a `select` that states one. As a reference
 the type of a table's elements, and the type an element segment states. And as the type
 `ref.null` is the null of, in a function and in a constant expression (the value of a
 global, an item of an element segment). The refusal comes where the type is read, before
-anything the type is checked against. With none of those a module has no value of the
+anything the type is checked against, but in three places, where a rule of admission
+that is older than this one is asked first and refuses the module in words of its own:
+a table whose elements are of the type is refused as every table that is not of funcref
+is; an imported global or table of the type as everything imported that is no function
+is; and `ref.null` of the type, written where a constant expression is to give a number
+(the offset of a segment is such a place), as any `ref.null` there is. Such a module is
+refused all the same. With none of those a module has no value of the
 type: no host function takes or gives one, and a module imports nothing but functions.
 (Why: a value of the type could be the null alone, so the type gives an author nothing;
 and the engine keeps what an external reference refers to in a heap of its collector. A
@@ -886,15 +892,20 @@ the stack cost of each function from a section `psizam.stack-costs`, and the wor
 hold a module's start function back from a section `psizam.defer-start`: the node
 writes both itself, after everything a module holds, and the compiler holds EVERY
 section of the first name to one cost of four bytes for each function, an author's with
-the node's. And where an engine is set to, it reads the names of functions (`name`),
-debugging information (the sections whose names begin `.debug_`) and the branch hints.
+the node's. It reads the names of functions (`name`) on every engine. And where an
+engine is set to, it reads debugging information (the sections whose names begin
+`.debug_`) and the branch hints.
 So A NODE HANDS THE COMPILER A MODULE WITHOUT ITS AUTHOR'S CUSTOM SECTIONS: every section
 of id 0 is left out, whatever its name, whatever it holds and wherever it stands, but
 `psizam.execution`, which admission judged and the run needs; every other section is
 handed on as it is, in its place; and the node's own two come after them. This is of
-every code, a service's as a claim's, on every engine of a node. A module with a custom
-section of its author's is therefore taken and run as the same module without it: the
-same result, and for a claim the same count. What is STORED is the module as its author
+every code, a service's as a claim's, on every engine of a node. A module that
+admission admits is therefore taken and run as the same module without its author's
+custom sections: the same result, and for a claim the same count. (Admission itself
+refuses a module for a custom section in the two ways said above, a name that is not
+UTF-8 or is over the limit, and branch hints that do not read: that is its own
+judgment of the bytes as they are stored, and no compiler's.) What is STORED is the
+module as its author
 wrote it, and the id of code is the hash of those bytes (section 5): two modules that
 differ in a custom section alone are two codes with two ids that run alike. The limits
 on a module, on the length of a custom section's name among them, are asked of the
