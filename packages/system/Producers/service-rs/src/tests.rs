@@ -1460,8 +1460,6 @@ fn what_cannot_be_decided_is_refused(chain: psibase::Chain) -> Result<(), psibas
     propose(&chain, A, set_of(false, &[A, D, D])).match_error("dave is named twice")?;
     propose(&chain, A, set_of(false, &[A, X]))
         .match_error("xavier is not a registered candidate")?;
-    propose(&chain, A, Change::SnapshotInterval(3_600))
-        .match_error("the snapshot interval is not decided here yet")?;
 
     let long = "a".repeat(257);
     register(&chain, X, &long).match_error("the node address is at most 256 bytes")?;
@@ -1922,5 +1920,51 @@ fn producers_reach_a_root_owned_account_by_two_run_as(
         .runAs(as_the_joint_account(7_200), vec![])
         .match_error(NOT_AUTHORIZED)?;
     assert_eq!(snapshot_interval(&chain), Some(3_600));
+    Ok(())
+}
+
+/// S24. THE SNAPSHOT INTERVAL IS DECIDED, by the route S18 holds: the
+/// vote that carries `SnapshotInterval(seconds)` has this service ask
+/// Transact to run, as the joint account, a second `runAs` that runs
+/// Transact's `setSnapTime` as `transact`. Until that vote nothing of
+/// Transact's has changed; with it the interval is the one decided, in
+/// that transaction, and the decision is a result like any other.
+///
+/// Where the road is closed (`transact` no longer under `root`) the
+/// vote that would decide is refused whole, in Transact's words: the
+/// interval is what it was and the decision is open with the votes it
+/// had.
+///
+/// Fault it catches: the change recorded as made and nothing asked of
+/// Transact (the result says "applied" and the interval is what it was).
+#[psibase::test_case(packages("Producers"))]
+fn the_snapshot_interval_is_decided(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    assert_eq!(snapshot_interval(&chain), Some(0));
+
+    let id = propose(&chain, A, Change::SnapshotInterval(3_600)).get()?;
+    assert_eq!(snapshot_interval(&chain), Some(0));
+    assert_eq!(decision(&chain, id).map(|open| open.yes), Some(vec![A]));
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(snapshot_interval(&chain), Some(3_600));
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    // (no change of the producers is asked for by it)
+    assert_eq!(pending(&chain), None);
+
+    // The road closed: `transact` is owned by an account nobody stands
+    // behind.
+    let nobody = account!("nobodys");
+    accounts::Wrapper::push(&chain)
+        .newAccount(nobody, AUTH_NONE, NewAccountMode::RequireNew)
+        .get()?;
+    auth_delegate::Wrapper::push_from(&chain, TRANSACT)
+        .setOwner(nobody)
+        .get()?;
+    let id = propose(&chain, A, Change::SnapshotInterval(7_200)).get()?;
+    vote(&chain, B, id, YES).match_error(NOT_AUTHORIZED)?;
+    assert_eq!(snapshot_interval(&chain), Some(3_600));
+    assert_eq!(decision(&chain, id).map(|open| open.yes), Some(vec![A]));
+    assert_eq!(ended(&chain, id), None);
     Ok(())
 }
