@@ -38,17 +38,28 @@ pub const MAX_EVENT_DATA: usize = 2048;
 /// producers send do not fit.
 pub const BLOCK_SIZE: (u32, u32) = (65_536, 8 << 20);
 /// How deep one service calls into another ([`Change::MaxCallDepth`]):
-/// the node's own bounds.
+/// the node's own bounds. The largest upgrade nests 8 calls where it
+/// was measured (the service's test of it), so it is made at the least
+/// with none to spare.
 pub const CALL_DEPTH: (u32, u32) = (ConfigRow::CALL_DEPTH_FLOOR, ConfigRow::CALL_DEPTH_CEILING);
 /// The services one transaction calls ([`Change::MaxServices`]): the
 /// node's own bounds. (While services are called in every transaction
-/// Transact asks for more than the least, and says so itself.)
+/// Transact asks for more than the least, and says so itself.) The
+/// largest upgrade called 13 where it was measured.
 pub const SERVICES: (u32, u32) = (
     ConfigRow::SERVICES_PER_TRANSACTION_FLOOR,
     ConfigRow::SERVICES_PER_TRANSACTION_CEILING,
 );
-/// The least UI events of a block ([`Change::MaxUiEvents`]).
-pub const MIN_UI_EVENTS: u32 = 256;
+/// The least UI events of a block ([`Change::MaxUiEvents`]). A block
+/// that takes fewer than one transaction emits has no room for that
+/// transaction, ever. The largest upgrade (32 accounts, four code files
+/// each, an older folder taken out of every account's files) emitted
+/// 291 where it was measured: of each account four said by the file
+/// store and five by SetCode, and three of this service. This is the
+/// next power of two over twice that; the service's test of the
+/// largest upgrade runs with the limit at this value and holds it to
+/// twice what that upgrade emits.
+pub const MIN_UI_EVENTS: u32 = 1_024;
 /// The most events of a block, UI and history together (the node's
 /// bound): the most UI events a decision may set is this less the
 /// history events the chain allows when the decision is counted.
