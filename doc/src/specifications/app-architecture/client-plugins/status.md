@@ -27,6 +27,14 @@ Each row links to the page with the details.
 | Packaging of `/client/client-plugin.wasm` in app packages | built: the build puts each app's client plugin where its package takes its site files from | `rs-test-client-plugin-imports` checks the built plugins' imports | [Module boundary and versioning](modules.md#the-wasm-boundary) |
 | Desktop host `gupsi` | not built | none | [Overview](../client-plugins.md#dev-status) |
 
+## Publishing a site from PsiDE
+
+PsiDE asks Accounts, Files and optionally App Store to approve the release in their own views before it opens a shared transaction. Accounts fronts setcode, Files checks the staged folder and activates it, and App Store can append a strict listing. PsiDE submits once. The broker checks who can append actions. PsiDE is responsible for including the complete sequence.
+
+- The broker tests in \`rust/psibase_broker/tests/atomic_publication.rs\` cover handle ownership, participant permissions and submission. The Supervisor consent suite checks the signing policy.
+- In the pinned PsiDE checkout, [the publication tests](https://github.com/gofractally/pside/blob/d826afb24f538d63d5bceb1883cdbee63da0d756/docs/publication.md) run the four Wasm plugins through the broker using simulated host services. They also test the live sandbox and build its debugger variant.
+- The App Store service tests named \`a_failed_listing_rolls_back\` use signed transactions in an isolated chain. When testing changes to both Files and App Store, load both freshly built package indexes ahead of the default kit. Building two packages alone leaves each test runner with its own local index and the installed peer.
+
 ## Live queries
 
 | Area | Built | Tested | Details |
