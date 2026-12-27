@@ -41,10 +41,13 @@ mod pql;
 mod provider_cli;
 mod pside_agent;
 mod pside_build;
+mod pside_debug;
 mod pside_deploy;
 mod pside_deps;
 mod pside_jobs;
 mod pside_local;
+mod pside_locate;
+mod pside_profile;
 mod pside_ui;
 mod pside_verify;
 mod reflect;
@@ -1295,6 +1298,8 @@ async fn run(cli: Cli) -> Result<()> {
                         "agent" => return pside_agent::run(&pside_local::defaults(args)),
                         "build" => return pside_build::run(&pside_local::defaults(args)),
                         "verify" => return pside_verify::run(&pside_local::defaults(args)),
+                        "debug" => return pside_debug::run(&pside_local::defaults(args)),
+                        "locate" => return pside_locate::run(&pside_local::defaults(args)),
                         "deploy" => return pside_deploy::run(args),
                         "test-ui" | "efficiency" => {
                             return pside_ui::run(

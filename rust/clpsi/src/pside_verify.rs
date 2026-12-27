@@ -27,6 +27,8 @@ struct Args {
     sdk: PathBuf,
     #[command(flatten)]
     jobs: super::pside_jobs::Jobs,
+    #[command(flatten)]
+    selection: super::pside_profile::Selection,
     /// Show full per-file results as JSON.
     #[arg(long, default_value = "text", value_parser=["json","text"])]
     report: String,
@@ -167,12 +169,18 @@ fn command(args: &Args, executable: &Path) -> Result<Command> {
     if network.is_some() {
         allow_network(&mut child, executable, &sdk, true)?;
     }
+    let configured = bundle.as_ref().is_some_and(|dir| {
+        dir.is_dir()
+            && (dir.join("build-profile.json").exists()
+                || dir.join("source/build-profiles.json").exists())
+    });
     child.arg(helper).arg("verify");
     if let Some(url) = network {
         child.arg(&args.bundle).arg("--network").arg(url);
     } else if let Some(path) = bundle {
         child.arg(path);
     }
+    args.selection.forward(&mut child, &sdk, configured)?;
     child.args(["--report", "json"]);
     Ok(child)
 }
@@ -220,6 +228,14 @@ pub(super) fn run(words: &[String]) -> Result<()> {
     })?;
     let ok = result.status.success()
         && matched(&report)
+        && args.selection.matches(
+            &report["buildProfile"],
+            report["files"].as_array().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|row| row["path"] == "build-profile.json")
+            }),
+        )
         && args.bundle.strip_prefix('@').is_none_or(|name| {
             report["account"] == name
                 && report["cid"]
@@ -234,6 +250,9 @@ pub(super) fn run(words: &[String]) -> Result<()> {
     } else {
         if let Some(summary) = report["summary"].as_str() {
             println!("{}", clean(summary));
+        }
+        if let Some(name) = report["buildProfile"]["name"].as_str() {
+            println!("profile   {}", clean(name));
         }
         let jobs = &report["jobs"];
         if let (Some(limit), Some(peak), Some(fallbacks)) = (
@@ -314,12 +333,51 @@ mod tests {
     }
 
     #[test]
+    fn verify_requires_a_capable_sdk_and_forwards_only_explicit_profiles() {
+        use crate::pside_build::Scratch;
+        use std::fs;
+        let root = Scratch::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let sdk = root.0.join("sdk");
+        let bundle = root.0.join("bundle");
+        fs::create_dir(&sdk).unwrap();
+        fs::create_dir(&bundle).unwrap();
+        fs::write(sdk.join("pside.mjs"), "").unwrap();
+        let parse = |extra: &[&str]| {
+            Args::try_parse_from(
+                [
+                    "verify",
+                    bundle.to_str().unwrap(),
+                    "--sdk",
+                    sdk.to_str().unwrap(),
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+            .unwrap()
+        };
+        let cmd = |extra: &[&str]| command(&parse(extra), Path::new("/node"));
+        assert!(cmd(&[]).is_ok());
+        assert!(cmd(&["--profile=debug"]).is_err());
+        fs::write(bundle.join("build-profile.json"), "{}").unwrap();
+        assert!(cmd(&[]).is_err());
+        fs::write(sdk.join("build-profiles.mjs"), "").unwrap();
+        assert!(!cmd(&[]).unwrap().get_args().any(|s| s == "--profile"));
+        let explicit = cmd(&["--profile=release"]).unwrap();
+        let words = explicit
+            .get_args()
+            .map(|s| s.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(words.ends_with(&["--profile", "release", "--report", "json"]));
+    }
+
+    #[test]
     fn require_an_explicit_network_for_app_store() {
         let mut args = Args {
             bundle: "@tickets".into(),
             network: None,
             sdk: "/trusted".into(),
             jobs: Default::default(),
+            selection: Default::default(),
             report: "json".into(),
         };
         assert!(remote(&args).is_err());
@@ -381,6 +439,7 @@ mod tests {
             "--node",
             "--out",
             "--report=other",
+            "--profile=other",
         ] {
             assert!(
                 Args::try_parse_from(["verify", "bundle.zip", "--sdk", "/trusted", opt]).is_err()

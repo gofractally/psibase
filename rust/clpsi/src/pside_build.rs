@@ -19,7 +19,7 @@ use std::{
 struct Args {
     /// A local project with pside.json in its root.
     project: PathBuf,
-    /// New release directory outside the project. Existing files are never replaced.
+    /// New output directory outside the project. Existing files are never replaced.
     #[arg(long)]
     out: PathBuf,
     /// Absolute path to the trusted local PsiDE installation.
@@ -27,6 +27,8 @@ struct Args {
     sdk: PathBuf,
     #[command(flatten)]
     jobs: super::pside_jobs::Jobs,
+    #[command(flatten)]
+    selection: super::pside_profile::Selection,
     /// Bypass the compiler cache for this build. Verify always builds clean.
     #[arg(long)]
     clean: bool,
@@ -365,6 +367,8 @@ fn build(args: Args) -> Result<()> {
         .arg(&source)
         .arg("--out")
         .arg(&release);
+    let configured = source.join("build-profiles.json").try_exists()?;
+    args.selection.forward(&mut cmd, &sdk, configured)?;
     if clean_build {
         cmd.arg("--clean");
     }
@@ -392,6 +396,7 @@ fn build(args: Args) -> Result<()> {
             && release.join("psibase.json").symlink_metadata()?.is_file(),
         "the SDK did not produce a complete release"
     );
+    args.selection.check_output(&release, configured)?;
     install(&release, &dest)
         .context("installing the new release without overwriting existing files")?;
     print!("{}", clean(&status.stdout));
@@ -408,6 +413,22 @@ pub(super) fn run(words: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_profile_is_a_single_named_choice() {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(
+                ["build", "app", "--out", "out", "--sdk", "/sdk"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--profile", "debug"]).is_ok());
+        assert!(parse(&["--profile=release"]).is_ok());
+        assert!(parse(&["--profile", "debug", "--profile", "release"]).is_err());
+        assert!(parse(&["--profile", "-Copt-level=1"]).is_err());
+        assert!(parse(&["--profile=dev"]).is_err());
+    }
 
     #[test]
     fn accepts_bounded_job_limits_and_documents_short_option() {
@@ -502,6 +523,7 @@ mod tests {
         let args = |project: &Path, out: PathBuf| Args {
             sdk: sdk.clone(),
             jobs: Default::default(),
+            selection: Default::default(),
             project: project.to_path_buf(),
             out,
             clean: false,

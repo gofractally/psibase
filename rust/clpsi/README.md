@@ -889,6 +889,36 @@ the app plugin. The legacy commands `clpsi pside test tickets` and
 exist in the working directory. Prefix a project name with `./` to select
 the local test driver unconditionally.
 
+## Reproducible Debug and Release builds
+
+A profile-aware PsiDE SDK reads the optional `build-profiles.json` file beside `pside.json`. Commit it to share defaults with the editor and other builders. For example, this project favors source-level debugging during development and a small Release module.
+
+```json
+{
+  "default": "debug",
+  "debug": { "optLevel": "0" },
+  "release": { "optLevel": "s" }
+}
+```
+
+The available levels are `0`, `1`, `2`, `3`, `s` and `z`. Level 0 is the clearest choice for stepping through source. Optimizers can inline code or merge instructions from several lines. The selected level applies to project code. The SDK's precompiled dependencies retain their own build settings.
+
+```sh
+export CLPSI_PSIDE_SDK=/absolute/path/to/PsiDE
+clpsi pside build ./my-app --out ./debug --profile debug
+clpsi pside build ./my-app --out ./release --profile release
+clpsi pside debug ./my-app --module site/tables.wasm --method tables --args '[13,6]' --breakpoint services/demo.cpp:6
+clpsi pside verify ./debug
+clpsi pside verify ./release --profile release
+clpsi pside locate ./debug --module site/tables.wasm --offset 0x123
+```
+
+Debug traces one standalone Wasm export and shows the source location of a breakpoint or trap. Supply a project-relative breakpoint path and line. Omit `--args` for a method with no arguments. Pass i64 arguments as strings such as `"42n"`. The local command uses a private source snapshot, its SDK and the compiler cache. The combined compile and trace has a two-minute limit. Use the editor's Debug panel for plugin and service scenarios.
+
+For an existing trap, replace the module path and byte offset with those in the failing Wasm stack frame. The offset can be decimal or hexadecimal. The lookup reads a local build directory or ZIP in a read-only Node process.
+
+Build uses the project default when `--profile` is omitted. Projects without configuration default to Release. The two profiles use separate compiler cache entries. Debug builds and configured releases include `build-profile.json` in their output. Verify reads the recorded selection and rebuilds cleanly. Its optional `--profile` requires a match, so a release check can reject a Debug bundle. For an SDK without profile support, omit the profile flag and use an unconfigured project.
+
 ## Parallel application builds and verification
 
 From a prepared PsiDE SDK directory with Node 22.13 or later, choose a new

@@ -54,9 +54,8 @@ fn origin(cli: &Cli, session: &Session) -> Result<Node> {
 fn local_only(words: &[String]) -> bool {
     match words {
         [app, action, rest @ ..] if app == "pside" => match action.as_str() {
-            "audit" | "build" | "deps" | "test-ui" | "efficiency" | "help" | "-h" | "--help" => {
-                true
-            }
+            "audit" | "build" | "debug" | "locate" | "deps" | "test-ui" | "efficiency" | "help"
+            | "-h" | "--help" => true,
             "test" => !crate::pside_local::legacy(rest),
             "agent" | "verify" => !rest
                 .iter()
@@ -221,6 +220,10 @@ mod tests {
         assert!(skip("github help"));
         assert!(skip("pside agent --project repo --tool git-log"));
         assert!(skip("pside test ./project"));
+        assert!(skip(
+            "pside debug ./project --module test.wasm --method run"
+        ));
+        assert!(skip("pside locate ./debug --module test.wasm --offset 14"));
         assert!(!skip("pside agent --network https://example.invalid"));
         assert!(!skip("github repo owner/repository"));
         assert!(!skip("ai ask model prompt"));

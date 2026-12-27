@@ -13,8 +13,10 @@ const HELP: &str = "Usage: clpsi pside COMMAND [ARGS]
 Local commands use the installed PsiDE SDK, CLPSI_PSIDE_SDK or --sdk /absolute/path
   test [DIR]             Run the editor's project tests (default: current directory)
   audit [DIR]            Review project source and show coding standards
-  build DIR --out DIR    Build into a new release directory
-  verify BUNDLE          Verify a release or network listing
+  build DIR --out DIR    Build a new directory with optional --profile debug|release
+  verify BUNDLE          Rebuild a bundle and optionally require --profile debug|release
+  debug DIR              Run one local Wasm method with source lines
+  locate BUNDLE          Map --module FILE --offset BYTE to a debug source line
   deps ACTION DIR        Manage project dependencies
   agent                  Use the coding assistant or local project tools
   test-ui [DIR]          Run the original browser scenario harness
