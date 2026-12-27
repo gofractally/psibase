@@ -11,13 +11,12 @@
 //
 // THE RULE. A transaction for a page of app `p` as user `u` is signed iff
 //   - every action's SENDER is `u` (read from the bytes), there is at least
-//     one action that is not fuel, and the key store has `p` entered as `u`;
-//   - the FUEL prefix, if any, is exactly what FUEL below allows; and
+//     one action, and the key store has `p` entered as `u`; and
 //   - EXACTLY ONE of:
-//     OWN        `confirm` false, no `under`: every non-fuel action's
+//     OWN        `confirm` false, no `under`: every action's
 //                service is `p`, or a service whose FRONT is `p` (below).
 //     STANDING   `confirm` false, `under` = s (an app's name, not `p`):
-//                every non-fuel action's service is s; s is not on the
+//                every action's service is s; s is not on the
 //                DENYLIST; s is not the file store (its `under` is AN
 //                APP'S FOLDER, below, and nothing else); and the key store
 //                has s entered as `u` too (a kept grant needs its app's
@@ -29,7 +28,7 @@
 //     JOINED     `confirm` false, no `under`, `joined` = a list of
 //                (service s, how) that is not empty (gofractally/
 //                psibase#2463): a transaction SEVERAL APPS' PLUGINS BUILT.
-//                Every non-fuel action's service is `p` or one of the
+//                Every action's service is `p` or one of the
 //                listed s (or a service whose FRONT is one of them); every
 //                listed s has an action, is an app, is not `p`, is named
 //                once, names no front (it is its front that joins), and is
@@ -56,7 +55,7 @@
 //                plugin sent it of its own accord by `submit_under`, with
 //                words). Signed only if the person switched "Background
 //                transactions" ON for `p` (`stores.background`, read
-//                now, for `u`); NO FUEL PREFIX (`fuel` 0); every action's
+//                now, for `u`); every action's
 //                service is `p` (or a service whose FRONT is `p`); `p` is
 //                not on the DENYLIST; the words are plain and short; nothing
 //                is published with it; and ONLY FROM A PAGE THE DOCK
@@ -88,20 +87,9 @@
 //     carries (`shell` is the dock's, by the word of whoever read the
 //     page's ORIGIN). From the app's page at its own address it is refused
 //     (`notTold`): telling is a condition of sending.
-// What it never carries: another service's action, a FUEL prefix (below),
+// What it never carries: another service's action,
 // an account-control service's action, evidence, a joined service, a
 // publication, a question.
-//
-// NO FUEL IN THE BACKGROUND (the owner's rules: "no app drains beyond the
-// user limit", gofractally/psibase#2531, and "unasked signing needs
-// pre-approval"). The switch allows the app's OWN actions. A refill is a
-// transfer of the person's tokens, and nothing buys one while nobody is
-// there: a background transaction runs on the fuel the account has. One the
-// broker put a fuel prefix on (`fuel` > 0: a refill would be needed) is
-// REFUSED whole, in the pinned shape or not, in words the plugin can show
-// (`NEEDS_FUEL`: "it needs fuel: ..."), before the auto-fill setting or the
-// switch is read. This changes when an app has a fuel budget of its own
-// (#2531): the prefix is then held to that budget.
 //
 // WHOSE THE DECISION IS (the owner's ruling). A standing permission is the
 // CLIENT PLUGIN's that keeps it: the plugin of s wrote it down when the
@@ -118,7 +106,7 @@
 // for its own service's actions, and those of a service it is the front
 // of, and for no other); that s is entered as `u`; which services may be
 // spoken for this way at all (the DENYLIST, FRONT, `JOINABLE_GUARDED`);
-// and the pinned shapes (fuel, an app's folder, the publication suffix).
+// and the pinned shapes (an app's folder, the publication suffix).
 //
 // A PAGE THAT NAMES THE APP IT SPEAKS FOR (`shell`; ./shell.ts says why the
 // dock alone may). The frame that read the page's ORIGIN says, as `shell`,
@@ -180,34 +168,10 @@
 // host, since its first piece would stand at claim 0, where the signer's
 // claim is read.
 //
-// FUEL is the one case where another service's action is signed unasked.
-// `fuel` leading actions (the broker's count of what it obtained from the
-// fuel app's plugin) are accepted only if they conform to the PINNED
-// SHAPE, checked from the bytes alone:
-//   exactly two actions, in this order, each sent by `u`:
-//     1. tokens `transfer(token_id, from, to, amount, memo, data,
-//        flags, terms)` with from = { u, u, kind 0, tag 0 } (the user's
-//        own balance), to = { vserver, u, kind 31, tag 0 } (the user's
-//        OWN fuel escrow), 0 < amount <= the capacity of the user's own
-//        auto-fill setting on the chain, which must be ON (threshold
-//        percent not 0), token_id = the network's billing token,
-//        data empty, flags 0, terms 0 (nothing stated), the memo EXACTLY `FUEL_MEMO` (the
-//        text the resource app's plugin writes: no text a page chose);
-//     2. vserver `refresh_res()` with no arguments (the one byte 00
-//        that packing no arguments gives);
-//   and no other action of vserver later in the transaction.
-// THE SHAPE IS THE PROTECTION, and the only one. Nothing here compares the
-// prefix with a copy "the host obtained": the host that checks (a worker,
-// a frame, the key store's side) is handed the prefix inside the same
-// request it checks, so such a comparison would compare the prefix with
-// itself. That the broker obtained these actions from the fuel app's
-// plugin, and not from a plugin on the page's chain, is the BROKER's word
-// (`fuel`); the check does not rest on it: whatever is marked as fuel must
-// be these two actions with these arguments, whoever made them.
-// Why that is safe: both actions move the user's own tokens to the user's
-// own fuel and raise the user's own limits, by an amount the user's own
-// setting on the chain bounds; nobody else gains, and a user who has not
-// turned auto-fill on is never refilled.
+// NO ACTION LEADS A TRANSACTION BY ANOTHER RULE THAN ITS BRANCH'S. The host
+// names no service whose actions may stand in front of what the plugins
+// built: whatever the first actions are, each is judged as every other
+// action of the transaction is, by the one branch above.
 //
 // AN APP'S FOLDER IN THE USER'S FILES (`under` = the file store): the one
 // case where another service's actions are signed unasked with nothing kept
@@ -217,8 +181,8 @@
 // ends like any other; packages/user/Ipfs/service/src/apps.rs), and THE
 // CHAIN CHECKS IT in the very transaction: `setAppPath` is refused with no
 // grant and over the quota, and the transaction with it. So what is signed
-// is held to a PINNED SHAPE, from the bytes alone, as fuel is:
-//   every non-fuel action is the file store's;
+// is held to a PINNED SHAPE, from the bytes alone:
+//   every action is the file store's;
 //   the LAST is `setAppPath(app, path, id)` with app = `p`, THE PAGE'S OWN
 //     APP (an app's page reaches its own folder and no other app's), or
 //     `setAppPathIf(app, path, id, was)` with the same app: the same write,
@@ -276,10 +240,10 @@ import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { checkerAccounts } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import type { OwnKeys } from "./app-keys";
-import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
+import { WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { type NotEntered, failure, markNotEntered } from "./failure";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -406,8 +370,6 @@ export type Claims = {
     opener: string;
     /** The broker's `under`: the service whose own plugin built the actions and said its standing permission covers them. */
     under: string | undefined;
-    /** The broker's `fuel`: how many leading actions it obtained from the fuel app's plugin. */
-    fuel: number;
     /** The broker's `confirm`: the user is to be asked. */
     confirm: boolean;
     /**
@@ -431,20 +393,9 @@ export type Claims = {
     background?: { words: string };
 };
 
-/**
- * The user's own auto-fill setting: what THIS DEVICE keeps (the resource app's row in the host's own tables), with
- * the billing token as the chain says it. `capacity` is the level the fuel is topped up to: the user's own on this
- * device, or the first fuel the account was given, read from the token service's history.
- */
-export type AutoFill = { /** The billing token. */ token: number; /** In its smallest unit: an integer, never a decimal's text. */ capacity: bigint; thresholdPercent: number };
-/** The setting as read now, or the sentence that says why there is none (the network was not reached; it does not bill; ...). */
-export type AutoFillRead = { ok: true; setting: AutoFill } | { ok: false; why: string };
-
 export type ConsentStores = {
     /** Who the key store has `app` entered as, read now; undefined: nobody, or it cannot be read. */
     enteredAs(app: string): Promise<string | undefined>;
-    /** The user's auto-fill setting, read from this device and the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
-    autoFill(user: string): Promise<AutoFillRead>;
     /**
      * The verify services `app`'s plugin may name in evidence, as the chain
      * says NOW (./verifiers.ts `readVerifiers`: nothing in it is the
@@ -515,27 +466,6 @@ export type Checked = {
  * nobody reads them out of it.
  */
 export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string; notEntered?: NotEntered };
-
-/** The fuel app and the wallet: the only services a fuel prefix has actions of. */
-export const FUEL_APP = "vserver";
-export const WALLET_APP = "tokens";
-/** The pinned list: (service, method), in the order they lead a transaction. */
-export const FUEL_SHAPE = [
-    { service: WALLET_APP, method: "transfer" },
-    { service: FUEL_APP, method: "refresh_res" },
-] as const;
-/** The billing service's own kind for an account's fuel (rust/psibase/src/services/virtual_server.rs, `KIND_FUEL`: tokens's first free kind, 16, + 15). */
-const KIND_FUEL = 31;
-/**
- * The memo of a refill's transfer, exactly: what the resource app's client
- * plugin writes, its ONE constant `REFILL_MEMO`
- * (packages/system/VirtualServer/client-plugin/src/lib.rs, used by its
- * `top_up`; it points back here, and consent.test.ts reads that line and
- * requires the two to be the same text). So the one text in a fuel prefix
- * is nothing a page or another plugin could have chosen, and a rewording
- * of the plugin's memo fails a test before it refuses every refill.
- */
-export const FUEL_MEMO = "Refilling resource buffer";
 
 /** The file store: the one service whose grant for an app is on the chain (AN APP'S FOLDER, above). */
 export const FILES_APP = "ipfs";
@@ -617,7 +547,7 @@ const ownerNumber = (service: bigint) => FRONT_NUMBERS.get(service) ?? service;
 // `key-roots`, each at most once and in this order: `set` (THE ACCOUNT'S TWO OLDER KEY ROOTS, created only: what
 // signatures are still checked against until signing moves to the statement key, section 9A; it then goes away
 // whole), `publishAccount` (the account's first-contact key, where it has none yet), then `publishAppKey` (the
-// user's ONE key for THE PAGE'S APP). `key-roots` stays denied everywhere else, as `vserver` and `tokens` do for fuel.
+// user's ONE key for THE PAGE'S APP). `key-roots` stays denied everywhere else.
 // NOTHING ELSE OF `key-roots` IS A SUFFIX: no other method, no `set` that is not the create-only one of the vault's
 // own two roots (`expectVersion` 0, the one suite), no second one.
 //
@@ -686,28 +616,6 @@ const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | u
     return undefined;
 };
 
-/** The pinned shape of a fuel prefix, from the bytes alone; a sentence if it does not conform. */
-const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): string | undefined => {
-    if (prefix.length !== FUEL_SHAPE.length) return `a fuel prefix is exactly ${FUEL_SHAPE.length} actions`;
-    for (let i = 0; i < FUEL_SHAPE.length; ++i)
-        if (prefix[i].service !== number(FUEL_SHAPE[i].service) || prefix[i].method !== methodNumber(FUEL_SHAPE[i].method))
-            return `fuel action ${i + 1} is not ${FUEL_SHAPE[i].service}.${FUEL_SHAPE[i].method}`;
-    if (!read.ok) return read.why;
-    const bound = read.setting;
-    if (!(bound.thresholdPercent > 0)) return "the user has not turned auto-fill on";
-    const transfer = transferOf(prefix[0].data);
-    if (!transfer) return "the fuel transfer's arguments are not a transfer's";
-    const { from, to } = transfer;
-    if (from.trustee !== user || from.beneficiary !== user || from.kind !== 0 || from.tag !== 0n) return "the fuel transfer is not from the user's own balance";
-    if (to.trustee !== number(FUEL_APP) || to.beneficiary !== user || to.kind !== KIND_FUEL || to.tag !== 0n) return "the fuel transfer is not to the user's own fuel";
-    if (transfer.token !== bound.token) return "the fuel transfer is not of the billing token";
-    if (transfer.amount <= 0n || transfer.amount > bound.capacity) return "the fuel transfer is more than the user's auto-fill setting allows";
-    if (transfer.data.length !== 0 || transfer.flags !== 0 || transfer.terms !== 0) return "the fuel transfer carries what a refill does not";
-    if (transfer.memo !== FUEL_MEMO) return "the fuel transfer's memo is not a refill's";
-    if (!same(prefix[1].data, NO_ARGUMENTS)) return "refresh_res has no arguments";
-    return undefined;
-};
-
 /**
  * Whether `packed` (a packed `Transaction`) may be signed for the page
  * the claims name. See the rule at the top of this file. Anything
@@ -715,7 +623,7 @@ const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): st
  */
 export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, stores: ConsentStores): Promise<CheckResult> => {
     try {
-        const { user, page, under, fuel, confirm } = claims;
+        const { user, page, under, confirm } = claims;
         // EVIDENCE IS COPIED FIRST, before the first await: every test below, and what is answered,
         // is of these copies. (A piece that is not a name and two byte strings is refused here.)
         const handed = claims.evidence ?? [];
@@ -769,13 +677,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (actions.length === 0) return no("a transaction with no action");
         if (actions.some((a) => a.sender !== sender)) return no(`an action sent by another account is not signed as ${user}`);
 
-        // FUEL: for what the actions ARE.
-        // THE PUBLICATION SUFFIX, found from the bytes (above). What is between the prefix and it is what the plugins built.
+        // THE PUBLICATION SUFFIX, found from the bytes (above). What is before it is what the plugins built.
         const published = publicationSuffix(actions, page);
-        if (!Number.isInteger(fuel) || fuel < 0 || fuel + published >= actions.length)
-            return no(published > 0 && Number.isInteger(fuel) && fuel >= 0 && fuel < actions.length ? "a publication rides a transaction the user is making: it is not sent alone" : "the fuel prefix is not a prefix of this transaction");
-        const prefix = actions.slice(0, fuel);
-        const rest = actions.slice(fuel, actions.length - published);
+        if (published >= actions.length) return no("a publication rides a transaction the user is making: it is not sent alone");
+        const rest = actions.slice(0, actions.length - published);
         const suffix = actions.slice(actions.length - published);
         // BACKGROUND IS ONE SHAPE of the broker's fields and no other: nobody is to be asked, the page's app's own
         // plugin built it (`under` is the page's app itself), alone, with no evidence. Said first, in its own
@@ -786,14 +691,6 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (joined.length > 0) return no("a transaction several apps' plugins built is not sent in the background");
             if (evidence.length > 0) return no("a transaction with evidence is not sent in the background");
             if (under !== page) return no(`only ${page}'s own plugin sends ${page}'s transactions in the background`);
-            // AND IT BUYS NO FUEL: one the broker put a fuel prefix on is refused whole, in the pinned shape or not,
-            // before anything is read for it (the auto-fill setting below, the switch). NO FUEL IN THE BACKGROUND, above.
-            if (fuel > 0) return no(NEEDS_FUEL);
-        }
-        if (fuel > 0) {
-            const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
-            if (wrong) return no(`fuel: ${wrong}`);
-            if (rest.some((a) => a.service === number(FUEL_APP))) return no(`fuel: an action of ${FUEL_APP} follows the fuel prefix`);
         }
 
         // The branches, exclusive on the broker's fields.
@@ -1123,96 +1020,6 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
 /** Whether the packed `SignedTransaction` about to be sent is EXACTLY what was checked: see `whyNotSigned`. */
 export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): boolean => whyNotSigned(signed, checked, made) === undefined;
 
-/** Whether the network bills, and in which token: ONE query of the resource service. */
-export const BILLING_QUERY = "query { getBillingConfig { enabled token } }";
-/**
- * THE FIRST FUEL THE ACCOUNT WAS GIVEN: the oldest movement INTO the one address the resource service holds the
- * user's fuel at, in the token service's history log. The service takes no filter: the account's history of the
- * billing token is asked OLDEST FIRST, one page of 100 entries, and the first of them that is into that address is
- * taken (an account whose first fuel is not among its first 100 entries of the token has none here). The amount is
- * a whole number of the token's smallest unit, in decimal digits. It is what the top-up level is where the user
- * chose none on this device.
- */
-export const FIRST_FUEL_QUERY = (user: string, token: number) =>
-    `query { history(user: "${user}", tokenId: ${token}, first: 100) { edges { node { transfer { tokenId to amount } } } } }`;
-
-const U64_MOST = 2n ** 64n - 1n;
-/** An amount in the smallest unit from a string that is ALL DIGITS; anything else is undefined. */
-export const wholeUnits = (written: unknown): bigint | undefined => {
-    if (typeof written !== "string" || !/^(0|[1-9][0-9]*)$/.test(written) || written.length > 20) return undefined;
-    const units = BigInt(written);
-    return units <= U64_MOST ? units : undefined;
-};
-
-const COULD_NOT_ASK = "the network could not be asked for the user's auto-fill setting";
-/** With nothing kept on the device: on, below 20 percent, up to the account's first fuel (the plugin's `AutoFill::default_setting`). */
-const NOTHING_KEPT: AutoFillKept = { on: true, thresholdPercent: 20, topUp: 0n };
-/**
- * The user's auto-fill setting, read now. THE SETTING IS THE DEVICE'S: `kept` answers the resource app's row in
- * the host's own tables for this user (lowercase hex; null: no row, and the defaults stand), which is where the
- * plugin itself reads it when it adds a refill. It is not asked of the plugin: the host reads the row. THE CHAIN
- * IS ASKED TWO THINGS, each of the service whose own it is, with the user's token (`ask` posts one GraphQL query
- * and answers the body's text; rejecting, or answering undefined, when the node did not answer): the billing token
- * (`vserver`), and, only where the device keeps no level of the user's own, the account's first fuel (`tokens`).
- *
- * WHAT THE BOUND IS WORTH: a refill is a transfer from the user's own balance into the user's own fuel, and of no
- * more than the top-up level. The level is the user's word on this device. It was the user's word on the chain,
- * written by a transaction the host checked; it is now a row the resource app's own plugin writes when its own view
- * asks, so the resource app's plugin is trusted with it. What stays pinned whoever wrote it: whose balance, whose
- * fuel, which token, the memo, and nothing else in the prefix.
- *
- * Every amount is an INTEGER of the token's smallest unit: the row's, or a string that must be all digits. A
- * failure says what failed: a network that could not be asked is not a user who turned auto-fill off.
- */
-export const readAutoFill = async (
-    user: string,
-    ask: (service: string, query: string) => Promise<string | undefined>,
-    kept: () => Promise<string | null>,
-): Promise<AutoFillRead> => {
-    const no = (why: string): AutoFillRead => ({ ok: false, why });
-    if (accountNumber(user) === undefined) return no(COULD_NOT_ASK);
-    let setting: AutoFillKept | undefined;
-    try {
-        const row = await kept();
-        setting = row === null ? NOTHING_KEPT : autoFillRowOf(row);
-    } catch {
-        return no("the auto-fill setting this device keeps could not be read");
-    }
-    if (!setting) return no("the auto-fill setting this device keeps is not one: it is not guessed");
-    if (!setting.on) return no("the user has not turned auto-fill on");
-    const asked = async (service: string, query: string): Promise<Record<string, any> | undefined> => {
-        try {
-            const text = await ask(service, query);
-            const parsed = text === undefined ? undefined : JSON.parse(text);
-            return parsed && typeof parsed === "object" && !parsed.errors && parsed.data && typeof parsed.data === "object" ? parsed.data : undefined;
-        } catch {
-            return undefined;
-        }
-    };
-    const billing = await asked(FUEL_APP, BILLING_QUERY);
-    if (!billing) return no(COULD_NOT_ASK);
-    const config = billing.getBillingConfig;
-    if (!config || config.enabled !== true) return no("the network does not bill: there is no fuel to refill");
-    if (!Number.isInteger(config.token) || config.token <= 0) return no(COULD_NOT_ASK);
-    if (setting.topUp > 0n) return { ok: true, setting: { token: config.token, capacity: setting.topUp, thresholdPercent: setting.thresholdPercent } };
-    // No level of the user's own on this device: the account's first fuel, as the token service's history has it.
-    const history = await asked(WALLET_APP, FIRST_FUEL_QUERY(user, config.token));
-    const edges = history?.history?.edges;
-    if (!Array.isArray(edges)) return no(COULD_NOT_ASK);
-    // (The page is the account's oldest entries of the token: the FIRST of them that is into its fuel.)
-    const intoFuel = (transfer: any): boolean => {
-        const to = transfer?.to;
-        // (Accounts by NUMBER: the service answers one as the text of its number, `#...` for a hashed name; the user is known by its spelling.)
-        const is = (answered: unknown, account: bigint | undefined) => typeof answered === "string" && account !== undefined && accountNumberFromString(answered) === account;
-        return !!transfer && transfer.tokenId === config.token && !!to && is(to.trustee, number(FUEL_APP)) && is(to.beneficiary, number(user)) && to.kind === KIND_FUEL && to.tag === "0";
-    };
-    const first = edges.map((edge: any) => edge?.node?.transfer).find(intoFuel);
-    if (!first) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");
-    const capacity = wholeUnits(first.amount);
-    if (capacity === undefined) return no("the account's first fuel is not a whole number of the billing token's smallest unit: it is not guessed");
-    return { ok: true, setting: { token: config.token, capacity, thresholdPercent: setting.thresholdPercent } };
-};
-
 /**
  * THE CHECK for a transaction the host is about to hand on, as every place
  * that hands it on makes it: its actions packed as the transaction they
@@ -1227,7 +1034,6 @@ export type HostTransaction = {
     /** The broker's words: see `Claims`. */
     confirm: boolean;
     under: string | undefined;
-    fuel: number;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
     /** The plugin that submitted. */
@@ -1257,7 +1063,6 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             page,
             opener: request.opener,
             under: request.under,
-            fuel: request.fuel,
             confirm: request.confirm,
             ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,

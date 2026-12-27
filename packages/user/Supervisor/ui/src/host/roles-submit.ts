@@ -16,11 +16,10 @@
 //
 //   no role (or no answer)   the transaction is signed and sent as before
 //   a role                   NOTHING is signed here. The dock is handed the
-//                            actions the door passed (the broker's fuel
-//                            prefix left out: the person's own send pays for
-//                            itself), each with the app whose plugin added
-//                            it (./roles-handed.ts), and the app's call
-//                            waits until the dock says how it ended.
+//                            actions the door passed, each with the app
+//                            whose plugin added it (./roles-handed.ts), and
+//                            the app's call waits until the dock says how
+//                            it ended.
 //
 // The dock's answer is believed for one thing only: that this frame does NOT
 // sign. It can make no transaction go out from here.
@@ -75,7 +74,7 @@ export const whyNotHanded = (t: { evidence?: readonly unknown[]; joined?: readon
 let asked = 0;
 /**
  * Asks the dock, and where a role is in use hands it the send and waits for the end.
- * `actions`: without the fuel prefix; `by`: the app whose plugin added the action (./roles-handed.ts), where the
+ * `actions`: what is handed over; `by`: the app whose plugin added the action (./roles-handed.ts), where the
  * frame knows it (a legacy page's frame says none: there an action's service is the plugin that added it).
  * `as`: the account the plugin that made the actions was told (a rung of the stack); the dock unwinds from that rung down.
  * `joined`: the apps other than `app` whose plugins added actions, each with how it said the person allowed it.

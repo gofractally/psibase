@@ -204,9 +204,8 @@ const FLOWS = [
     // ---- signed in on this browser
     { id: "a4-open", start: "a", state: 4, choice: "none", end: "the wallet", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "b4-open", start: "b", state: 4, choice: "none", end: "the front page, with the account's mark; its host has no session", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
-    { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A: nobody pressed on the sign-in page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
     { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: "the front page, with no question: it begins no round of signing in", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
-    { id: "a3-declined", start: "a", state: "3, and the browser has cleared what the vault's frame kept under the wallet's pages", only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts (the keys have to be fetched, and nobody pressed: the vault's page asks)", passkey: 0, presses: 1, asked: 1 },
+    { id: "a3-declined", start: "a", state: "3 (entered before by the visitor's own choice of the account), and the browser has cleared what the vault's frame kept under the wallet's pages. NOT RUN as a hold", only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts (the keys have to be fetched, and nobody pressed: the vault's page asks)", passkey: 0, presses: 1, asked: 1 },
     { id: "b4-open-home", start: "b", state: 4, choice: "\"Open Home\": what the public home page offers someone with an account on this browser, where a visitor has \"Sign in\" and \"Create your account\"", end: "Home, as the account", max: 1, why: "A: a plain link to Home, which has the account's session (every sign-up ends in Home)", passkey: 0, presses: 0, asked: 0 },
     // ---- from the app's menu
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
@@ -256,11 +255,6 @@ const FLOWS = [
 //   - the sign-ups begun on the way to an app: four loads more than the design, after the vault's window (Home's
 //     entering page, the sign-in page, the vault's page, the sign-in page, which hands its frame the key and is loaded
 //     once more to post, and Home), nothing asked;
-//   - a2-open: the row's visitor signed up from the network's own front page, which passes no vault's page for Home's
-//     keys, so the first visit to the wallet is where the key is handed over. The row's question is asked and no
-//     passkey; the login is made when the visitor is back from the vault's page, and the sign-in page is loaded once
-//     more to post: one load more than the design. (After a sign-up begun on the way to an app the first visit is the
-//     row's own: partition.mjs holds that.)
 //   - c5-login and x4-relogin-address-chooses-nothing: a round that begins at the sign-in page itself passes the
 //     app's entering page and the sign-in page once more (the sign-in page sends a round that came with no request
 //     of the app's frame to the app's entering page for one).
@@ -274,7 +268,6 @@ const OPEN = openLines(
               "d4-new-provider": { issue: "3252", says: [LOADS_OVER(9)] },
               "a1-name-taken": { issue: "3252", says: [LOADS_OVER(9)] },
               "a1-passkey-cancelled": { issue: "3252", says: [LOADS_OVER(10)] },
-              "a2-open": { issue: "3252", says: [LOADS_OVER(6)] },
               "c5-login": { issue: "3252", says: [LOADS_OVER(9)] },
               "x4-relogin-address-chooses-nothing": { issue: "3252", says: [LOADS_OVER(4)] },
           }
@@ -797,7 +790,7 @@ const toHome = async (p) => {
     }
     await arrived(p, homeApp);
 };
-/** Signs up on the way to the wallet; then, from Home, where the sign-up ends, to the wallet (entered as whoever is signed in). */
+/** Signs up on the way to the wallet; then, from Home, where the sign-up ends, to the wallet, as the new account (`signUpFrom`). */
 const signUpAtWallet = async (p, name, path = "/") => {
     await p.page.goto(`${WALLET}${path}`);
     await welcome(p.page);
@@ -2370,21 +2363,10 @@ await flow("b4-open", async (r) => {
     });
 });
 
-await flow("a2-open", async (r) => {
-    const p = await homeMember("three");
-    await p.page.goto("about:blank");
-    await measure(r, p, {
-        act: async () => {
-            await p.page.goto(`${WALLET}/`);
-            await arrived(p, wallet);
-        },
-        end: { host: wallet, as: p.name },
-        back: { names: [p.name] },
-    });
-});
-
 await flow("a3-declined", async (r) => {
     const p = await homeMember("three");
+    // The wallet was entered before: by the visitor's own choice of the account, on the sign-in page.
+    await enterAs(p, wallet, p.name);
     await sessionGone(p, wallet);
     // With the account's keys under the wallet's pages nothing would be asked: they are deleted, as
     // when the browser clears that storage, so that this entry has to fetch them.

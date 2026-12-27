@@ -1,7 +1,7 @@
 // The packed transaction as the browser host reads and writes it
-// (transaction.ts): names and numbers, what is not one, the outer record's
-// one form, and the arguments it reads, against bytes the Rust types packed
-// (transaction.fixture.json: numbers and arguments) and the transactions of
+// (transaction.ts): names and numbers, what is not one, and the outer
+// record's one form, against the numbers the Rust types gave
+// (transaction.fixture.json) and the transactions of
 // doc/consensus/vectors/signed-transaction.json (read, not copied; every
 // header and transaction of that file: transaction-vectors.test.ts).
 import { readFileSync } from "node:fs";
@@ -11,9 +11,8 @@ import { describe, expect, it } from "vitest";
 import { fromHex, toHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, methodNumber, packSignedTransaction, packTransaction, signedOf, transactionOfSigned, transferOf } from "./transaction";
+import { accountNumber, actionsOf, claimsOf, methodNumber, packSignedTransaction, packTransaction, signedOf, transactionOfSigned } from "./transaction";
 
-const n = (name: string) => accountNumber(name)!;
 /** A transaction of the vector file, and the same in a signed transaction with one proof. */
 const ONE_PROOF = (
     JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as {
@@ -97,40 +96,5 @@ describe("a packed transaction", () => {
         // And bytes between the two members are the transaction's own, which is read strictly in its turn.
         const inside = cat(u32(8), u32(at(4)), u32(at(8) + 2), signed.subarray(12, 4 + at(8)), Uint8Array.of(0xee, 0xee), signed.subarray(4 + at(8)));
         expect(toHex(signedOf(inside).transaction)).toBe(TX + "eeee");
-    });
-    it("no arguments are the one byte the Rust side packs", () => {
-        expect(toHex(NO_ARGUMENTS)).toBe(fixture.unit);
-    });
-});
-
-describe("tokens's transfer arguments", () => {
-    it("are read from the bytes the Rust types packed", () => {
-        expect(transferOf(fromHex(fixture.transfer))).toEqual({
-            token: 1,
-            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
-            amount: 801n,
-            memo: "Refilling resource buffer",
-            data: new Uint8Array(0),
-            flags: 0,
-            terms: 0,
-        });
-        expect(transferOf(fromHex(fixture.transfer_big))).toMatchObject({ amount: 2n ** 64n - 2n, memo: "", from: { trustee: n("bob-2") } });
-        expect(transferOf(fromHex(fixture.transfer_data))).toMatchObject({
-            to: { kind: 16, tag: 0x0011223344556677n },
-            data: Uint8Array.of(1, 2),
-            flags: 1,
-            memo: "m",
-        });
-    });
-    it("are refused when they are not exactly those: cut short, other bytes", () => {
-        const t = fromHex(fixture.transfer);
-        expect(transferOf(t.subarray(0, t.length - 1))).toBeUndefined();
-        // (A byte more is another transfer, one that carries data: the last member ends where the bytes end.)
-        expect(transferOf(Uint8Array.from([...t, 0]))?.data).toEqual(Uint8Array.of(0));
-        expect(transferOf(t.subarray(0, 30))).toBeUndefined();
-        expect(transferOf(new Uint8Array(0))).toBeUndefined();
-        expect(transferOf(Uint8Array.of(0))).toBeUndefined();
-        expect(transferOf(fromHex(TX))).toBeUndefined();
     });
 });

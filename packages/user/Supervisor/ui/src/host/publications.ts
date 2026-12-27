@@ -71,52 +71,6 @@ export const UNREAD_FOR_MS = 60 * 1000;
  * this host lives (the dock is told the same by `no-directory`, ./publish-roots.ts).
  */
 export const NO_DIRECTORY_SAID = "refused: the node refused the query (404)";
-/** Fuel is short for a publication under one part in this many of a new account's fuel. */
-export const FUEL_SHORT_UNDER = 5n;
-/**
- * WHAT THE RESOURCE SERVICE SAYS OF FUEL, in two queries (one refusal makes a whole answer empty, so what anybody
- * may read and what only the account may read are asked apart):
- * - `billingQuery`: whether the network bills at all, and the fuel a new account starts with;
- * - `balanceQuery`: the user's balance.
- * `fuelOf` reads the two answers (the second is asked only where the first says the network bills):
- * - `{ billing: false }`: THE SERVICE SAID the network does not bill (its configuration is absent, or not enabled);
- * - `{ billing: true, balance, least }`: it bills, and both figures were read, in the same precision;
- * - undefined: ANYTHING ELSE (an answer of another shape, an error, a service that does not know the question, no
- *   balance, no figure for a new account). The publication WAITS on that: see `rides`.
- */
-export const billingQuery = "query { getBillingConfig { enabled } newAccountFuel }";
-export const balanceQuery = (user: string) => `query { userResources(account: ${JSON.stringify(user)}) { balance } }`;
-export type Fuel = { billing: false } | { billing: true; balance: bigint; least: bigint };
-const dataOf = (answer: string): Record<string, unknown> | undefined => {
-    try {
-        const said = JSON.parse(answer) as { data?: unknown; errors?: unknown };
-        return said.errors === undefined && said.data !== null && typeof said.data === "object" ? (said.data as Record<string, unknown>) : undefined;
-    } catch {
-        return undefined;
-    }
-};
-/** Whether the first answer says the network bills: true, false, or undefined (it does not say). */
-export const billingOf = (answer: string): boolean | undefined => {
-    const data = dataOf(answer);
-    if (!data || !("getBillingConfig" in data)) return undefined;
-    const config = data.getBillingConfig as { enabled?: unknown } | null;
-    if (config === null) return false;
-    return typeof config?.enabled === "boolean" ? config.enabled : undefined;
-};
-export const fuelOf = (billing: string, resources: string | undefined): Fuel | undefined => {
-    const bills = billingOf(billing);
-    if (bills === false) return { billing: false };
-    if (bills !== true || resources === undefined) return undefined;
-    const units = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
-    const [balance, least] = [units((dataOf(resources)?.userResources as { balance?: unknown } | null | undefined)?.balance), units(dataOf(billing)?.newAccountFuel)];
-    // (Both in the token's own precision, or neither is used: a point in one and not the other is not compared.)
-    const shape = /^\d{1,30}(?:\.(\d{1,18}))?$/;
-    const [b, l] = [shape.exec(balance), shape.exec(least)];
-    if (!b || !l || (b[1]?.length ?? 0) !== (l[1]?.length ?? 0)) return undefined;
-    const figures = { balance: BigInt(balance.replace(".", "")), least: BigInt(least.replace(".", "")) };
-    // (A network that bills gives a new account some fuel: none is not a figure to compare with.)
-    return figures.least > 0n ? { billing: true, ...figures } : undefined;
-};
 /** The host's table for the marks (under the app `key-roots`), and the key of the account's own row in it. */
 export const MARKS_TABLE = "published";
 export const ACCOUNT_MARK = "";
@@ -212,12 +166,6 @@ export type PublicationDeps<Page> = {
     /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched. */
     tables: { get(app: string, table: string, key: string): Promise<string | null>; apply(app: string, writes: { table: string; key: string; value: string | null; check: boolean; expect: string | null }[]): Promise<unknown> };
     now(): number;
-    /**
-     * WHAT THE RESOURCE SERVICE SAYS OF FUEL (`fuelOf`): the network does not bill; or it bills, with the user's
-     * fuel now and the fuel a new account starts with; or undefined, where that could not be read. None: this host
-     * does not look (a host with no resource service to ask).
-     */
-    fuel?(): Promise<Fuel | undefined>;
     /** The directory holds a key for the user (in `app`; "": the account's own) that this device's passkey does not make. */
     other?(app: string): void;
     /**
@@ -238,8 +186,6 @@ export const WAITS = {
     directory: "directory-unread",
     /** The transaction has no room for another action. */
     room: "no-room",
-    fuelShort: "fuel-short",
-    fuelUnread: "fuel-unread",
     /** Something failed that none of the above names. */
     failed: "failed",
 } as const;
@@ -471,17 +417,13 @@ export class Publications<Page = unknown> {
      * What to add to a transaction of `app`'s page that has `count` actions: nothing, or `set` (the account's older
      * roots) and/or `publishAccount` and/or `publishAppKey`, in that order. NEVER REJECTS, and whatever cannot be learned adds nothing: the user's transaction goes as
      * it was. `allowed`: false where a publication is refused (a transaction to be confirmed).
-     * `refilled`: the transaction carries a refill of the user's fuel (the broker's fuel prefix).
      *
-     * AT THE EDGE OF FUEL NOTHING IS ADDED (`short`): a publication must not be what makes the person's transaction
-     * run out. There is no estimate of a transaction's cost to ask for, so the rule is the network's own figures:
-     * where no refill rides, the rows ride only if the resource service SAID the network does not bill, or the
-     * user's fuel was READ and is at least a fifth of what a new account starts with. Otherwise they wait.
+     * ONLY THE KEY DIRECTORY AND THE VAULT ARE ASKED: the publication waits on no other service's answer.
      *
      * A PUBLICATION THAT WAS DUE AND DOES NOT RIDE IS SAID (`waits`, once for a reason), never passed over in
      * silence; and it is due again with the next transaction.
      */
-    async suffix(app: string, count: number, allowed: boolean, page?: Page, refilled = false): Promise<Suffix> {
+    async suffix(app: string, count: number, allowed: boolean, page?: Page): Promise<Suffix> {
         try {
             if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
             // (A network with no key directory: nothing is read, no vault is asked, nothing is added.)
@@ -543,10 +485,6 @@ export class Publications<Page = unknown> {
             while (count + actions.length > MAX_ACTIONS) actions.shift();
             const kept = (method: string) => actions.some((a) => a.method === method);
             if (actions.length === 0) return NOTHING;
-            if (!refilled) {
-                const fuel = await this.fuelSays();
-                if (fuel !== "enough") return this.say(fuel === "short" ? WAITS.fuelShort : WAITS.fuelUnread, app, page), NOTHING;
-            }
             // (The reads above yield, and another transaction may have taken a row meanwhile: tested again, and
             // taken, with no await between.)
             const [roots2, account2, key2] = [kept(SET_ROOTS) && !this.flying.has(ROOTS_FLYING), kept(PUBLISH_ACCOUNT) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY) && !this.flying.has(app)];
@@ -579,26 +517,6 @@ export class Publications<Page = unknown> {
         if (added.app !== undefined) {
             this.refused.delete(markKey(added.app));
             this.pending.delete(added.app);
-        }
-    }
-
-    /**
-     * THREE ANSWERS, AND ONLY ONE OF THEM IS "ENOUGH" BY DEFAULT OF NOTHING. `enough`: the service said the network
-     * does not bill, or the figures were read and the balance is at least a fifth of a new account's fuel.
-     * `short`: read, and under it. `unread`: ANYTHING ELSE (the query was refused, the answer was not understood,
-     * an older service that does not know the question). THE PUBLICATION WAITS ON BOTH OF THE LAST TWO: it loses
-     * nothing by waiting, and the person's transaction must never be the one that ran out because of it.
-     * (A host that was given no way to look does not bill-check at all: that is a host with no resource service.)
-     */
-    private async fuelSays(): Promise<"enough" | "short" | "unread"> {
-        if (!this.deps.fuel) return "enough";
-        try {
-            const fuel = await this.deps.fuel();
-            if (fuel === undefined) return "unread";
-            if (!fuel.billing) return "enough";
-            return fuel.balance * FUEL_SHORT_UNDER < fuel.least ? "short" : "enough";
-        } catch {
-            return "unread";
         }
     }
 

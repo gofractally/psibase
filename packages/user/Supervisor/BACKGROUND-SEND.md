@@ -80,10 +80,11 @@ written for a newer host can tell.
   **They are what the person is told** when it has been sent ("Every background
   transaction is told", below): exactly as given, as the app's own. An app writes them for
   somebody who reads them later with nothing else beside them.
-  **It buys no fuel.** It runs on the fuel the account has; where a refill would be needed
-  it is refused, and the plugin is told: `host: no page asked for this transaction: it
-  needs fuel: a refill is not bought in the background`. The app says so at the person's
-  next look.
+  **In the terminal it buys no fuel.** Where the broker put a fuel app's actions first,
+  the terminal refuses it, and the plugin is told: `host: no view asked for this
+  transaction: it needs fuel: a refill is not bought in the background`. The app says so
+  at the person's next look. The browser host names no fuel app: nothing is put first
+  there.
   A plain `submit` of a plugin's own accord is refused, as it was.
 
 Failures are of kind `host` (`not-signed-in` where nobody is signed in), and every refusal
@@ -139,13 +140,14 @@ On the bytes about to be signed (the check, made again wherever a key is reached
     from their own page with the person there, never in the background.
 12. Nothing is published with it (no `key-roots` suffix): a key rides what the person is
     doing.
-13. **No fuel prefix**: `fuel == 0` (the broker's count of the leading actions it obtained
-    from the fuel app's plugin). One with a prefix is refused whole, in the pinned shape or
-    not. The host refuses it from that field, before the switch is read or anything is
-    prepared or asked of the node; the check refuses it again, before it reads the
-    auto-fill setting or the switch. (The broker has by then asked the fuel app's plugin
+13. **No fuel prefix, in the terminal**: `fuel == 0` (the broker's count of the leading
+    actions it obtained from the fuel app's plugin). One with a prefix is refused whole.
+    The terminal refuses it from that field, before the switch is read or anything is
+    packed. (The broker has by then asked the fuel app's plugin
     whether a refill is needed, as for every transaction; what that plugin added goes
-    with the refused transaction, and nothing is bought.)
+    with the refused transaction, and nothing is bought.) The browser host names no fuel
+    app and takes no such count: there an action of another service, in front or anywhere
+    else, is refused by condition 10.
 
 Why 13: the switch allows the app's own actions. A refill is a transfer of the person's
 tokens, and nothing buys one while nobody is there ("no app drains beyond the user
@@ -205,7 +207,7 @@ as written here; `<app>`, `<origin>` and `<user>` are the names):
 | 10 | an action of another service is not sent in the background for <app> |
 | 11 | an action of <app> is sent from its own page with the person there, never in the background |
 | 12 | a publication rides a transaction the person is making, never one sent in the background |
-| 13 | it needs fuel: a refill is not bought in the background |
+| 13, the terminal only | it needs fuel: a refill is not bought in the background |
 | 14 | no page of <app> is open in Home, where the person is told of each transaction sent in the background |
 
 A transaction whose page's call has CLOSED since (`root` not 0) is not this case: it is

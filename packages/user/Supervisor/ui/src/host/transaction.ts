@@ -3,8 +3,7 @@
 // checked is what is signed, read from the bytes, not a description of it.
 //
 // These mirror rust/psibase/src/block.rs (`Tapos`, `Action`, `Claim`,
-// `Transaction`, `SignedTransaction`) and the two actions that keep a
-// payer's fuel up (see FUEL in ./consent.ts). The transaction's records are
+// `Transaction`, `SignedTransaction`). The transaction's records are
 // held to doc/consensus/vectors/signed-transaction.json, the file of
 // doc/consensus/claims.md (transaction-vectors.test.ts); the arguments to
 // bytes the Rust types packed (transaction.test.ts). Reading is STRICT:
@@ -13,8 +12,8 @@ import { accountNumber as encodeAccount } from "../../../../CommonApi/common/pac
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod } from "../method-number";
 
-const { record, field, list, optional, nested } = psio;
-const { bytes, utf8, u8, u16, u32, u64, i64, bool } = psio;
+const { record, list, optional, nested } = psio;
+const { bytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
 const account = u64;
@@ -146,107 +145,6 @@ export const transactionOfSigned = (packed: Uint8Array): Uint8Array => readSigne
 export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
     SignedTransaction.encodeChecked({ transaction, proofs, subjectiveData: null });
 
-// ---- the arguments of the two fuel actions ----
-
-// tokens's `Address` is FIXED AND FINAL (`definition_will_not_change`): 25 bytes, in line. The tag is a 64-bit
-// number, 0 for none.
-const Address = record("Address", { trustee: account, beneficiary: account, kind: u8, tag: u64 }, { fixed: true });
-const Quantity = record("Quantity", { value: u64 });
-/**
- * tokens `transfer(token_id, from, to, amount, memo, data, flags, terms)` (packages/user/Tokens/service/src/lib.rs).
- * `flags`: 1 a merkle event is asked for, 2 the transfer waits to be accepted.
- * `terms`: the terms the sender expects of the escrow it pays into; 0 states nothing.
- */
-const TransferArgs = record("transfer", {
-    token_id: u32,
-    from: Address,
-    to: Address,
-    amount: Quantity,
-    memo: field(utf8, { max: 80 }),
-    data: bytes,
-    flags: u8,
-    terms: u8,
-});
-
-export type Transfer = {
-    token: number;
-    from: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint };
-    to: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint };
-    amount: bigint;
-    memo: string;
-    data: Uint8Array;
-    flags: number;
-    terms: number;
-};
-
-/** tokens's `transfer` arguments from their bytes; undefined: not exactly those. */
-export const transferOf = (data: Uint8Array): Transfer | undefined => {
-    try {
-        if (!TransferArgs.validate(data).ok) return undefined;
-        const a = TransferArgs.decode(data);
-        // Canonical only: bytes that read as these arguments but are not what packing them gives are refused.
-        const again = TransferArgs.encodeChecked(a);
-        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
-        const address = (x: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint }) => ({
-            trustee: x.trustee,
-            beneficiary: x.beneficiary,
-            kind: x.kind,
-            tag: x.tag,
-        });
-        return { token: a.token_id, from: address(a.from), to: address(a.to), amount: a.amount.value, memo: a.memo, data: a.data, flags: a.flags, terms: a.terms };
-    } catch {
-        return undefined;
-    }
-};
-
-// ---- the user's auto-fill setting, as the resource app's client plugin keeps it on the device ----
-
-/**
- * The plugin's `AutoFill` row (packages/system/VirtualServer/client-plugin/src/lib.rs): the ONE row of its
- * persistent table `AutoFill`, under the key of the number 0. The plugin's own test pins these bytes
- * (`the_devices_row_is_these_bytes_under_this_key`), and transaction.test.ts reads them from there.
- */
-const AutoFillRow = record("AutoFill", { id: u8, on: bool, threshold_percent: u8, top_up: u64, at: u64 });
-export const AUTO_FILL_TABLE = "AutoFill";
-export const AUTO_FILL_KEY = "00";
-/** What the device keeps: whether auto-fill is on, below what percent, and the top-up level in the smallest unit (0: the account's first fuel). */
-export type AutoFillKept = { on: boolean; thresholdPercent: number; topUp: bigint };
-/**
- * The row from its bytes as hex, as the host's tables hold a row: the plugin's runtime writes the digits A to F
- * as capitals (seen on a chain, 2026-12-11: a reader that took small letters only refused every transaction
- * that carried a fill), and hex is read in either case. Undefined: not exactly that row.
- */
-export const autoFillRowOf = (hex: string): AutoFillKept | undefined => {
-    try {
-        if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) return undefined;
-        const data = Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-        if (!AutoFillRow.validate(data).ok) return undefined;
-        const row = AutoFillRow.decode(data);
-        const again = AutoFillRow.encodeChecked(row);
-        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
-        if (row.id !== 0 || row.threshold_percent < 1 || row.threshold_percent > 100) return undefined;
-        return { on: row.on, thresholdPercent: row.threshold_percent, topUp: row.top_up };
-    } catch {
-        return undefined;
-    }
-};
-
-/** The arguments of an action that has none, as `psio::to_pssz(&())` packs them: one zero byte. */
-export const NO_ARGUMENTS = Uint8Array.of(0);
-
-/** tokens's `transfer` arguments packed (what `transferOf` reads). */
-export const packTransfer = (t: Transfer): Uint8Array =>
-    TransferArgs.encodeChecked({
-        token_id: t.token,
-        from: t.from,
-        to: t.to,
-        amount: { value: t.amount },
-        memo: t.memo,
-        data: t.data,
-        flags: t.flags,
-        terms: t.terms,
-    });
-
 /**
  * The file store's `setAppPath(app, path, id)` (packages/user/Ipfs/service/src/lib.rs): a write into the folder
  * `apps/<app>` of the sender's files, which the chain holds to the sender's grant for that app and its quota.
@@ -258,7 +156,7 @@ export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
     try {
         if (!SetAppPathArgs.validate(data).ok) return undefined;
         const a = SetAppPathArgs.decode(data);
-        // Canonical only, as for a transfer.
+        // Canonical only: bytes that read as these arguments but are not what packing them gives are refused.
         const again = SetAppPathArgs.encodeChecked(a);
         if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
         return { app: a.app, path: a.path, id: a.id };
@@ -281,7 +179,7 @@ export const setAppPathIfOf = (data: Uint8Array): SetAppPathIf | undefined => {
     try {
         if (!SetAppPathIfArgs.validate(data).ok) return undefined;
         const a = SetAppPathIfArgs.decode(data);
-        // Canonical only, as for a transfer.
+        // Canonical only, as for `setAppPath`.
         const again = SetAppPathIfArgs.encodeChecked(a);
         if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
         return { app: a.app, path: a.path, id: a.id, was: a.was ?? null };

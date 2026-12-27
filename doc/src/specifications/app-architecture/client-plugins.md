@@ -31,7 +31,7 @@ The principles below describe the target design.
 ## Read by topic
 
 - [Plugin model](client-plugins/model.md) — lifetime, messages, schemas, live queries and block consistency.
-- [Transactions](client-plugins/transactions.md) — shared actions, evidence, fuel, consent and signing.
+- [Transactions](client-plugins/transactions.md) — shared actions, evidence, consent and signing.
 - [Hosts and views](client-plugins/hosts.md) — browser and terminal integration, files, commands and sign-in.
 - [What is built](client-plugins/status.md) — implementation, tests and gaps by subsystem.
 - [Open work](client-plugins/work.md) — decisions, deferred observations and engineering tasks.

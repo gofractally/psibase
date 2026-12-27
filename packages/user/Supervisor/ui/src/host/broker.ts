@@ -40,8 +40,6 @@ export type HostCall = {
     under?: string | null;
     /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
     joined?: { service: string; how: string }[] | null;
-    /** `submit` only: how many leading actions the broker itself obtained from the fuel app's plugin. An older broker says none. */
-    fuel?: number;
     /**
      * `submit` only: for a transaction a plugin sent by `submit_under`, the words it said it is sent under (its
      * `permission` argument: the plugin's text, and nothing a host decides by; `Broker::permission_of`). None for
@@ -92,9 +90,6 @@ type Exports = {
     start(user: number, userLen: number, chain: number, chainLen: number): void;
     add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
     listen(app: number, appLen: number): void;
-    /** (A broker built before these has neither.) */
-    set_fuel_app?(app: number, appLen: number): void;
-    fuel_loaded?(added: number, now: bigint): bigint;
     /** (A broker built before evidence has neither.) */
     host_lists_verifiers?(): void;
     set_verifiers?(app: number, appLen: number, json: number, jsonLen: number, now: bigint): bigint;
@@ -207,23 +202,6 @@ export class Broker {
     listen(app: string) {
         const [a, al] = this.put(app);
         this.exports.listen(a, al);
-    }
-
-    /**
-     * Names the app whose plugin keeps a payer's fuel up. The broker then
-     * asks this host (`load_fuel`) to add that plugin when a transaction
-     * first needs it. False: this broker cannot (an older one).
-     */
-    setFuelApp(app: string): boolean {
-        if (!this.exports.set_fuel_app || !this.exports.fuel_loaded) return false;
-        const [a, al] = this.put(app);
-        this.exports.set_fuel_app(a, al);
-        return true;
-    }
-
-    /** The answer to `load_fuel`: the fuel app's plugin (and those it calls) were added, or cannot be. */
-    fuelLoaded(added: boolean, now: number): Outcome {
-        return this.outcome(this.exports.fuel_loaded!(added ? 1 : 0, BigInt(Math.floor(now))));
     }
 
     /**
