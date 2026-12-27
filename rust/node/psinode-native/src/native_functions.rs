@@ -260,12 +260,17 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// still has. In a block that announces the verify services, no change of
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
-/// one. The genesis block sets both, and its services side is the node's
-/// to write too: the change a put of that block asks for has the verify
-/// services and their limits as in office (none), and the node writes
-/// those of the state into it where the block ends. Of its claims
-/// nothing is asked here: they name verify services the consensus in
-/// office does not have yet.
+/// one.
+///
+/// A CHAIN'S FIRST BLOCK IS ASKED THE SAME, in the same order and the
+/// same words, with two differences and no other. The row's debug status
+/// is not asked here: it is held to the genesis record where the block
+/// ends. And nothing is asked of the claims of the change: they name
+/// verify services that the state has and the consensus in office does
+/// not have yet. (The first change of a chain sets both sides; its
+/// services side is the node's to write too, where the block ends, so
+/// the change a put of that block asks for has the verify services and
+/// their limits as in office: none.)
 ///
 /// THE ROW BEFORE IS ALWAYS THERE. The node writes the status row before
 /// any service of a block runs, a first block's too, and no service
@@ -319,40 +324,20 @@ fn verify_status_change(
     else {
         return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
     };
-    // What is in office stays as the row before has it
-    let in_office_as_it_was = || {
-        check_as(
-            old.consensus.current == status.consensus.current,
-            Cause::Argument,
-            CURRENT_NOT_WRITTEN,
-        )
-    };
-    // A chain's first block: that, and that the change it asks for has
-    // the verify services and their limits as in office. (The first
-    // change of a chain sets both sides, and the node writes that one
-    // where the block ends. The claims of a first block's change name
-    // verify services the consensus in office does not have yet, so
-    // nothing is asked of them here; the row's debug status is held to
-    // the genesis record where the block ends.)
-    if bc.is_genesis_block.get() {
-        in_office_as_it_was()?;
-        return check_as(
-            status
-                .consensus
-                .next
-                .as_ref()
-                .is_none_or(|next| !services_differ(&status.consensus.current, &next.consensus)),
-            Cause::Argument,
-            SERVICES_NOT_WRITTEN,
-        );
-    }
-    // The chain's debug status is the genesis record's for good
+    let first_block = bc.is_genesis_block.get();
+    // The chain's debug status is the genesis record's for good. (A
+    // first block's is held to that record where the block ends.)
     check_as(
-        old.is_debug() == status.is_debug(),
+        first_block || old.is_debug() == status.is_debug(),
         Cause::Argument,
         "the chain's debug status does not change",
     )?;
-    in_office_as_it_was()?;
+    // What is in office stays as the row before has it
+    check_as(
+        old.consensus.current == status.consensus.current,
+        Cause::Argument,
+        CURRENT_NOT_WRITTEN,
+    )?;
     let old_next = old.consensus.next.as_ref();
     if old_next == status.consensus.next.as_ref() {
         return Ok(());
@@ -368,16 +353,25 @@ fn verify_status_change(
         return Ok(());
     };
     let current = &status.consensus.current;
+    // The services side of a change is the node's to announce, from the
+    // state: asked once, of every block, in one text.
     check_as(
         !services_differ(current, &next.consensus),
         Cause::Argument,
-        CHANGES_BOTH,
+        SERVICES_NOT_WRITTEN,
     )?;
+    // (The block that announces the verify services takes no change of
+    // the producers: that would be a change of both sides.)
     check_as(
         !(bc.services_change_due.get() && producers_differ(current, &next.consensus)),
         Cause::Argument,
         CHANGES_BOTH,
     )?;
+    // A first block's claims name verify services that the consensus in
+    // office does not have yet: nothing is asked of them.
+    if first_block {
+        return Ok(());
+    }
     check_claims(&next.consensus)?;
     for service in claimed_services(&next.consensus) {
         let row = bc

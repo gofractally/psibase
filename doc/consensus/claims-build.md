@@ -5297,11 +5297,11 @@ node asks them is below ("What a check costs a node").
       the block's services ask goes into that change; where the block ends the node
       writes the verify services and the limits of the state into it; and with no
       producers in office the block is final by itself, however many producers it
-      names, so the block after it begins with the change in office. Of the CHANGE a
-      first block's put asks for, one thing is asked (the next point): that its
-      verify services and their limits are as in office. Its claims are not asked
-      about, and the row's debug status is held to the genesis record where the block
-      ends.
+      names, so the block after it begins with the change in office. A first block's
+      put is asked what the put of any block is, in the same order and the same
+      words, with two differences and no other: the row's debug status is not asked
+      there (it is held to the genesis record where the block ends), and nothing is
+      asked of the claims of the change it asks for (the next point).
       SHOWN BY RUNS, before the rule was built, of a node made to refuse every put of
       a first block that changes `consensus.current`: the boots of the tests of the
       stored system services; the chains the tests of a service boot from the package
@@ -5315,11 +5315,11 @@ node asks them is below ("What a check costs a node").
       account the first block did not name makes no block.
     - THE VERIFY SERVICES OF A FIRST BLOCK'S CHANGE ARE THE NODE'S TO ANNOUNCE TOO
       (gofractally/psibase#3430). In every other block the change of a put has the
-      verify services and their limits as in office (`header-v2.md`, L5: refused as
-      a change of both sides). A first block's put was not asked, and where the block
-      ended the node took the services its change listed as the list it starts from
-      (`update_auth_services`): an entry of that list for an account the block did
-      not touch was kept without its code being looked up. SEEN BY A RUN before the
+      verify services and their limits as in office (`header-v2.md`, L5). A first
+      block's put was not asked, and where the block ended the node took the services
+      its change listed as the list it starts from (`update_auth_services`): an entry
+      of that list for an account the block did not touch was kept without its code
+      being looked up. SEEN BY A RUN before the
       rule: a first block whose service listed an account with no code row, under the
       hash of a stored verify code. The put was taken and the block's end passed; the
       header announced that account and the state's verify service and carried the
@@ -5330,13 +5330,22 @@ node asks them is below ("What a check costs a node").
       (`a_first_blocks_service_does_not_write_the_verify_services_of_its_change`:
       an account with no code row under the hash of stored code and under a hash of
       none, a verify service exactly as the state has it, limits; each alone and
-      with producers asked for too). The words are the first block's own: in every
-      other block the refusal is that of a change of both sides, and the first change
-      of a chain does set both, the services' side by the node's hand. NOT ASKED of a
-      first block's change, and the one difference left: its claims
+      with producers asked for too). ONE QUESTION, ONE TEXT, IN EVERY BLOCK. The
+      put's check asks it once, after it has asked whether a change is pending, and
+      these are its words wherever a put asks for a change with other verify services
+      or other limits than in office, with other producers or without
+      (`the_writes_of_a_service_that_would_change_both`). They are the true sentence
+      in every block: a put never writes the services' side of a change. Until the
+      two were made one, every block but a chain's first refused such a put in the
+      words of a change of both sides (`header-v2.md`, L5, 1), which a change of the
+      services' side alone is not. Those words stay where they are the right ones:
+      for a header, and for a put that asks for other producers in the block that
+      announces the verify services. NOT ASKED of a first block's change: its claims
       (`header-v2.md`, L5, 2), which name verify services that the state has and the
-      consensus in office does not have yet. A boot's keyed producers pass: the two
-      producers of the test above are both under keys of `verify-k1`, which the
+      consensus in office does not have yet. With the row's debug status (the point
+      above) that is all a first block's put is spared. A boot's keyed producers
+      pass: the two producers of the test above are both under keys of `verify-k1`,
+      which the
       genesis transaction stores, and `Producers` hands the services' side of the
       change back as it is in office.
     - THE ROW BEFORE IS ALWAYS THERE (gofractally/psibase#3430). Everything above
@@ -7645,12 +7654,18 @@ step, from this text and the vector files:
 - a service's put of the status row that changes the consensus in office refused, in
   the words of 4.3 ("The status row is not a way in"), where the put's change is
   checked, after the chain's debug status and before anything is asked of the change;
-  and IN A CHAIN'S FIRST BLOCK TOO, with one thing more asked there and nothing else:
-  that the put's change has the verify services and their limits as in office, in the
-  first block's own words (4.3; that program's check of the put returns at once in a
-  first block, as the Rust one did); and, in every block, A SERVICE'S REMOVAL OF THE
-  STATUS ROW REFUSED, and a put of the row, a verify flag taken and a code row removed
-  REFUSED WHERE THE STATE HAS NO STATUS ROW, in the words of 4.3 ("The row before is
+  and IN A CHAIN'S FIRST BLOCK TOO, whose put is asked what any block's is, in the
+  same order, but for the row's debug status and the claims of its change (4.3; that
+  program's check of the put returns at once in a first block, as the Rust one did);
+  that the put's change has the verify services and their limits as in office ASKED
+  ONCE, after whether a change is pending, and refused IN ONE TEXT IN EVERY BLOCK, `a
+  service does not write the verify services of a change: the node announces them from
+  the state` (4.3; that program refuses it as a change of both sides, `changesBoth` in
+  `verifyStatusChange`, words that stay for a change of the producers asked of the
+  block that announces the verify services); and, in every block, A SERVICE'S REMOVAL
+  OF THE STATUS ROW REFUSED, and a put of the row, a verify flag taken and a code row
+  removed REFUSED WHERE THE STATE HAS NO STATUS ROW, in the words of 4.3 ("The row
+  before is
   always there"): that program's check of a removal asks nothing of the status row
   (`verifyRemoveConstrained`), its check of the put passes with no row before it
   (`verifyStatusChange`) and its check of a claim's verify service returns with no

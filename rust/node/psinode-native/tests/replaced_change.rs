@@ -634,7 +634,7 @@ fn two_verify_services_with_the_first_change_ended_in_between() {
 #[test]
 fn the_writes_of_a_service_that_would_change_both() {
     use psinode_native::header_validation::{
-        CHANGES_BOTH, CLAIM_WITHOUT_SERVICE, SERVICE_OF_A_CLAIM,
+        CLAIM_WITHOUT_SERVICE, SERVICES_NOT_WRITTEN, SERVICE_OF_A_CLAIM,
     };
     let x = verify_code(1);
     let mut node = Producing::new("writes");
@@ -672,14 +672,20 @@ fn the_writes_of_a_service_that_would_change_both() {
             vmVersion: 1,
         })
     });
+    // (The services side of a change is not a put's to write, whatever
+    // it has on the producers' side: the words say that, and not that
+    // the change is of both sides, which this one is not.)
     assert_eq!(
         node.try_put(&bc, &[with_service]).unwrap_err(),
-        CHANGES_BOTH
+        SERVICES_NOT_WRITTEN
     );
     let with_config = Producing::ask(&bc, |consensus| {
         consensus.wasmConfig.numExecutionMemories += 1
     });
-    assert_eq!(node.try_put(&bc, &[with_config]).unwrap_err(), CHANGES_BOTH);
+    assert_eq!(
+        node.try_put(&bc, &[with_config]).unwrap_err(),
+        SERVICES_NOT_WRITTEN
+    );
     let (header3, state3) = node.finish(bc);
     assert!(state3.is_some());
     assert_eq!(services(&header3), [account("verify-x")]);
@@ -751,9 +757,12 @@ fn the_writes_of_a_service_that_would_change_both() {
 /// checked under) is the node's to write, where a change ends. A service
 /// asks for a CHANGE (`consensus.next`), and what it asks is held there;
 /// the node announces one itself where the state's verify services or
-/// its limits for proofs are no longer those in office. Outside the first
-/// block a put of the status row whose `consensus.current` is not the
-/// row's as it was is refused, whatever it has as the change.
+/// its limits for proofs are no longer those in office. A put of the
+/// status row whose `consensus.current` is not the row's as it was is
+/// refused, whatever it has as the change, in every block; this test
+/// tries a later block, and
+/// `a_first_blocks_service_does_not_write_the_consensus_in_office` a
+/// chain's first.
 ///
 /// Without that a privileged service wrote limits into the consensus in
 /// office that nothing had asked anything of: alone, or with a change

@@ -17,7 +17,10 @@ use psibase::{
     Checksum256, CodeByHashRow, CodeRow, Consensus, ConsensusData, Producer, WasmConfigRow,
 };
 
-/// A change of consensus that changes both sides (header-v2.md, L5).
+/// A change of consensus that changes both sides (header-v2.md, L5): a
+/// header's, and what a service's put of the status row is refused with
+/// where it asks for a change of the producers in a block that announces
+/// the verify services.
 pub const CHANGES_BOTH: &str =
     "a change of consensus changes the producers or the verify services, not both";
 /// A claim under a service that is not one of the verify services
@@ -32,12 +35,11 @@ pub const CHANGE_PENDING: &str = "a change of consensus is pending";
 /// limits are held").
 pub const CURRENT_NOT_WRITTEN: &str =
     "a service does not write the consensus in office: it asks for a change of it";
-/// A service's put of the status row, in a chain's first block, asks for
-/// a change whose verify services or whose limits for proofs are not
-/// those in office (doc/consensus/claims-build.md, 4.3, "The status row
-/// is not a way in"). In every other block such a put is refused as
-/// [`CHANGES_BOTH`]; the first change of a chain does set both sides,
-/// and the node writes this one.
+/// A service's put of the status row asks for a change whose verify
+/// services or whose limits for proofs are not those in office
+/// (doc/consensus/claims-build.md, 4.3, "The status row is not a way
+/// in"; header-v2.md, L5). In every block, a chain's first too: the
+/// services side of a change is never a put's to write.
 pub const SERVICES_NOT_WRITTEN: &str =
     "a service does not write the verify services of a change: the node announces them from the state";
 /// A service removes the status row. The row is the node's: the node
