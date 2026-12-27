@@ -197,7 +197,8 @@
 //        end is the state the walk makes, and what Home does on this device after it is 9.2's and 9.3's to show.
 //   9.2  THE NOTE OF D'S ARRIVAL IS GONE (five minutes on: the cookie is removed) and no sign-in
 //        page was seen meanwhile; Safari ends. Home, opened by its address, GOES THROUGH THE SIGN-IN PAGE BY ITSELF
-//        AT MOST ONCE AND RESTS AT ITS NOTE for D; loaded again, it does not go round again.
+//        AT MOST ONCE AND RESTS AT ITS NOTE for D; loaded again, it does not go round again. The line says, told
+//        and not held, whether the note that the dock was left stood when Safari's end first read the cookies.
 //   9.3  From there D is in Home again with nothing pressed and nothing asked. OPEN (issue 3208): no record of the
 //        sign-in pages has D, Home says so, and D comes back by the dock's press, the sign-in page's "Log in to
 //        another account", its name and its passkey. The line says what it took. (Open for the state 9.1 makes: a
@@ -1330,6 +1331,8 @@ try {
     };
     p.context.pages().forEach(goesSomewhere);
     p.context.on("page", goesSomewhere);
+    /** What `safariEnded` read of the cookies FIRST, the last time it ran (`cookiesHeld`: names, each with its host's first label). For a line that tells of it: 9.2. */
+    let readFirst = "";
     /**
      * SAFARI ENDED AND WAS STARTED AGAIN, as this Chromium can play it. Every tab is left (no page, frame or worker of
      * the network lives: nothing is kept in a page's memory, and nothing writes again what is deleted), and what each
@@ -1342,12 +1345,23 @@ try {
      * address since), there is nothing to delete, and that is said, not asked about: the line before stopped after its
      * own end of Safari and before it opened anything, and this line goes on from that end. Everywhere else, frames
      * that stored nothing apart are the walk's own fault (the loader is not loaded), and the line stops there.
+     *
+     * THE COOKIES ARE READ ONCE EVERY TAB HAS BEEN LED AWAY, AND AGAIN AT THE END, and the two readings are held to
+     * be the same names. Not read while a page still lives: a living page's own code may write or drop a cookie a
+     * moment later (the supervisor's frame under Home drops the note that the dock was left once it finds the dock
+     * entered as an account, host/frame.ts `enter`), and a reading taken before that is not of the browser that
+     * ended. Nothing is waited for: a tab led away has no document of the network left to run such code.
      */
     const safariEnded = async () => {
         // (Read first: this end's own visits to each host's file take the mark back.)
         const wasEnded = stillEnded;
-        const before = await cookiesHeld();
         const tabs = p.context.pages().filter((page) => !page.isClosed());
+        // EVERY TAB IS LED AWAY BEFORE THE COOKIES ARE READ, each seen there by its own address.
+        for (const tab of tabs) {
+            await tab.goto("about:blank").catch(() => {});
+            check(tab.url() === "about:blank", `a tab could not be led away before the cookies were read: it is at ${hostOf(tab) || "an address with no host"}`);
+        }
+        const before = (readFirst = await cookiesHeld());
         for (const tab of tabs) {
             for (const app of AT_THE_TOP) {
                 // (A file of the host that runs no script: no page of it starts by this.)
@@ -2223,13 +2237,17 @@ try {
             await p.context.clearCookies({ name: "__Host-ARRIVED" });
             check(!(await arrivalNoted()), "the note of the arrival could not be removed");
             const ended = await safariEnded();
+            // (TOLD, NOT HELD: whether the note that the dock was left, written by the "Sign out" before D's sign-up,
+            // stood by its name when Safari's end first read the cookies. 9.1 ends at the node's word, so whether the
+            // frame under Home had dropped it by then is not this walk's to decide: either is said, neither is held.)
+            const noted = readFirst.split(", ").includes("__Host-ASKERLEFT (supervisor)");
             const from = { presses: p.presses, asked: p.asked.length, approvals };
             const first = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name} after Safari was started again`);
             const again = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name}, loaded again`, () => windowOfD.reload());
             const cost = `${p.presses - from.presses} press(es); the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page was come to ${approvals - from.approvals} time(s)`;
             check(first.rounds <= 1 && again.rounds === 0, `HOME WENT ROUND BY ITSELF ${first.rounds} time(s) when it was opened and ${again.rounds} more time(s) when it was loaded again, for an account this device cannot act as without a question: once is all it may try. ${cost}`);
             check(p.presses === from.presses && p.asked.length === from.asked, `something was pressed or asked of the passkey while Home came to rest: ${cost}`);
-            return `${ended}; Home set out for the sign-in page ${first.rounds} time(s) by itself and rests at its note "${first.says}"${first.mark ? ` (its tab notes the round it made, for ${first.mark})` : ""}; loaded again: ${again.rounds} more time(s), and the same note; ${cost}`;
+            return `${ended}; TOLD, NOT HELD: the note that the dock was left (__Host-ASKERLEFT) was ${noted ? "STILL HELD" : "not held"} when the cookies were first read, every tab led away by then; Home set out for the sign-in page ${first.rounds} time(s) by itself and rests at its note "${first.says}"${first.mark ? ` (its tab notes the round it made, for ${first.mark})` : ""}; loaded again: ${again.rounds} more time(s), and the same note; ${cost}`;
         },
         { fatal: false },
     );
