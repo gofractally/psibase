@@ -157,6 +157,15 @@ describe("where an account stands (roles-hooks standingAsked, standingOf): the p
             '/proxy/auth-delg/graphql { owner(account: "root") { owner } ownerAuth(account: "root") }',
         ]);
     });
+    it("ASKED ABOUT ANY ACCOUNT, EVERY REQUEST GOES TO THE DOCK'S OWN HOST, to the accounts service and the owners' service: nothing is asked of the account's own host, and no page of its own is looked at", async () => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string) => {
+            asked.push(at);
+            return at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: "alice" }, ownerAuth: "auth-sig" } });
+        });
+        connectRoles(registry(noPlugin), () => "alice");
+        expect([await roles.standingOf("shop"), asked]).toEqual([{ there: true, producers: false }, ["/proxy/accounts/graphql", "/proxy/auth-delg/graphql"]]);
+    });
     it("an owner's name that is not an account's is put into no question: not the producers", async () => {
         vi.stubGlobal("fetch", async (at: string) => (at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: 'x") { owner } }' }, ownerAuth: "auth-delg" } })));
         connectRoles(registry(noPlugin), () => "alice");

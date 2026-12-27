@@ -29,6 +29,13 @@ export const listWith = (names: readonly string[], app: string): string[] => (na
 /** The list without `app`. */
 export const listWithout = (names: readonly string[], app: string): string[] => names.filter((one) => one !== app);
 
+/**
+ * WHAT "Add" WRITES, in its one write: THE ACCOUNT'S OWN LIST with `app` at its end, AND NOTHING ELSE. No other
+ * setting goes with it: an app is given nothing by being added (not "may reach you when closed", not the camera and
+ * microphone), nothing is recorded about it, and nobody is asked.
+ */
+export const added = (names: readonly string[], app: string): Partial<HomeSettings> => ({ apps: listWith(names, app) });
+
 /** What the account's settings hold app by app that goes with an app (`removed`). */
 type Given = { [K in "reach" | "media" | "asks"]?: Record<string, boolean> | undefined };
 /** A setting without `app`'s entry, where it has one of its own (a name every object carries by itself is no entry); undefined: it names the app nowhere. */
@@ -101,6 +108,8 @@ export const startCopy = (storage: Pick<Storage, "getItem" | "setItem">): { read
  *         nothing is taken away, and the dock says that it could not be asked, with the press that asks again.
  */
 export type ListState = "copy" | "known" | "unasked";
+/** The short reason where the account's apps could not be loaded, as a person would say it (the home screen's place, and the row "Add an app"). */
+export const CANT_APPS = "Can't load your apps";
 
 /**
  * WHETHER "Add" AND "Remove" ARE OFFERED. The page's own host is connected (`down` false: the press writes one of

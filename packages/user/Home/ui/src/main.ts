@@ -106,7 +106,8 @@ import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, STORE_APP, calledBy, categoryLabel, namedOf, searchOf, storePage } from "./store";
 // (The apps on the account's home screen: one of its own settings. What the dock makes of that list.)
-import { type FileReading, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, mayChange, removed, startCopy, watchedFile } from "./grid";
+import { type FileReading, CANT_APPS, added, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, mayChange, removed, startCopy, watchedFile } from "./grid";
+import { ADD_IDS, addLands, addRowShown, mayAdd, mountAddField } from "./add-field";
 
 /**
  * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
@@ -1339,6 +1340,8 @@ const draw = () => {
     $("launcher-root").hidden = !launcherUp();
     $("store-screen").hidden = !who || !!stray || !storeUp;
     drawLauncher();
+    // ("Add an app", the row under the home screen: shown with it, and as this device now knows things.)
+    drawAddRow();
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
     $("welcome").hidden = !welcomeShown(knownWho(answered, who), !!active);
@@ -1769,7 +1772,8 @@ const readStore = () => {
  */
 const addApp = (app: string) => {
     if (!who || !mayAddRemove() || !isApp(app)) return;
-    putSettings({ apps: listWith(list.names(), app) });
+    // (The list with it at its end, and nothing else: grid.ts `added`.)
+    putSettings(added(list.names(), app));
 };
 
 const storeRow = (card: StoreCard) => {
@@ -1925,6 +1929,74 @@ const leaveStore = () => {
     draw();
 };
 
+/**
+ * "ADD AN APP" (add-field.ts): the dock's own row under the home screen. The person types an account's name and
+ * presses "Add"; that press asks the chain whether there is such an account, and where there is, the account is at the
+ * end of the account's own list (`addApp`). NOTHING BUT THE PERSON'S TYPING FILLS THE FIELD: what is mounted here hands
+ * back `draw` and `clear` and nothing else, so nothing in this file can hand it a name or a press. EVERYTHING IT CAN
+ * DO IS BELOW: ask where an account stands, add a name to the list, ask for the account's apps again. It opens no
+ * page and makes no frame: the app is opened by the person, from the home screen.
+ */
+const addRow = mountAddField(
+    { form: $<HTMLFormElement>(ADD_IDS.form), field: $<HTMLInputElement>(ADD_IDS.field), go: $<HTMLButtonElement>(ADD_IDS.go), said: $(ADD_IDS.said), again: $<HTMLButtonElement>(ADD_IDS.again) },
+    {
+        // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
+        isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
+        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
+        // `standingOf`): the one asking whoever else wants the answer (`standingFlights`), tried a few times where it
+        // cannot be asked, and kept where `show` keeps it (`standings`). Nothing is asked of the account's own host.
+        standing: (account) => {
+            const as = who;
+            let asks = 0;
+            return standingFlights
+                .ask(account, () =>
+                    askTillAnswered(
+                        () => (asks++, roles.standingOf(account)),
+                        () => who === as && asks < STORE_ASKS,
+                        (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
+                    ),
+                )
+                .then((said) => {
+                    if (who !== as || !said) return undefined;
+                    standings.set(account, said.answer);
+                    return said.answer.there ? "exists" : "none";
+                });
+        },
+        has: (account) => list.has(account),
+        full: () => list.names().length >= MAX_APPS,
+        // (The same five facts `mayAddRemove` goes by; and why not, where not: add-field.ts `mayAdd`.)
+        may: () => (settings ? mayAdd({ down: link.down, state: list.state(), own: settings.get().apps !== undefined, remote: settings.remote, fileRead: settingsRead.get(settingsKey) === true }) : "loading"),
+        add: (account) => {
+            // THE FIELD'S ADD FRAMES NOTHING AND GOES ON TO NOTHING. What the dock kept of where the person was going,
+            // and a request that waits to show this very account, are let go BEFORE the write: the list's own word
+            // (`listSaid`, `known`) then finds nothing to go on to.
+            carried = undefined;
+            if (pending?.app === account) pending = undefined;
+            accountAsking.take(account);
+            storeAsking.take(account);
+            // (THE TAB'S ADDRESS NAMES THE VERY ACCOUNT ADDED, the dock's line about it showing: the address becomes
+            // the landing page's, in place, and the line goes. The landing page shows the home screen with the new
+            // icon; address and view agree. add-field.ts `addLands`.)
+            if (addLands(parse(location.pathname), account)) history.replaceState(null, "", "/");
+            if (stray?.app === account) stray = undefined;
+            addApp(account);
+            drawDesktop();
+            draw();
+        },
+        // ("Try again", where the account's apps could not be loaded: its file is read again, and the starting grid asked for again.)
+        again: () => {
+            syncSettings();
+            askStart();
+        },
+    },
+);
+/** The row is shown where the landing page shows the home screen (add-field.ts `addRowShown`), as this device now knows things. */
+// (`cantInPlace` as `drawLauncher` reads it for the home screen's own row: nothing of the list is looked at while nobody is signed in.)
+const drawAddRow = () => {
+    $(ADD_IDS.form).hidden = !addRowShown({ signedIn: !!who, store: storeUp, cantInPlace: !!who && !stray && nothingToShow() });
+    addRow.draw();
+};
+
 const drawDesktop = () => {
     // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
     // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
@@ -1949,6 +2021,7 @@ const drawDesktop = () => {
     drawStore();
     $("launcher-root").hidden = !launcherUp();
     $("store-screen").hidden = !who || !!stray || !storeUp;
+    drawAddRow();
 };
 $<HTMLInputElement>("store-find").addEventListener("input", (event) => {
     sought = (event.target as HTMLInputElement).value;
@@ -2339,7 +2412,7 @@ const keyRowsList = (): Node[] => {
 const link = hostLink(DOCK_APP);
 /** THE SHORT REASONS, each the answering app's own, as a person would say it. */
 // (`apps`: the network could not be asked which apps it starts an account with. Who answers that is the chain itself, no app.)
-const CANT = { store: "Can't reach the App Store", apps: "Can't load your apps" } as const;
+const CANT = { store: "Can't reach the App Store", apps: CANT_APPS } as const;
 /** The reason and the one press, as a row in the value's own place. `which`: what its press opens again. */
 const cantRow = (why: string, which: "store" | "apps", id?: string) =>
     el("button", { class: "item cant", type: "button", ...(id ? { id } : {}), "data-do": "again", "data-again": which }, el("span", { class: "dot notice", "aria-hidden": "true" }), el("span", { class: "why" }, why), el("span", { class: "again" }, "Try again"));
@@ -2696,6 +2769,8 @@ const tellPreferences = () => {
 const takeSettings = () => {
     // (A question about a host was for the account that is gone: it goes with it, held or not.)
     if (questionStep(hostWanted, { account: true }) === "go") dropHost();
+    // ("Add an app": what was typed, asked or said there was for the account before. add-field.ts `clear`.)
+    addRow.clear();
     settings = undefined;
     if (!who) {
         // (Nobody: no settings, and no list of apps.)

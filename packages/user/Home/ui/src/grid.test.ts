@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/settings";
 import { mayFrame, waitsForList } from "./arrive";
 import { HOME_SETTINGS, type HomeSettings, MAX_APPS, cleanSettings, frameAllow, mayReachClosed } from "./desk";
-import { START_KEY, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, listWithout, mayChange, removed, startCopy, watchedFile } from "./grid";
+import { START_KEY, added, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, listWithout, mayChange, removed, startCopy, watchedFile } from "./grid";
 import { appsOf, reconcile } from "./launcher-layout";
 
 /** What the dock calls two apps. */
@@ -344,6 +344,12 @@ describe("arranging the home screen writes no list (arranged)", () => {
         const first = load(kept, ["chat", "forum"]);
         first.settings.set({ apps: listWith(first.names, "notes") });
         expect(load(kept, ["chat", "forum", "shop"]).names).toEqual(["chat", "forum", "notes"]);
+    });
+});
+
+describe('what "Add" writes: the account\'s own list, and nothing else (added)', () => {
+    it("the list with the app at its end is the one key written: no other setting goes with an add", () => {
+        expect(added(["notes", "chat"], "shop")).toEqual({ apps: ["notes", "chat", "shop"] });
     });
 });
 
