@@ -21,6 +21,15 @@
 //   signs here. It is encrypted under a key of this origin that the
 //   browser will not export.
 //
+// A KEY A PERSON BROUGHT IN AT THE SIGN-IN PAGE FOR AN ACCOUNT (a key file) is
+// of the second kind, AND ITS RECORD NAMES THAT ACCOUNT (`broughtFor`;
+// gofractally/psibase#3409): the sign-in page hands it to the vault with the
+// account's name before the plugins are told of it (passkey/ops.ts
+// `pk/keep-brought`). Such a key goes when the account is signed out of this
+// browser, as the account's own does. A key handed in with no name (by a
+// plugin for an account it is creating, by a page that is not the sign-in
+// page) is not reached by any sign-out: nothing says whose it is.
+//
 // Both sit in this origin's IndexedDB. Only requests the Supervisor's own
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
@@ -60,9 +69,29 @@ interface Kept {
      * not held back by that vault's lock, which this passkey cannot undo.
      */
     apart?: boolean;
+    /**
+     * THE ACCOUNTS THIS KEY WAS BROUGHT IN FOR at the sign-in page (a key file; `keepBroughtKey`), each with that
+     * account's epoch as it stood then. NOT `account`: that field says the key was derived from the account's passkey
+     * and is sealed under a key of the record's own, and the vault answers by it whether it keeps the account's own
+     * key (`keepsAccountKey`, `accountKeyPublicId`, `signAsAccount`). A list, because one key may be the active key
+     * of several accounts, and the vault signs by public key: it cannot tell for whom. THE KEY GOES WHEN ANY OF THEM
+     * LEAVES THIS BROWSER (`forgetAccountKey`), and signs nothing once any of their epochs has moved (`signWithKept`,
+     * `forgetStaleKeys`).
+     */
+    broughtFor?: Brought[];
     iv: Uint8Array;
     data: Uint8Array;
 }
+
+/** One account a key was brought in for, and that account's epoch when it was (enter/epoch.ts). */
+interface Brought {
+    account: string;
+    /** (Always written: `pk/keep-brought` keeps nothing where the epoch cannot be. One that is missing counts as behind.) */
+    epoch?: number;
+}
+
+/** The accounts a record's key was brought in for; none for a key handed in with no name, and for an account's own that nobody brought in. */
+const broughtOf = (kept: Kept | undefined): Brought[] => (Array.isArray(kept?.broughtFor) ? kept.broughtFor.filter((b) => typeof b?.account === "string") : []);
 
 const recordId = (publicId: string) => `key:${publicId}`;
 const bound = (id: string) => new TextEncoder().encode(`psibase/vault/keystore/v1\n${id}`);
@@ -121,20 +150,46 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
     }
     const chain = bytesToHex(await chainId());
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    await store.putRecord({ id, account, chain, key, ...(epoch === undefined ? {} : { epoch }), ...(apart ? { apart } : {}), ...(await seal(key, id, secret)) } satisfies Kept);
+    // (The same key was brought in for OTHER accounts, at the sign-in page: they stay named, so that the key still
+    // goes when one of them leaves this browser.)
+    const broughtFor = broughtOf(await store.getRecord<Kept>(id)).filter((b) => b.account !== account);
+    await store.putRecord({
+        id,
+        account,
+        chain,
+        key,
+        ...(epoch === undefined ? {} : { epoch }),
+        ...(apart ? { apart } : {}),
+        ...(broughtFor.length ? { broughtFor } : {}),
+        ...(await seal(key, id, secret)),
+    } satisfies Kept);
 };
 
 /**
- * Forgets the active key kept for `account` on this chain, whichever key it
- * is: when the account is signed out of this browser. (By account, not by
- * public key: the key kept here may be one from before the account's
- * signing key was replaced, which nobody else can name.)
+ * Forgets EVERY key record kept for `account`, whichever key it is: when the
+ * account is signed out of this browser. (By account, not by public key: the
+ * key kept here may be one from before the account's signing key was
+ * replaced, which nobody else can name.)
+ *
+ * AND EVERY KEY THAT WAS BROUGHT IN FOR THE ACCOUNT at the sign-in page (a key file; `broughtFor`,
+ * gofractally/psibase#3409), whoever else it was brought in for too: the vault signs by public key and cannot keep
+ * a key for one account and not for another. This one place serves every way an account leaves: the dock's "Sign
+ * out" (`ks/left`), the sign-in page's (passkey/ops.ts `pk/forget-account`), and the vault's own pages where the
+ * account's key here is no longer its key.
+ *
+ * THE NETWORK IS NOT ASKED WHICH CHAIN THIS IS. It was, to spare a record kept
+ * under the same name for another chain, and with no network that question
+ * fails: nothing was deleted, and somebody leaving a shared machine off-line
+ * left their key in it. The sparing kept nothing worth keeping:
+ * `keepAccountKey` deletes every other record of the name whatever its chain,
+ * and a record that names another chain (the host was moved to a new one) is
+ * still a key this store signs with (`signWithKept` asks no chain): it goes
+ * with the rest. A key a caller handed in WITH NO NAME names no account and stays.
  */
 export const forgetAccountKey = async (account: string): Promise<void> => {
-    const chain = bytesToHex(await chainId());
     for (const id of await store.idsWith("key:")) {
         const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account && kept.chain === chain) await store.deleteRecord(id);
+        if (kept?.account === account || broughtOf(kept).some((b) => b.account === account)) await store.deleteRecord(id);
     }
 };
 
@@ -161,6 +216,11 @@ export const keptStands = (keptAt: number | undefined, now: number | undefined):
  *
  * Only the keys of accounts on this chain: a key a caller handed in (it names no account) and what is kept for
  * another chain are not looked at. Where nothing is kept the chain is not asked which it is.
+ *
+ * A KEY THAT WAS BROUGHT IN FOR AN ACCOUNT at the sign-in page (`broughtFor`) is asked the same of each account it
+ * names, by the epoch it was brought in at: where ONE of them no longer stands the record goes, and that account is
+ * named. No vault is locked for it: the key was not made from a vault's passkey, and a record that is another
+ * account's own key too goes without that account having left.
  */
 export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
     const ids = await store.idsWith("key:");
@@ -169,6 +229,12 @@ export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
     const gone: string[] = [];
     for (const id of ids) {
         const kept = await store.getRecord<Kept>(id);
+        const fallen = broughtOf(kept).filter((b) => !keptStands(b.epoch, epochs[b.account]));
+        if (fallen.length) {
+            await store.deleteRecord(id);
+            for (const b of fallen) if (!gone.includes(b.account)) gone.push(b.account);
+            continue;
+        }
         if (typeof kept?.account !== "string" || kept.chain !== chain) continue;
         if (keptStands(kept.epoch, epochs[kept.account])) continue;
         await store.deleteRecord(id);
@@ -179,14 +245,30 @@ export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
 };
 
 /**
- * Whether a signing key is kept here for `account` on this chain. Nothing is
- * opened to say so, and which key it is is not said.
+ * Whether a signing key is kept here for `account` on this chain THAT STILL
+ * STANDS (`keptStands`, by `epochs`: the accounts' present epochs as the one
+ * who asks reads them for this call). Nothing is opened to say so, and which
+ * key it is is not said.
+ *
+ * NOT FOR A RECORD THAT IS HERE AND SIGNS NOTHING ANY MORE. A frame of the
+ * vault that is kept apart is not reached by a sign-out another frame is
+ * told of: the account's epoch is raised, and the key's record stays in its
+ * storage until something asks it to sign (`signWithKept` deletes it then).
+ * Asked meanwhile, this said "kept": the sign-in page ended an app's session
+ * for a login that could not be signed, and said that the passkey is not
+ * needed again where the passkey was the only way. A key that is behind is
+ * not kept; nor is one that was kept with no epoch, nor any while the
+ * account's epoch cannot be read, as everywhere `keptStands` is asked.
+ * (Nothing is forgotten here: `forgetStaleKeys` and the signer do that. And
+ * a frame that is kept apart still signs with a key it kept with no epoch,
+ * `signWithKept`: said here as not kept, which costs a request for the key
+ * to be carried, or one use of the passkey, and gives nothing away.)
  */
-export const keepsAccountKey = async (account: string): Promise<boolean> => {
+export const keepsAccountKey = async (account: string, epochs: Epochs): Promise<boolean> => {
     const chain = bytesToHex(await chainId());
     for (const id of await store.idsWith("key:")) {
         const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account && kept.chain === chain) return true;
+        if (kept?.account === account && kept.chain === chain && keptStands(kept.epoch, epochs[account])) return true;
     }
     return false;
 };
@@ -268,11 +350,77 @@ export const keepGivenKey = async (pem: string): Promise<string> => {
         const id = recordId(publicId);
         // An account's own key that is already here under its vault stays as it is.
         const there = await store.getRecord<Kept>(id);
-        if (!there?.account) await store.putRecord({ id, ...(await seal(await originKey(), id, secret)) } satisfies Kept);
+        // (And a key the sign-in page brought in for an account, which the plugins hand in once they have checked the
+        // name and the key, KEEPS THE ACCOUNTS IT NAMES: written over without them, no sign-out would reach it.)
+        const broughtFor = broughtOf(there);
+        if (!there?.account) await store.putRecord({ id, ...(broughtFor.length ? { broughtFor } : {}), ...(await seal(await originKey(), id, secret)) } satisfies Kept);
         return publicId;
     } finally {
         secret.secret.fill(0);
     }
+};
+
+/** What was handed in to be kept is not a private key the vault keeps. IT SAYS NOTHING OF WHAT IT WAS: these words may be shown. */
+export class NotAKey extends Error {
+    constructor() {
+        super("not a private key the vault keeps");
+    }
+}
+
+/**
+ * KEEPS A KEY A PERSON BROUGHT IN AT THE SIGN-IN PAGE FOR `account` (a key file), UNDER THAT ACCOUNT'S NAME, with the
+ * account's epoch as it is now (gofractally/psibase#3409). Returns the name it is kept under.
+ *
+ * Why the name: every rule that forgets a key asks its record whose it is. Handed in by the plugins alone
+ * (`keepGivenKey`), the pasted key named nobody, no sign-out reached it, and it signed the next login of the account
+ * that had just signed out.
+ *
+ * A key that is here already keeps what it has and gains the name: one the plugins handed in before, one brought in
+ * for another account (it then names both, and goes when either leaves), an account's own key derived from its
+ * passkey (still that account's own, under the record's own key). Brought in again for the same account, the
+ * account is named once, at the epoch it has now. Where the key is that very account's own already, nothing is
+ * added: its record is forgotten by that name.
+ */
+export const keepBroughtKey = async (account: string, pem: string, epoch: number): Promise<string> => {
+    let secret: PrivateKey;
+    try {
+        secret = parsePkcs8(pemBody(pem));
+    } catch {
+        // (Whatever its readers said of the text, none of it goes on: the text is a private key's, or was meant as one.)
+        throw new NotAKey();
+    }
+    try {
+        const publicId = idOfPrivate(secret);
+        const id = recordId(publicId);
+        const there = await store.getRecord<Kept>(id);
+        if (there?.account === account) return publicId;
+        const broughtFor = [...broughtOf(there).filter((b) => b.account !== account), { account, epoch }];
+        // (An account's own record stays sealed under its own key. Anything else is sealed anew under this origin's,
+        // as a key that is handed in is.)
+        await store.putRecord((there?.key ? { ...there, broughtFor } : { id, broughtFor, ...(await seal(await originKey(), id, secret)) }) satisfies Kept);
+        return publicId;
+    } finally {
+        secret.secret.fill(0);
+    }
+};
+
+/**
+ * `account` comes off the key kept under `publicId` again: the plugins refused the account the key was brought in
+ * for (the sign-in page asks, passkey/ops.ts `pk/drop-brought`). A record that then names nobody and is no
+ * account's own is deleted: the person holds that key and nobody is signed in by it. Nothing is done where the key
+ * is not kept or was not brought in for that account: a key that was handed in with no name is not this one's to
+ * take.
+ */
+export const dropBroughtKey = async (account: string, publicId: string): Promise<void> => {
+    const id = recordId(publicId);
+    const there = await store.getRecord<Kept>(id);
+    const named = broughtOf(there);
+    if (!there || !named.some((b) => b.account === account)) return;
+    const broughtFor = named.filter((b) => b.account !== account);
+    const { broughtFor: _was, ...rest } = there;
+    if (broughtFor.length) await store.putRecord({ ...rest, broughtFor } satisfies Kept);
+    else if (there.account) await store.putRecord(rest satisfies Kept);
+    else await store.deleteRecord(id);
 };
 
 export const forgetKey = async (publicKeyDer: Uint8Array): Promise<void> => {
@@ -304,6 +452,13 @@ export const signWithKept = async (
             // the vault's own storage (a copy kept apart, which the page that signed the account out could not
             // reach); in the vault's own storage that page deleted the key itself (enter/page.ts has the same rule).
             if (kept?.account && kept.epoch !== undefined && partition && !((partition[kept.account] ?? Infinity) <= kept.epoch)) {
+                await store.deleteRecord(recordId(publicId));
+                kept = undefined;
+            }
+            // THE SAME OF A KEY THAT WAS BROUGHT IN FOR AN ACCOUNT at the sign-in page (`broughtFor`): it signs nothing
+            // once the epoch of ANY account it names has moved past the one it was brought in at, or cannot be read.
+            // It goes, and the key is asked for again. (An entry with no epoch is behind: none is written so.)
+            if (kept && partition && broughtOf(kept).some((b) => !((partition[b.account] ?? Infinity) <= (b.epoch ?? -Infinity)))) {
                 await store.deleteRecord(recordId(publicId));
                 kept = undefined;
             }

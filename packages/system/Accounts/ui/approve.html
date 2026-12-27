@@ -1,0 +1,36 @@
+<!doctype html>
+<!--
+    The Accounts app's approval page: the ONE request of another app that
+    waits under the id in this page's address
+    (/approve.html?request=<id>&user=<account>), and the person's answer.
+    Home frames it in its window when an app asks through the accounts
+    plugin; an app at its own address sends the tab here, at the top. It is
+    the one page of Accounts that stays at its own address.
+
+    It shows the sheet the Accounts page (index.html) draws for a request
+    that waits, for that one request and nothing else, and like that page it
+    is a VIEW of the accounts service's client plugin through the one
+    contract, src/hooks.ts (src/approve.ts). The lines marked data-live are
+    what only a node can answer.
+
+    No style and no script is written in this file: the site's policy
+    (site-settings/_csp) takes both from files of the page's own address.
+    Sizes and schemes are as index.html states them.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Accounts</title>
+        <script src="/common/preferences.js" data-live></script>
+        <link rel="modulepreload" href="/common/common-lib.js" data-live />
+        <link rel="stylesheet" href="/src/page.css" />
+    </head>
+    <body>
+        <main id="page" class="approve"></main>
+        <script type="module" src="/src/approve-main.ts"></script>
+    </body>
+</html>

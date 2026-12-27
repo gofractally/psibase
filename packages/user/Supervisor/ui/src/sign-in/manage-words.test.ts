@@ -2,7 +2,7 @@
 // for one signed in with a key in its place, so no passkey is named.
 import { describe, expect, it } from "vitest";
 
-import { CONFIRM_TITLE, accountsLede, notTheOwner, removedHere, signedOutOthers } from "./manage-words";
+import { CONFIRM_TITLE, accountsLede, logInAgainLink, notTheOwner, removedHere, signedOutOthers } from "./manage-words";
 
 describe("what the accounts screen says of every account: no passkey is named", () => {
     it('the line under "Your accounts": each account has its own keys, and nothing about what made them', () => {
@@ -48,5 +48,27 @@ describe("an account was removed from this browser: what brings it back, by how 
         expect(removedHere("alice", false)).not.toMatch(/passkey/i);
         // FAULT: the sentence says something else of the way back.
         expect(removedHere("alice", false)).toBe("alice is no longer on this browser. Signing in again brings it back.");
+    });
+});
+
+// (gofractally/psibase#3409: the log-in that link leads to opens the form for a key file, for an account whose key was
+// brought in from one (main.ts `toKeyFile`), and asks for the secret key of an account that signs in here with it. The
+// link says "passkey" of neither.)
+describe('the link under "the keys were replaced on another device": it names the log-in it leads to, by the account\'s way back in here', () => {
+    it("ON A KEY BROUGHT IN FROM A KEY FILE: its key file", () => {
+        // FAULT: the key-file kind is not looked at (the link says "passkey" of an account that has none).
+        expect(logInAgainLink("alice", "key-file")).toBe("Log in to alice with its key file");
+    });
+    it("AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY: its secret key", () => {
+        // FAULT: the secret-key kind is not looked at (the link says "passkey" of an account that is asked for its key).
+        expect(logInAgainLink("alice", "key")).toBe("Log in to alice with its secret key");
+    });
+    it("a passkey account: its passkey, word for word what the link said", () => {
+        // FAULT: every account is told what the account on a secret key, or on a key file, is.
+        expect(logInAgainLink("alice", "passkey")).toBe("Log in to alice with its passkey");
+    });
+    it("an account of which nothing is noted here: its passkey, as the log-in then asks", () => {
+        // FAULT: what is not known is told a key (its secret key, or a key file).
+        expect(logInAgainLink("alice", "unknown")).toBe("Log in to alice with its passkey");
     });
 });

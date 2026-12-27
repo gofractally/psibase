@@ -285,7 +285,7 @@ import { accountNumberFromString } from "../../../../CommonApi/common/packages/c
 import { checkerAccounts } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import type { OwnKeys } from "./app-keys";
 import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
-import { failure } from "./failure";
+import { type NotEntered, failure, markNotEntered } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
 import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
@@ -523,7 +523,13 @@ export type Checked = {
      */
     keyIds?: readonly bigint[];
 };
-export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string };
+/**
+ * `why`: the refusal's sentence, for a person. `notEntered`: set by the THREE refusals that say an app is not entered
+ * as the account in this browser, and by no other: WHICH app's session was asked and is not the account's, WHICH
+ * account, and which of the three it was (./failure.ts `NotEntered`). The same two names stand in the sentence;
+ * nobody reads them out of it.
+ */
+export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string; notEntered?: NotEntered };
 
 /** The fuel app and the wallet: the only services a fuel prefix has actions of. */
 export const FUEL_APP = "vserver";
@@ -613,7 +619,7 @@ const verifierNumber = (name: string): bigint | undefined => {
 const anothersValidator = (service: bigint, app: string) => (service & 0xffn) !== 0n && service - (service & 0xffn) !== accountNumber(app);
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
-const no = (why: string): CheckResult => ({ ok: false, why });
+const no = (why: string, notEntered?: NotEntered): CheckResult => ({ ok: false, why, ...(notEntered ? { notEntered } : {}) });
 
 const number = (name: string) => accountNumber(name);
 /** `ownerOf` of an action as it is read from the bytes: by the service's number. */
@@ -814,7 +820,9 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // (The words are a contract with pages and tests. What they mean since gofractally/psibase#2463: an action
         // of another app is in it WITHOUT that app's plugin's word that the user allowed it. Nobody asks here.)
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
-        if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`);
+        // (THE THREE REFUSALS OF THIS KIND, here and in JOINED and STANDING below, say beside their sentence WHOSE
+        // SESSION WAS ASKED and for which account: `CheckResult.notEntered`. The sentences are as they were.)
+        if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`, { app: session, account: user, why: "page" });
         // The terminal page: the named app's OWN actions only, and never an account-control service's.
         // THE DOCK (`home`) is where an app's page RUNS: what an app's own page may have signed, its page in
         // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
@@ -969,7 +977,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             }
             // (`once` or `standing`: the plugin's word either way, WHOSE THE DECISION IS. No record of this host's is read.)
             for (const j of joined)
-                if ((await stores.enteredAs(sessionOf(j.service))) !== user) return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`);
+                if ((await stores.enteredAs(sessionOf(j.service))) !== user)
+                    return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`, { app: sessionOf(j.service), account: user, why: "joined" });
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
             return signed({ branch: "joined", actions, evidence: pieces });
@@ -1001,7 +1010,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         }
         // STANDING: the plugin of `under` built these actions and said its permission covers them (the broker's
         // word). The decision is that plugin's, from its own saved rows; no record of this host's is read.
-        if ((await stores.enteredAs(sessionOf(under))) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
+        if ((await stores.enteredAs(sessionOf(under))) !== user)
+            return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`, { app: sessionOf(under), account: user, why: "standing" });
         return signed({ branch: "standing", actions, evidence: [] });
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
@@ -1236,7 +1246,9 @@ export const readAutoFill = async (
  * that hands it on makes it: its actions packed as the transaction they
  * will be (the signer adds the tapos and the claims, which the check does
  * not read), with the claims the broker and the page's origin give. Rejects
- * with why it is not signed.
+ * with why it is not signed. A refusal because an app is not entered as the
+ * account carries that as a MARK on the Error (./failure.ts `notEnteredOf`),
+ * beside its sentence.
  */
 export type HostTransaction = {
     actions: { service: string; method: string; data: Uint8Array }[];
@@ -1285,7 +1297,10 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
         },
         stores,
     );
-    if (!result.ok) throw new Error(/^[a-z-]+: /.test(result.why) ? result.why : failure("host", result.why));
+    if (!result.ok) {
+        const refusal = new Error(/^[a-z-]+: /.test(result.why) ? result.why : failure("host", result.why));
+        throw result.notEntered ? markNotEntered(refusal, result.notEntered) : refusal;
+    }
     return result.checked;
 };
 

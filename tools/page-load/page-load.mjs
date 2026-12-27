@@ -197,11 +197,13 @@ const PAGES = [
         // tokens on this device too.
         needs: ["tokens"],
         path: () => "/",
-        // The page paints a static shell and fills it in from the
-        // supervisor's live-apps feed (Www ui/src/main.ts). The card of an
-        // installed app carries data-filled once the app's plugin has given
-        // its card (for tokens: a line per balance), and data-state="ready"
-        // when that card is current.
+        // The page of `www` painted a static shell and filled it in from
+        // the supervisor's feed of installed apps. NEITHER IS IN THIS TREE
+        // ANY MORE (the package Www, the feed): only a network built before
+        // they left meets this marker. The card of an installed app carried
+        // data-filled once the app's plugin had given its card (for tokens:
+        // a line per balance), and data-state="ready" when that card was
+        // current.
         marker: { selector: '#apps [data-app="tokens"][data-state="ready"][data-filled]' },
         // Further moments of the same load, timed the same way (see inPage).
         marks: { live: '#status[data-connection="live"]' },
@@ -1054,8 +1056,9 @@ const account = (w, t0, t1, startUrl) => {
         failed: within.filter((x) => x.failed).map((x) => `${x.method} ${x.url.slice(0, 100)}: ${x.error}`).slice(0, 8),
     };
 };
-// The home page's status strip says "live" once the supervisor's feed of the
-// account's apps is open (Www ui/src/home.ts renderStatus).
+// The home page's status strip said "live" once the supervisor's feed of the
+// account's apps was open (the page of `www`; neither it nor the feed is in
+// this tree any more, so only a network built before they left shows it).
 const HOME_MARKER = () => ({ selector: '#status[data-connection="live"]', url: `^https://${appHost(HOME).replace(/\./g, "\\.")}/` });
 const bodyText = (page) => page.locator("body").innerText().then((t) => t.replace(/\s+/g, " ").slice(0, 200), () => "");
 

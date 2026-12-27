@@ -247,6 +247,11 @@ export class ClientPluginError extends Error {
          * see `needsUser`. Never set in the dock, where that app's page is shown and the call waits.
          */
         readonly needs?: { app: string; hop: string },
+        /**
+         * Set when the call was not sent because AN APP IS NOT SIGNED IN AS THE ACCOUNT in this browser (`code`
+         * "not-entered"): see `notEntered`.
+         */
+        readonly notEntered?: NotEntered,
     ) {
         super(message);
         this.name = "ClientPluginError";
@@ -269,6 +274,23 @@ export const needsUser = (error: unknown): NeedsUser | null => {
     // `needs-user: <app> <id>: <the app's sentence>`: only the sentence is shown.
     const at = e.message.indexOf(": ", "needs-user: ".length);
     return { app: e.needs.app, hop: e.needs.hop, sentence: at < 0 ? e.message : e.message.slice(at + 2) };
+};
+
+/**
+ * WHAT THIS PAGE ASKED WAS NOT SENT BECAUSE AN APP IS NOT SIGNED IN AS THE ACCOUNT IN THIS BROWSER (the supervisor's
+ * check before anything is signed; the call's `code` is "not-entered"). `app`: the app whose sign-in was asked for and
+ * is not the account's (in the dock that is the dock itself, for every app). `account`: the account. `why`: which
+ * check said so: "page", the page that asked; "joined", another app whose plugin added to the transaction;
+ * "standing", the app that keeps a standing permission the transaction went under. Null for every other failure.
+ *
+ * The page reads THESE and writes its own remedy (it knows where it is): it never reads the two names out of the
+ * error's message, which is a sentence for a person.
+ */
+export type NotEntered = { app: string; account: string; why: "page" | "joined" | "standing" };
+export const notEntered = (error: unknown): NotEntered | null => {
+    const e = error as Partial<ClientPluginError> | null;
+    if (!e || e.name !== "ClientPluginError" || !e.notEntered) return null;
+    return e.notEntered;
 };
 
 /** A plugin's methods: for each, its arguments by name and its result. */
@@ -589,6 +611,10 @@ const connect = (): ClientPlugin => {
                         payload.message,
                         payload.code,
                         payload.needsUser && typeof payload.needsUser.app === "string" && typeof payload.needsUser.hop === "string" ? payload.needsUser : undefined,
+                        // (Only in the form of one, and only its three members.)
+                        payload.notEntered && typeof payload.notEntered.app === "string" && typeof payload.notEntered.account === "string" && (payload.notEntered.why === "page" || payload.notEntered.why === "joined" || payload.notEntered.why === "standing")
+                            ? { app: payload.notEntered.app, account: payload.notEntered.account, why: payload.notEntered.why }
+                            : undefined,
                     ),
                 );
             answeredAt = Date.now();

@@ -64,7 +64,7 @@ impl Api for AuthDelegate {
     fn set_owner(owner: String) -> Result<(), Error> {
         use psibase::services::auth_delegate::action_structs::setOwner as set_owner_action;
 
-        assert_authorized_with_whitelist(FunctionName::set_owner, vec!["workshop".into()])?;
+        assert_authorized(FunctionName::set_owner)?;
 
         let set_owner = set_owner_action {
             owner: get_account_number(owner.as_str())?,
@@ -78,8 +78,8 @@ impl Api for AuthDelegate {
     fn new_account(name: String, owner: String) -> Result<(), Error> {
         use psibase::services::auth_delegate::action_structs::newAccount as new_account_action;
 
-        // Who is not asked first: `logic::NEW_ACCOUNT_CALLERS` (Workshop, and
-        // Home's dock for its "New account"). Any other app: the person is asked.
+        // Who is not asked first: `logic::NEW_ACCOUNT_CALLERS` (Home's dock,
+        // for its "New account"). Any other app: the person is asked.
         assert_authorized_with_whitelist(
             FunctionName::new_account,
             logic::NEW_ACCOUNT_CALLERS

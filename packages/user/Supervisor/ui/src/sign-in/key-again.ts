@@ -48,7 +48,7 @@
 // Nothing here touches the page: the tab's storage, the frame's notes and the network are handed in, so that the
 // rules are tested without a browser.
 import { DOCK_APP } from "../host/origin";
-import type { SignsInBy } from "../opened-by";
+import type { WayBack } from "../opened-by";
 
 /** The tab's own storage. */
 type Tab = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -239,8 +239,10 @@ export const refreshed = (accepted: boolean, shared: boolean): Refreshed => (!ac
  * signs in here with its secret key is never asked for a passkey by these pages (gofractally/psibase#3310), and the
  * press asks for the key (main.ts `askPasskey`), so it says the key. For every other account the passkey, word for
  * word as it was.
+ * AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE (`key-file`: device.ts `wayBackHere`; gofractally/psibase#3409)
+ * has no passkey, and the press opens the form for its key file (main.ts `toKeyFile`): it says the key file.
  */
-export const noKeyWords = (account: string, by: SignsInBy): { said: string; press: string } => ({
+export const noKeyWords = (account: string, by: WayBack): { said: string; press: string } => ({
     said: `This device has no key for ${account}.`,
-    press: by === "key" ? "Use your secret key" : "Use your passkey",
+    press: by === "key-file" ? "Use your key file" : by === "key" ? "Use your secret key" : "Use your passkey",
 });

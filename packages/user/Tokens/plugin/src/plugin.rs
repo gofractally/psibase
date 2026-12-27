@@ -29,7 +29,7 @@ use tokens_core::ledger::Addr;
 use tokens_core::view::{TokenInfo, View};
 use tokens_core::{flag, kind, proxy, token_flag, State};
 
-use logic::{HOME_PAGE_APP, RESOURCE_APP};
+use logic::RESOURCE_APP;
 
 struct TokensPlugin;
 
@@ -240,15 +240,16 @@ fn sent_memos(user: &str, waiting: &[logic::Waiting]) -> logic::Memos {
 
 // ---------------------------------------------------------------------
 
-// Reading the wallet is open, without a question to the user, to the
-// network's home page (`HOME_PAGE_APP`): every function that only reads
-// lists it. Nothing that acts does.
+// Reading the wallet is open to no app without a question to the user:
+// every function that only reads is under the trust the user gave the app
+// that asks. (The network's home page, an app `www`, was let through here
+// by its name, and no package of the base makes that account.)
 
 impl Live for TokensPlugin {
     // Neither of these asks the node anything: the query is run over the
     // node's event socket, by the supervisor, so that its answer and the
     // events after it are one stream.
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn query(watch: Vec<u32>) -> Result<String, Error> {
         let watch = logic::watch_list(&watch)?;
         Ok(logic::snapshot_query(
@@ -260,7 +261,7 @@ impl Live for TokensPlugin {
     // The query was run over the socket; the memos of the transfers that
     // already wait are in no row, and are read here from the history, once.
     // Those of transfers sent from now on come with their events.
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn open(answer: String, block: u32, watch: Vec<u32>) -> Result<types::LiveView, Error> {
         let watch = logic::watch_list(&watch)?;
         let view = logic::view_from_snapshot(&answer, current_account()?, block, &watch)?;
@@ -271,7 +272,7 @@ impl Live for TokensPlugin {
         Ok(live_view(&logic::Live { view, memos }, false))
     }
 
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn apply(state: Vec<u8>, block: u32, events: Vec<Vec<u8>>) -> Result<types::LiveView, Error> {
         let mut live = logic::Live::from_bytes(&state).ok_or(ErrorType::BadState)?;
         // A view is one account's. If somebody else is signed in now,
@@ -295,9 +296,10 @@ impl Live for TokensPlugin {
 /// The wallet for a home page (`host:home/view`): the same view as `live`,
 /// given out as a card and as notices instead of as the wallet itself.
 /// The supervisor calls these as the home page, so the authorization on
-/// each is what decides whether a home page may have them.
+/// each is what decides whether a home page may have them: the trust the
+/// user gave that app, asked of the user as for any app.
 impl home::Guest for TokensPlugin {
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn query() -> Result<home::Request, Error> {
         Ok(home::Request {
             target: "/graphql".to_string(),
@@ -307,14 +309,14 @@ impl home::Guest for TokensPlugin {
         })
     }
 
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn open(answer: Vec<u8>, block: u32) -> Result<Vec<u8>, Error> {
         let answer = String::from_utf8(answer).map_err(|_| ErrorType::Query("not text".into()))?;
         let me = logic::account(&current_user()?)?.value;
         Ok(logic::view_from_snapshot(&answer, me, block, &[])?.to_bytes())
     }
 
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn apply(state: Vec<u8>, block: u32, events: Vec<Vec<u8>>) -> Result<home::Applied, Error> {
         let mut view = View::from_bytes(&state).ok_or(ErrorType::BadState)?;
         // A view is one account's. If somebody else is signed in now,
@@ -352,7 +354,7 @@ impl home::Guest for TokensPlugin {
         })
     }
 
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn summary(state: Vec<u8>) -> Result<home::Card, Error> {
         let card = logic::card(&View::from_bytes(&state).ok_or(ErrorType::BadState)?);
         Ok(home::Card {
@@ -1051,14 +1053,14 @@ impl Issuer for TokensPlugin {
 }
 
 impl Queries for TokensPlugin {
-    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(None)]
     fn token(token_id: u32) -> Result<Option<types::TokenInfo>, Error> {
         let json = server::post_graphql_get_json(&logic::token_query(token_id))?;
         Ok(logic::token_from_json(&json)?
             .map(|(id, info)| token_info(logic::token_details(id, &info))))
     }
 
-    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(None)]
     fn find_token(name: String) -> Result<Option<types::TokenInfo>, Error> {
         let found = match logic::token_name(&name)? {
             logic::TokenName::Number { id, issuer } => {
@@ -1081,7 +1083,7 @@ impl Queries for TokensPlugin {
 
     // What an account issues is listed for that account: another app is
     // given the list only once the user has agreed, as with history.
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn issued_tokens() -> Result<types::IssuedTokenList, Error> {
         let query = logic::issued_tokens_query(&current_user()?)?;
         let json = server::post_graphql_get_json(&query)?;
@@ -1149,7 +1151,7 @@ impl Queries for TokensPlugin {
         )
     }
 
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    #[psibase_plugin::authorized(High)]
     fn history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
         activity_page(
@@ -1284,7 +1286,7 @@ impl Helpers for TokensPlugin {
     // The resource service's plugin reads the user's balance of the token
     // fuel is bought in before every transaction, to refill their fuel
     // from it: it is not a question to put to the user each time.
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]
+    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
     fn get_user_balances() -> Result<Vec<types::UserBalance>, Error> {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::snapshot_query(Some(&user), &[])?)?;
@@ -1304,7 +1306,7 @@ impl Helpers for TokensPlugin {
 
     // One token's, by its key: what the resource service's plugin needs
     // before a transaction, however many tokens the user holds.
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]
+    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
     fn get_user_balance(token_id: u32) -> Result<Option<types::UserBalance>, Error> {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::balance_query(&user, token_id)?)?;

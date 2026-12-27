@@ -535,14 +535,7 @@ the package, or a `sites` action in its postinstall):
   (`getProps`), asked first, or a front page in its folder `site`.
 - The supervisor: `packages/user/Supervisor/ui/src/plugin/file-cache.ts`
   asks `sites.<network>/plugin-hashes` for the plugin files still kept in
-  `sites`, and `ui/src/warm.ts` asks its `/graphql` for the version of
-  each app's `/warm.json`. NOT YET MENDED: `warm.ts` asks `sites` only,
-  so for an app whose site is in Files it is told of no list and fetches
-  nothing ahead, without an error. Supervisor, Vault and Escrow, which
-  write a `warm.json` and whose sites moved with this list, lost their
-  fetch-ahead that way (as Tokens and Www had before them). The pages
-  load as any page does; only the fetching ahead is gone until `warm.ts`
-  asks the file store.
+  `sites`.
 
 **Installers.** `rust/psibase/src/package.rs`, `rust/psibase/src/main.rs`
 (`psibase install`, `psibase upload`) and

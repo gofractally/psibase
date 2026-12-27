@@ -64,6 +64,7 @@ import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
 import { readRecord } from "../cli-login/chain-record";
 import { noteChosen } from "../enter/chosen";
+import { epochs } from "../enter/epoch";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
@@ -461,7 +462,7 @@ const obtain = async (label: string, draw: () => void, request: (signal: AbortSi
 const heldHere = async (): Promise<boolean> => {
     const record = await store.load(await idOf(account)).catch(() => undefined);
     if (record && !record.provisional) return true;
-    return !record && (await keepsAccountKey(account).catch(() => false));
+    return !record && (await keepsAccountKey(account, epochs()).catch(() => false));
 };
 
 const create = async () => {
@@ -507,7 +508,7 @@ const create = async () => {
  * chain cannot be asked it stays, and is opened as any vault is.
  */
 const mayStartAgain = async (): Promise<boolean> => {
-    if (!(await keepsAccountKey(account))) return true;
+    if (!(await keepsAccountKey(account, epochs()))) return true;
     const record = await store.load(await idOf(account));
     if (!record?.provisional) return true;
     const noSuchAccount = await readRecord(account).then(
@@ -589,10 +590,9 @@ const signUp = async (via: Channel) => {
     // NO PASSKEY ON AN ADDRESS ALONE. A passkey made for a name takes the place of the one a passkey manager keeps
     // for that name, so before any is made: this browser must not already hold the account (its vault or its
     // signing key is here), and the invite's page must say the sign-up is one that can go on.
-    if (await heldHere()) {
-        via.tell("failed", { code: "held-here" });
-        return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
-    }
+    // (A name that is held here ends the round as every other refusal of it does, `endInvite`: the invitation's page
+    // is told, and what can be done about the name is that page's to say. This window keeps no sentence of its own.)
+    if (await heldHere()) return endInvite("held-here");
     const standing = await finaliseWith({});
     // (The invite's page says whether the invite is open and the name free; anything else is its to show.)
     if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);

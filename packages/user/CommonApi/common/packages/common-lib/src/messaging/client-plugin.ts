@@ -25,6 +25,8 @@ export type ClientPluginErrorCode =
     | "unavailable"
     /** The call had to be signed and this device could not sign as the account (its vault is locked, or keeps no key the network takes): nothing was sent. In Home the dock leads the person to their passkey; do it again afterwards. */
     | "key-needed"
+    /** The call's transaction was not signed because an app is not signed in as the account in this browser: nothing was sent. Which app and which account: the reply's `notEntered` (`notEntered(error)` for a page). */
+    | "not-entered"
     /** `seal` / `unseal`: the account's vault is locked in this browser (nobody is asked anything): keep the device's copy and try later. */
     | "locked"
     /** `seal` / `unseal`: not done, and trying again will not help (not this app's, account's or name's data, changed data, too much of it). */
@@ -369,6 +371,8 @@ export type ClientPluginPayload =
           message: string;
           /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
           needsUser?: { app: string; hop: string };
+          /** With the code `not-entered`: which app is not signed in as which account in this browser, and which of the supervisor's three checks said so (the page that asked, a service that joined, the keeper of a standing permission). */
+          notEntered?: { app: string; account: string; why: "page" | "joined" | "standing" };
       }
     /**
      * One answer of the live query `id`, as of `block`; `pending`: it includes what the user did and the chain has not yet said;

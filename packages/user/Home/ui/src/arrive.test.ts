@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -436,6 +436,58 @@ describe("a second request for an app while the store is being asked about it", 
     });
 });
 
+describe("one asking in flight per subject, whoever wants the answer (sharedAsking)", () => {
+    // (main.ts: whether the store lists an app, and where an account stands, are wanted for a page and for an approval page.)
+    /** An asking whose answer the test gives. */
+    const asking = () => {
+        let land!: (answer: string) => void;
+        const flight = new Promise<string>((go) => (land = go));
+        return { flight, land };
+    };
+    it("two who want the same answer while it is on its way: ONE asking, and both are handed its answer", async () => {
+        const shared = sharedAsking<string>();
+        const one = asking();
+        let starts = 0;
+        const start = () => (starts++, one.flight);
+        const first = shared.ask("accounts", start);
+        const second = shared.ask("accounts", start);
+        expect(starts).toBe(1);
+        expect(shared.flies("accounts")).toBe(true);
+        one.land("the producers speak for it");
+        expect(await Promise.all([first, second])).toEqual(["the producers speak for it", "the producers speak for it"]);
+    });
+    it("once it has landed, answered or not, the next one asks anew", async () => {
+        const shared = sharedAsking<string>();
+        let starts = 0;
+        await shared.ask("accounts", () => (starts++, Promise.resolve("no")));
+        await shared.ask("accounts", () => (starts++, Promise.resolve("yes")));
+        expect(starts).toBe(2);
+        // (One that failed is the caller's failure, and it is in nobody's way afterwards.)
+        await expect(shared.ask("accounts", () => Promise.reject(new Error("no answer")))).rejects.toThrow("no answer");
+        expect(shared.flies("accounts")).toBe(false);
+    });
+    it("keeps each subject's apart", () => {
+        const shared = sharedAsking<string>();
+        let starts = 0;
+        void shared.ask("accounts", () => (starts++, asking().flight));
+        expect(shared.flies("tokens")).toBe(false);
+        void shared.ask("tokens", () => (starts++, asking().flight));
+        expect(starts).toBe(2);
+    });
+    it("across a change of account nothing flies, and an asking from before does not take away one started since", async () => {
+        const shared = sharedAsking<string>();
+        const before = asking();
+        const after = asking();
+        const old = shared.ask("accounts", () => before.flight);
+        shared.clear();
+        expect(shared.flies("accounts")).toBe(false);
+        void shared.ask("accounts", () => after.flight);
+        before.land("for the account before");
+        await old;
+        expect(shared.flies("accounts")).toBe(true);
+    });
+});
+
 describe("an answer that comes late takes the person nowhere they have left", () => {
     // (main.ts `show`: what waits for the store's answer about an app is kept with where the person asked from.)
     const waits = (by: { asker?: string; how?: "pressed" | "removed" }, front: string | undefined) => {
@@ -533,6 +585,135 @@ describe("an approval that was refused because the app is not installed", () => 
         expect(words.said).toBe('@shop ("Corner Shop") asked @tokens ("Wallet") for something that needs your answer.');
         expect(words.then).toBe("@tokens is not one of your apps, so it was not asked and nothing was done.");
         expect(refusedWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "" } }).said).toBe("@shop asked @evil for something that needs your answer.");
+    });
+    it("the press to the app's page in the store is there only for an app the store lists", () => {
+        const at = { app: "accounts", name: "", asker: { app: "shop", name: "Corner Shop" } };
+        expect(refusedWords(at).store).toBeUndefined();
+        expect(refusedWords({ ...at, listed: true }).store).toBe("See it in the App Store");
+    });
+});
+
+describe("the dock could not check whether the owning app's page may be shown: what its bar says (refusedWords, unchecked)", () => {
+    const at = { app: "accounts", name: "", asker: { app: "shop", name: "Corner Shop" }, unchecked: true };
+    it("says only that, and not 'is not one of your apps': nothing was concluded", () => {
+        expect(refusedWords(at).then).toBe("Home could not check @accounts just now, so it was not asked and nothing was done.");
+    });
+    it("has no press to the store, also for an app the store lists: its page there would ask the person to add what may need no adding", () => {
+        expect(refusedWords({ ...at, listed: true }).store).toBeUndefined();
+    });
+});
+
+describe("what the dock asks first, before it rules on a request for an approval (approvalAsksFirst; gofractally/psibase#3417)", () => {
+    // (alice has `shop` in front. Its page's call needs the answer of `accounts`: in nobody's list, and no page of it
+    // was opened since the dock was loaded, so the dock has asked neither the store nor the chain about it.)
+    const framed = new Set(["shop", "forum"]);
+    const asked = { app: "accounts", askerApp: "shop" };
+    const base = {
+        asking: false,
+        active: "shop" as string | undefined,
+        loaded: (app: string) => framed.has(app),
+        mayShow: (app: string) => framed.has(app),
+        mayAsk: (_app: string) => true,
+        listRead: true,
+        account: (_app: string) => true,
+        storeNamed: (_app: string) => false,
+        storeAsked: (_app: string) => false,
+        storeAsking: (_app: string) => false,
+        offered: (_app: string) => false,
+        standing: (_app: string): { there: boolean; producers: boolean } | undefined => undefined,
+        waiting: false,
+    };
+    /** The store was asked about it by name and does not list it. */
+    const unlisted = { ...base, storeAsked: (app: string) => app === "accounts" };
+    /** The store has named it to the dock: it lists it. */
+    const listed = { ...base, storeNamed: (app: string) => app === "accounts" };
+    it("NOT YET SAID BY THE STORE IS NOT 'NOT LISTED': the store is asked first, never the chain alone", () => {
+        // THE FAULT THIS HOLDS: the chain asked alone frames an app the store lists, which the person has not added,
+        // wherever the producers speak for its account (`mayPutOnTop`: "a door around the gate").
+        expect(approvalAsksFirst(asked, base)).toBe("store");
+        // (Also while an asking about it is on its way: it is noted as asked before its answer has come.)
+        expect(approvalAsksFirst(asked, { ...unlisted, storeAsking: (app: string) => app === "accounts" })).toBe("store");
+    });
+    it("the store said that it does not list it: the chain is asked where its account stands", () => {
+        expect(approvalAsksFirst(asked, unlisted)).toBe("chain");
+    });
+    it("the store lists it, and a row of the dock's own menu offers a page of it: the chain is asked", () => {
+        expect(approvalAsksFirst(asked, { ...listed, offered: (app: string) => app === "accounts" })).toBe("chain");
+    });
+    it("THE STORE LISTS IT AND THE MENU DOES NOT OFFER IT: nothing is asked, whoever speaks for it; it is the person's to add", () => {
+        expect(approvalAsksFirst(asked, listed)).toBeUndefined();
+    });
+    it("the chain has answered, whatever it said: nothing is asked again", () => {
+        expect(approvalAsksFirst(asked, { ...unlisted, standing: () => ({ there: true, producers: false }) })).toBeUndefined();
+        expect(approvalAsksFirst(asked, { ...unlisted, standing: () => ({ there: false, producers: false }) })).toBeUndefined();
+    });
+    it("nothing is asked where the page may be framed as things are", () => {
+        expect(approvalAsksFirst({ app: "forum", askerApp: "shop" }, base)).toBeUndefined();
+    });
+    it("nothing is asked where something else is in the way: a window is up, the asker is not in front, its page is not loaded", () => {
+        expect(approvalAsksFirst(asked, { ...base, asking: true })).toBeUndefined();
+        expect(approvalAsksFirst(asked, { ...base, active: "forum" })).toBeUndefined();
+        expect(approvalAsksFirst(asked, { ...base, loaded: () => false })).toBeUndefined();
+    });
+    it("nothing is asked for an app whose requests the account blocked", () => {
+        expect(approvalAsksFirst(asked, { ...base, mayAsk: (app: string) => app !== "shop" })).toBeUndefined();
+    });
+    it("nothing is asked while a request waits already: one question at a time", () => {
+        expect(approvalAsksFirst(asked, { ...base, waiting: true })).toBeUndefined();
+    });
+    it("nothing is asked until the store has answered the account's own list: nothing is concluded from this device's copy", () => {
+        expect(approvalAsksFirst(asked, { ...base, listRead: false })).toBeUndefined();
+    });
+    it("nothing is asked about a name no account can have", () => {
+        expect(approvalAsksFirst(asked, { ...base, account: () => false })).toBeUndefined();
+    });
+});
+
+describe("a request that waited is ruled on again, and counts for the offer when it ends (waitedRuling)", () => {
+    const base = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => app === "shop", mayShow: (_app: string) => true, mayAsk: (_app: string) => true, last: undefined as number | undefined, at: 100_000 };
+    const asked = { app: "accounts", askerApp: "shop" };
+    /** The answer came, and the owning app's page may still not be framed. */
+    const refused = { ...base, mayShow: (app: string) => app === "shop" };
+    it("its page goes up: the block is offered where that is under two seconds after the asker's last one", () => {
+        expect(waitedRuling(asked, { ...base, last: base.at - ASK_AGAIN_MS + 1 })).toEqual({ does: "show", offer: true });
+    });
+    it("REFUSED COUNTS ALL THE SAME: the dock asked the network for it (ruled on at once, a refusal offers nothing)", () => {
+        // THE FAULT THIS HOLDS: a page could have the dock ask about one account after another with nothing ever offered.
+        expect(waitedRuling(asked, { ...refused, last: base.at - 5 })).toEqual({ does: "no", offer: true });
+    });
+    it("offers nothing at two seconds or more, or for the asker's first", () => {
+        expect(waitedRuling(asked, { ...refused, last: base.at - ASK_AGAIN_MS })).toEqual({ does: "no", offer: false });
+        expect(waitedRuling(asked, refused)).toEqual({ does: "no", offer: false });
+    });
+    it("blocked meanwhile: nothing is shown and nothing offered", () => {
+        expect(waitedRuling(asked, { ...base, mayAsk: (app: string) => app !== "shop", last: base.at - 5 })).toEqual({ does: "blocked", offer: false });
+    });
+});
+
+describe("the answer for a request that waited comes, and the person is no longer there (askerStillThere)", () => {
+    const frame = { of: "shop" };
+    const was = { who: "alice" as string | null, inUse: "alice" as string | undefined, frame: frame as unknown, front: "shop" as string | undefined, roleLeft: false };
+    const asked = { askerApp: "shop" };
+    it("still there: the same account, the same account in use, the very frame that asked, and its app in front", () => {
+        expect(askerStillThere(asked, was, { ...was })).toBe(true);
+    });
+    it("another account, or nobody", () => {
+        expect(askerStillThere(asked, was, { ...was, who: "bob" })).toBe(false);
+        expect(askerStillThere(asked, { ...was, who: null }, { ...was, who: null })).toBe(false);
+    });
+    it("a role was entered or left since: another account is in use", () => {
+        expect(askerStillThere(asked, was, { ...was, inUse: "carol" })).toBe(false);
+    });
+    it("a role was left and the person has not been told yet", () => {
+        expect(askerStillThere(asked, was, { ...was, roleLeft: true })).toBe(false);
+    });
+    it("the frame that asked is gone, or the app has another: what asked is not there", () => {
+        expect(askerStillThere(asked, was, { ...was, frame: { of: "shop" } })).toBe(false);
+        expect(askerStillThere(asked, { ...was, frame: undefined }, { ...was, frame: undefined })).toBe(false);
+    });
+    it("another app is in front, or the desktop", () => {
+        expect(askerStillThere(asked, was, { ...was, front: "forum" })).toBe(false);
+        expect(askerStillThere(asked, was, { ...was, front: undefined })).toBe(false);
     });
 });
 
