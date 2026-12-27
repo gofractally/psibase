@@ -754,7 +754,7 @@ spec/call_ref/call_ref.2.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/call_ref/call_ref.3.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/call_ref/call_ref.4.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/call_ref/call_ref.5.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
-spec/call_ref/call_ref.6.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
+spec/call_ref/call_ref.6.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/call_ref/call_ref.7.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/comments/comments.0.wasm	MA:e2b564004eee7692	CR:4a2adf06801db013
 spec/comments/comments.1.wasm	MA:e2b564004eee7692	CR:4a2adf06801db013
@@ -1293,9 +1293,9 @@ spec/elem/elem.10.wasm	MA:0f06b77df0377a48	CR:4a2adf06801db013
 spec/elem/elem.100.wasm	MR:3cbb8a87db1d534c	CR:3cbb8a87db1d534c
 spec/elem/elem.101.wasm	MR:3cbb8a87db1d534c	CR:3cbb8a87db1d534c
 spec/elem/elem.102.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
-spec/elem/elem.103.wasm	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
+spec/elem/elem.103.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/elem/elem.104.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
-spec/elem/elem.105.wasm	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
+spec/elem/elem.105.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/elem/elem.106.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/elem/elem.107.wasm	MR:3cbb8a87db1d534c	CR:3cbb8a87db1d534c
 spec/elem/elem.108.wasm	MA:42c3d1fbe0e53580	CR:4a2adf06801db013
@@ -1393,7 +1393,7 @@ spec/elem/elem.89.wasm	MR:a25aaf84483fe319	CR:a25aaf84483fe319
 spec/elem/elem.9.wasm	MA:0f06b77df0377a48	CR:4a2adf06801db013
 spec/elem/elem.90.wasm	MR:3cbb8a87db1d534c	CR:3cbb8a87db1d534c
 spec/elem/elem.91.wasm	MR:3cbb8a87db1d534c	CR:3cbb8a87db1d534c
-spec/elem/elem.92.wasm	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
+spec/elem/elem.92.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/elem/elem.93.wasm	MR:0bdd15d53a7707e1	CR:0bdd15d53a7707e1
 spec/elem/elem.94.wasm	MR:c63bd316b8a42221	CR:c63bd316b8a42221
 spec/elem/elem.95.wasm	MR:c63bd316b8a42221	CR:c63bd316b8a42221
@@ -4078,7 +4078,7 @@ spec/ref_eq/ref_eq.2.wasm	MR:275079d9d0da62e5	CR:275079d9d0da62e5
 spec/ref_eq/ref_eq.3.wasm	MR:618c3790298916c9	CR:618c3790298916c9
 spec/ref_eq/ref_eq.4.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/ref_eq/ref_eq.5.wasm	MR:618c3790298916c9	CR:618c3790298916c9
-spec/ref_eq/ref_eq.6.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
+spec/ref_eq/ref_eq.6.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/ref_func/ref_func.0.wasm	MA:3f1fe9013b164897	CR:4a2adf06801db013
 spec/ref_func/ref_func.1.wasm	MA:f8fb59d44b6903af	CR:6fdb04b8d9b2d4fe
 spec/ref_func/ref_func.2.wasm	MR:51b6cbb37dde7573	CR:51b6cbb37dde7573
@@ -4157,7 +4157,7 @@ spec/return_call_ref/return_call_ref.1.wasm	MR:618c3790298916c9	CR:618c379029891
 spec/return_call_ref/return_call_ref.10.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/return_call_ref/return_call_ref.11.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/return_call_ref/return_call_ref.12.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
-spec/return_call_ref/return_call_ref.13.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
+spec/return_call_ref/return_call_ref.13.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/return_call_ref/return_call_ref.14.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/return_call_ref/return_call_ref.15.wasm	MR:618c3790298916c9	CR:618c3790298916c9
 spec/return_call_ref/return_call_ref.2.wasm	MR:618c3790298916c9	CR:618c3790298916c9
@@ -4197,7 +4197,7 @@ spec/select/select.31.wasm	MR:66104b900c677405	CR:66104b900c677405
 spec/select/select.32.wasm	MA:ef12ee830c7e84bc	CR:4a2adf06801db013
 spec/select/select.4.wasm	MR:618c3790298916c9	CR:618c3790298916c9
 spec/select/select.5.wasm	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
-spec/select/select.6.wasm	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
+spec/select/select.6.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/select/select.7.wasm	MA:c6633a782fe92ee2	CR:4a2adf06801db013
 spec/select/select.8.wasm	MR:bd3951c67367f68d	CR:bd3951c67367f68d
 spec/select/select.9.wasm	MR:bd3951c67367f68d	CR:bd3951c67367f68d
@@ -5431,7 +5431,7 @@ spec/switch/switch.0.wasm	MA:ff5b7e0de287e67f	CR:4a2adf06801db013
 spec/switch/switch.1.wasm	MR:eab9e0e816293403	CR:eab9e0e816293403
 spec/table-sub/table-sub.0.wasm	MR:cd6d5524f1aca277	CR:cd6d5524f1aca277
 spec/table-sub/table-sub.1.wasm	MR:cd6d5524f1aca277	CR:cd6d5524f1aca277
-spec/table-sub/table-sub.2.wasm	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
+spec/table-sub/table-sub.2.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/table/table.0.wasm	MA:e2b564004eee7692	CR:4a2adf06801db013
 spec/table/table.1.wasm	MA:e2b564004eee7692	CR:4a2adf06801db013
 spec/table/table.10.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
@@ -5597,7 +5597,7 @@ spec/table_fill/table_fill.2.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill/table_fill.3.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill/table_fill.4.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill/table_fill.5.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
-spec/table_fill/table_fill.6.wasm	MR:66104b900c677405	CR:66104b900c677405
+spec/table_fill/table_fill.6.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/table_fill/table_fill.7.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill/table_fill.8.wasm	MR:cd6d5524f1aca277	CR:cd6d5524f1aca277
 spec/table_fill/table_fill.9.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
@@ -5607,7 +5607,7 @@ spec/table_fill64/table_fill64.2.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill64/table_fill64.3.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill64/table_fill64.4.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill64/table_fill64.5.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
-spec/table_fill64/table_fill64.6.wasm	MR:66104b900c677405	CR:66104b900c677405
+spec/table_fill64/table_fill64.6.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/table_fill64/table_fill64.7.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_fill64/table_fill64.8.wasm	MR:cd6d5524f1aca277	CR:cd6d5524f1aca277
 spec/table_fill64/table_fill64.9.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
@@ -5622,7 +5622,7 @@ spec/table_grow/table_grow.0.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_grow/table_grow.1.wasm	MA:51dbe4d522e824b3	CR:4a2adf06801db013
 spec/table_grow/table_grow.10.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_grow/table_grow.11.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
-spec/table_grow/table_grow.12.wasm	MR:66104b900c677405	CR:66104b900c677405
+spec/table_grow/table_grow.12.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/table_grow/table_grow.13.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_grow/table_grow.14.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_grow/table_grow.2.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
@@ -5847,7 +5847,7 @@ spec/table_set/table_set.1.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_set/table_set.2.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_set/table_set.3.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_set/table_set.4.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
-spec/table_set/table_set.5.wasm	MR:66104b900c677405	CR:66104b900c677405
+spec/table_set/table_set.5.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/table_set/table_set.6.wasm	MR:cd6d5524f1aca277	CR:cd6d5524f1aca277
 spec/table_set/table_set.7.wasm	MR:0f3e63ce1cd144c8	CR:0f3e63ce1cd144c8
 spec/table_set64/table_set64.0.wasm	MR:cd6d5524f1aca277	CR:cd6d5524f1aca277
@@ -6085,7 +6085,7 @@ spec/unreached-invalid/unreached-invalid.114.wasm	MR:66104b900c677405	CR:66104b9
 spec/unreached-invalid/unreached-invalid.115.wasm	MR:66104b900c677405	CR:66104b900c677405
 spec/unreached-invalid/unreached-invalid.116.wasm	MR:66104b900c677405	CR:66104b900c677405
 spec/unreached-invalid/unreached-invalid.117.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
-spec/unreached-invalid/unreached-invalid.118.wasm	MR:7a7b079d0a655b7d	CR:7a7b079d0a655b7d
+spec/unreached-invalid/unreached-invalid.118.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 spec/unreached-invalid/unreached-invalid.119.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
 spec/unreached-invalid/unreached-invalid.12.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
 spec/unreached-invalid/unreached-invalid.120.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd

@@ -281,10 +281,38 @@ this crate.
 |---|---|
 | `Trap { kind }`, 13 kinds | `wt::trap` with `trap_kind` |
 | `Host(HostError)` | the exception the host function threw, rethrown at the top (`store_state::pending`) |
-| `Instantiation` | `wt::instantiation_error`: nothing ran; the engine without a pool may still do it |
+| `PoolFull` | a `wt::instantiation_error` of a pool with no instance, no memory or no table left: nothing ran, and the engine without a pool makes the same instance. The C++ has no class of its own for it |
+| `Instantiation` | every other `wt::instantiation_error`: nothing ran |
 | `NoExport` | `wt::error`, "no callable export named …" |
 | `Engine` | any other `wt::error` |
 | `CompileError::{Cancelled, Refused}` | `wt::compile_cancelled`, `wt::error` |
+
+**The engine without a pool stands in for a full pool and for nothing else**
+(`ModuleCache::instantiate`; gofractally/psibase#3420). The C++ goes to its engine
+without a pool for every `wt::instantiation_error` of the pool (`init` of
+`ExecutionContextWasmtime.cpp`), and so did this crate. That hid a module the pool
+never holds: one with an `externref` global asks the pool for a heap of the
+collector, the node's pools have none, and such a module ran on the engine without
+a pool every time, with no word of it. Here admission now refuses the type (the
+admission notes, 3.3), and the cache goes to the other engine for `PoolFull` alone.
+Any other reason a pool gives for making no instance of admitted code is handed on
+as `Instantiation`, which the node reports as its own failure. One of those reasons
+ends the process, as it does from the engine without a pool: a mapping or a change
+of protection that the system refuses (`node_failure`). Before, such a refusal by a
+pool was first tried again on the engine without one, and ended the process only if
+that was refused too.
+
+A full pool is told in ONE PLACE (`pool_is_full`, `error.rs`). The pinned engine
+gives every limit of a pool on how many of a thing are live at once one type of
+error (`PoolConcurrencyLimitError`), and says which limit in the error's words
+alone, `maximum concurrent limit of <limit> for <kind> reached`: the type has no
+member to ask. So the type is asked first, and the kind is then read out of the
+words: `core instances`, `tables` and `memory stripe <n>` are a full pool, and the
+engine's other kinds are not (`GC heaps`, of which a node's pool has none; nothing
+of a node asks a pool for a component instance or a fiber). The unit test
+`a_full_pool_is_told_by_the_engines_error_and_its_words` makes each of the three
+full on the pinned engine and holds the words, so an engine that words one anew
+fails the test, where it would otherwise end a node's run for want of a slot.
 
 A host error keeps its type across any depth of wasm and host frames
 (`HostError::downcast`); the failure of a nested call is the failure of the

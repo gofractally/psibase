@@ -13311,25 +13311,29 @@ fn code_that_declares_memory16_is_run_by_other_rules_as_a_claims_code_and_as_a_s
     assert_eq!(service_called(&mut chain, "past16", &row), None);
 }
 
-/// CODE THAT HOLDS AND USES REFERENCE VALUES IS STORED AND RUN, as a
-/// claim's code and as a service's: an `externref` global that is read,
-/// one that is not, an `externref` local, `ref.null extern`, `table.get`
-/// of a funcref. The engine's pool has no heap for references and makes
-/// no instance of a module with an `externref` global
-/// (`sections_the_engine_reads.rs`): the node's cache then has the
-/// instance from the engine without a pool, and what the node answers is
-/// the code's own outcome, the same check after check. A global that is
-/// not read costs the run nothing: it counts what the code without the
-/// global counts.
+/// CODE THAT HOLDS `externref` IS NOT STORED (gofractally/psibase#3420):
+/// admission refuses it where the code row is written, for every code, so
+/// no claim names it and no service has it. An `externref` global that is
+/// read, one that is not, an `externref` local, `ref.null extern`: each
+/// write ends in admission's words and as the code's fault, and leaves no
+/// row.
+///
+/// CODE OF `funcref` IS STORED AND RUN as before, as a claim's code and as
+/// a service's: a funcref global that is read, a funcref local, `ref.null
+/// func`, `table.get` of a funcref. What the node answers is the code's
+/// own outcome, the same check after check.
 #[test]
-fn code_that_holds_reference_values_is_run_as_a_claims_code_and_as_a_services() {
+fn code_that_holds_externref_is_not_stored_and_code_of_funcref_is_run() {
+    use psinode_native::error::Cause;
+    const NO_EXTERNREF: &str = "externref not enabled: externref not enabled";
     let accepts_if_null =
         |reference: &str| format!("(if (ref.is_null {reference}) (then {RETURNS_ONE}))");
     let mut chain = Chain::new("inquiry-references");
     chain.set_privileged(true);
     let plain = store_code(&mut chain, &small_code("1", "", RETURNS_ONE), 0);
     let plain_run = claim_checked(&chain, &plain).unwrap_or_else(|e| panic!("{e:?}"));
-    for (at, (name, items, body)) in [
+
+    for (name, items, body) in [
         (
             "an externref global that is read",
             "(global $g externref (ref.null extern))",
@@ -13346,6 +13350,39 @@ fn code_that_holds_reference_values_is_run_as_a_claims_code_and_as_a_services() 
             format!("(local externref) {}", accepts_if_null("(local.get 5)")),
         ),
         ("ref.null extern", "", accepts_if_null("(ref.null extern)")),
+    ] {
+        let row = psibase::CodeByHashRow::of_module(&small_code("1", items, &body), 0, 0);
+        let key = psio::to_key(&row.key());
+        let put = native_put(&key, &psio::to_pssz(&row));
+        assert_eq!(
+            chain.run(put).error_text().as_deref(),
+            Some(NO_EXTERNREF),
+            "{name}"
+        );
+        assert_eq!(chain.last_cause, Some(Cause::Code as u32), "{name}");
+        assert_eq!(
+            chain
+                .block()
+                .db
+                .kv_get_raw(psibase::DbId::Native, &key)
+                .unwrap(),
+            None,
+            "{name}"
+        );
+    }
+
+    for (at, (name, items, body)) in [
+        (
+            "a funcref global that is read",
+            "(global $g funcref (ref.null func))",
+            accepts_if_null("(global.get $g)"),
+        ),
+        (
+            "a funcref local",
+            "",
+            format!("(local funcref) {}", accepts_if_null("(local.get 5)")),
+        ),
+        ("ref.null func", "", accepts_if_null("(ref.null func)")),
         (
             "table.get of a funcref",
             "(table 1 funcref)",
@@ -13358,11 +13395,7 @@ fn code_that_holds_reference_values_is_run_as_a_claims_code_and_as_a_services() 
         let row = store_code(&mut chain, &small_code("1", items, body), 0);
         let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!((run.called, run.pages), (0, 1), "{name}");
-        if *name == "an externref global that is not read" {
-            assert_eq!(run, plain_run, "{name}");
-        } else {
-            assert!(run.counted > plain_run.counted, "{name}");
-        }
+        assert!(run.counted > plain_run.counted, "{name}");
         // (the same again: no check leaves the next one another answer)
         assert_eq!(
             claim_checked(&chain, &row).map_err(|e| e.what()),

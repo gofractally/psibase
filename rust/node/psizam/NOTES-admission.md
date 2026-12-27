@@ -186,6 +186,34 @@ ids, reads a repeated section again; the parser refuses those).
 
 ### 3.3 Second pass: psizam's parser (`module.rs`, `body.rs`, `reader.rs`)
 
+**One rule of this pass is not psizam's parser's: no code writes the reference type
+`externref`** (the byte 0x6F; gofractally/psibase#3420; `doc/consensus/claims.md`,
+section 7). The parser takes the type wherever it takes `funcref`, and the rows of
+the two tables below are the parser's. Admission refuses a module that writes the
+type, as `externref not enabled`, at once where the type's byte is read and before
+anything the type is checked against, so a module is refused for it whatever it
+holds after that byte. One function asks it (`no_externref`, `module.rs`), at each
+place a type is read:
+
+| Where a module writes the type | Asked in |
+|---|---|
+| a parameter and a result of a function type | `parse_func_type` |
+| a global (and an imported one, which the first pass has refused already) | `parse_global_variable`, `parse_import_entry` |
+| a reference type: the type of a table's elements, the type an element segment states (flags 5, 6 and 7) | `parse_reftype` |
+| `ref.null` in a constant expression: the value of a global, an item of an element segment | `parse_init_expr`, `parse_elem_expr` |
+| a group of locals, whatever its count | `parse_function_body` |
+| the type of a block, a loop or an `if` | `block_type` (`body.rs`) |
+| the type a `select` states | the operator 0x1C (`body.rs`) |
+| `ref.null` in a function | the operator 0xD0 (`body.rs`) |
+
+A table of the type does not reach this pass: the first pass refuses a table that is
+not of `funcref` (3.2), in its own words. The null of the type in a constant
+expression is read after the type of its global or of its segment, so it is the
+first of the type to be read only where that other type is `funcref`; such a module
+is refused with or without this rule (a null of one reference type is no value of
+the other), and there the rule decides the words alone. THE C++ ADMISSION DOES NOT
+HAVE THIS RULE YET: section 6.
+
 Module level:
 
 | Rule | Source |
@@ -302,6 +330,13 @@ invalid**; 2,773 refused and valid. Both lists are recorded
 (`tests/data/recorded/wasmparser-{refuses,accepts}.txt`) and the test fails if
 either changes.
 
+(Those four numbers, and the counts by reason in 4.1 and 4.2, are of the first
+measurement. The corpus and the rules have moved since, and the two recorded lists
+are what the test holds. As the tree is, with `externref` in no code (3.3), the
+test counts 11,852 admitted and valid, 210,046 refused and invalid, 5 admitted and
+invalid and 2,947 refused and valid. Just before that rule the lists had 5 and
+2,816.)
+
 ### 4.1 Admitted by psizam, invalid WebAssembly (matched)
 
 One cause, found by reading the parser and then built as two probes (the 7 are
@@ -351,6 +386,13 @@ By admission's reason; counts are over the inputs above
     store, those of the prefix 0xFD among them, and every operator of the
     prefix 0xFE but the fence), is refused
     (`execution_profile.hpp`).
+
+- **The node's own rule, which psizam's parser does not have** (3.3; the C++
+  admission does not have it yet, so this one is NOT matched: section 6): a module
+  that writes the reference type `externref`, 138 inputs as the tree is
+  (`externref not enabled`). Just before the rule 131 of them were admitted, and 7
+  were refused for a `select` that states the type ("invalid value type for
+  select").
 
 Things I expected to differ and that do not, on these inputs: padded LEB128
 elsewhere (both accept), the data count rules, `ref.func` declaration, UTF-8.
@@ -494,6 +536,26 @@ the row "every member at its ceiling" above is of the comparison before. It is t
 made again (`live_at_ceilings`, `live_tables`) when the C++ number is compiled. The
 six lines are named in `recorded/NOT-YET-PRINTED-BY-CPP.txt`, which a test holds to
 the recorded files and which is deleted when the comparison is made.
+
+AND SINCE THEN no code writes the reference type `externref` (3.3;
+gofractally/psibase#3420), in this crate alone: the C++ admission takes the type as
+psizam's parser does. 559 recorded lines are this crate's word for it, each one
+unit of the comparison (a module, or a module and its 14 mutations): 161 of
+`recorded/ceilings.txt`, 237 of `mutations.txt`, 1 of `probes.txt`, 13 of
+`spec.txt` and 147 of `structured.txt`. The tests wrote them from this crate's rule
+(`PSINODE_ADMISSION_RECORD_RUST=1`); the C++ tool printed none of them, and the rows
+above are of the comparison before. EACH MOVED FOR THE TYPE AND FOR NOTHING ELSE. The
+322 lines of one module each now hold the one refusal, under both scopes: 60 of
+those modules were admitted, and 262 were refused for something admission comes to
+after it has read the type. Of the mutations, every judgment was listed under
+admission as it was and as it is: 1,728 judgments of 864 inputs differ, in the 237
+units whose lines moved and in no other, 174 of them admissions before and 1,554
+refusals in other words, and every one of the 1,728 is now `externref not enabled`.
+The 559 lines are named in `recorded/NOT-YET-PRINTED-BY-CPP.txt` after the six, and
+are to be confirmed by every live test of `tests/admission_differential.rs` when the
+C++ admission has the rule. UNTIL THEN "Disagreements left: none", below, is of the
+two admissions without this rule: with it, this crate refuses what the C++ admits
+wherever a module writes the type.
 
 In addition:
 

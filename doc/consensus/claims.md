@@ -772,8 +772,8 @@ these, reachable or not:
 
 THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS, AND TAKES NOTHING FROM A
 CUSTOM SECTION. Of the value types that admission admits it refuses those three and no
-other: i32, i64 and the two reference types, funcref (the byte 0x70) and externref
-(0x6F), are written wherever a value type is. A reference type is written in places that
+other: i32, i64 and the reference type funcref (the byte 0x70) are written wherever a
+value type is. A reference type is written in places that
 take no other type too (the type of a table's elements, the type an element segment
 states, the type `ref.null` is the null of), and there, as in the operators of
 references and of tables that admission admits (none of those is one of the 76, none has
@@ -781,10 +781,24 @@ the prefix 0xFD or 0xFE), the rule finds nothing. (The four atomic operators of 
 that the engine knows, above, do take or give a reference under the prefix 0xFE. A module
 that holds one is refused by admission, before this rule is asked of it, and the rule's
 own words are of every operator of that prefix.) The bound on references is ADMISSION's,
-which asks it of every code by
-rules of its own that are not this rule: a table is of funcref alone, so is an
-element segment that is put into a table, and a `select` that states no type
-takes no reference. And no name of a feature is read anywhere,
+which asks it of every code, a service's as a claim's, by
+rules of its own that are not this rule. THE OTHER REFERENCE TYPE, externref (the byte
+0x6F), IS IN NO CODE AT ALL: a module that writes it is refused, wherever it writes it.
+As a value type: a parameter or a result of a function type, whether or not a function
+has the type; a global; the type of a group of locals, whatever its count; the type of a
+block, a loop or an `if`; the type of a `select` that states one. As a reference type:
+the type of a table's elements, and the type an element segment states. And as the type
+`ref.null` is the null of, in a function and in a constant expression (the value of a
+global, an item of an element segment). The refusal comes where the type is read, before
+anything the type is checked against. With none of those a module has no value of the
+type: no host function takes or gives one, and a module imports nothing but functions.
+(Why: a value of the type could be the null alone, so the type gives an author nothing;
+and the engine keeps what an external reference refers to in a heap of its collector. A
+node's engines are made with no collector and their pools of instances with no such heap,
+so a module with a global of the type got no instance from a pool and was run outside the
+pool every time: gofractally/psibase#3420.) Of funcref admission asks one
+thing more: a `select` that states no type takes no reference. And no name of a feature
+is read anywhere,
 by this rule or by admission: of the custom section `target_features`, in which a
 toolchain lists the features a module was built to use, admission reads the section's
 name and passes over the rest. So a module whose list names `simd128` and that holds no
@@ -817,15 +831,16 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 110 modules by their bytes, each
-admitted as code, and what the rule says of each: the three types in each of nine places
+between nodes, the refusal is. (`vectors/claim-code.json`: 117 modules by their bytes.
+101 are admitted as code, and the file has what the rule says of each: the three types
+in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
 function has), each of the three as the type of a group of no locals, refused,
 the operators at the ends of each range above and those just outside them,
 two of each prefix, a module of integers alone (an integer type as a parameter, a result,
 a local, a global and the result of a block), each of i32 and i64 in each of the other
-four places, admitted, each of funcref and externref in each of the nine, admitted,
+four places, admitted, funcref in each of the nine, admitted,
 funcref where no value type is written (a table of funcref; an element segment that
 writes that type, with the flags 5, 6 and 7) and the operators of references (`ref.null`
 of funcref, `ref.is_null`, `ref.func`, `table.get`, `table.set`, each alone and all
@@ -833,7 +848,12 @@ reached in one module), admitted, the other operators of tables (`table.init`,
 `elem.drop`, `table.copy`, `table.grow`, `table.size`, `table.fill` and `call_indirect`,
 each alone and all reached in one module), admitted, and a
 module whose feature list names `simd128` and that holds no vector operator and no
-vector type, which is admitted.) With this rule nothing that code
+vector type, which is admitted. The other 16 are refused by admission, for every code,
+before the rule is asked, and the file says of each that the refusal is admission's:
+externref in each of the nine places, as the type of a group of no locals, as the type of
+a table's elements, as the type of an element segment that is kept for the code to use
+and of one that declares, each with one item and with none, and as what `ref.null` is
+the null of in a function.) With this rule nothing that code
 named by its id may hold can tell the engine's float profiles apart (section 6). A shared
 memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
 global or a memory that a module imports; admission refuses them wherever code is stored
@@ -1124,7 +1144,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 110 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

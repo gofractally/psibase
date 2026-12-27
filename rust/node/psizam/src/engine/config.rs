@@ -623,7 +623,11 @@ impl EngineHandle {
 ///
 /// 2: the code a claim names holds no float, no vector and no atomic
 /// operator (`admission::admit_for_a_claim`).
-const ARTIFACT_REVISION: u32 = 2;
+///
+/// 3: no code holds the type externref (`admission::module::no_externref`;
+/// gofractally/psibase#3420). A store filled before it could hold the
+/// compiled code of a module that writes the type.
+const ARTIFACT_REVISION: u32 = 3;
 
 /// Identifies what this build compiles a module into: the engine's source,
 /// this crate, and the target. Part of every key under which a compiled

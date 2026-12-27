@@ -1,5 +1,5 @@
-//! AN INQUIRY, AND NO RULE: MODULES THAT ADMISSION ADMITS, AND WHAT THE
-//! ENGINE THEN SAYS OF THEM.
+//! MODULES THAT ADMISSION ADMITS, AND WHAT THE ENGINE THEN SAYS OF THEM: AN
+//! INQUIRY, AND WHAT WAS MENDED AFTER IT (gofractally/psibase#3420).
 //!
 //! Admission judges a module before a compiler is given it. The engine
 //! reads four custom sections by their names when it compiles, and
@@ -11,18 +11,22 @@
 //!   holds;
 //! * `psizam.defer-start`, which the node appends too.
 //!
-//! And both read `psizam.execution`. Each test here builds the smallest
+//! And both read `psizam.execution`. Each test of those builds the smallest
 //! module with one of them and states what is seen, in the engine as it
 //! is: whether admission admits the module, for a service and for a claim,
 //! and whether the engines of a service's run and those of a claim's run
-//! then compile it, with the words where they do not. Nothing here mends
-//! anything.
+//! then compile it, with the words where they do not. Those tests mend
+//! nothing.
+//!
+//! The two tests of `externref` hold what was mended: no code writes the
+//! type, and the engine without a pool stands in for a full pool and for
+//! nothing else.
 
 use psizam::admission::{admit_for_a_claim, admit_with, Scope, VmOptions};
 use psizam::engine::testing::Double;
 use psizam::engine::{
-    host_imports, CodeKey, EngineOptions, FloatProfile, InstanceLimits, ModuleCache, ObtainError,
-    Runtime, Runtimes, TrapKind, Value,
+    host_imports, CallError, CodeKey, Compiled, EngineOptions, FloatProfile, InstanceLimits,
+    ModuleCache, ObtainError, Runtime, Runtimes, TrapKind, Value,
 };
 
 fn leb(mut number: usize, out: &mut Vec<u8>) {
@@ -485,131 +489,131 @@ fn run_on(options: EngineOptions, fuel: bool, wasm: &[u8]) -> Result<i32, String
     }
 }
 
-/// CODE THAT HOLDS AN `externref` GLOBAL GETS NO INSTANCE FROM A POOL, AND
-/// RUNS ALL THE SAME. Admission admits it, for a service and for a claim,
-/// and every engine compiles it. An engine with a pool then makes no
-/// instance of it: the pool has no heap for references (the node sets it
-/// up with none), and the engine asks for one wherever a module has such
-/// a global, read or not, changed or not. The engine without a pool makes
-/// the instance and the code runs. A cache, asked as a node asks it, goes
-/// from the one to the other, so the node has an instance every time: not
-/// from the pool, for this code, ever.
+/// CODE THAT HOLDS `externref` IS REFUSED BY ADMISSION, FOR A SERVICE AND
+/// FOR A CLAIM, AND NO ENGINE IS GIVEN IT (gofractally/psibase#3420).
+/// Wherever a module writes the type: a global (read or not, changed or
+/// not), a local, a parameter, a result, the result of a block, a `select`
+/// that states it, an element segment, and `ref.null extern`. A table of
+/// it is refused as every table that is not of funcref is, where admission
+/// reads what a module declares. No host function gives a module an
+/// external reference and the engines run with no collector, so a null is
+/// all that there could be; and a pool of the node has no heap for a
+/// module that holds such a global.
 ///
-/// The other ways of holding a reference take no heap: an `externref`
-/// local, `ref.null extern`, a `select` of the type, a `funcref` global,
-/// `table.get` of a funcref. Each runs from the pool.
+/// `funcref` STAYS: a global of it, a local, `ref.null func`, `table.get`
+/// of one. Each is admitted, compiled, and run from a pool, on the engines
+/// of a service's run and on those of a claim's.
 #[test]
-fn code_with_an_externref_global_gets_no_instance_from_a_pool_and_runs_without_one() {
-    const NO_HEAP: &str = "instantiate: maximum concurrent limit of 0 for GC heaps reached";
-    let pooled = || EngineOptions::pooled(FloatProfile::Strict, false, 4);
-    let unpooled = || EngineOptions::unpooled(FloatProfile::Strict, false);
+fn code_that_holds_externref_is_refused_by_admission_for_a_service_and_for_a_claim() {
+    const NO_EXTERNREF: &str = "externref not enabled: externref not enabled";
+    const NO_SUCH_TABLE: &str = "native WASM requires a funcref table";
     let is_null = |reference: &str| {
         format!(r#"(func (export "run") (result i32) (ref.is_null {reference}))"#)
     };
-    for (what, more) in [
+    for (what, more, words) in [
         (
-            "read",
+            "a global that is read",
             format!(
                 "(global $g externref (ref.null extern)) {}",
                 is_null("(global.get $g)")
             ),
+            NO_EXTERNREF,
         ),
         (
-            "not read",
-            r#"(global $g externref (ref.null extern))
-               (func (export "run") (result i32) (i32.const 1))"#
-                .to_string(),
+            "a global that is not read",
+            "(global $g externref (ref.null extern))".to_string(),
+            NO_EXTERNREF,
         ),
         (
-            "changed and read",
-            r#"(global $g (mut externref) (ref.null extern))
-               (func (export "run") (result i32)
-                 (global.set $g (ref.null extern)) (ref.is_null (global.get $g)))"#
-                .to_string(),
+            "a global that changes",
+            "(global $g (mut externref) (ref.null extern))".to_string(),
+            NO_EXTERNREF,
         ),
+        (
+            "a local",
+            "(func (local externref))".to_string(),
+            NO_EXTERNREF,
+        ),
+        (
+            "a group of no locals",
+            // (one function more, of no parameter and no result, whose
+            // body states a group of 0 locals of the type: 01 00 6f)
+            String::new(),
+            NO_EXTERNREF,
+        ),
+        (
+            "a parameter",
+            "(func (param externref))".to_string(),
+            NO_EXTERNREF,
+        ),
+        (
+            "a result",
+            "(func (result externref) unreachable)".to_string(),
+            NO_EXTERNREF,
+        ),
+        (
+            "the result of a block",
+            "(func unreachable (block (result externref) unreachable) drop)".to_string(),
+            NO_EXTERNREF,
+        ),
+        (
+            "a select that states the type",
+            "(func unreachable (select (result externref)) drop)".to_string(),
+            NO_EXTERNREF,
+        ),
+        (
+            "an element segment",
+            "(elem externref)".to_string(),
+            NO_EXTERNREF,
+        ),
+        (
+            "ref.null extern",
+            "(func unreachable (ref.null extern) drop)".to_string(),
+            NO_EXTERNREF,
+        ),
+        ("a table", "(table 1 externref)".to_string(), NO_SUCH_TABLE),
     ] {
-        let wasm = service("1", &more);
+        let wasm = if what == "a group of no locals" {
+            no_locals_of(0x6f)
+        } else {
+            service("1", &more)
+        };
         assert_eq!(
             seen(&wasm),
-            [ADMITTED, ADMITTED, COMPILED, COMPILED],
+            [
+                format!("refused: {words}"),
+                format!("refused: {words}"),
+                format!("admission: {words}"),
+                format!("admission: {words}"),
+            ],
             "{what}"
         );
-        assert_eq!(
-            run_on(pooled(), false, &wasm),
-            Err(NO_HEAP.into()),
-            "{what}"
-        );
-        assert_eq!(
-            run_on(pooled().metered_every_operator(), true, &wasm),
-            Err(NO_HEAP.into()),
-            "{what}"
-        );
-        assert_eq!(run_on(unpooled(), false, &wasm), Ok(1), "{what}");
-        assert_eq!(
-            run_on(unpooled().metered_every_operator(), true, &wasm),
-            Ok(1),
-            "{what}"
-        );
-        // As a node asks: the cache of each kind of engines has an
-        // instance, and the code runs in it.
-        let imports = host_imports::<Double>().unwrap();
-        for (kind, engines) in [
-            ("a service's", Runtimes::new(false, 4, &imports).unwrap()),
-            (
-                "a claim's",
-                Runtimes::metered_every_operator(false, 4, &imports).unwrap(),
-            ),
-        ] {
-            let options = VmOptions::default();
-            let key = key_of(&wasm, &options);
-            let cache = ModuleCache::new(&engines, 8, None);
-            let compiled = cache
-                .obtain(
-                    &key,
-                    &options,
-                    Scope::Local,
-                    || Ok::<_, String>(wasm.clone()),
-                    None,
-                )
-                .unwrap_or_else(|e| panic!("{what}, {kind}: {e}"));
-            assert!(!compiled.poolless, "{what}, {kind}");
-            cache.add(&key, &compiled);
-            let mut instance = cache
-                .instantiate(
-                    &key,
-                    &compiled,
-                    Double::default,
-                    InstanceLimits::of(&options),
-                )
-                .unwrap_or_else(|e| panic!("{what}, {kind}: {e}"));
-            instance.set_fuel(1_000_000);
-            instance.init_without_start(1 << 16).unwrap();
-            assert_eq!(
-                instance.call_dynamic("run", &[]).unwrap(),
-                [Value::I32(1)],
-                "{what}, {kind}"
-            );
-        }
     }
+    // (the module with a group of no locals is one admission admits where
+    // the type is another)
+    assert_eq!(
+        seen(&no_locals_of(0x70)),
+        [ADMITTED, ADMITTED, COMPILED, COMPILED]
+    );
+
+    let pooled = || EngineOptions::pooled(FloatProfile::Strict, false, 4);
     for (what, more) in [
-        (
-            "an externref local",
-            r#"(func (export "run") (result i32) (local externref) (ref.is_null (local.get 0)))"#
-                .to_string(),
-        ),
-        ("ref.null extern", is_null("(ref.null extern)")),
-        (
-            "a select of externref",
-            is_null(
-                "(select (result externref) (ref.null extern) (ref.null extern) (i32.const 1))",
-            ),
-        ),
         (
             "a funcref global",
             format!(
                 "(global $g funcref (ref.null func)) {}",
                 is_null("(global.get $g)")
             ),
+        ),
+        (
+            "a funcref local",
+            r#"(func (export "run") (result i32) (local funcref) (ref.is_null (local.get 0)))"#
+                .to_string(),
+        ),
+        ("ref.null func", is_null("(ref.null func)")),
+        (
+            "a select of funcref",
+            is_null("(select (result funcref) (ref.null func) (ref.null func) (i32.const 1))"),
         ),
         (
             "table.get of a funcref",
@@ -627,6 +631,145 @@ fn code_with_an_externref_global_gets_no_instance_from_a_pool_and_runs_without_o
             run_on(pooled().metered_every_operator(), true, &wasm),
             Ok(1),
             "{what}"
+        );
+    }
+}
+
+/// [`service`] with one function more, of no parameter and no result,
+/// whose body states three groups of locals: 0 of this type, one i32 and
+/// one i64.
+fn no_locals_of(value_type: u8) -> Vec<u8> {
+    let marked = service("1", "(func (local i64) (local i32) (local i64))");
+    // (three groups of one local each, i64, i32 and i64, are the bytes
+    // 03 01 7e 01 7f 01 7e, which stand once in the module; the first
+    // group made one of 0 locals of the type is as long)
+    let groups = [3, 1, 0x7e, 1, 0x7f, 1, 0x7e];
+    let found: Vec<usize> = (0..marked.len().saturating_sub(groups.len()))
+        .filter(|at| marked[*at..*at + groups.len()] == groups)
+        .collect();
+    assert_eq!(found.len(), 1, "the groups");
+    let mut wasm = marked;
+    wasm[found[0] + 1] = 0;
+    wasm[found[0] + 2] = value_type;
+    wasm
+}
+
+/// THE ENGINE WITHOUT A POOL STANDS IN FOR A FULL POOL, AND FOR NOTHING
+/// ELSE. A node's pool has a fixed number of slots; where every one is in
+/// use the pool says so, and the cache makes the instance on the engine
+/// without a pool, which makes the same instance: how many slots a node
+/// has never decides whether code runs. ANY OTHER reason a pool gives for
+/// making no instance of admitted code is the node's own failure, and the
+/// cache hands it on: it is not gone round, so it is seen.
+///
+/// The other reason here is the one the inquiry found: a module with an
+/// `externref` global, for which a pool of the node has no heap. Admission
+/// refuses such a module now; it is compiled here past admission, as code
+/// that admission had wrongly let through would be.
+#[test]
+fn the_engine_without_a_pool_stands_in_for_a_full_pool_and_for_nothing_else() {
+    let imports = host_imports::<Double>().unwrap();
+    let options = VmOptions::default();
+    let plain = service("1", "");
+    for (kind, engines) in [
+        ("a service's", Runtimes::new(false, 4, &imports).unwrap()),
+        (
+            "a claim's",
+            Runtimes::metered_every_operator(false, 4, &imports).unwrap(),
+        ),
+    ] {
+        let cache = ModuleCache::new(&engines, 8, None);
+        let pooled = engines.pooled(0).expect("the engine with a pool");
+        let key = key_of(&plain, &options);
+        let compiled = cache
+            .obtain(
+                &key,
+                &options,
+                Scope::Local,
+                || Ok::<_, String>(plain.clone()),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(!compiled.poolless, "{kind}");
+        cache.add(&key, &compiled);
+
+        // A FULL POOL: its four slots are in use, and it has no fifth
+        let held: Vec<_> = (0..4)
+            .map(|_| {
+                pooled
+                    .instantiate(
+                        &compiled.module,
+                        Double::default(),
+                        InstanceLimits::of(&options),
+                    )
+                    .unwrap_or_else(|e| panic!("{kind}: {e}"))
+            })
+            .collect();
+        let full = pooled
+            .instantiate(
+                &compiled.module,
+                Double::default(),
+                InstanceLimits::of(&options),
+            )
+            .err()
+            .expect("a fifth instance from a pool of four");
+        assert!(matches!(full, CallError::PoolFull(_)), "{kind}: {full:?}");
+        assert_eq!(
+            full.to_string(),
+            "maximum concurrent limit of 4 for core instances reached",
+            "{kind}"
+        );
+        // The cache has the fifth, and the code runs in it
+        let mut fifth = cache
+            .instantiate(
+                &key,
+                &compiled,
+                Double::default,
+                InstanceLimits::of(&options),
+            )
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        fifth.set_fuel(1_000_000);
+        fifth.init_without_start(1 << 16).unwrap();
+        assert_eq!(
+            fifth.call_dynamic("peek", &[Value::I32(0)]).unwrap(),
+            [Value::I32(0x5a)],
+            "{kind}"
+        );
+        drop(fifth);
+        drop(held);
+
+        // ANOTHER REASON: no heap for a module with an externref global.
+        // (the module has the four functions of the plain one, so the
+        // plain one's stack costs are its own)
+        let holds = service("1", "(global $g externref (ref.null extern))");
+        let costs = admit_with(&plain, &options, 0, Scope::Chain).unwrap().costs;
+        let module = pooled
+            .engine()
+            .compile_metered(&holds, &costs, None)
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let compiled = Compiled {
+            module,
+            poolless: false,
+        };
+        let key = key_of(&holds, &options);
+        cache.add(&key, &compiled);
+        let refused = cache
+            .instantiate(
+                &key,
+                &compiled,
+                Double::default,
+                InstanceLimits::of(&options),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{kind}: an instance was made, and not by the pool"));
+        assert!(
+            matches!(refused, CallError::Instantiation(_)),
+            "{kind}: {refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "maximum concurrent limit of 0 for GC heaps reached",
+            "{kind}"
         );
     }
 }
