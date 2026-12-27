@@ -1593,8 +1593,8 @@ cargo_psibase_package(
 #   cargo_psibase_service(<target> MANIFEST <Cargo.toml> CRATE <name>
 #                         WASM <variable> SCHEMA <variable>)
 #
-# builds the crate with `cargo-psibase build`, as the crate's own build.sh
-# does, and sets the two variables to the files that leaves: the module
+# builds the crate with `cargo-psibase build` and sets the two variables to
+# the files that leaves: the module
 # (<crate>.wasm) and its schema (<crate>.schema.json). <target> depends on
 # both. The package gives the two files as WASM and SCHEMA and names
 # <target> in DEPENDS.
@@ -1614,7 +1614,7 @@ cargo_psibase_package(
 #   the toolchain packages/rust-toolchain.toml names (the toolchain of record
 #   for services), unless RUSTUP_TOOLCHAIN names one. The packages that
 #   cargo-psibase builds from the build directory get the machine's default.
-# - The module is removed first, as build.sh removes it: cargo-psibase keeps
+# - The module is removed first: cargo-psibase keeps
 #   a module whose library has not changed, and a module left by an earlier
 #   link must not be taken for this one's.
 # - The target directory is the crate's own, in the build directory (the
@@ -1627,8 +1627,9 @@ cargo_psibase_package(
 #   the environment's to say (CARGO_NET_OFFLINE), as for every other cargo
 #   command of the build.
 # - The C compiler for wasm32-wasip1 is the one of the wasi-sdk the C++
-#   services are built with, set as VerifyBls/service-rs/build.sh sets it
-#   (blst is C). A crate with no C in it never starts it.
+#   services are built with, set by the three variables that the table of
+#   tools/check-stored-modules.py states for VerifyBls/service-rs (blst is
+#   C). A crate with no C in it never starts it.
 # - What the module is built from is listed as cargo_psibase_package lists a
 #   package's (cargo-package-inputs.mjs, _psibase_crate_files): every file
 #   of the crate, its manifest among them, and of every crate it
