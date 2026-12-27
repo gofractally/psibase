@@ -23,8 +23,8 @@
 /**
  * @typedef {object} MemberView  A key (it cannot browse: always "approve") or an account.
  * @property {Account} [account]
- * @property {Uint8Array} [checker]  A key's checker: the id of the code that checks the key's signatures, 8 bytes,
- *                                   as the record holds it. Bytes, never an account's name.
+ * @property {Uint8Array} [checker]  A key's checker: the hash of the code that checks the key's signatures, 32
+ *                                   bytes, as the record holds it. Bytes, never an account's name.
  * @property {Uint8Array} [key]      Packed, as the chain keeps it.
  * @property {Level} level
  * @property {string} label          Public.
@@ -100,8 +100,8 @@
  */
 /**
  * @typedef {object} NewRecord  The arguments of the action `setRecord` after the account. A key that stays goes back
- *   with the 8 bytes of `checker` it was read with (`MemberView`). A NEW key goes in with no `checker`: the service's
- *   plugin gives it the id of the code the chain holds now. A page works no id out.
+ *   with the bytes of `checker` it was read with (`MemberView`). A NEW key goes in with no `checker`: the service's
+ *   plugin gives it the hash of the code the chain holds now. A page works no hash out.
  * @property {{ account?: Account, key?: { checker?: Uint8Array, rawData: Uint8Array }, level: Level, label: string }[]} members
  * @property {number} needed
  * @property {number} control

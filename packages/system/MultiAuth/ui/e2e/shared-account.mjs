@@ -448,7 +448,7 @@ try {
         const DAY = 86400;
         /**
          * The people of an account as `propose_set_record` takes them: as the record has them. A key goes back with
-         * the 8 bytes of its `checker` as they were read (hex text); the name the record answers beside them
+         * the bytes of its `checker` as they were read (hex text); the name the record answers beside them
          * (`checker_account`, for showing only) is not handed back.
          */
         const membersOf = (record) => record.members.map((m) => ({ account: m.account, checker: m.checker ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" }));

@@ -752,17 +752,11 @@ LISTED = together(
     '''),
     listed(BROWSER, '5m', SHOWS, '''
         packages/system/Accounts/ui/src/panels-mock.ts
-        packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
         packages/user/Home/ui/e2e/roles.mjs
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
     '''),
     listed(BROWSER, '5m', TEXT, '''
-        packages/shared-ui/lib/fingerprint.ts
-        packages/system/AuthSig/ui/site/hooks.js
-        packages/system/MultiAuth/ui/e2e/shared-account.mjs
-        packages/system/MultiAuth/ui/new/src/account-hooks.js
-        packages/user/Home/ui/src/roles-hooks.ts
     '''),
     listed(BROWSER, 'Hc', TEXT, '''
         rust/clpsi/README.md

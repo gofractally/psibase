@@ -83,7 +83,7 @@ export interface AskPage {
  * ITS PARENT on the stack must send (the unwinding goes on); A SET OF KEYS and how many of them it takes (it ends
  * here, if the vault holds enough of them: the transaction is signed and goes out); or NO, with its reason. A
  * person's passkey account is 1 of 1; nothing about the bottom of the stack is special. A KEY is the record the
- * plugin answered (roles-core.ts `RoleKey`): the id of the code that checks it beside the key, never a name.
+ * plugin answered (roles-core.ts `RoleKey`): the hash of the code that checks it beside the key, never a name.
  */
 export type Answer = { parentActions: Action[] } | { keys: RoleKey[]; needed: number } | { refused: string };
 /** What `wrap` says: its answer at once (nothing to ask: the step passes without stopping), or the service's own page to ask on. */
@@ -380,7 +380,7 @@ export const roles: RolesHooks = {
         // (WHY IT ASKS goes with its page, where its plugin said so: text, and not empty. Anything else is no reason.)
         if (answer.kind === "ask" && typeof answer.path === "string") return { page: { service: got.service, path: answer.path, ...(typeof answer.reason === "string" && answer.reason ? { reason: answer.reason } : {}) } };
         if (answer.kind === "parent-actions" && Array.isArray(answer.actions)) return { answer: { parentActions: (answer.actions as Action[]).map((a) => ({ sender: "", service: a.service, method: a.method, data: a.data })) } };
-        // (A set of keys is carried as the records it came as, the id of each key's checker beside the key. One that
+        // (A set of keys is carried as the records it came as, the hash of each key's checker beside the key. One that
         // cannot be read as that is no set of keys, and is refused as any answer that cannot be read: below.)
         const keys = answer.kind === "keys" && typeof answer.needed === "number" ? roleKeysOf(answer.keys) : undefined;
         if (keys) return { answer: { keys, needed: answer.needed as number } };
