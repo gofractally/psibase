@@ -53,13 +53,20 @@ fn account(name: &str) -> AccountNumber {
     AccountNumber::from_exact(name).unwrap()
 }
 
+/// The hash of the code the record lists: what the producer's claim
+/// names, all 32 bytes of it (doc/consensus/claims-build.md, 5.2), and the
+/// hash of the code `auth_code` carries.
+fn listed_code() -> psibase::Checksum256 {
+    sha256(b"psibase header v2 vector code")
+}
+
 fn new_consensus() -> Consensus {
     Consensus {
         data: ConsensusData::CftConsensus(CftConsensus {
             producers: vec![Producer {
                 name: account("prod"),
                 auth: Claim {
-                    service: account("verify-sig"),
+                    verifier: listed_code(),
                     rawData: vec![0xa1, 0xa2, 0xa3],
                 },
                 finality: None,
@@ -67,7 +74,7 @@ fn new_consensus() -> Consensus {
         }),
         services: vec![BlockHeaderAuthAccount {
             codeNum: account("verify-sig"),
-            codeHash: sha256(b"psibase header v2 vector code"),
+            codeHash: listed_code(),
             vmType: 0,
             vmVersion: 0,
         }],
@@ -180,6 +187,7 @@ fn refused_forms() -> Vec<(&'static str, &'static str, Vec<u8>, Vec<u8>)> {
     let form = |name, what, base: &Vec<u8>, extra: &[&[u8]]| {
         (name, what, base.clone(), with_places(base, extra))
     };
+    let longer_claim = a_header_whose_claim_has_a_longer_fixed_part();
     vec![
         // The fifth place is that of deploymentRoot: it holds 32 bytes, or
         // the header ends before it.
@@ -250,7 +258,159 @@ fn refused_forms() -> Vec<(&'static str, &'static str, Vec<u8>, Vec<u8>)> {
         form("onePlaceEmpty",
              "the header `neither` with one place (newConsensus) that holds nothing",
              &none, &[b""]),
+        // A claim inside a header is held to exactness with the header.
+        ("producersClaimWithALongerFixedPart",
+         "the header `newConsensus` whose producer's claim has a fixed part of 40 where a claim's is 36: one place more, which names nothing at the claim's end (the claim is 40, the 32 bytes, 40, 43, rawData). Every length and offset around the claim is the right one, and a reader that skips reads the same header. A TRANSACTION's claim of this shape is taken (signed-transaction.json, `takenLonger`); a header is held to exactness (L3), and this is refused",
+         longer_claim.0, longer_claim.1),
     ]
+}
+
+/// The header and the records down to a producer's claim, as the library
+/// declares them, with the claim's type left open. `plain` has the
+/// library's claim, and is held to the library's own packing of a header;
+/// `longer` has a claim with one member more, and is how the bytes of the
+/// refused form `producersClaimWithALongerFixedPart` are made: every length
+/// and every offset around the claim is the packer's own.
+macro_rules! header_with_claim {
+    ($family:ident, $claim:ty) => {
+        mod $family {
+            use super::*;
+
+            #[derive(psio::PsszPack)]
+            pub struct Producer {
+                pub name: AccountNumber,
+                pub auth: $claim,
+                pub finality: Option<$claim>,
+            }
+            #[derive(psio::PsszPack)]
+            pub struct Producers {
+                pub producers: Vec<Producer>,
+            }
+            #[derive(psio::PsszPack)]
+            pub enum Data {
+                CftConsensus(Producers),
+                BftConsensus(Producers),
+            }
+            #[derive(psio::PsszPack)]
+            pub struct Record {
+                pub data: Data,
+                pub services: Vec<BlockHeaderAuthAccount>,
+                pub wasmConfig: psibase::BlockHeaderWasmConfig,
+                pub aggregateFinality: Option<psibase::Checksum256>,
+            }
+            #[derive(psio::PsszPack)]
+            pub struct Header {
+                pub previous: psibase::Checksum256,
+                pub blockNum: u32,
+                pub time: BlockTime,
+                pub producer: AccountNumber,
+                pub term: u32,
+                pub commitNum: u32,
+                pub consensusState: psibase::Checksum256,
+                pub trxHash: psibase::Checksum256,
+                pub eventMerkleRoot: psibase::Checksum256,
+                pub newConsensus: Option<Record>,
+                pub authCode: Option<Vec<BlockHeaderCode>>,
+                pub previousDelta: Option<StateDeltaRef>,
+                pub deltaSet: Option<psibase::DeltaSetRef>,
+                pub deploymentRoot: Option<psibase::Checksum256>,
+            }
+
+            /// The library's header, with each claim as `claim` makes it.
+            pub fn of(header: &BlockHeader, claim: impl Fn(&Claim) -> $claim) -> Header {
+                let producers = |producers: &Vec<psibase::Producer>| Producers {
+                    producers: producers
+                        .iter()
+                        .map(|producer| Producer {
+                            name: producer.name,
+                            auth: claim(&producer.auth),
+                            finality: producer.finality.as_ref().map(&claim),
+                        })
+                        .collect(),
+                };
+                Header {
+                    previous: header.previous,
+                    blockNum: header.blockNum,
+                    time: header.time,
+                    producer: header.producer,
+                    term: header.term,
+                    commitNum: header.commitNum,
+                    consensusState: header.consensusState,
+                    trxHash: header.trxHash,
+                    eventMerkleRoot: header.eventMerkleRoot,
+                    newConsensus: header.newConsensus.as_ref().map(|record| Record {
+                        data: match &record.data {
+                            ConsensusData::CftConsensus(cft) => {
+                                Data::CftConsensus(producers(&cft.producers))
+                            }
+                            ConsensusData::BftConsensus(bft) => {
+                                Data::BftConsensus(producers(&bft.producers))
+                            }
+                        },
+                        services: record.services.clone(),
+                        wasmConfig: record.wasmConfig.clone(),
+                        aggregateFinality: record.aggregateFinality,
+                    }),
+                    authCode: header.authCode.clone(),
+                    previousDelta: header.previousDelta.clone(),
+                    deltaSet: header.deltaSet.clone(),
+                    deploymentRoot: header.deploymentRoot,
+                }
+            }
+        }
+    };
+}
+
+/// A claim as a program would pack it whose claim had one member more: a
+/// fixed part of 40 where a claim's is 36.
+#[derive(psio::PsszPack)]
+pub struct LongerClaim {
+    verifier: psibase::Checksum256,
+    rawData: Vec<u8>,
+    more: Vec<u8>,
+}
+
+header_with_claim!(plain, Claim);
+header_with_claim!(longer, LongerClaim);
+
+/// THE HEADER `newConsensus` WHOSE PRODUCER'S CLAIM HAS A LONGER FIXED PART,
+/// and the header it is made from. The claim is 40, the 32 bytes, 40, 43,
+/// and its three bytes of rawData: the second place names nothing, at the
+/// claim's end, and nothing of rawData is lost. A TRANSACTION's claim of
+/// this shape is taken (`takenLonger` of signed-transaction.json: "a fixed
+/// part of 40, places 40 and 42 (the end)"); a header is held to exactness
+/// (doc/consensus/header-v2.md, L3), so here it is refused.
+fn a_header_whose_claim_has_a_longer_fixed_part() -> (Vec<u8>, Vec<u8>) {
+    let header = header_of("newConsensus", true, false, false);
+    let of = psio::to_pssz(&header);
+    // The frame made here is the library's header: with the library's
+    // claim it packs to the library's bytes.
+    assert_eq!(
+        hex(&psio::to_pssz(&plain::of(&header, Claim::clone))),
+        hex(&of)
+    );
+    let bytes = psio::to_pssz(&longer::of(&header, |claim| LongerClaim {
+        verifier: claim.verifier,
+        rawData: claim.rawData.clone(),
+        more: Vec::new(),
+    }));
+    // Four bytes more, and they are the claim's: its fixed part says 40,
+    // and a second place stands after the first.
+    let claim_in = |fixed: u32, places: &[u32]| {
+        let mut claim = fixed.to_le_bytes().to_vec();
+        claim.extend_from_slice(&listed_code());
+        for place in places {
+            claim.extend_from_slice(&place.to_le_bytes());
+        }
+        claim.extend_from_slice(&[0xa1, 0xa2, 0xa3]);
+        claim
+    };
+    let (was, is) = (claim_in(36, &[36]), claim_in(40, &[40, 43]));
+    let at = |all: &[u8], part: &[u8]| all.windows(part.len()).position(|w| w == part);
+    assert_eq!(bytes.len(), of.len() + 4);
+    assert!(at(&of, &was).is_some() && at(&bytes, &was).is_none());
+    assert!(at(&bytes, &is).is_some());
+    (of, bytes)
 }
 
 fn delta_set() -> psibase::DeltaSetRef {
@@ -351,7 +511,7 @@ fn made() -> Value {
         "useNote": "`use` of a case. \"codec\" (every one of `cases`): the header has no deploymentRoot. Its bytes are exactly a packed header and its id is the id of those bytes, and a reader is held to both; but NO BLOCK MAY CARRY IT: a node refuses a header without deploymentRoot wherever it takes one (a block, a header alone, a light record, a snapshot, a delta). \"rule\" (every one of `deploymentCases`): the header has deploymentRoot, as the header of every block has. Whether the root is the right one for a state is not a matter of these bytes.",
         "cases": cases,
         "deploymentCases": deployment_cases,
-        "refusedNote": "L2 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. The fifth place is that of deploymentRoot, which is 32 bytes or absent: a fifth place that holds nothing, or bytes of another length, is not a header. A sixth place is a member no node knows. `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
+        "refusedNote": "L2 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. The fifth place is that of deploymentRoot, which is 32 bytes or absent: a fifth place that holds nothing, or bytes of another length, is not a header. A sixth place is a member no node knows. The last form adds its place INSIDE the header, in a producer's claim of `newConsensus`: a claim in a header is exact with the header, though a transaction's claim of that shape is taken (signed-transaction.json, `takenLonger`). `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
         "refused": refused_forms().into_iter().map(|(name, what, of, bytes)| {
             let skipped = psio::from_pssz::<BlockHeader>(&bytes).ok();
             json!({
@@ -552,7 +712,7 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
 fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
     let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
     let refused = file["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 22);
+    assert_eq!(refused.len(), 23);
     let mut skipped = Vec::new();
     let mut names = std::collections::BTreeSet::new();
     for form in refused {
@@ -585,6 +745,14 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
             let read: BlockHeader = psio::from_pssz(&bytes).unwrap();
             assert_eq!(read, header, "{name}");
             assert_ne!(sha256(&bytes), sha256(&psio::to_pssz(&read)), "{name}");
+            // The exact reader's own words for bytes a plain reader takes.
+            assert_eq!(
+                psibase::exact_pssz::<BlockHeader>(&bytes)
+                    .unwrap_err()
+                    .message(),
+                "its bytes are not exactly the packing of what they hold",
+                "{name}"
+            );
         } else {
             assert!(psio::from_pssz::<BlockHeader>(&bytes).is_err(), "{name}");
         }
@@ -592,11 +760,13 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
     // The forms with a sixth place, which nobody knows, are the ones a
     // plain reader takes. A fifth place is that of deploymentRoot: such a
     // reader knows it and takes neither an empty one at the end nor one
-    // that is not 32 bytes. WHICH ten is written here and not left to the
+    // that is not 32 bytes. WHICH they are is written here and not left to the
     // file: the file's member is what a plain reader did when the file
     // was made, and the loop above holds today's reader to the file. A
     // plain reader that came to take other forms, with the file made
-    // again, would pass the loop; it does not pass this.
+    // again, would pass the loop; it does not pass this. The eleventh is
+    // the claim with a longer fixed part inside a record: a plain reader
+    // takes it as it takes such a claim in a transaction.
     assert_eq!(
         skipped,
         [
@@ -610,6 +780,7 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
             "sixthEmptyAfterDeltaSet",
             "unknownSixthAfterDeploymentRoot",
             "sixthEmptyAfterDeploymentRoot",
+            "producersClaimWithALongerFixedPart",
         ]
     );
 }
@@ -630,7 +801,7 @@ fn the_cost_of_exactness_on_a_block_of_a_thousand_transactions() {
             rawData: vec![7; 48],
         }],
         claims: vec![psibase::Claim {
-            service: account("verify-sig"),
+            verifier: listed_code(),
             rawData: vec![3; 91],
         }],
     };
@@ -764,7 +935,7 @@ fn a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused() 
         block_id: sha256(b"a block"),
         producer: account("prod"),
         signer: psibase::Claim {
-            service: account("verify-sig"),
+            verifier: listed_code(),
             rawData: vec![0xa1, 0xa2],
         },
     };
