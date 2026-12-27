@@ -17,7 +17,7 @@
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
 use producers_core::{
-    Change, ProducersUi, APPLIED, EXPIRED, NO, NONE, REFUSED, VOID, WITHDRAWN, YES,
+    Card, Change, ProducersUi, APPLIED, EXPIRED, NO, NONE, REFUSED, VOID, WITHDRAWN, YES,
 };
 use psibase::services::accounts::{self, NewAccountMode};
 use psibase::services::{auth_delegate, auth_sig, staged_tx, transact};
@@ -2187,5 +2187,157 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     assert_eq!(auth_service_of(&chain, X), was);
     unregister(&chain, X).get()?;
     assert_eq!(candidate_row(&chain, X), None);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// What an account says of its node (plan 18.6).
+
+/// Table 9: what an account says of its node.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct CardRow {
+    account: AccountNumber,
+    card: Card,
+}
+
+fn card_of(chain: &Chain, account: AccountNumber) -> Option<Card> {
+    chain
+        .kv_get::<CardRow, _>(DbId::Service, &(PRODUCERS, 9u16, 0u8, account))
+        .unwrap()
+        .map(|row| {
+            assert_eq!(row.account, account);
+            row.card
+        })
+}
+
+fn set_card(chain: &Chain, account: AccountNumber, card: &Card) -> Sent {
+    send(chain, door(account, "setCard", &(card.clone(),)))
+}
+
+/// S27. AN ACCOUNT SAYS WHO RUNS ITS NODE, ALONE (`setCard`): no vote,
+/// and nothing checks what it says but its form. The account is one
+/// with a registration, a candidate or a producer; the chain's first
+/// producer, which never registered, registers first. The card is
+/// stored whole under its account and said whole, to anybody, each
+/// time it changes; the same card again writes and says nothing.
+///
+/// A card ends two ways, each said once: its account sets the card
+/// that says nothing, or takes its registration back. Nothing else
+/// erases it: a producer that is removed keeps its registration, and
+/// its card.
+///
+/// Faults it catches: the card stored under one key for everybody
+/// (the second account's card replaces the first's); a card left
+/// behind when its registration goes (a row nothing erases any more).
+#[psibase::test_case(packages("Producers"))]
+fn a_candidate_says_who_runs_its_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const NO_REGISTRATION: &str = "only an account that has registered a node says who runs it";
+    network(&chain, &[B, C], false)?;
+    candidate(&chain, D)?;
+    candidate(&chain, E)?;
+    chain.new_account(X)?;
+    said(&chain);
+    let card = |operator: &str, country: &[u8; 2]| Card {
+        peer: BoundedString(format!("{operator}.example:9000")),
+        operator: BoundedString(operator.into()),
+        country: *country,
+        site: BoundedString("Frankfurt".into()),
+        contact: BoundedString(format!("ops@{operator}.example")),
+        software: [0, 30, 1],
+    };
+    let set = |account, card| ProducersUi::CardSet { account, card };
+    let gone = |account| ProducersUi::CardGone { account };
+
+    // Who: an account with a registration.
+    set_card(&chain, X, &card("xavier", b"DE")).match_error(NO_REGISTRATION)?;
+    set_card(&chain, A, &card("prod", b"DE")).match_error(NO_REGISTRATION)?;
+    assert_eq!(card_of(&chain, X), None);
+    assert_eq!(card_of(&chain, A), None);
+    assert_eq!(said(&chain), vec![]);
+
+    // A candidate's card: stored whole, said once.
+    let (block, _) = here(&chain);
+    set_card(&chain, D, &card("dave", b"DE")).get()?;
+    assert_eq!(card_of(&chain, D), Some(card("dave", b"DE")));
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(block, set(D, card("dave", b"DE")))]
+    );
+    set_card(&chain, D, &card("dave", b"DE")).get()?;
+    assert_eq!(said(&chain), vec![]);
+    // Each account has its own.
+    let (block, _) = here(&chain);
+    set_card(&chain, E, &card("erin", b"FR")).get()?;
+    assert_eq!(card_of(&chain, D), Some(card("dave", b"DE")));
+    assert_eq!(card_of(&chain, E), Some(card("erin", b"FR")));
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(block, set(E, card("erin", b"FR")))]
+    );
+    // Changed: whole again.
+    let (block, _) = here(&chain);
+    set_card(&chain, D, &card("dave", b"AT")).get()?;
+    assert_eq!(card_of(&chain, D), Some(card("dave", b"AT")));
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(block, set(D, card("dave", b"AT")))]
+    );
+
+    // A producer in force has its registration, and so its card; the
+    // chain's first producer once it has registered.
+    set_card(&chain, B, &card("bob", b"US")).get()?;
+    assert_eq!(card_of(&chain, B), Some(card("bob", b"US")));
+    register(&chain, A, "https://prod.example").get()?;
+    set_card(&chain, A, &card("prod", b"DE")).get()?;
+    assert_eq!(card_of(&chain, A), Some(card("prod", b"DE")));
+    said(&chain);
+
+    // Its form: the country, and the lengths.
+    set_card(&chain, D, &card("dave", b"at")).match_error("a country is two capital letters")?;
+    let mut long = card("dave", b"AT");
+    long.operator = BoundedString("x".repeat(65));
+    set_card(&chain, D, &long).match_error("BoundedString overflow")?;
+    assert_eq!(card_of(&chain, D), Some(card("dave", b"AT")));
+    assert_eq!(said(&chain), vec![]);
+
+    // The card that says nothing: the account has none, said once.
+    let (block, _) = here(&chain);
+    set_card(&chain, E, &Card::default()).get()?;
+    assert_eq!(card_of(&chain, E), None);
+    assert_eq!(said(&chain), vec![to_anybody(block, gone(E))]);
+    set_card(&chain, E, &Card::default()).get()?;
+    assert_eq!(card_of(&chain, E), None);
+    assert_eq!(said(&chain), vec![]);
+
+    // A card goes with its registration, and nobody else's does.
+    let (block, _) = here(&chain);
+    unregister(&chain, D).get()?;
+    assert_eq!(card_of(&chain, D), None);
+    assert_eq!(card_of(&chain, B), Some(card("bob", b"US")));
+    assert_eq!(
+        said(&chain),
+        vec![
+            to_anybody(block, gone(D)),
+            to_anybody(block, ProducersUi::CandidateGone { account: D }),
+        ]
+    );
+    // (an account with no card: its registration alone)
+    let (block, _) = here(&chain);
+    unregister(&chain, E).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(
+            block,
+            ProducersUi::CandidateGone { account: E }
+        )]
+    );
+
+    // A producer that is removed keeps its registration, and its card.
+    let id = propose(&chain, A, Change::Remove(B)).get()?;
+    vote(&chain, C, id, YES).get()?;
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, C]);
+    assert!(candidate_row(&chain, B).is_some());
+    assert_eq!(card_of(&chain, B), Some(card("bob", b"US")));
     Ok(())
 }
