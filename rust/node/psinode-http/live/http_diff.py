@@ -181,7 +181,11 @@ GRAPHQL = {
     SERVICE: ['{ token(tokenId: 1) { id precision } }',
               '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }',
               '{ nosuchfield }', '{ token(tokenId: 1) { id '],
-    'producers': ['query { producers { name } nextProducers { name } }'],
+    # (asked as nobody, as every case here is: the producers' queries
+    # answer an account that is signed in, so what the two nodes are
+    # compared on is the refusal, through `http`'s own /graphql for a
+    # service that publishes a pql schema)
+    'producers': ['{ network { producers { account } pending { producers { account } } } }'],
     'explorer': ['{ blocks(last: 3) { edges { node { header { blockNum previous producer } } } } }',
                  '{ __schema { queryType { name } } }'],
     'auth-sig': ['{ account(name: "alice") { account } }'],

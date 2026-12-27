@@ -3386,9 +3386,14 @@ class Live(cc.Capture):
                 time.sleep(1)
             results.append(('packages installed', count, ''))
             self.note('%s producer: %d packages installed %.0f s after the boot command started' % (kind, count, time.time() - t))
-            prods = a.graphql('producers', 'query { producers { name auth { service rawData } } }')
-            self.check(prods['producers'][0]['auth']['service'] == 'verify-k1',
-                       '%s producer: the chain has the block signing key (%s)' % (kind, prods['producers'][0]['auth']['service']))
+            # The producers' queries answer an account that is signed in:
+            # the producer's own, which a boot with a block key alone
+            # leaves open (auth-any).
+            from services import Transact
+            seat = a.graphql('producers', '{ network { producers { account keyService } } }',
+                             token=Transact(a).login('a'))['network']['producers'][0]
+            self.check(seat['keyService'] == 'verify-k1',
+                       '%s producer: the chain has the block signing key (%s)' % (kind, seat['keyService']))
 
             def cli(what, argv):
                 r = a.run_psibase(argv, check=False, capture_output=True, text=True)
