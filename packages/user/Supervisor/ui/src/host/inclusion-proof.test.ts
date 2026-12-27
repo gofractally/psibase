@@ -129,10 +129,15 @@ const PROVES = [
  *             changed where neither `previous` nor `trxHash` is, is the header of another block over the same tree;
  *   header    the bytes are exactly a record, and its header is not the header that is hashed: it has authCode; or
  *             it is a byte longer or shorter (the record's last member runs to the end of the bytes, so a byte
- *             after the record is one more byte of the header);
+ *             after the record is one more byte of the header); or it is not exactly the packing of the header it
+ *             holds, though every hash of the proof holds and the block's id is of those very bytes (the last: one
+ *             claim of its consensus record has a fixed part of 40);
  *   record    the bytes are not exactly the packing of a record: the older form, bytes between the parts, the
  *             parts out of order or past the end, a list packed another way, a part of a record, nothing.
  */
+/** The last of the file's `refused`, by its name there: a proof of another case whose header has, in its consensus record, one claim in the longer form that a transaction's reader takes. */
+const LONGER_CLAIM_PROOF =
+    "of the case `header with new producers, one with a finality key`: in the header's record one claim has a fixed part of 40 where a claim's is 36, and the id is of the header's bytes as they are given";
 const REFUSED_AT: { [name: string]: InclusionStep } = {
     "one bit of the path changed": "trxHash",
     "another place": "trxHash",
@@ -153,6 +158,7 @@ const REFUSED_AT: { [name: string]: InclusionStep } = {
     "cut one byte short": "header",
     "the fixed part alone": "record",
     "no bytes": "record",
+    [LONGER_CLAIM_PROOF]: "header",
 };
 
 /** What a check answered, in the file's form: bytes as hex, the members under the file's names. A refusal as it is. */

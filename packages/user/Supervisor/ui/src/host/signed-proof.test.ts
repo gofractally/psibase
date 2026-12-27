@@ -150,6 +150,8 @@ describe("what the fold makes of the proof an answer carried", () => {
         ["a header that has authCode, an empty list", "header"],
         ["a byte after the record, which is one more byte of the header", "header"],
         ["cut one byte short", "header"],
+        // (Every hash of this one holds, and the block it names is its header's as given: the header is not exactly its own packing.)
+        ["of the case `header with new producers, one with a finality key`: in the header's record one claim has a fixed part of 40 where a claim's is 36, and the id is of the header's bytes as they are given", "header"],
     ];
     it("the file's refused records, as a node would write them: each is refused at the check's step, in the check's words", () => {
         const records = vectors.refused.filter((r) => InclusionProofRecord.validate(unhex(r.packed)).ok);
