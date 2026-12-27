@@ -15,6 +15,7 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
 | The network's panel as drawn: the open apps with their closes, Home, "Get more apps", the website | `ui/src/net-panel.ts` |
+| The stage under an open panel of the bar: it takes no key and is not read aloud until the panel is put away | `ui/src/panel-stage.ts` |
 | The stars of before: the order of a home screen that was never arranged; never written | `ui/src/starred.ts` |
 | The landing page and the welcome's itinerary | `ui/src/main.ts` ("the landing page", "the welcome") |
 | The welcome's three pages, each its app's own | `Profiles/ui/welcome.html`, `Contacts/ui/welcome.html`, `Favor/ui/welcome.html` (and `src/welcome.ts` beside each) |
