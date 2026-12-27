@@ -175,12 +175,20 @@ pub mod claim_gas {
     /// use these: it reads the pair in force from the node
     /// ([`crate::SigningHead`]).
     ///
-    /// The limit holds 10 checks of a BLS signature, 32 by verify-384, 306
-    /// by verify-r1 or 536 by verify-k1 as a signer states them
-    /// ([`crate::check_need`]), each with its setup. The setup is what making an instance of the
-    /// costliest of those three verifiers, starting it and ending it took,
-    /// in the units a run counts; a quarter of it is what a run pays for
-    /// each 64 KiB page of memory its instances hold ([`page`]).
+    /// The limit holds 3 checks of a BLS signature, 25 by verify-384, 114
+    /// by verify-r1 or 226 by verify-k1 as a signer states them
+    /// ([`crate::check_need`]), each with its setup. SINCE THE OPERATORS OF
+    /// A CLAIM'S CODE ARE WEIGHED IT IS A BOUND IN TIME: no code that was
+    /// thought of takes more than a nanosecond of one core for a unit, so
+    /// one transaction's proofs take about 4.3 s at the worst. To hold ten
+    /// checks of a BLS signature, as it did while every operator counted
+    /// 1, it would have to be 2.63 times larger, with a worst case of 11 s
+    /// or more: a chain that wants that writes its own pair. The setup was
+    /// set, before the weights, to what making an instance of the
+    /// costliest of three verifiers, starting it and ending it took, in
+    /// the units a run counted then; it stays, because at a nanosecond a
+    /// unit nothing is under-charged by it. A quarter of it is what a run
+    /// pays for each 64 KiB page of memory its instances hold ([`page`]).
     pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
     pub const DEFAULT_SETUP: u64 = 1_000_000;
     pub const DEFAULT_PAIR: Pair = Pair {
@@ -193,9 +201,9 @@ pub mod claim_gas {
     /// and has not moved to what the checks of its keys need
     /// ([`crate::SigningHead::key_signature_budget`]). Under the default
     /// pair it covers the check of a K1 signature by verify-k1 (a need of
-    /// 7,000,000) or of an R1 one by verify-r1 (13,000,000) several times
-    /// over. IT DOES NOT COVER the check of a P-384 signature
-    /// (131,000,000) or of a BLS one (390,000,000): a transaction whose
+    /// 18,000,000) or of an R1 one by verify-r1 (36,500,000). IT DOES NOT
+    /// COVER the check of a P-384 signature (167,000,000) or of a BLS one
+    /// (1,127,500,000): a transaction whose
     /// one claim is such a check uses more than the budget it states, and
     /// a node that holds transactions to their budgets refuses it; among
     /// more claims it is taken only where the others leave it room.
@@ -215,8 +223,10 @@ pub mod claim_gas {
     /// its own (the billing service's action `cpu_proof_rate`). It is the
     /// price recommended, not one that is settled, and it may change. 80
     /// picoseconds is what a unit took in the costliest standard checker
-    /// on the slower of the two measured hosts
+    /// on the slower of the two measured hosts BEFORE THE WEIGHTS
     /// (doc/consensus/claims-build.md, 4.1, "The numbers": 0.080 ns).
+    /// Under the weights the same unit measured 0.058 ns there: the figure
+    /// is not moved, and is the owner's to set again.
     pub const DEFAULT_PICOSECONDS_A_UNIT: u64 = 80;
 
     /// THE PROCESSOR TIME A TRANSACTION IS BILLED, in nanoseconds: what its

@@ -437,28 +437,30 @@ pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
 /// need fail until the need here follows.
 ///
 /// THE COSTLIEST RUN MEASURED for a check by each verifier: its count
-/// with its call, and the pages of its instance (1, 1, 1 and 17). None of
-/// the four calls other code.
+/// with its call, by the weights a claim's code is counted with
+/// (doc/consensus/claims-build.md, 4.1, "The weights"), and the pages of
+/// its instance (1 for each of the four). None of the four calls other
+/// code.
 pub const VERIFY_K1_RUN: Run = Run {
-    counted: 5_051_522,
+    counted: 13_214_847,
     called: 0,
     pages: 1,
 };
 pub const VERIFY_R1_RUN: Run = Run {
-    counted: 9_488_520,
+    counted: 27_734_226,
     called: 0,
     pages: 1,
 };
 /// (`verifySys`, one key)
 pub const VERIFY_BLS_RUN: Run = Run {
-    counted: 299_540_819,
+    counted: 866_949_969,
     called: 0,
     pages: 1,
 };
 pub const VERIFY_384_RUN: Run = Run {
-    counted: 96_333_284,
+    counted: 127_942_902,
     called: 0,
-    pages: 17,
+    pages: 1,
 };
 
 /// What a node draws from the budget for `run` under the default pair
@@ -473,8 +475,9 @@ const fn drawn_under_the_default_pair(run: Run) -> u64 {
 /// UNDER THE DEFAULT PAIR: what its costliest run is charged there, the
 /// figure its need is made from ([`need_by_the_rule`]). The Rust node's
 /// test `what_the_stored_checkers_use` holds each to its measurement, to
-/// the unit. They are 5,301,522; 9,738,520; 299,790,819; 100,583,284:
-/// each count with its call, and 250,000 for each page of the instance.
+/// the unit. They are 13,464,847; 27,984,226; 867,199,969; 128,192,902:
+/// each count with its call, and 250,000 for the one page of the
+/// instance.
 pub const VERIFY_K1_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_K1_RUN);
 pub const VERIFY_R1_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_R1_RUN);
 /// (`verifySys`, one key)
@@ -551,13 +554,14 @@ impl CheckNeed {
     }
 }
 
-/// verify-k1: 7,000,000 under the default pair.
+/// verify-k1: 18,000,000 under the default pair.
 pub const VERIFY_K1_NEED: u64 = need_by_the_rule(VERIFY_K1_MEASURED);
-/// verify-r1: 13,000,000 under the default pair.
+/// verify-r1: 36,500,000 under the default pair.
 pub const VERIFY_R1_NEED: u64 = need_by_the_rule(VERIFY_R1_MEASURED);
-/// verify-bls (`verifySys`, one key): 390,000,000 under the default pair.
+/// verify-bls (`verifySys`, one key): 1,127,500,000 under the default
+/// pair.
 pub const VERIFY_BLS_NEED: u64 = need_by_the_rule(VERIFY_BLS_MEASURED);
-/// verify-384: 131,000,000 under the default pair.
+/// verify-384: 167,000,000 under the default pair.
 pub const VERIFY_384_NEED: u64 = need_by_the_rule(VERIFY_384_MEASURED);
 
 /// Verifiers WITH NO NEED HERE: no build of them is among the modules the
