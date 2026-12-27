@@ -23,7 +23,8 @@ repo, sdk, ssl, llvm, dest = [p.resolve() for p in vars(args).values()]
 sysroot = sdk / "share/wasi-sysroot"
 clang = sdk / "lib/clang/21"
 users = sorted(p for section in ("system", "local", "user")
-               for p in (repo / "packages" / section).glob("*/include"))
+               for pattern in ("*/include", "*/service/cpp/include")
+               for p in (repo / "packages" / section).glob(pattern) if p.is_dir())
 common = repo / "libraries/psibase/common"
 service = repo / "libraries/psibase/service/src"
 inc = [common / "include", repo / "external/psio/cpp/include", *users]
@@ -97,6 +98,7 @@ def prepare(tmp):
     for folder in ["wasm32-wasip1", "rapidjson", "boost"]:
         tree(sysroot / "include" / folder, "include/" + folder)
     tree(clang / "include", "clang")
+    tree(ssl / "include/openssl", "include/openssl")
     for path in inc:
         tree(path, "include")
     # Stable byte order and virtual filenames. The uncompressed stream is
