@@ -9,7 +9,7 @@ import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { nodeOwn } from "./node-own";
-import { forgetSignedOut, notedSignedOut } from "../left-list";
+import { forgetLeft, forgetSignedOut, notedSignedOut } from "../left-list";
 import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
@@ -775,12 +775,19 @@ export const adoptFromVault = async (
  * Logs an account in to `app`. One this browser lists that the plugins here have not met is told to them on the
  * way, and where the vault's frame here holds no key for it that is the answer at once (adopt-tries.ts `loggingIn`):
  * a round nobody pressed for goes on to the vault's own page, a pressed one asks for the passkey.
+ *
+ * THE LOG-IN MADE, THE NOTE THAT THE APP WAS LEFT IS DROPPED (../left-list.ts `forgetLeft`; gofractally/psibase#3409).
+ * That note stands until the app's session was ended, which may be a later page's doing, and this log-in is newer
+ * than it: the next sign-in page would take the app up, leave it in the record and end the session just made, a
+ * log-out nobody asked for. A log-in that was not made drops nothing.
  */
 export const loginFor = async (app: string, account: string) => {
-    return await loggingIn({
+    const made = await loggingIn({
         login: () => callPlugin(loginAdmin("loginFor", app, account)),
         adopt: () => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)),
     });
+    forgetLeft(app);
+    return made;
 };
 /**
  * The session `account` has for `app` on this browser, as `loginFor` left

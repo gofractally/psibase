@@ -220,6 +220,10 @@ export const takeUpLeft = (doors: TakeUpDoors): string[] => {
         }
         doors.mark(account);
     }
+    // EACH STAYS NOTED UNTIL ITS SESSION WAS ENDED (`endLeft` forgets it then): a page that leaves before it ends
+    // them (back from the vault's page, sent on to it, a key round) hands them to the next sign-in page. Those the
+    // record named for an account with the rest: the record names them no longer. (The note holds the last sixteen.)
+    for (const app of apps) noteLeft(app);
     return apps;
 };
 
@@ -244,6 +248,8 @@ export const endLeft = async (apps: string[], doors: EndLeftDoors): Promise<stri
         if (doors.logout) await doors.logout(app).catch((e) => console.warn(e));
         try {
             await doors.drop(app);
+            // (Ended: no longer noted. `takeUpLeft` noted it until now.)
+            forgetLeft(app);
         } catch (e) {
             console.warn(`sign-in: the session at the app ${app} was not ended:`, e);
             standing.push(app);
