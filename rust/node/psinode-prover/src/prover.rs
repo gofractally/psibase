@@ -195,8 +195,8 @@ impl Prover for CheckedProver {
 /// `DbMode::verify_listed()` (a producer's claim names a listed verify
 /// service by its account; `DbMode::verify()` is the mode of a
 /// transaction's claim, which names code by its id) against the block
-/// context's state and fails if the service aborts. This crate does not
-/// depend on the VM.
+/// context's state and fails unless the service returns the one byte 01
+/// (an abort fails too). This crate does not depend on the VM.
 pub trait ProofVerifier: Send + Sync {
     fn exec_verify_proof(
         &self,
