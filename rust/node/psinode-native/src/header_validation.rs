@@ -27,8 +27,9 @@ pub const CLAIM_WITHOUT_SERVICE: &str =
 /// A header announces a change while one is pending (header-v2.md, L6).
 pub const CHANGE_PENDING: &str = "a change of consensus is pending";
 /// A service's put of the status row changes the consensus in office
-/// (`consensus.current`), which only the node writes
-/// (doc/consensus/claims-build.md, 4.3, "Where limits are held").
+/// (`consensus.current`), which only the node writes, in a chain's first
+/// block as in every other (doc/consensus/claims-build.md, 4.3, "Where
+/// limits are held").
 pub const CURRENT_NOT_WRITTEN: &str =
     "a service does not write the consensus in office: it asks for a change of it";
 /// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).

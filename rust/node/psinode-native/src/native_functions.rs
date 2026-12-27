@@ -260,19 +260,32 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// still has. In a block that announces the verify services, no change of
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
-/// one. The genesis block sets both.
+/// one. The genesis block sets both: of the change a put of that block
+/// asks for, nothing is asked here.
 ///
 /// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
-/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). Outside
-/// the first block a put whose `consensus.current` is not the row's as it
-/// was is refused, whatever it has as the change. The node writes what is
-/// in office, by its own hand, where a change ends: the change it then
-/// makes current is one a service asked for (the producers) or one the
-/// node announced from the state (the verify services, with the limits
-/// for proofs). Without this a service put limits into the consensus in
-/// office that nothing had asked anything of, alone or with a change that
-/// has them too (which the checks below take for no change of the
-/// services' side): the block's own header then announced them.
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). A put
+/// whose `consensus.current` is not the row's as it was is refused,
+/// whatever it has as the change, IN A CHAIN'S FIRST BLOCK AS IN EVERY
+/// OTHER. The node writes what is in office, by its own hand, where a
+/// change ends: the change it then makes current is one a service asked
+/// for (the producers) or one the node announced from the state (the
+/// verify services, with the limits for proofs). Without this a service
+/// put limits into the consensus in office that nothing had asked
+/// anything of, alone or with a change that has them too (which the
+/// checks below take for no change of the services' side): the block's
+/// own header then announced them.
+///
+/// A first block needs no such put (gofractally/psibase#3430). The node
+/// begins it with no consensus in office and a change of the block
+/// itself pending; what its services ask goes into that change, the node
+/// writes the verify services and the limits of the state into it where
+/// the block ends, and the block, final by itself, is followed by one
+/// that begins with the change in office. While the first block was
+/// exempt, limits put in office by one of its services were asked by
+/// nothing as long as they were in office, and a node that loaded the
+/// block's state held them where a node that followed the chain's
+/// headers held none.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -283,11 +296,23 @@ fn verify_status_change(
         CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
-    if bc.is_genesis_block.get() {
-        return Ok(());
-    }
     let status: StatusRow = psio::from_pssz_trusted(value);
     let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    // What is in office stays as the row before has it
+    let in_office_as_it_was = || {
+        check_as(
+            old.as_ref()
+                .is_none_or(|old| old.consensus.current == status.consensus.current),
+            Cause::Argument,
+            CURRENT_NOT_WRITTEN,
+        )
+    };
+    // A chain's first block: that, and nothing else of the put. (The
+    // row's debug status is held to the genesis record where the block
+    // ends, and the first change of a chain sets both sides.)
+    if bc.is_genesis_block.get() {
+        return in_office_as_it_was();
+    }
     // The chain's debug status is the genesis record's for good
     check_as(
         old.as_ref()
@@ -295,13 +320,7 @@ fn verify_status_change(
         Cause::Argument,
         "the chain's debug status does not change",
     )?;
-    // What is in office stays as the row before has it
-    check_as(
-        old.as_ref()
-            .is_none_or(|old| old.consensus.current == status.consensus.current),
-        Cause::Argument,
-        CURRENT_NOT_WRITTEN,
-    )?;
+    in_office_as_it_was()?;
     let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
     if old_next == status.consensus.next.as_ref() {
         return Ok(());
