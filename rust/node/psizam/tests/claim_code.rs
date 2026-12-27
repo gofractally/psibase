@@ -426,11 +426,16 @@ fn a_shared_memory_and_an_imported_global_are_in_no_code_at_all() {
 /// funcref, refused for its type before the two types are compared; the
 /// null of externref as the value of a global of funcref and as an item of
 /// a segment of funcref, each refused for the null's type before that is
-/// compared with the other (no vector file has these two: a module that
-/// holds one is refused with or without the bound, which decides the words
-/// alone); and that `select`. Each is refused in admission's words under
-/// each of its four rules, as code and for a claim alike (`claims.md`,
-/// section 7).
+/// compared with the other; and that `select`. Each is refused in
+/// admission's words under each of its four rules, as code and for a claim
+/// alike (`claims.md`, section 7).
+///
+/// THE WORDS HELD HERE ARE THIS NODE PROGRAM'S OWN, and no rule between
+/// nodes: what two node programs must agree on is whether code is taken or
+/// refused. That is why the two modules with the null of externref are in
+/// no vector file. A module that holds one is refused with the bound and
+/// without it, the null of one reference type being no value of the other;
+/// the bound is asked first, and decides the words alone.
 #[test]
 fn a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code_at_all() {
     let cases: [(&str, Stage, &str); 5] = [

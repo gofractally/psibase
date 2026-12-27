@@ -6703,7 +6703,15 @@ step, from this text and the vector files:
   (`init` of `ExecutionContextWasmtime.cpp`). It is to ask it for a full pool alone
   (no instance, no memory or no table left), as `ModuleCache::instantiate` and
   `pool_is_full` of the Rust node program do, and to hand on every other refusal of
-  a pool as the node's own failure. With (1) built, no module that admission admits
+  a pool as the node's own failure. Among those is a mapping or a change of
+  protection that the system refuses a pool: BEFORE, both programs tried once more on
+  the engine without a pool and ended the process only if that was refused too; NOW
+  the Rust node program makes no second try and ends the process at once, as the
+  node's failure, with the engine's words for the system's refusal. A second try
+  would be a quiet way round for a machine that is out of mappings or of memory, and
+  such a thing is to be said and not worked around: that program is to be narrowed to
+  the same, and not to the Rust node program's old shape. With (1) built, no module
+  that admission admits
   is known to be refused by a pool for another reason, so (3) changes no answer that
   is known: it is so that such a module, if there is one, is seen and is not run
   outside the pool every time without a word. (4) COMPILED CODE STORED BEFORE THE RULE
