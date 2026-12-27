@@ -2255,6 +2255,44 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         )
     }
 
+    /// THE REQUEST THAT OPENS THE EVENT SOCKET NAMES NO PAGE: it carries
+    /// no `Origin`. That is what keeps this client outside the rule
+    /// between two apps' hosts. A node holds what a socket asks to that
+    /// rule where the request that opened the socket named an origin, and
+    /// asks nothing of a client that named none: no query of this
+    /// client's is refused by it, and no socket of its closed for it
+    /// (gofractally/psibase#3424). THE FAULT: an `Origin` written in
+    /// `connect_events`.
+    #[tokio::test]
+    async fn the_request_that_opens_the_event_socket_names_no_origin() {
+        let (sockets, mut far_ends) = tokio::sync::mpsc::unbounded_channel();
+        let play = |_: &str, _: &[u8]| ("404 Not Found", String::new(), Vec::new());
+        let (node, _, requests) = node_playing_with_sockets(play, Some(sockets)).await;
+        let _socket = node.connect_events().await.unwrap();
+        let _far_end = far_ends.recv().await;
+        let request = String::from_utf8_lossy(&requests.lock().unwrap()[0]).to_string();
+        let head: Vec<&str> = request
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .collect();
+        // The header lines of a name, as they were sent.
+        let named = |name: &str| -> Vec<&str> {
+            let is = |line: &&str| {
+                let found = line.split(':').next().unwrap_or_default();
+                found.trim().eq_ignore_ascii_case(name)
+            };
+            head.iter().skip(1).copied().filter(is).collect()
+        };
+        assert_eq!(
+            (
+                head.first().copied(),
+                named("sec-websocket-key").len(),
+                named("origin")
+            ),
+            (Some("GET /subscribe HTTP/1.1"), 1, Vec::<&str>::new())
+        );
+    }
+
     /// A plugin's query goes to the door of its content type on the
     /// service's own host, as the signed-in user, and its answer comes back
     /// as it is with the block it was read at: GraphQL text to `/graphql`

@@ -5959,6 +5959,54 @@ mod tests {
         );
     }
 
+    /// A BRANCH SWITCH IS NO MATTER OF THE SIGN-IN. The chain went on from
+    /// another branch, and the node closes the socket with an ordinary
+    /// close, the code 1012: what it found of the token is not true of the
+    /// chain any more, and nothing says that the token has ended. The
+    /// socket connects again with the token the session holds, and lives.
+    /// NO SIGN-IN IS MADE, nobody is led anywhere, the screen says nothing
+    /// of it once the socket lives, and shop's subscription, which was
+    /// answered, is told that the chain switched forks, as it is on a
+    /// socket that lives. THE FAULT: the close read as the node's word on
+    /// the token (as 4401 is), which signs in again for a token the node
+    /// takes.
+    #[tokio::test]
+    async fn a_socket_closed_for_a_branch_switch_connects_again_and_no_sign_in_is_made() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("h-branch", false, SignIn::Gives, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        node.says(events::tests::nodes_close(1012, "branch switched"));
+        let again = until(&mut driver, &played, &node, (0, 2), |driver| {
+            lives(driver) && hellos(&node).len() == 2 && plugin.replies(1).len() == 2
+        })
+        .await;
+        assert_eq!(
+            (
+                shops,
+                again,
+                hellos(&node),
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                not_live(&driver),
+                what_it_was_told(&plugin, 1)
+            ),
+            (
+                vec![the_first_answer()],
+                true,
+                named(&[OLD, OLD]),
+                0,
+                (false, false, false),
+                None,
+                vec![
+                    the_first_answer(),
+                    Err("reset: the chain switched forks".to_string())
+                ]
+            )
+        );
+    }
+
     /// A 4401 ON A LIVING CONNECTION IS OF THE TOKEN THAT CONNECTION LAST
     /// NAMED THAT THE NODE TOOK, NOT OF THE ONE ITS FIRST MESSAGE NAMED.
     /// The connection was made with the token the session began with. That
