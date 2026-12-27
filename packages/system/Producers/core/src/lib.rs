@@ -328,6 +328,59 @@ mod tests {
             finality: true,
         };
         assert!(candidate.into_data().len() <= MAX_CANDIDATE_DATA);
+        let card = ProducersUi::CardSet {
+            account: account!("alice"),
+            card: largest_card(),
+        };
+        assert!(card.into_data().len() <= MAX_CARD_DATA);
+    }
+
+    fn largest_card() -> Card {
+        Card {
+            peer: BoundedString("x".repeat(MAX_ENDPOINT)),
+            operator: BoundedString("x".repeat(MAX_OPERATOR)),
+            country: *b"ZZ",
+            site: BoundedString("x".repeat(MAX_SITE)),
+            contact: BoundedString("x".repeat(MAX_CONTACT)),
+            software: [u16::MAX; 3],
+        }
+    }
+
+    /// WHAT OF A CARD IS HELD: its lengths (by its types, when it is
+    /// unpacked) and the form of the country, by the one function the
+    /// service and a page's form both ask. Nothing else: a card is what
+    /// its account says.
+    #[test]
+    fn a_card_is_held_to_its_form_and_nothing_else() {
+        let said = |country: [u8; 2]| Card {
+            country,
+            ..Card::default()
+        };
+        assert_eq!(largest_card().refused(), None);
+        assert_eq!(Card::default().refused(), None);
+        assert_eq!(said(*b"DE").refused(), None);
+        for country in [*b"de", *b"D\0", *b"\0E", *b"D1", [0xc3, 0x84]] {
+            assert_eq!(
+                said(country).refused(),
+                Some("a country is two capital letters"),
+                "{country:?}"
+            );
+        }
+        // The card that says nothing is the one with nothing in it.
+        assert!(Card::default().says_nothing());
+        assert!(!said(*b"DE").says_nothing());
+        let mut software = Card::default();
+        software.software = [0, 0, 1];
+        assert!(!software.says_nothing());
+        // A card of a member over its bound is not a card.
+        let mut over = largest_card();
+        over.operator.0.push('x');
+        assert!(psio::from_pssz::<Card>(&psio::to_pssz(&over)).is_err());
+        let whole = largest_card();
+        assert_eq!(
+            psio::from_pssz::<Card>(&psio::to_pssz(&whole)).unwrap(),
+            whole
+        );
     }
 
     #[test]
@@ -373,8 +426,19 @@ mod tests {
                 keyId: [9; 32],
                 block: 41,
             },
+            ProducersUi::CardSet {
+                account: account!("bob"),
+                card: Card {
+                    operator: BoundedString("Bob's nodes".into()),
+                    country: *b"DE",
+                    ..Card::default()
+                },
+            },
+            ProducersUi::CardGone {
+                account: account!("bob"),
+            },
         ];
-        assert_eq!(ProducersUi::MASK, 0b111111);
+        assert_eq!(ProducersUi::MASK, 0b11111111);
         for (bit, event) in events.into_iter().enumerate() {
             assert_eq!(event.ui_event_bit(), bit as u8);
             let data = event.clone().into_data();
