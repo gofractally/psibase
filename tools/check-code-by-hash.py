@@ -364,6 +364,9 @@ BEFORE = ('the case of a claim in the form before the whole hash, which every re
 WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
 ROW_OF_ZERO = ("the 8 zero bytes are the account 0 in a row of code entries, which the cases refuse: "
                'no claim')
+MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
+             "tools find the module's folder by it and compare it with the type asked for; no claim's "
+             'code is made from it or compared with it')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
@@ -449,7 +452,6 @@ LISTED = together(
         packages/system/Transact/test/Transact-test.cpp
         packages/system/VerifyFalcon/service/src/tests.rs
         packages/system/VerifyMlDsa/service/src/tests.rs
-        packages/system/VerifyP384/listing/signer-vectors.json
         packages/system/VerifyP384/service/src/tests.rs
         packages/system/VirtualServer/service/src/lib.rs
         packages/user/Bridge/live/two-chains.sh
@@ -627,6 +629,9 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1  8 bytes or 16 hex beside a claim=1
     ''', why=WIDE_OF_AND_BEFORE),
+    listed(SET, 'none', STAYS, '''
+        packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
+    ''', why=MODULE_OF),
     listed(BROWSER, 'Hc', FORMS, '''
         packages/user/Supervisor/ui/e2e/client-host.mjs
         packages/user/Supervisor/ui/src/auth-record.test.ts
