@@ -31,7 +31,7 @@
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Stored, fakeIndexedDB, rowsOf } from "./browser.testkit";
+import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
@@ -74,12 +74,13 @@ interface Place {
     grants: typeof import("./enter/kept");
 }
 
-/** What one host's documents share: the cookies. */
-let cookies: Map<string, string>;
-/** What the browser does with a cookie a script writes: keeps it; leaves it unwritten and says nothing; or refuses the write with an error. */
-let jar: "keeps" | "drops" | "throws";
-/** What a browser that refuses a cookie's write with an error says. */
-const JAR_THREW = "the browser refused the cookie's write";
+/**
+ * What one host's documents share: the cookies, in the jar the vault's tests share (browser.testkit.ts), WHICH TAKES A
+ * COOKIE OUT at a write with Max-Age=0 as a browser does: a sign-out removes cookies (enter/epoch.ts `raiseEpoch`) and
+ * answers by what is left. What the browser does with a cookie a script writes is the jar's `refuses`: it keeps it
+ * (`"nothing"`); leaves it unwritten and says nothing (`"writes"`); or refuses the write with an error (`"throws"`).
+ */
+let jar: Jar;
 /** The chain the node says this is, to a document that asks it. */
 let node: Uint8Array;
 /** The node cannot be reached: every request fails as a browser's does off-line. */
@@ -119,23 +120,12 @@ const open = async (kind: "own" | "frame", kept: Kept = new Map()): Promise<Plac
 };
 
 beforeEach(() => {
-    cookies = new Map();
     node = CHAIN;
     offline = false;
     asked = [];
     failing = [];
-    jar = "keeps";
-    vi.stubGlobal("document", {
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(text: string) {
-            if (jar === "throws") throw new Error(JAR_THREW);
-            if (jar === "drops") return;
-            const [name, value] = text.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    jar = fakeJar();
+    vi.stubGlobal("document", jar.document());
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         asked.push(`${init?.method ?? "GET"} ${url}`);
         if (offline) throw new TypeError("Failed to fetch");
@@ -451,7 +441,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
      * failure's words), what the frame's storage holds of the account after it, the account's epoch as the browser
      * reads, and what was asked of the node.
      */
-    const signedOutWhile = async (where: readonly Failing[], cookie: typeof jar = "keeps") => {
+    const signedOutWhile = async (where: readonly Failing[], cookie: Jar["refuses"] = "nothing") => {
         const frame = await open("frame");
         await signIn(frame, PASSKEY);
         await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: ACCOUNT, refused: true });
@@ -461,11 +451,11 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         };
         expect(holds(), "before the sign-out").toEqual({ key: true, request: true, epoch: 1 });
         failing = [...where];
-        jar = cookie;
+        jar.refuses = cookie;
         asked = [];
         const ended = await ending(pageSignOut(frame));
         failing = [];
-        jar = "keeps";
+        jar.refuses = "nothing";
         return { ended, ...holds(), asked };
     };
     const ENDS_SESSION = ["POST /common/end-session"];
@@ -483,15 +473,15 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
     });
 
     it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the FIRST of the three failures", async () => {
-        expect(await signedOutWhile([KEY, REQUEST], "drops")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([KEY, REQUEST], "writes")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two, and not with the sentence about the epoch", async () => {
-        expect(await signedOutWhile([REQUEST], "drops")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([REQUEST], "writes")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("ONLY THE EPOCH IS NOT RAISED: all the rest is done, and the sign-out fails with the sentence that says copies of the account's keys under other pages still stand", async () => {
-        expect(await signedOutWhile([], "drops")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([], "writes")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("NOTHING FAILS: the key and the request are gone, the epoch is raised by one, the node is asked once, and the sign-out is answered", async () => {

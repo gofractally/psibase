@@ -177,6 +177,28 @@ describe("a sign-out ends what a passkey unlocked before it, in every place, and
         const kept = { answered: own.epoch.raiseEpoch(ACCOUNT), number: jar.value(EPOCH), secrets: holds().length };
         expect({ refused, kept }).toEqual({ refused: { answered: false, number: String(number + 1), secrets: 1 }, kept: { answered: true, number: String(number + 2), secrets: 0 } });
     });
+
+    it("A RAISE TAKES OUT EVERY COOKIE NAMED AS A HOLD'S SECRET, WHATEVER IS WRITTEN IN IT OR AFTER THE NAME'S BEGINNING (somebody at the machine, with the browser's own tools): a hold's cookie written to a short value, and a cookie of that beginning with a short id, are each out after it; and in a browser that takes no cookie out the raise answers for each that it did NOT do what a sign-out says", async () => {
+        const said: unknown[] = [];
+        for (const cookie of ["a hold's, written to a short value", "one named with a short id"] as const) {
+            jar = fakeJar();
+            const own = await open("own");
+            if (cookie === "one named with a short id") jar.rewrite("__Host-VH-short", "A".repeat(43));
+            else {
+                await own.held.hold(await used(own));
+                for (const name of holds()) jar.rewrite(name, "short");
+            }
+            jar.refuses = "removals";
+            const refused = { answered: own.epoch.raiseEpoch(ACCOUNT), left: holds().length };
+            jar.refuses = "nothing";
+            const takenOut = { answered: own.epoch.raiseEpoch(ACCOUNT), left: holds().length };
+            said.push({ cookie, refused, takenOut });
+        }
+        expect(said).toEqual([
+            { cookie: "a hold's, written to a short value", refused: { answered: false, left: 1 }, takenOut: { answered: true, left: 0 } },
+            { cookie: "one named with a short id", refused: { answered: false, left: 1 }, takenOut: { answered: true, left: 0 } },
+        ]);
+    });
 });
 
 describe("each hold has a secret of its own among the host's cookies, written once, which lives as long as the hold", () => {

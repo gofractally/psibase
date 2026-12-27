@@ -84,6 +84,7 @@ export const presentEpoch = (account: string): number => {
 // WHAT IT COSTS: the value goes to the node in the Cookie header of every request to the vault's host while it
 // lives, and the node sees how many holds live. It is half a lock: it opens nothing without the hold's record, which
 // never leaves this device.
+const HOLD_PREFIX = "__Host-VH-";
 const HOLD = /^__Host-VH-([A-Za-z0-9_-]{11})$/;
 /** A hold secret's value as text: 32 bytes. */
 const HOLD_VALUE = /^[A-Za-z0-9_-]{43}$/;
@@ -96,8 +97,12 @@ export interface HoldSecret {
     value: Uint8Array;
 }
 
-/** Every hold secret this document is shown, as its cookie's name and its value's text. None where the browser refuses the read. */
-const holdSecrets = (): [name: string, value: string][] => {
+/**
+ * EVERY COOKIE THIS DOCUMENT IS SHOWN WHOSE NAME BEGINS AS A HOLD SECRET'S DOES, as its name and its value's text:
+ * WHATEVER FOLLOWS IN THE NAME AND WHATEVER THE VALUE IS (somebody at the machine can write either). What a raise
+ * removes and counts. None where the browser refuses the read.
+ */
+const holdCookies = (): [name: string, value: string | undefined][] => {
     let cookies = "";
     try {
         cookies = document.cookie;
@@ -107,9 +112,14 @@ const holdSecrets = (): [name: string, value: string][] => {
     return cookies
         .split(";")
         .map((part) => part.trim().split("=") as [string, string | undefined])
+        .filter(([name]) => name.startsWith(HOLD_PREFIX));
+};
+
+/** Every hold secret this document is shown, as its cookie's name and its value's text: ONLY WHAT HAS A HOLD SECRET'S FORM, in its name and in its value. What a hold is opened with. */
+const holdSecrets = (): [name: string, value: string][] =>
+    holdCookies()
         .filter(([name, value]) => HOLD.test(name) && HOLD_VALUE.test(value ?? ""))
         .map(([name, value]) => [name, value!]);
-};
 
 /**
  * A SECRET FOR A NEW HOLD, written to the host's cookies and read back. Fails, and nothing is to be held under it,
@@ -141,16 +151,21 @@ export const holdSecret = (id: unknown): Uint8Array | undefined => {
  * raised. (A hold names no account, so a raise for one account ends them all: whoever was in the middle of
  * something uses the passkey once more.)
  *
+ * WHAT IS REMOVED IS EVERY COOKIE WHOSE NAME BEGINS AS A HOLD SECRET'S DOES (`holdCookies`), WHATEVER IS WRITTEN IN
+ * IT: one whose value somebody wrote over opens nothing, and is taken out all the same, so that "no hold secret is
+ * left" is true of the browser's cookies and not only of what this file would open a hold with.
+ *
  * THE ANSWER IS WHETHER BOTH ARE SO, read back from the browser as `presentEpoch` reads its own write back: true
- * only where the epoch is raised AND no hold secret is left. A browser that did not keep the epoch's cookie leaves
- * every copy made before now standing; one that did not take the hold secrets out leaves what a passkey unlocked to
- * be opened. Either has not done what a sign-out says. A browser that refuses a write with an error has done
- * neither, and the answer is false as well: nothing is thrown. False too for a name that is no account's.
+ * only where the epoch is raised AND no cookie of such a name is left. A browser that did not keep the
+ * epoch's cookie leaves every copy made before now standing; one that did not take the hold secrets out leaves what
+ * a passkey unlocked to be opened. Either has not done what a sign-out says. A browser that refuses a write with an
+ * error has done neither, and the answer is false as well: nothing is thrown. False too for a name that is no
+ * account's.
  */
 export const raiseEpoch = (account: string): boolean => {
     if (!NAME.test(account)) return false;
-    for (const [name] of holdSecrets()) tryWrite(`${name}=; ${ATTRIBUTES}; Max-Age=0`);
+    for (const [name] of holdCookies()) tryWrite(`${name}=; ${ATTRIBUTES}; Max-Age=0`);
     const next = (epochs()[account] ?? 1) + 1;
     tryWrite(epochCookie(account, next));
-    return (epochs()[account] ?? 0) >= next && holdSecrets().length === 0;
+    return (epochs()[account] ?? 0) >= next && holdCookies().length === 0;
 };
