@@ -17,10 +17,12 @@
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
 use producers_core::{
-    Card, Change, ProducersUi, APPLIED, EXPIRED, NO, NONE, REFUSED, VOID, WITHDRAWN, YES,
+    AccountRelease, Card, Change, CodeOf, ProducersUi, Release, APPLIED, EXPIRED, NO, NONE,
+    REFUSED, VOID, WITHDRAWN, YES,
 };
+use psibase::files_format as files;
 use psibase::services::accounts::{self, NewAccountMode};
-use psibase::services::{auth_delegate, auth_sig, staged_tx, transact};
+use psibase::services::{auth_delegate, auth_sig, ipfs, staged_tx, transact};
 use psibase::*;
 use psio::pssz::{BoundedList, BoundedString, Nested};
 
@@ -2656,6 +2658,535 @@ fn bytes_after_an_actions_arguments_are_refused(
     assert_eq!(
         Proposed(push_signed(&chain, vec![another], &[])).get()?,
         id + 1
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// A release (plan 18.3, 18.12, 18.13).
+
+/// Table 9: a release that is named, whole, with who named it and when,
+/// and the time it is past (`NEVER` while a decision for it is open).
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Named {
+    id: [u8; 32],
+    release: Release,
+    by: AccountNumber,
+    named: u32,
+    until: u32,
+}
+
+const NEVER: u32 = u32::MAX;
+
+fn named(chain: &Chain, id: &[u8; 32]) -> Option<Named> {
+    chain
+        .kv_get(DbId::Service, &(PRODUCERS, 9u16, 0u8, *id))
+        .unwrap()
+}
+
+fn naming(sender: AccountNumber, release: &Release) -> Action {
+    door(sender, "nameRelease", &(release.clone(),))
+}
+
+/// What came of a `nameRelease`.
+struct NamedAs(TransactionTrace);
+
+impl NamedAs {
+    /// The id the service gave the release.
+    #[track_caller]
+    fn get(self) -> Result<[u8; 32], psibase::Error> {
+        let trace = self.0.ok()?;
+        let top = trace.action_traces.last().expect("the transaction's trace");
+        let mut results = psio::from_pssz::<Vec<Vec<u8>>>(&top.raw_retval)?;
+        Ok(psio::from_pssz(&results.swap_remove(0))?)
+    }
+
+    #[track_caller]
+    fn match_error(self, text: &str) -> Result<(), psibase::Error> {
+        self.0.match_error(text)?;
+        Ok(())
+    }
+}
+
+fn name_release(chain: &Chain, sender: AccountNumber, release: &Release) -> NamedAs {
+    NamedAs(push_signed(chain, vec![naming(sender, release)], &[]))
+}
+
+/// A new account that `root` owns, as every account a package installs
+/// is: the producers' decisions reach it by the road S18 holds.
+fn owned_by_root(chain: &Chain, account: AccountNumber) -> Result<(), psibase::Error> {
+    chain.new_account(account)?;
+    auth_delegate::Wrapper::push_from(chain, account)
+        .setOwner(ROOT)
+        .get()?;
+    accounts::Wrapper::push_from(chain, account)
+        .setAuthServ(AUTH_DELEGATE)
+        .get()?;
+    chain.start_block();
+    Ok(())
+}
+
+/// The hash of the code `account` runs, if it runs any.
+fn code_of(chain: &Chain, account: AccountNumber) -> Option<[u8; 32]> {
+    chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(account))
+        .unwrap()
+        .filter(|row| row.codeHash != [0u8; 32])
+        .map(|row| row.codeHash)
+}
+
+/// The module `account` runs, as it was compiled: read from the chain's
+/// own store of code.
+fn module_of(chain: &Chain, account: AccountNumber) -> Vec<u8> {
+    let row = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(account))
+        .unwrap()
+        .unwrap_or_else(|| panic!("{account} runs no code"));
+    let stored = chain
+        .kv_get::<CodeByHashRow, _>(
+            CodeByHashRow::DB,
+            &code_by_hash_key(&row.codeHash, row.vmType, row.vmVersion),
+        )
+        .unwrap()
+        .expect("the code an account runs is stored");
+    files::compress::decompress_up_to(&stored.code, stored.inflatedSize as usize)
+        .expect("stored code inflates to what its row states")
+}
+
+/// `module` with one more custom section, of `mark`: other code (another
+/// hash) that does the same.
+fn marked(module: &[u8], mark: &[u8]) -> Vec<u8> {
+    let name = b"build";
+    let size = 1 + name.len() + mark.len();
+    assert!(size < 128, "one byte says the section's length");
+    let mut out = module.to_vec();
+    out.extend_from_slice(&[0, size as u8, name.len() as u8]);
+    out.extend_from_slice(name);
+    out.extend_from_slice(mark);
+    out
+}
+
+/// The hash an account runs `module` under once its folder is deployed:
+/// what a release names for the code file.
+fn deployed(module: &[u8]) -> [u8; 32] {
+    psibase::app_deploy::deployed_code_hash(module)
+}
+
+/// Stores `bytes` as an uploader does, in `tier`: the file's id, and the
+/// bytes of all its blocks.
+fn stored(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> (files::Cid, u64) {
+    let parts: Vec<&[u8]> = if bytes.is_empty() {
+        vec![bytes]
+    } else {
+        bytes.chunks(files::CHUNK).collect()
+    };
+    let list: Vec<([u8; 32], u32)> = parts
+        .iter()
+        .map(|part| (files::sha256(part), part.len() as u32))
+        .collect();
+    for group in parts.chunks(files::MAX_CHUNKS_PER_ACTION) {
+        let chunks = group
+            .iter()
+            .map(|part| ipfs::ChunkIn {
+                hash: files::sha256(part),
+                data: part.to_vec(),
+            })
+            .collect();
+        ipfs::Wrapper::push_from(chain, who)
+            .putChunks(chunks, tier)
+            .get()
+            .unwrap();
+    }
+    let (root, nodes) = files::build_tree(&list);
+    for node in nodes {
+        ipfs::Wrapper::push_from(chain, who)
+            .mkNode(node.digest, node.depth, node.children)
+            .get()
+            .unwrap();
+    }
+    (root, files::file_link(&list).1)
+}
+
+/// A folder a publisher put into its own files: its id, and the id of
+/// each folder directly in it, by its name.
+struct Published {
+    folder: [u8; 32],
+    inside: Vec<(String, [u8; 32])>,
+}
+
+impl Published {
+    /// The folder named for `account`.
+    fn of(&self, account: AccountNumber) -> [u8; 32] {
+        let name = account.to_string();
+        let found = self.inside.iter().find(|(folder, _)| *folder == name);
+        found.unwrap_or_else(|| panic!("no folder {name}")).1
+    }
+}
+
+/// `who` PUBLISHES A RELEASE as anybody does: stores the files of `tree`
+/// (path, bytes, tier), each folder of them from the bottom up, and puts
+/// the top one at `path` of its own files.
+fn publish(
+    chain: &Chain,
+    who: AccountNumber,
+    path: &str,
+    tree: &[(String, Vec<u8>, u8)],
+) -> Published {
+    let mut list = Vec::new();
+    for (name, bytes, tier) in tree {
+        let (id, size) = stored(chain, who, bytes, *tier);
+        list.push((name.clone(), id, size));
+    }
+    let folders = files::build_folders(&list, &[]).unwrap();
+    for folder in &folders {
+        let entries = folder
+            .entries
+            .iter()
+            .map(|entry| ipfs::EntryIn {
+                name: entry.link_name().into_owned(),
+                id: entry.cid.to_string(),
+            })
+            .collect();
+        let id = ipfs::Wrapper::push_from(chain, who)
+            .putFolder(entries)
+            .get()
+            .unwrap();
+        assert_eq!(id, folder.cid.to_string());
+    }
+    let top = folders.last().unwrap();
+    ipfs::Wrapper::push_from(chain, who)
+        .setPath(path.into(), top.cid.to_string())
+        .get()
+        .unwrap();
+    chain.start_block();
+    Published {
+        folder: top.cid.digest,
+        inside: top
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == files::FOLDER)
+            .map(|entry| (entry.name.clone(), entry.cid.digest))
+            .collect(),
+    }
+}
+
+/// The files of one account's folder in a release's tree: its manifest,
+/// its code files where the store's transactions read them, and a page.
+fn app_folder(
+    account: AccountNumber,
+    code: &[(&str, &[u8])],
+    page: &str,
+) -> Vec<(String, Vec<u8>, u8)> {
+    let at = |name: &str| format!("{account}/{name}");
+    let mut tree = vec![
+        (at("psibase.json"), b"{}".to_vec(), files::REPLICATED),
+        (
+            at("site/index.html"),
+            page.as_bytes().to_vec(),
+            files::REPLICATED,
+        ),
+    ];
+    for (name, module) in code {
+        tree.push((at(name), module.to_vec(), files::OBJECTIVE));
+    }
+    tree
+}
+
+fn code_file(sub: u8, name: &str, module: &[u8]) -> CodeOf {
+    CodeOf {
+        sub,
+        name: BoundedString(name.into()),
+        hash: deployed(module),
+    }
+}
+
+const SERVICE_FILE: &str = "server/service.wasm";
+const QUERY_FILE: &str = "server/query.wasm";
+
+/// S31. A RELEASE IS NAMED BEFORE IT IS DECIDED. Anybody publishes a
+/// release: a folder in their own files, with one app folder for each
+/// account it changes. A producer in force NAMES it (`nameRelease`):
+/// says, for each account, the folder it runs and each code file with
+/// its hash. The service gives it the id that is the SHA-256 of those
+/// bytes and keeps it whole; a decision to upgrade is then for that id.
+/// Nothing runs it yet.
+///
+/// The same bytes named again are the same release: nothing is written
+/// or said. At most 8 are named and not decided. A named release goes
+/// when the decision for it ends. With none it is PAST ITS TIME a week
+/// after it was named: no decision is opened for it, the actions that
+/// come after take it out (two at most each, the oldest first, and
+/// never one whose decision is open), and whoever names it again gives
+/// it a week more.
+///
+/// Refused, in this service's words: a sender that is no producer; what
+/// is no release; an account `root` does not own (no decision reaches
+/// it), one that is none, one nobody can act as; a code file for an
+/// account that is none (V1 makes no account) or for the producers'
+/// joint account; a folder the file store does not have whole; a ninth
+/// release. And a proposal to upgrade to a release nobody named.
+///
+/// Faults it catches: the ninth release taken (a producer fills the
+/// service's rows with releases of 16 KiB each); a folder that is not
+/// stored named (the producers vote on what cannot be made); a named
+/// release taken away under its open decision; a release past its time
+/// taken as named when it is named again (it is gone the next moment).
+#[psibase::test_case(packages("Producers"))]
+fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    chain.new_account(X)?;
+    let wren = account!("wren");
+    owned_by_root(&chain, wren)?;
+    let code = marked(&module_of(&chain, PRODUCERS), b"wren 1");
+    let out = publish(
+        &chain,
+        X,
+        "/release-1",
+        &app_folder(wren, &[(SERVICE_FILE, &code)], "<p>wren 1</p>"),
+    );
+    let of_wren = AccountRelease {
+        account: wren,
+        folder: out.of(wren),
+        code: BoundedList(vec![code_file(0, SERVICE_FILE, &code)]),
+    };
+    let release = |label: &str, accounts: Vec<AccountRelease>| Release {
+        folder: out.folder,
+        label: BoundedString(label.into()),
+        node: Some([0, 30, 1]),
+        accounts: BoundedList(accounts),
+    };
+    let labelled = |label: &str| release(label, vec![of_wren.clone()]);
+    said(&chain);
+
+    // WHAT IS REFUSED. Who names: a producer in force.
+    let refused = |sender, release: &Release, why: &str| {
+        let id = release.id();
+        name_release(&chain, sender, release).match_error(why)?;
+        assert_eq!(named(&chain, &id), None, "{why}");
+        Ok::<(), psibase::Error>(())
+    };
+    refused(
+        X,
+        &labelled("1"),
+        "only a producer in force names a release",
+    )?;
+    // What is no release (its form is the core's: one case of it here).
+    refused(
+        A,
+        &release("1", vec![]),
+        "a release names at least one account",
+    )?;
+    // An account no decision reaches, one that is none, one nobody can
+    // act as.
+    let other = |account| AccountRelease {
+        account,
+        ..of_wren.clone()
+    };
+    refused(
+        A,
+        &release("1", vec![other(X)]),
+        "xavier is not owned by root",
+    )?;
+    refused(
+        A,
+        &release("1", vec![other(account!("nosuch"))]),
+        "nosuch is not an account",
+    )?;
+    let made = account!("madeso");
+    accounts::Wrapper::push(&chain)
+        .newAccount(made, AUTH_NONE, NewAccountMode::RequireNew)
+        .get()?;
+    refused(
+        A,
+        &release("1", vec![other(made)]),
+        "nobody can act as madeso",
+    )?;
+    // A code file for an account that is none, and for the joint account.
+    let with_code = |account, file: CodeOf| AccountRelease {
+        account,
+        folder: out.of(wren),
+        code: BoundedList(vec![file]),
+    };
+    refused(
+        A,
+        &release("1", vec![with_code(wren, code_file(1, QUERY_FILE, &code))]),
+        "wren+1 is not an account",
+    )?;
+    refused(
+        A,
+        &release(
+            "1",
+            vec![with_code(
+                PRODUCERS,
+                code_file(3, "server/index2.wasm", &code),
+            )],
+        ),
+        "producers+3 is the producers' joint account: it runs no code",
+    )?;
+    // A folder the file store does not have whole: an account's, the
+    // release's own.
+    let mut not_stored = labelled("1");
+    not_stored.accounts.0[0].folder = [7; 32];
+    refused(
+        A,
+        &not_stored,
+        "the folder named for wren is not one the file store has whole",
+    )?;
+    let mut not_stored = labelled("1");
+    not_stored.folder = [7; 32];
+    refused(
+        A,
+        &not_stored,
+        "the release's own folder is not one the file store has whole",
+    )?;
+    // And no decision is opened for a release nobody named.
+    propose(
+        &chain,
+        A,
+        Change::Upgrade {
+            release: labelled("1").id(),
+        },
+    )
+    .match_error("no release of this id is named")?;
+    assert_eq!(said(&chain), vec![]);
+
+    // NAMED: its id is of its bytes, it is kept whole, and it is said.
+    let first = labelled("1");
+    let (block, at) = here(&chain);
+    let id = name_release(&chain, A, &first).get()?;
+    assert_eq!(id, first.id());
+    let row = Named {
+        id,
+        release: first.clone(),
+        by: A,
+        named: at,
+        until: at + LIFETIME,
+    };
+    assert_eq!(named(&chain, &id), Some(row.clone()));
+    let said_named = |block, id, label: &str, by, named| {
+        to_anybody(
+            block,
+            ProducersUi::ReleaseNamed {
+                id,
+                label: BoundedString(label.into()),
+                by,
+                named,
+            },
+        )
+    };
+    assert_eq!(said(&chain), vec![said_named(block, id, "1", A, at)]);
+    // (nothing runs it)
+    assert_eq!(code_of(&chain, wren), None);
+
+    // The same bytes again, by another producer: the same release.
+    assert_eq!(name_release(&chain, B, &first).get()?, id);
+    assert_eq!(named(&chain, &id), Some(row));
+    assert_eq!(said(&chain), vec![]);
+
+    // EIGHT AT MOST. (One label more is other bytes: another release.)
+    let mut ids = vec![id];
+    for label in ["2", "3", "4", "5", "6", "7", "8"] {
+        ids.push(name_release(&chain, B, &labelled(label)).get()?);
+    }
+    refused(
+        A,
+        &labelled("9"),
+        "8 releases are named: one is decided, or its week passes, first",
+    )?;
+    said(&chain);
+
+    // A decision is opened for the third, a while later, with one yes of
+    // three.
+    chain.start_block_after(MicroSeconds::from_ticks(10_000_000));
+    let third = Change::Upgrade { release: ids[2] };
+    let open = propose(&chain, A, third.clone()).get()?;
+    assert_eq!(decision(&chain, open).map(|open| open.yes), Some(vec![A]));
+    let until = |id: &[u8; 32]| named(&chain, id).map(|row| row.until);
+    assert_eq!(until(&ids[2]), Some(NEVER));
+    said(&chain);
+
+    // A WEEK AFTER THE LAST WAS NAMED, the seven with no decision are
+    // past their time. No decision is opened for one of them.
+    let last = named(&chain, &ids[7]).expect("named");
+    assert_eq!(last.until, last.named + LIFETIME);
+    chain.start_block_at(block_time_from_seconds(i64::from(last.until)).unwrap());
+    propose(&chain, A, Change::Upgrade { release: ids[5] }).match_error(
+        "this release was named a week ago and not decided: it is named again first",
+    )?;
+    assert_eq!(said(&chain), vec![]);
+    // The next action takes two out, the oldest first; so the ninth is
+    // named.
+    let (block, at) = here(&chain);
+    let gone = |block, id| to_anybody(block, ProducersUi::ReleaseGone { id });
+    let ninth = name_release(&chain, C, &labelled("9")).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![
+            gone(block, ids[0]),
+            gone(block, ids[1]),
+            said_named(block, ninth, "9", C, at)
+        ]
+    );
+    let left =
+        |chain: &Chain| -> Vec<bool> { ids.iter().map(|id| named(chain, id).is_some()).collect() };
+    assert_eq!(
+        left(&chain),
+        [false, false, true, true, true, true, true, true]
+    );
+    // The next: the third has its decision open and stays; the fourth
+    // and the fifth go.
+    let (block, _) = here(&chain);
+    vote(&chain, B, open, NONE).get()?;
+    assert_eq!(said(&chain), vec![gone(block, ids[3]), gone(block, ids[4])]);
+    assert_eq!(
+        left(&chain),
+        [false, false, true, false, false, true, true, true]
+    );
+    assert!(decision(&chain, open).is_some());
+
+    // THE EIGHTH IS NAMED AGAIN, past its time as it is and not yet taken
+    // out (the sixth and the seventh are, by this action): it has a week
+    // more, from now and by this sender, and that is said. So a decision
+    // is opened for it.
+    let (block, at) = here(&chain);
+    assert_eq!(name_release(&chain, A, &labelled("8")).get()?, ids[7]);
+    assert_eq!(
+        said(&chain),
+        vec![
+            gone(block, ids[5]),
+            gone(block, ids[6]),
+            said_named(block, ids[7], "8", A, at)
+        ]
+    );
+    assert_eq!(
+        named(&chain, &ids[7]),
+        Some(Named {
+            id: ids[7],
+            release: labelled("8"),
+            by: A,
+            named: at,
+            until: at + LIFETIME,
+        })
+    );
+    let eighth = Change::Upgrade { release: ids[7] };
+    assert_eq!(propose(&chain, B, eighth).get()?, open + 1);
+    assert_eq!(until(&ids[7]), Some(NEVER));
+    said(&chain);
+
+    // THE DECISION ENDS, here by its proposer taking it back: the release
+    // goes with it. (A withdrawal takes nothing else out.)
+    let (block, at) = here(&chain);
+    withdraw(&chain, A, open).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![
+            to_anybody(block, decided(open, &third, (WITHDRAWN, 1, 0), block, at)),
+            gone(block, ids[2]),
+        ]
+    );
+    assert_eq!(
+        left(&chain),
+        [false, false, false, false, false, false, false, true]
     );
     Ok(())
 }
