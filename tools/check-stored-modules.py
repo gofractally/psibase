@@ -30,8 +30,11 @@ SCRATCH_DIR/<name>.log. The stored files are only read.
 
 usage: check-stored-modules.py SOURCE_DIR SCRATCH_DIR [--only NAME]... [--timeout SECONDS]
        check-stored-modules.py SOURCE_DIR --list     the table, held to each build.sh; nothing built
-       check-stored-modules.py --self-test           the comparison, on modules made here
+       check-stored-modules.py --self-test           the comparison, on modules made here, and
+                                                     a build started as the tool starts one
 
+SOURCE_DIR is the top of the tree, as a full path or relative to where the tool is started
+(`.` from the top). It is made a full path once, before anything is run.
 SCRATCH_DIR is a folder inside the build tree (made if it is not there).
 --only NAME: one row of the table (the stored file's name without ".wasm"); may be given again.
 --timeout:   the most seconds one build may take (1800 if not given); a build that takes longer
@@ -54,6 +57,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 STORED = 'rust/node/psinode-native/tests/data'
@@ -304,8 +308,20 @@ def toolchain(top, rows):
     say()
 
 
+def source_dir(given):
+    """SOURCE_DIR as a full path.
+
+    The builder is named by its place in the tree and every build is started from inside
+    its service's folder. A SOURCE_DIR that is relative to where the tool was started (`.`)
+    names nothing from there, so it is made a full path once, here, and everything below
+    is given that."""
+    return os.path.realpath(given)
+
+
 def build(top, name, folder, module, scratch, limit):
-    """Builds one module as its build.sh does. The built bytes, or (None, why)."""
+    """Builds one module as its build.sh does. The built bytes, or (None, why).
+
+    `top` is a full path (`source_dir`): the builder is started from `folder`."""
     where = os.path.join(top, folder)
     product = os.path.join(where, module)
     env = dict(os.environ)
@@ -451,10 +467,35 @@ def self_test():
         if agrees(script.replace(gone, 'no'), 'x-service', module_path) == []:
             failed += 1
             say('self-test: a build.sh without "%s" was taken for the table\'s build' % gone)
+    # A BUILD IS STARTED WHATEVER WAY SOURCE_DIR WAS GIVEN: by a path relative to where the
+    # tool was started, or by a full path. The tree is made here; its builder is a stand-in
+    # that leaves a module where a build leaves one, from the folder it is started in.
+    given_ways = 0
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as root:
+        tree = os.path.join(root, 'tree')
+        os.makedirs(os.path.join(tree, os.path.dirname(BUILDER)))
+        os.makedirs(os.path.join(tree, 'service'))
+        with open(os.path.join(tree, BUILDER), 'w', encoding='utf-8') as file:
+            file.write('#!/bin/sh\nmkdir -p out && printf module > out/x.wasm\n')
+        os.chmod(os.path.join(tree, BUILDER), 0o755)
+        os.chdir(root)
+        try:
+            for given in ('tree', os.path.join('.', 'tree'), tree):
+                given_ways += 1
+                try:
+                    built, why = build(source_dir(given), 'x', 'service', 'out/x.wasm', root, 60)
+                except OSError as error:
+                    built, why = None, 'the builder was not started: %s' % error
+                if built != b'module':
+                    failed += 1
+                    say('self-test: no build with SOURCE_DIR given as "%s": %s' % (given, why))
+        finally:
+            os.chdir(here)
     if failed:
         return 1
-    say('check-stored-modules: self-test passed (%d differences worded, 5 build scripts judged)'
-        % len(cases))
+    say('check-stored-modules: self-test passed (%d differences worded, 5 build scripts judged, '
+        'a build started from SOURCE_DIR given %d ways)' % (len(cases), given_ways))
     return 0
 
 
@@ -482,10 +523,10 @@ def main(argv):
     if len(plain) != (1 if listing else 2):
         sys.stderr.write(__doc__)
         return 2
-    top = plain[0]
+    top = source_dir(plain[0])
     if run(['git', '-C', top, 'rev-parse', '--is-inside-work-tree'], None) != 'true':
         say('check-stored-modules: %s is not a git checkout, or git is not installed; nothing was '
-            'checked' % top)
+            'checked' % plain[0])
         return 3
     names = [name for name, _, _, _ in TABLE] + [name for name, _ in NOT_BUILT_HERE]
     for name in only:
