@@ -52,7 +52,7 @@ import {
     readHandoverRequest,
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
-import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt } from "./destination";
+import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, refusedReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
@@ -896,7 +896,8 @@ const resumeHandOver = async (): Promise<boolean> => {
     // name out of its address and nothing more yet; the name the app is signed in under is found further on in
     // `start` (a name whose host the node redirects to another app's). What follows takes a login back, makes one, or
     // posts the session: each for the app of the round.
-    if (typeof kept.app === "string" && APP_NAME.test(kept.app)) destination.app = kept.app;
+    // (WRITTEN BY destination.ts `takeRecorded`, which takes only a record `returnsTo` accepted: `ours`.)
+    takeRecorded(destination, ours);
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
@@ -2329,13 +2330,10 @@ const begin = async () => {
     // on to its front page. Signing an account in to a name that only
     // redirects fails, because a browser does not follow a redirect on a
     // cross-origin preflight.
-    if (destination.explicit) {
-        const served = new URL(await resolveAppOrigin(destination.app)).host.split(".")[0];
-        if (APP_NAME.test(served)) {
-            servedAt = served;
-            destination.app = served;
-        }
-    }
+    // (ASKED AND WRITTEN BY destination.ts `takeServed`: nothing where this page does not act for the destination, or
+    // where the host that answered has no app's name.)
+    const served = await takeServed(destination);
+    if (served !== undefined) servedAt = served;
 
     let session = loadGuestSession();
     // (Apps that were logged out of on their own pages, where this page's key store did not hear of it: left-list.ts.)

@@ -96,9 +96,19 @@ export const readReturn = (href: string): { here: string; sealed: string | undef
  * AND NEVER A RECORD OF A ROUND INTO ONE OF THE NODE'S OWN SERVICES (node-own.ts `forNodeOwn`; gofractally/
  * psibase#3386): by the name it has for the app, or by where its last step posts. This page keeps none; one that is
  * found is finished by nobody.
+ *
+ * A RECORD THAT WAS ACCEPTED HERE IS MARKED SO, IN ITS TYPE (`OfThisRound`), for what takes only such a record
+ * (destination.ts `takeRecorded`).
  */
-export const returnsTo = (kept: { back?: unknown; at?: unknown; app?: unknown; action?: unknown } | null | undefined, here: string, now: number): boolean =>
+export const returnsTo = <K extends { back?: unknown; at?: unknown; app?: unknown; action?: unknown }>(kept: K | null | undefined, here: string, now: number): kept is K & OfThisRound =>
     !!kept && typeof kept.back === "string" && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000 && !forNodeOwn(kept);
+
+/**
+ * THE MARK OF A RECORD `returnsTo` ACCEPTED. It is in the type alone: nothing is written into the record, and the
+ * name it is kept under exists nowhere a page could write it. Only `returnsTo` gives it.
+ */
+declare const ofThisRound: unique symbol;
+export type OfThisRound = { readonly [ofThisRound]: true };
 
 /**
  * WHAT BECOMES OF THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING (passkey.ts `vaultKeyRequest`) when the visitor is

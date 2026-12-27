@@ -106,7 +106,7 @@ import { loadGuestSession, rootHost } from "../guest-session";
 import { serviceFromOrigin } from "../host/origin";
 import { lifeOf } from "../token-life";
 import { accountNamePattern as ACCOUNT_NAME } from "../../../../../shared-ui/lib/account-form.ts";
-import { readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
+import { readDestination, resolveAppOrigin, servedAsAsked, siblingOrigin } from "./destination";
 import { accountFor, connectedAccounts, inHere, loginFor, rememberChoice, tokenFor } from "./device";
 import { isFast, setFast } from "./fast-switch";
 import { noteSent } from "./switch-sent";
@@ -588,8 +588,9 @@ const start = async () => {
     // The host that serves the app. A name that only redirects (the
     // network's bare name, a renamed app) is the sign-in page's to follow:
     // the records are kept under the name it ends at.
-    const appOrigin = await resolveAppOrigin(app);
-    if (new URL(appOrigin).host.split(".")[0] !== app) return toSignIn();
+    // (destination.ts `servedAsAsked`: the origin, only where the app is served under the name asked.)
+    const appOrigin = await servedAsAsked(app);
+    if (appOrigin === undefined) return toSignIn();
     // Already that account: there is nothing to switch.
     if (now === wanted) {
         noteUsed();
