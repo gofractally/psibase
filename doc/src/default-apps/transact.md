@@ -216,16 +216,23 @@ account's token. The holder is told in one of three ways, with the same word, `i
     then, whether it is subscribed to anything or not;
   - the account's number moves (its keys are replaced, it is paused or frozen, its auth
     service is set): a socket that is subscribed to something and was bound under the number
-    as it was before is closed when the block that moves the number becomes the head, before
-    anything of that block is sent to it. The accounts service says the move in an event of
-    its own (`AuthSeqMoved`), and the node holds its sockets to that event; nothing is looked
-    up for it;
+    as it was before is closed when the block that moves the number becomes the head. Of that
+    block it is sent nothing more from the transaction that moves the number on, whatever it
+    says meanwhile; what the block's earlier transactions said went out as they were applied.
+    The accounts service says the move in an event of its own (`AuthSeqMoved`), and the node
+    holds its sockets to that event; nothing is looked up for it;
   - the token expires: the bound is kept with the socket, and a socket past it is closed when
     the node next has something to send it, and is not sent it. Nothing closes it on a timer.
 
   A close speaks of the token the socket is held to at that moment. A client that renews its
-  token on the living connection (the new token alone, in a message of its own) is held to the
-  renewed one from then on; a token the node refuses leaves the socket's own in place.
+  token on the living connection (a new token of the same account) is held to the renewed one
+  from then on; a token the node refuses leaves the socket's own in place.
+
+  One close is NOT `4401`. Where the chain goes on from another branch, the node closes each
+  socket whose token was looked at in a block of the branch that was left, with an ordinary
+  close: the code `1012` and the reason `branch switched`. What that look found is not true of
+  the chain any more, and nothing says that the token has ended: the client connects again, and
+  its token is looked at against the chain as it now is.
 - The token a socket keeps is looked at again each time the socket sends a message that brings
   no token of its own and asks a subscription or a query. One that is no longer a session closes
   the socket with a close code of its own, `4401`, and the reason `invalid_token`; nothing of
@@ -296,18 +303,27 @@ other account's:
 - The producers' two accounts (`prods-weak`, `prods-strong`) are entered by enough of the
   producers, each with its own account's keys. A change of the producers, or of a producer's
   keys, does not move the number of either account.
-- What an open socket of `x-events` subscribed to under ANOTHER token than the one it is held
-  to. A socket is held to one token, its last, and is closed when that one ends (above). A
-  subscription reads as the account it was made under, and where the socket has since been
-  given another token WITH a query, a subscription or an unsubscribe (the socket of a page of
-  many apps), the token the earlier subscription was made under is not looked at again for its
-  sake: what was subscribed then goes on being delivered after THAT token has ended, for as
-  long as the socket's own token is a session. It ends where the socket's own token ends, and
-  where the socket is sent a token ALONE, a message with nothing else in it, that makes it
-  somebody else: the empty token (signed out) or another account's. That message drops
-  everything the socket was subscribed to.
+- What an open socket of `x-events` subscribed to under ANOTHER TOKEN OF THE SAME ACCOUNT
+  than the one it is held to. A socket is held to one token, its last, and is closed when that
+  one ends (above). Where the socket has since been given another token of the account (the
+  socket of a page of many apps: each app's query comes with the person's token for that app),
+  the token an earlier subscription was made under is not looked at again for its sake: what
+  was subscribed then goes on being delivered after THAT token was given up or has expired,
+  for as long as the socket's own token is a session. The socket is the same account's still,
+  by a sign-in that has not ended, and a move of the account's number ends all of it.
+
+  A subscription does NOT outlive the socket being its account. A message after which the
+  socket is another account, a guest, or nobody (the empty token) drops every subscription made
+  as the account it was, whatever else the message carries: a query, a subscription, an
+  unsubscribe that names nothing. What a socket asked as nobody reads what is public and stays
+  where such a message makes it an account; a token sent ALONE, a message with nothing else in
+  it, that makes the socket somebody else drops everything the socket was subscribed to.
 - A socket that is subscribed to nothing when its account's number moves, or when its token
   expires. It is sent nothing, and is closed where it next asks a subscription or a query.
+- A move of the number that the part of the node that delivers events did not see: in a block
+  it dropped under load, or in the blocks of a branch the node ran earlier and goes back to.
+  Every socket is told to read again and none is closed for it. A socket whose token ended
+  that way is closed where it next asks a subscription or a query.
 - On a node of the C++ program, until its part follows (`doc/consensus/cpp-follows.md`): a
   socket whose account's number moved, or whose token expired, while it only listens. A token
   that is given up closes its sockets there as well.

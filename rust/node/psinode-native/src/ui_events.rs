@@ -962,12 +962,23 @@ struct SinkEntry {
 //    sub                         the token's expiry, seconds since 1970
 //
 // The socket is closed with `CLOSE_SIGN_IN_ENDED`:
-// - when a block that is the head carries that event at or after `from`,
-//   before anything of the block is sent to it. While such a block is
-//   only in progress the socket is sent nothing more of it;
+// - when a block that is the head carries that event at or after `from`.
+//   From the transaction that carries it on, the socket is sent nothing
+//   more of that block while the block is in progress (`held`), whatever
+//   it subscribes to meanwhile. What the block's earlier transactions
+//   said went out as they were applied;
 // - when there is something to send it and the clock is past the expiry.
 // Nothing is read for either and no timer runs: the first is one lookup
 // for each reader of an event of a block, the second a comparison.
+//
+// It is closed with `CLOSE_CONNECT_AGAIN` where the chain goes on from
+// another branch whose first block is below `from` (`branch_taken`).
+//
+// WHAT THE HUB DOES NOT SEE ENDS NOTHING: a block that was dropped on the
+// way here (`lose`), and the blocks of a branch the node ran earlier and
+// goes back to (`head_is`: the hub is told the head and no block). Every
+// sink is told to read again and none is closed for it; the socket's
+// service closes the one that then asks (x-events, rule 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SignInEnd {
     service: u64,

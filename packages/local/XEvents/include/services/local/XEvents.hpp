@@ -123,26 +123,39 @@ namespace LocalService
    ///    closed before it gets this far: 8.)
    /// 6. A message without a token that carries an `unsubscribe` and
    ///    neither of those is applied, with no look at the kept token.
-   /// 7. WHAT THE SOCKET HAD, WHERE A TOKEN CHANGES WHO IT IS. A filter
-   ///    reads as the account the socket was when the filter was made.
-   ///    - A message that brings a `token` (2 or 3) and NOTHING ELSE (no
+   /// 7. WHAT THE SOCKET HAD, WHERE A TOKEN CHANGES WHO IT IS. A FILTER
+   ///    LIVES ONLY AS LONG AS THE SOCKET IS THE ACCOUNT THAT MADE IT
+   ///    (gofractally/psibase#3381). A filter reads as the account the
+   ///    socket was when the filter was made.
+   ///    - A message after which the socket is not the account it was (it
+   ///      brings the empty token, 2, or a token of another account or a
+   ///      guest's, 3) DROPS EVERY FILTER MADE AS THAT ACCOUNT, whatever
+   ///      else the message carries: a `query`, a `subscribe`, an
+   ///      `unsubscribe` (one that names nothing too), or nothing. Nothing
+   ///      is said on the socket for it. What the message itself asks is
+   ///      then applied, as whom its token said. So no socket reads as an
+   ///      account whose token it does not hold.
+   ///    - What a socket asked as NOBODY (or as a guest) reads what is
+   ///      public, and stays where a token that comes WITH a `query`, a
+   ///      `subscribe` or an `unsubscribe` makes the socket an account.
+   ///      This is the socket that serves every app of a page: it opens
+   ///      as nobody or as a guest and asks for the event of every block,
+   ///      and then sends each app's query with the person's token for
+   ///      that app. Those tokens are of one account.
+   ///    - A message that brings a `token` and NOTHING ELSE (no
    ///      `unsubscribe`, no `subscribe` and no `query`), and after which
    ///      the socket is somebody else than before (another account, a
    ///      guest in place of an account or of nobody, or nobody), DROPS
-   ///      EVERY FILTER THE SOCKET HAS. Nothing is said on the socket for
-   ///      it. This is the client whose user changed: what it was sent as
-   ///      the last user ends there, whatever it asks next.
-   ///    - A token that comes WITH a `subscribe` or a `query` drops
-   ///      nothing. It says whom that message's own filters read as, and
-   ///      what the earlier messages asked for goes on, each filter as
-   ///      the account it was made under. This is the socket that serves
-   ///      every app of a page, each app's messages with that app's own
-   ///      token.
-   ///    - A token that comes WITH an `unsubscribe` and neither of those
-   ///      removes what the message names and drops nothing more: that
-   ///      socket's other apps keep what they asked for.
-   ///    - A token that comes alone and leaves the socket who it was (the
-   ///      token it has, or another of the same account) drops nothing.
+   ///      EVERY FILTER THE SOCKET HAS, what it asked as nobody too. This
+   ///      is the client whose user changed: what it was sent as the last
+   ///      user ends there, whatever it asks next.
+   ///    - A token of the SAME account (the token the socket has, or
+   ///      another of that account: a renewed one), alone or with
+   ///      something, drops nothing but what the message's own
+   ///      `unsubscribe` names. The socket is held to it from then on (8).
+   ///    - On a node that answers only the identified, a socket that is
+   ///      nobody keeps no filter at all: a guest's, of the blocks, goes
+   ///      where the guest is made nobody.
    ///
    /// The word is the one a request is told the same thing with
    /// (`WWW-Authenticate: Bearer error="invalid_token"`), and the client
@@ -171,8 +184,11 @@ namespace LocalService
    ///      is not run when an event is delivered, so it gives the node,
    ///      with the socket's filters, the end of the socket's sign-in
    ///      (XEvents.cpp, `given`), and the node closes the socket when
-   ///      the block that carries the event is the head, before anything
-   ///      of that block is sent to it;
+   ///      the block that carries the event is the head. Of that block
+   ///      the socket is sent nothing more from the transaction that
+   ///      moves the number on, whatever it says meanwhile (what the
+   ///      block's earlier transactions said went out as they were
+   ///      applied);
    ///    - EXPIRED: the bound is kept with the socket when the token is
    ///      taken. The node closes a socket past it when it next has
    ///      something to send it, and does not send it; and at the
@@ -180,23 +196,39 @@ namespace LocalService
    ///    Nothing is looked up for the last two, nothing is done per
    ///    event, and no timer runs. A close speaks of the token the socket
    ///    is held to at that moment: a socket that was given a renewed
-   ///    token (alone, of the same account: 7) is held to the renewed
-   ///    one from then on.
+   ///    token (of the same account: 7) is held to the renewed one from
+   ///    then on.
+   ///
+   ///    WHERE THE CHAIN GOES ON FROM ANOTHER BRANCH, a socket whose
+   ///    token was looked at in a block of the branch that is left (the
+   ///    end it was given begins above the first block of the branch that
+   ///    is taken) is closed by the node with an ORDINARY close, the code
+   ///    1012 and the reason "branch switched", not `tokenNotTakenCode`:
+   ///    what that look found is not true of the chain any more, and
+   ///    nothing says that the token has ended. The client connects
+   ///    again, and its token is looked at against the chain as it now
+   ///    is. A socket bound at or below that block stays, and is held to
+   ///    the blocks of the branch that is taken.
    ///
    /// WHAT 8 DOES NOT REACH.
-   /// - A filter made under ANOTHER token than the socket's last: the
-   ///   socket of a page of many apps, each app's messages with that
-   ///   app's own token (7). Such a filter reads as the account it was
-   ///   made under, and goes on after ITS token has ended for as long as
-   ///   the socket's own token is a session and no token comes alone and
-   ///   makes the socket somebody else (7). A socket that was made nobody
-   ///   WITH a subscribe (the empty token, 2) holds no token at all and
-   ///   keeps the filters it had.
+   /// - A filter made under ANOTHER TOKEN OF THE SAME ACCOUNT than the
+   ///   socket's last: the socket of a page of many apps, each app's
+   ///   messages with the person's token for that app (7). When THAT
+   ///   token is given up or expires the filter goes on, for as long as
+   ///   the socket's own token is a session: the socket is that
+   ///   account's still, by a sign-in that has not ended. A move of the
+   ///   account's number ends them all. (A filter made as another
+   ///   account is not kept at all: 7.)
+   /// - A socket that is nobody holds no token and has no end. It has
+   ///   only what it asked as nobody or as a guest: what is public.
    /// - A socket without a filter, where the number moves or the token
    ///   expires: it is sent nothing, and 5 closes it when it next asks.
-   /// - A block the node's event hub never saw (dropped under load, or
-   ///   of a fork it did not follow): the sockets are told to read again
-   ///   (`EventsReset`), and 5 closes the one that then asks.
+   /// - What the node's event hub did not see: a block that was dropped
+   ///   under load, and the blocks of a branch the node ran earlier and
+   ///   goes back to (the hub is told the head and no block). Every
+   ///   socket is told to read again (`EventsReset`) and NONE IS CLOSED
+   ///   for it: a number that moved in what was not seen ends a socket
+   ///   only when it next asks (5).
    /// - A node of the C++ program, until its hub follows
    ///   (doc/consensus/cpp-follows.md): there only a token that is given
    ///   up closes its sockets.
@@ -212,16 +244,18 @@ namespace LocalService
    {
       /// Who the queries and subscriptions that FOLLOW are read as: the
       /// token a query carries as `Authorization: Bearer`. A browser cannot
-      /// put a header on a WebSocket, so this is the first message. Sent
-      /// WITH a query or a subscribe, it leaves what the socket already
-      /// subscribed to as it is, each filter as the account it was made
-      /// under: being signed in is per app, and one socket serves every
-      /// app, so the token is sent with the next app's query whenever
-      /// that app's user is a different one. Sent WITH an unsubscribe,
-      /// the message removes what it names and nothing more. Sent ALONE,
-      /// with no other member, where it makes the socket somebody else,
-      /// it drops what the socket had subscribed to: the client's user
-      /// changed. An empty token: nobody (signed out). A token that does
+      /// put a header on a WebSocket, so this is the first message. A
+      /// filter lives only as long as the socket is the account that made
+      /// it: a token after which the socket is not the account it was
+      /// drops every filter made as that account, whatever else the
+      /// message carries. Sent WITH a query, a subscribe or an
+      /// unsubscribe, it leaves what the socket asked as nobody, and a
+      /// token of the same account leaves everything: one socket serves
+      /// every app of a page, and each app's query comes with the
+      /// person's token for that app. Sent ALONE, with no other member,
+      /// where it makes the socket somebody else, it drops everything the
+      /// socket had subscribed to: the client's user changed. An empty
+      /// token: nobody (signed out). A token that does
       /// not check out refuses the whole message: its query is answered
       /// `tokenNotTakenStatus`, and a message without a query closes the
       /// socket (`tokenNotTakenCode`). The whole rule is above
