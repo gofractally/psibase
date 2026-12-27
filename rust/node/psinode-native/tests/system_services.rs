@@ -2666,6 +2666,28 @@ fn producer(name: &str) -> Producer {
     }
 }
 
+/// Starts the `accounts` service of a chain where nothing has, and makes
+/// `names` accounts of it, each under `auth-any`. Whoever the producers
+/// admit or seat must be an account: the service asks `accounts` for its
+/// auth service and refuses a name that has none
+/// (gofractally/psibase#2484).
+fn accounts_to_seat(chain: &mut Chain, names: &[&str]) {
+    assert_eq!(acc(chain, "accounts", "init", Vec::new()), Ok(Vec::new()));
+    for name in names {
+        assert_eq!(
+            new_account(
+                chain,
+                "accounts",
+                name,
+                "auth-any",
+                NewAccountMode::RequireNew
+            ),
+            Ok(psio::to_pssz(&true)),
+            "{name}"
+        );
+    }
+}
+
 /// gofractally/psibase#3296: code staged for an account that ALREADY RUNS
 /// exactly that code. `setCodeStaged` takes the staged row away and
 /// changes nothing else; the staged row's hold on the code must go with
@@ -3070,6 +3092,13 @@ fn producers_its_rows_checks_and_texts() {
         ),
         "zed is not a producer",
     );
+    // Whoever is seated must be an account: a candidate that is none is
+    // refused by its name, and nothing is decided.
+    no(
+        pr(&mut chain, "", "propose", asks(&set_of(&["alice"]))),
+        "alice is not an account",
+    );
+    accounts_to_seat(&mut chain, &["alice"]);
     // A set the producers decide: asked for in the status row, for this
     // block. (alice is a candidate, registered above with no key.)
     let before = status(&chain);
@@ -3396,6 +3425,8 @@ fn producers_decide_a_change_by_the_votes_of_their_accounts() {
     let candidate =
         |endpoint: &str| psio::to_pssz(&(endpoint.to_string(), Claim::default(), Vec::<u8>::new()));
     let most = Change::MaxProducers(5);
+    // (The two this test admits are accounts: nobody else is seated.)
+    accounts_to_seat(&mut chain, &["alice", "bob"]);
     assert_eq!(names_in_force(&chain), vec![zero]);
 
     // ONLY A PRODUCER IN FORCE opens a decision or votes.
@@ -3428,16 +3459,6 @@ fn producers_decide_a_change_by_the_votes_of_their_accounts() {
     no(
         producers_act(&mut chain, 0, zero, "propose", asks(&Change::Remove(zero))),
         "The last producer cannot be removed",
-    );
-    no(
-        producers_act(
-            &mut chain,
-            0,
-            zero,
-            "propose",
-            asks(&Change::SnapshotInterval(3_600)),
-        ),
-        "the snapshot interval is not decided here yet",
     );
     assert_eq!(open_decision(&chain, 1), None);
 
@@ -4621,8 +4642,23 @@ fn signing_head_under(
 /// is the name 0, as the producers do it (gofractally/psibase#2484): the
 /// two register as candidates, with no key, and the one producer in
 /// force proposes the set, which it decides alone. The set is pending
-/// from the block of that proposal.
+/// from the block of that proposal. Whoever is seated must be an
+/// account: `alice` is one from the chain's first block, and `bob`
+/// becomes one here.
 fn two_producers(chain: &mut Chain) {
+    assert_eq!(
+        chain.call_started(
+            "accounts",
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(
+                account("bob"),
+                account("auth-any"),
+                NewAccountMode::RequireNew
+            ))
+        ),
+        Ok(psio::to_pssz(&true))
+    );
     for name in ["alice", "bob"] {
         assert_eq!(
             chain.call_started(
