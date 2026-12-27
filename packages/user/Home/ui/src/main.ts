@@ -1847,8 +1847,8 @@ const drawStore = () => {
  *
  * "REMOVE" takes the app out of the account's own list, a setting like the order; offered once the list is known
  * (never on this device's copy of it; and where it would write the account's FIRST list, only where this device has
- * seen what the account's file holds: `mayAddRemove`). WITH NO NETWORK it is not offered, as "Add" is not, and as it
- * was not before: no network is the page's own host not connected, and no other app's.
+ * seen what the account's file holds: `mayAddRemove`). WITH NO NETWORK it is not offered, as "Add" is not: no network
+ * is the page's own host not connected, and no other app's.
  */
 const launcher = mountLauncher($("launcher-root"));
 /** How many times the launcher handed a layout to be kept since this page was loaded (for a walk: `window.__home`). */

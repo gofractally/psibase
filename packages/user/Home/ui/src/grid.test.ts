@@ -444,7 +444,7 @@ describe('whether "Add" and "Remove" are offered (mayChange)', () => {
     it("WITH NO NETWORK (the page's own host is not connected): not offered, a list of the account's own here and its file read", () => {
         expect(mayChange({ ...FIRST, down: true, own: true, fileRead: true })).toBe(false);
     });
-    it("nor for settings that have no file (a role's): as it was with no network", () => {
+    it("nor for settings that have no file (a role's): with no network not offered either", () => {
         expect(mayChange({ ...FIRST, down: true, remote: false })).toBe(false);
     });
 });
