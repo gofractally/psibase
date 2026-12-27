@@ -1690,3 +1690,130 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
     assert_eq!(as_a_snapshot(&node), None);
     assert_eq!(loaded_as_current(&node), held);
 }
+
+/// THE VERIFY SERVICES OF A FIRST BLOCK'S CHANGE ARE THE NODE'S TO
+/// ANNOUNCE TOO (gofractally/psibase#3430). In every other block a
+/// change a service asks for is of the producers' side alone, and the
+/// node announces the verify services from the state. A chain's first
+/// block was exempt: the change of its put was taken as written, and
+/// where the block ended the node took the services that change listed
+/// as the list it starts from. An entry of it for an account the block
+/// did not touch was kept without its code being looked up.
+///
+/// WHAT THAT DID, seen by a run before the rule: a first block whose
+/// service listed `ghost`, an account with no code row, with the hash of
+/// a stored verify code. The put was taken and the block's end passed.
+/// The header announced `ghost` and `verify-x` and carried the code of
+/// neither, and no state is made of such a header ("Missing required
+/// code"), by the node that made the block or by a node that is sent it.
+///
+/// THE RULE: in a first block too the change of a put has the verify
+/// services and their limits as they are in office, which there is none
+/// of either. What stays un-asked of a first block's change is the two
+/// questions about claims: its producers' claims name verify services
+/// that the state has and the consensus in office does not have yet.
+///
+/// What the run shows: such a put is REFUSED, whatever it lists (an
+/// account with no code row under the hash of stored code, the same
+/// under a hash of no code, a verify service exactly as the state has
+/// it, limits), alone and with producers asked for too, and nothing of
+/// it is written. A change of the producers whose claims name the
+/// state's verify service is taken; the first block announces that
+/// service by the node's hand, with its code; and the block after it is
+/// made under the claim of its producer.
+#[test]
+fn a_first_blocks_service_does_not_write_the_verify_services_of_its_change() {
+    use psinode_native::prover::FixedProver;
+    const SERVICES_NOT_WRITTEN: &str = "a service does not write the verify services of a \
+                                        change: the node announces them from the state";
+    let x = verify_code(1);
+    let entry = |name: &str, hash: psibase::Checksum256| psibase::BlockHeaderAuthAccount {
+        codeNum: account(name),
+        codeHash: hash,
+        vmType: 0,
+        vmVersion: 1,
+    };
+    let status_of = |db: &Database| -> StatusRow {
+        db.kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    type Change<'a> = &'a dyn Fn(&mut Consensus);
+    let changes: [(&str, Change); 4] = [
+        (
+            "an account with no code row, under the hash of a stored verify code",
+            &|consensus| consensus.services.push(entry("ghost", stored_hash(&x))),
+        ),
+        (
+            "an account with no code row, under a hash of no stored code",
+            &|consensus| {
+                let hash = psibase::sha256(b"no code has this hash");
+                consensus.services.push(entry("ghost", hash))
+            },
+        ),
+        ("a verify service as the state has it", &|consensus| {
+            consensus.services.push(entry("verify-x", stored_hash(&x)))
+        }),
+        ("limits for proofs", &|consensus| {
+            consensus.wasmConfig.numExecutionMemories += 1
+        }),
+    ];
+    let refused: Result<(), String> = Err(SERVICES_NOT_WRITTEN.to_string());
+    // Producers whose claims name the verify service the block stores.
+    let keyed = producers(&["a", "b"], Some("verify-x"));
+
+    let mut node = Producing::with_first_block("first-block-change-services", |node, bc| {
+        node.put(bc, &Producing::verify_service("verify-x", &x));
+        let begun = status_of(&bc.db);
+        assert!(begun.consensus.current.services.is_empty());
+        for (name, change) in &changes {
+            // alone
+            let asked = Producing::ask(bc, |consensus| change(consensus));
+            assert_eq!(node.try_put(bc, &[asked]), refused, "{name}");
+            // with producers asked for too
+            let asked = Producing::ask(bc, |consensus| {
+                change(consensus);
+                consensus.data = keyed.clone();
+            });
+            assert_eq!(
+                node.try_put(bc, &[asked]),
+                refused,
+                "{name}, with producers"
+            );
+            assert_eq!(status_of(&bc.db).consensus, begun.consensus, "{name}");
+        }
+        // TAKEN: the producers alone. Their claims name a verify service
+        // that the state has and the consensus in office has not.
+        let asked = Producing::ask(bc, |consensus| consensus.data = keyed.clone());
+        node.put(bc, &[asked]);
+    });
+
+    // The first block is made. It announces the producers that were
+    // asked for and, by the node's hand, the verify service of the
+    // state, whose code the header carries.
+    assert_eq!(node.stored_head(), 2);
+    let head = node.chain.get_head_state().clone();
+    assert_eq!(head.block_num(), 2);
+    let announced = head
+        .info
+        .header
+        .newConsensus
+        .clone()
+        .expect("the first block announces its consensus");
+    assert_eq!(announced.data, keyed);
+    assert_eq!(announced.services, [entry("verify-x", stored_hash(&x))]);
+    assert_eq!(
+        code_hashes(&node.block(2).block.header),
+        Some(vec![stored_hash(&x)])
+    );
+
+    // The block after it is made by `a`, under its claim of that service.
+    node.chain
+        .set_prover(Rc::new(FixedProver::new(b"a signature".to_vec())));
+    let bc = node.start();
+    assert_eq!(status_of(&bc.db).consensus.current, announced);
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert_eq!(header3.newConsensus, None);
+    assert_eq!(node.block(3).signature, b"a signature".to_vec());
+}
