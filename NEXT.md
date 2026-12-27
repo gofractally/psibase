@@ -11,6 +11,16 @@ of consensus can be built against them now, while the long test runs for landing
   request, with the whole test set.
 - A chain booted from this branch is thrown away at the next change of bytes. Nothing migrates.
 
+The text below was last brought up to date at `08a7c2b956`. Five things it says are no longer
+so in the tree it is in. The budget is metered and billed on this line (merge `439f1ff9d4`),
+where the text says "not yet". The eighteen stored test modules were stored again
+(`e8b50d8d76`). The Files page's own publish is here (merge `0308fba1a0`). The six Rust tests
+that the text calls red carry `#[should_panic]` and pass while they wait (merge `1b05a5a655`).
+The conformance case "native: code entries row format" is on its test's list `lacking[]`
+(merge `5192c4ed91`), so that test passes while the case differs. What the node program
+written in C++ lacks is listed whole, line by line against the tree, in
+`doc/consensus/cpp-follows.md`.
+
 ## What a builder assumes
 
 `doc/consensus/claims.md`: what a transaction and a claim look like, how verify code is named
@@ -446,9 +456,10 @@ and in tests. The terminal client's walk was run on a chain started from the set
 changed, and each time that line was red: this shows that the run reaches each of those lines
 and reads something there. It does NOT show that a fault of the product would be seen (an
 earlier text of this file said "34 faults planted"; that was too much). The one fault of the
-PRODUCT that the terminal client's tests are shown to catch is the test at
-`rust/clpsi/src/driver.rs:12522`. No chain has run on the node program written in C++ since a
-claim names code.
+PRODUCT that the terminal client's tests are shown to catch is the test
+`a_single_query_answered_401_or_403_is_told_the_plugin_as_not_signed_in`
+(`rust/clpsi/src/driver.rs:12885`). No chain has run on the node program written in C++ since
+a claim names code.
 
 Red on this tip, and known:
 
@@ -523,7 +534,7 @@ six (not `node.rs`), 19 files of the deployment rule (the rule is here in its ch
 take this branch's side for the rule, and carry over by hand whatever else your branch
 changed in the same files), two of the billing service and three more of the Supervisor's
 sign-in pages. In the file store's service your branches' one change is the action
-`releaseSite` (49 lines added, 3 changed); this branch has rewritten that file around the
+`releaseSite` (49 lines added, 3 removed); this branch has rewritten that file around the
 published folder and has no such action: take this branch's side and bring `releaseSite`
 over by hand, to the rule under "Deploy" below.
 At your earlier tip `99a1c33035` no file was in conflict by text. Twelve files had changed

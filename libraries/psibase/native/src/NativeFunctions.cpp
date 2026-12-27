@@ -683,6 +683,19 @@ namespace psibase
                Cause::argument, "ScheduledSnapshotRow has incorrect key");
       }
 
+      // A row of an account's further code entries (native table 34,
+      // gofractally/psibase#3374): `value` under `key` is held to the
+      // table's canonical form, whoever writes it, in a block and in a
+      // delta a joiner applies. The rule and the text of each refusal are
+      // the common library's (codeEntriesRowRefusal in nativeTables.hpp),
+      // the one check. The node gives no kind and no hash any meaning.
+      // The Rust node: verify_code_entries_row.
+      void verifyCodeEntriesRow(std::span<const char> key, std::span<const char> value)
+      {
+         if (auto refusal = codeEntriesRowRefusal(key, value))
+            fail(Cause::argument, to_string(*refusal));
+      }
+
       void verifySocketRow(TransactionContext& tc, std::span<const char> key, std::span<const char> value)
       {
          auto existing = tc.blockContext.db.kvGetRaw(DbId::nativeSession, key);
@@ -793,6 +806,8 @@ namespace psibase
             if (auto refusal = indexConfigRowRefusal(key, value))
                fail(Cause::argument, *refusal);
          }
+         else if (table == codeEntryTable)
+            verifyCodeEntriesRow(key, value);
          else
             fail(Cause::argument, "Unrecognized key in nativeConstrained");
       }
@@ -974,12 +989,15 @@ namespace psibase
       // node's alone (the rows of the commits to delta sets, 25 and 26:
       // doc/consensus/delta-set-attestation.md, section 9) or is not a
       // table of this database: a service neither puts nor removes there.
+      // An account's row of code entries (34) is put and removed by a
+      // service: an account with no entry has no row.
       bool serviceWrittenNativeTable(NativeTableNum table)
       {
          return table == statusTable || table == codeTable || table == codeByHashTable ||
                 table == configTable || table == transactionWasmConfigTable ||
                 table == proofWasmConfigTable || table == notifyTable ||
-                table == scheduledSnapshotTable || table == indexConfigTable;
+                table == scheduledSnapshotTable || table == indexConfigTable ||
+                table == codeEntryTable;
       }
 
       // The removal of a row of `native` (of a key with no row nothing is
@@ -1125,6 +1143,8 @@ namespace psibase
          verifyDeltaAttestRow(key, value);
       else if (table == recentBlockTable)
          verifyRecentBlockRow(key, value);
+      else if (table == codeEntryTable)
+         verifyCodeEntriesRow(key, value);
       else
          fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
