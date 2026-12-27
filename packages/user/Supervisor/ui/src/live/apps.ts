@@ -75,6 +75,17 @@ const problem = (code: LiveAppError["code"], status?: number): LiveAppError => (
     text: WORDS[code],
     ...(status !== undefined && { status }),
 });
+/**
+ * A query the node REFUSED (it answered 403 under the query's number: the
+ * app's service, or the node's own rule for it, does not let this page ask
+ * that). The cause is `query-failed` still; "did not answer" is not true of
+ * a refusal, so it has its own words.
+ */
+const REFUSED_WORDS = "The app's service refused its query.";
+const refusal = (status: number): LiveAppError => ({
+    ...problem("query-failed", status),
+    text: REFUSED_WORDS,
+});
 
 type App = {
     name: string;
@@ -328,6 +339,10 @@ export const createLiveApps = (env: {
         if (sub !== app.sub) return;
         // By the status alone: the words beside it are for a log.
         if (status === 401) return tokenRefused(app);
+        // REFUSED: asked again it would be refused again, so the app fails
+        // AT ONCE, with no wait and no count of tries; the page's `retry`
+        // asks once more. (The socket stays, and so do the other apps.)
+        if (status === 403) return fail(app, refusal(status));
         if (status !== 200)
             return again(app, problem("query-failed", status));
         // The node took the token: the next 401 is a first again.
@@ -470,6 +485,10 @@ export const createLiveApps = (env: {
          * as of its answer, until the socket is open again and it is
          * asked anew; an app that had no answer yet is as before it was
          * started.
+         *
+         * The same where the node closed a kept socket because the chain
+         * goes on from another branch (socket.ts `on.switched`): every
+         * subscription is gone, and nothing is wrong with any app.
          */
         paused: () => {
             for (const app of apps) {
