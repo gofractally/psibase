@@ -5386,7 +5386,13 @@ node asks them is below ("What a check costs a node").
       and with (1) no service makes it either.
       Tests: `a_service_does_not_remove_the_status_row` (the removal alone; and the
       removal followed by a put of the row as it was, of the account with no code
-      and of the 513 pages; each in a first block and in a later one) and
+      and of the 513 pages; each in a first block and in a later one),
+      `a_service_does_not_remove_the_status_row_by_a_range` (the ranges that hold the
+      row's key: the whole database, with room for many rows and for one; from the
+      key on; the key alone, from the bottom and from the top; up to the key, with
+      it: refused. The ranges beside the key: taken, nothing removed. The code row of
+      an account that is no verify service, in a range: removed. Each in a first
+      block and in a later one) and
       `a_write_that_finds_no_status_row_is_refused` (the row taken away by the
       test's own hand, since no service can; with the row put back the same writes
       are taken). No test of `psizam` or of `psinode-native`, and no chain their
@@ -5493,8 +5499,13 @@ node asks them is below ("What a check costs a node").
       above: refused, and block 4 is made and taken);
       `a_put_is_asked_with_the_nodes_own_number_of_the_block` (the row's number made
       to differ by the test's own hand, since no service can: the put is asked with
-      the node's number all the same). The native node program written in C++ has
-      none of the three (4.9).
+      the node's number all the same);
+      `a_change_taken_back_in_the_block_that_asked_for_it_was_never_asked_for` (a
+      change asked for in the block being built is taken back, in a later block and
+      in a first block, and asked for again in a later one: taken; the block
+      announces what the row holds where it ends, a verify service installed in it
+      too when the change was taken back; `header-v2.md`, L6). The native node
+      program written in C++ has none of the three (4.9).
     - No service of the repository, built from the tree as it is, makes such a put,
       in any block, and none removes the row (a stored module of an older form did:
       above, "A service that writes the row is built with the row's present form").

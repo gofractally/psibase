@@ -542,11 +542,15 @@ a service's write of the status row that changes the pending consensus
 while a change announced by an earlier block is pending fails with the
 same text, whether it sets another, the same again from this block, or
 none. (A change asked for in the block being built is not announced
-yet; the same block may ask again.)
+yet; the same block may ask again, or for none, and the block then ends
+as one that was asked for no change.)
 
 Tests: `tests/replaced_change.rs`
 (`a_block_asked_for_producers_and_a_verify_service_announces_the_producers`:
-the writes that fail and the header that is refused),
+the writes that fail and the header that is refused;
+`a_change_taken_back_in_the_block_that_asked_for_it_was_never_asked_for`:
+a change taken back, or asked for again, in the block that asked for
+it, and what that block announces),
 `tests/light_records.rs`
 (`a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending`,
 `a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending`,
