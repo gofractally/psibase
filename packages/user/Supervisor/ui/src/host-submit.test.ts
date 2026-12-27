@@ -1655,20 +1655,16 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         }
     });
 
-    it("QUEUE: the turns that ask who is signed in and the feed's turn, issued while the vault is asked, run only after the submit", async () => {
+    it("QUEUE: the turns that ask who is signed in, issued while the vault is asked, run only after the submit", async () => {
         const { supervisor, calls } = signingSupervisor("alice");
         const first = deferred<typeof SIGNED>();
         vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
         const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const before = calls.length;
-        const s = supervisor as unknown as {
-            asPage(origin: string, app: string | undefined, run: (turn: { user?: string }) => unknown): Promise<unknown>;
-        };
         const turns = [
             supervisor.hostIdentity(ORIGIN),
             supervisor.ownEventsIdentity(ORIGIN).catch(() => undefined),
-            s.asPage(ORIGIN, undefined, (turn) => turn.user).catch(() => undefined),
         ];
         for (const turn of turns) expect(await settled(turn)).toBe(false);
         // None of them has asked a plugin anything.

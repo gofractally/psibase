@@ -376,14 +376,12 @@ export const choiceFor = (app: string): string | undefined => {
  * own pages, which are its wallet and its home page (`www`, which shows
  * the user's apps). With no account of its own
  * yet, one of them is entered as the current user: someone signed in on
- * this browser who opens it is not asked who they are. (The wallet is
- * also shown by the home page without having been opened:
- * live/home-page.ts KNOWS_EVERY_USER.) Any other app is entered as an
+ * this browser who opens it is not asked who they are. Any other app is entered as an
  * account only after the visitor chose one for it.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
     "tokens",
-    "www", // live/home-page.ts HOME_PAGE_APP
+    "www",
     // The dock (gofractally/psibase#2444, an experiment): the network's own page too, and the one that shows who
     // is signed in for every app it runs. Why the rule is there: an app must not learn of an account the visitor
     // uses elsewhere without the visitor's word. The dock is not an app author's code, so it learns nothing the
