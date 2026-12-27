@@ -21,6 +21,7 @@ function fakePort() {
 }
 
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -106,5 +107,111 @@ describe("Supervisor peer lifecycle", () => {
         expect(port.send).toHaveBeenCalledOnce();
         pool.close();
         expect(vi.getTimerCount()).toBe(0);
+    });
+});
+
+describe("capacity shared across apps", () => {
+    async function harness() {
+        vi.useFakeTimers();
+        vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+        const contacts = new Set<string>(),
+            denied = new Set<string>();
+        const connections: { open: () => void; close: () => void }[] = [];
+        vi.stubGlobal(
+            "RTCPeerConnection",
+            class {
+                iceGatheringState = "complete";
+                localDescription?: RTCSessionDescriptionInit;
+                createOffer() {
+                    return { type: "offer", sdp: "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" };
+                }
+                setLocalDescription(description: RTCSessionDescriptionInit) {
+                    this.localDescription = description;
+                }
+                createDataChannel() {
+                    const channel = { bufferedAmount: 0, readyState: "open", onopen: () => {}, onclose: () => {}, close: () => {} };
+                    connections.push({ open: () => channel.onopen(), close: () => channel.onclose() });
+                    return channel;
+                }
+                close() {}
+            },
+        );
+        const port = fakePort();
+        const pool = createPeerTransport({
+            port,
+            user: "alice",
+            allowed: (_app, account) => !denied.has(account),
+            contact: (_app, account) => contacts.has(account),
+            onMessage: vi.fn(),
+        });
+        await pool.ready;
+        // Ask the encoder for a normal HELLO. The injected accounts are on
+        // the other end of the authenticated port, never chosen by an app.
+        const probe = pool.connect("demo", "sample").catch(() => null);
+        await vi.advanceTimersByTimeAsync(1);
+        const hello = port.send.mock.calls[0]![1];
+        await vi.advanceTimersByTimeAsync(15001);
+        await probe;
+        async function arrive(account: string, open = true) {
+            const size = connections.length;
+            port.deliver(account, hello);
+            await vi.advanceTimersByTimeAsync(1);
+            if (connections.length > size && open) connections.at(-1)!.open();
+            return connections.length > size;
+        }
+        return { pool, arrive, connections, contacts, denied, port };
+    }
+    it("reserves four physical routes for contacts even during concurrent handshakes", async () => {
+        const { pool, arrive, connections, contacts, denied, port } = await harness();
+        for (let i = 0; i < 8; i++) expect(await arrive("guest" + i, false)).toBe(true);
+        expect(await arrive("ninth")).toBe(false);
+        expect(pool.peers()).toHaveLength(0);
+        for (const route of connections) route.open();
+        const signals = port.send.mock.calls.length;
+        await expect(pool.connect("another", "ninth")).rejects.toThrow();
+        expect(port.send.mock.calls).toHaveLength(signals);
+        await expect(pool.connect("another", "guest0")).resolves.toMatchObject({ account: "guest0" });
+        contacts.add("blocked");
+        denied.add("blocked");
+        expect(await arrive("blocked")).toBe(false);
+        for (let i = 0; i < 4; i++) {
+            contacts.add("friend" + i);
+            expect(await arrive("friend" + i)).toBe(true);
+        }
+        expect(pool.peers()).toHaveLength(12);
+        contacts.add("more");
+        expect(await arrive("more")).toBe(false);
+        pool.close();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it("recounts a changed contact list and closes revoked routes first", async () => {
+        const { pool, arrive, contacts, denied } = await harness();
+        contacts.add("friend");
+        for (let i = 0; i < 8; i++) await arrive("guest" + i);
+        await arrive("friend");
+        expect(pool.peers()).toHaveLength(9);
+        contacts.clear();
+        pool.refresh();
+        expect(pool.peers()).toHaveLength(8);
+        denied.add("friend");
+        pool.refresh();
+        expect(pool.peers("friend")).toHaveLength(0);
+        expect(await arrive("more")).toBe(true);
+        pool.close();
+    });
+    it("only reclaims an idle public route on local demand and preserves active routes", async () => {
+        const { pool, arrive } = await harness();
+        for (let i = 0; i < 8; i++) await arrive("guest" + i);
+        await vi.advanceTimersByTimeAsync(121000);
+        await pool.connect("demo", "guest0");
+        expect(await arrive("newguest")).toBe(false);
+        const request = pool.connect("demo", "newguest");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await arrive("newguest")).toBe(true);
+        await expect(request).resolves.toMatchObject({ account: "newguest" });
+        expect(pool.peers()).toHaveLength(8);
+        expect(pool.peers("guest0")).toHaveLength(1);
+        expect(pool.peers("guest1")).toHaveLength(0);
+        pool.close();
     });
 });

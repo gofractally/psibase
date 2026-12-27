@@ -194,6 +194,7 @@ export function peerSession(opts: SessionHost) {
                 if (
                     a &&
                     typeof a.receive === "boolean" &&
+                    (a.contact === undefined || typeof a.contact === "boolean") &&
                     typeof a.receipts === "boolean" &&
                     typeof a.notify === "boolean" &&
                     ["online", "away", "hidden"].includes(a.presence)

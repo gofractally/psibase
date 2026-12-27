@@ -166,14 +166,16 @@ describe("live listener permissions", () => {
         let listening = true;
         const live = (who: string) => control.permission("chat", who, () => listening);
         expect((await control.permission("chat", "bob")).receive).toBe(false);
-        expect(await live("bob")).toEqual({receive:true,presence:"online",notify:true,receipts:false});
+        expect(await live("bob")).toEqual({receive:true,contact:true,presence:"online",notify:true,receipts:false});
         expect((await live("carol")).receive).toBe(false);
         await control.edit(p => {
             p.away = true;
             p.quiet = true;
             p.people.set("bob",{blocked:false, receipts:true});
         });
-        expect(await live("bob")).toEqual({receive:true,presence:"away",notify:false,receipts:true});
+        expect(await live("bob")).toEqual({receive:true,contact:true,presence:"away",notify:false,receipts:true});
+        await control.edit(p => {p.receive="everyone";});
+        expect(await live("carol")).toMatchObject({receive:true,contact:false,receipts:false,presence:"hidden"});
         const check = live("bob");
         listening = false;
         expect((await check).receive).toBe(false);

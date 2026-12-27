@@ -14,7 +14,7 @@ export type Privacy = Record<Feature, Audience> & {
     apps: Map<string, AppAccess>;
     people: Map<string, Exceptions>;
 };
-export type Access = { receive: boolean; presence: "online" | "away" | "hidden"; receipts: boolean; notify: boolean };
+export type Access = { contact?: boolean; receive: boolean; presence: "online" | "away" | "hidden"; receipts: boolean; notify: boolean };
 export const never: Access = Object.freeze({ receive: false, presence: "hidden", receipts: false, notify: false });
 export const maxApps = 256;
 export const maxPeople = 4096;

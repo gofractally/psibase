@@ -18,12 +18,14 @@ function fixture() {
     let options: PeerTransportOptions;
     const send = vi.fn(async (_app: string, _account: string, _data: Uint8Array, _instance?: string) => {});
     const close = vi.fn();
+    const inUse = vi.fn((_app: string, _account: string) => true);
     vi.mocked(createPeerTransport).mockImplementation((o) => {
         options = o;
         return {
             ready: Promise.resolve(),
             send,
             peers: () => [],
+            inUse,
             close,
             refresh: vi.fn(),
             connect: async (_app, account) => ({ account, instance }),
@@ -34,7 +36,7 @@ function fixture() {
     const broker = vi.fn<PeerHost["invoke"]>(invoke);
     const notice = vi.fn();
     const host = { user: "alice", port, access, invoke: broker, notice };
-    return { host, access, broker, notice, send, input, close, link: () => options };
+    return { host, access, broker, notice, send, input, close, inUse, link: () => options };
 }
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -185,5 +187,35 @@ describe("Foreground channels", () => {
         session.command({ ...m, action: "send", account: "bob", kind: "data", data: new Uint8Array(), id: 3 });
         expect(events.at(-1)).toMatchObject({ op: "live-result", id: 3, error: "Peer unavailable" });
         session.close();
+    });
+});
+
+describe("connection classes", () => {
+    it("reserves capacity independently of permission to receive", async () => {
+        const f = fixture(),
+            s = backgroundPeers(f.host);
+        s.update(["demo"]);
+        await f.link().authorize!("demo", "bob");
+        expect(f.link().contact!("demo", "bob")).toBe(false);
+        f.access.mockResolvedValueOnce({ ...ok, contact: true });
+        await f.link().authorize!("demo", "bob");
+        expect(f.link().contact!("demo", "bob")).toBe(true);
+        f.access.mockResolvedValueOnce({ ...ok, contact: true, receive: false });
+        expect(await f.link().authorize!("demo", "bob")).toBe(false);
+        expect(f.link().contact!("demo", "bob")).toBe(false);
+        s.close();
+    });
+    it("does not fill the permission cache permanently by sampling offline accounts", async () => {
+        const f = fixture(),
+            s = backgroundPeers(f.host);
+        s.update(["demo"]);
+        f.inUse.mockImplementation((_app, peer) => peer === "guest0");
+        for (let i = 0; i < 160; i++) expect(await f.link().authorize!("demo", "guest" + i)).toBe(true);
+        f.access.mockResolvedValueOnce({ ...ok, contact: true });
+        expect(await f.link().authorize!("demo", "bob")).toBe(true);
+        expect(f.link().allowed("demo", "guest0")).toBe(true);
+        expect(f.link().allowed("demo", "guest1")).toBe(false);
+        expect(f.link().allowed("demo", "bob")).toBe(true);
+        s.close();
     });
 });

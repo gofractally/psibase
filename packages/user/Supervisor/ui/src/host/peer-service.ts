@@ -4,7 +4,7 @@ import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/acco
 import { createPeerTransport, type PeerMessage, type PeerPort } from "./peer-transport";
 
 export type Visibility = "online" | "away" | "hidden";
-export type PeerAccess = { receive: boolean; presence: Visibility; receipts: boolean; notify: boolean };
+export type PeerAccess = { contact?: boolean; receive: boolean; presence: Visibility; receipts: boolean; notify: boolean };
 export type PeerNotice = "message" | "read" | Visibility;
 export type PeerHost = {
     port: PeerPort;
@@ -82,7 +82,20 @@ export function backgroundPeers(host: PeerHost) {
             grants.delete(k);
             return;
         }
-        if (grants.size >= 128 && !grants.has(k)) return;
+        // A failed discovery has no route. An app sampling offline accounts
+        // must not exhaust the permission cache and strand the next contact.
+        if (grants.size >= 128 && !grants.has(k)) {
+            let stale: string | undefined;
+            for (const id of grants.keys()) {
+                const [service, account] = id.split("/");
+                if (!transport.inUse?.(service, account) && !reading.has(id) && !queue.has(id) && !processing.has(id)) {
+                    stale = id;
+                    break;
+                }
+            }
+            if (!stale) return;
+            grants.delete(stale);
+        }
         grants.set(k, access);
         return access;
     }
@@ -90,6 +103,7 @@ export function backgroundPeers(host: PeerHost) {
         port: host.port,
         user: host.user,
         allowed,
+        contact: (app, other) => grants.get(key(app, other))?.contact === true,
         authorize: async (app, other) => !!(await grant(app, other)),
         onMessage: (m) => receive(m).catch(report),
         onState: ({ account, instance, connected }) => {
@@ -329,7 +343,10 @@ export function backgroundPeers(host: PeerHost) {
             ++epoch;
             apps.clear();
             for (const name of names) if (appNamePattern.test(name) && apps.size < 64) apps.add(name);
-            const before = Array.from(grants.keys()).filter((k) => listening(k.split("/")[0]));
+            const before = Array.from(grants.keys()).filter((k) => {
+                const [app, other] = k.split("/");
+                return listening(app) && (transport.inUse?.(app, other) ?? true);
+            });
             grants.clear();
             requests.clear();
             for (const download of downloads.values()) download.finish();

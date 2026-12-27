@@ -16,6 +16,7 @@ export type PeerTransportOptions = {
     port: PeerPort;
     user: string;
     allowed(app: string, account: string): boolean;
+    contact?(app: string, account: string): boolean;
     authorize?(app: string, account: string): Promise<boolean>;
     onMessage(message: PeerMessage): void | Promise<void>;
     onState?(state: PeerAddress & { connected: boolean }): void;
@@ -26,6 +27,7 @@ export type PeerTransport = {
     connect(app: string, account: string, instance?: string): Promise<PeerAddress>;
     send(app: string, account: string, bytes: Uint8Array, instance?: string): Promise<void>;
     peers(account?: string): PeerAddress[];
+    inUse?(app: string, account: string): boolean;
     binding?(app: string, account: string, instance: string): { local: Uint8Array; remote: Uint8Array } | undefined;
     refresh(): void;
     close(): void;
@@ -37,6 +39,8 @@ const MAX_BYTES = 2 * 1024 * 1024,
     FRAME = 16384,
     PAYLOAD = FRAME - 64;
 const MAX_PEERS = 12,
+    PUBLIC_LINKS = MAX_PEERS - 4,
+    IDLE_MS = 120_000,
     MAX_PER_ACCOUNT = 4,
     MAX_TASKS = 32,
     MAX_QUEUED = MAX_BYTES * 4;
@@ -152,6 +156,8 @@ type Link = PeerAddress & {
     pc: RTCPeerConnection;
     channel: RTCDataChannel;
     active: boolean;
+    touched: number;
+    handlers: number;
     apps: Set<string>;
     outgoing: Map<number, Outgoing>;
     incoming: Map<number, Incoming>;
@@ -162,6 +168,7 @@ export function createPeerTransport({
     port,
     user,
     allowed,
+    contact,
     authorize,
     onMessage,
     onState,
@@ -182,6 +189,28 @@ export function createPeerTransport({
         handlerBytes = 0;
     const can = (app: string, account: string) =>
         !closed && typeof app === "string" && appNamePattern.test(app) && isAccountName(account) && allowed(app, account);
+    const priority = (app: string, account: string) => account === user || contact?.(app, account) === true;
+    const reserved = (link: Link) => Array.from(link.apps).some((app) => can(app, link.account) && priority(app, link.account));
+    const busy = (link: Link) => !link.active || link.incoming.size || link.outgoing.size || link.handlers || link.channel.bufferedAmount;
+    // This is a pool of physical links, shared across all apps. Count both
+    // established and negotiating connections. Never grant receive authority here.
+    function admission(app: string, account: string, localDemand: boolean): true | Link | false {
+        let external = 0,
+            same = 0;
+        let idle: Link | undefined;
+        for (const link of links.values()) {
+            if (link.account === account && ++same >= MAX_PER_ACCOUNT) return false;
+            if (reserved(link)) continue;
+            ++external;
+            if (!busy(link) && (!idle || link.touched < idle.touched)) idle = link;
+        }
+        const known = priority(app, account);
+        if (links.size < MAX_PEERS && (known || external < PUBLIC_LINKS)) return true;
+        // No periodic timer. Reclaim on demand, and never let an unsolicited
+        // public invitation displace another route.
+        if ((known || localDemand) && idle && performance.now() - idle.touched >= IDLE_MS) return idle;
+        return false;
+    }
     async function permit(app: string, account: string) {
         if (!authorize) return can(app, account);
         if (closed || deciding >= MAX_TASKS) return false;
@@ -209,6 +238,7 @@ export function createPeerTransport({
             throw unavailable();
         const frame = Packet.encodeChecked({ app, kind, id, total, offset, data });
         link.channel.send(frame as Uint8Array<ArrayBuffer>);
+        link.touched = performance.now();
     };
     function flush(link: Link) {
         try {
@@ -241,12 +271,14 @@ export function createPeerTransport({
         write(link, app, RECEIVED, id);
         job.finish();
         ++activeHandlers;
+        ++link.handlers;
         handlerBytes += data.length;
         void (async () => {
             try {
                 await onMessage({ app, from: link.account, instance: link.instance, data });
             } finally {
                 --activeHandlers;
+                --link.handlers;
                 handlerBytes -= data.length;
             }
         })().catch(() => {});
@@ -324,13 +356,13 @@ export function createPeerTransport({
     }
     async function make(account: string, instance: string, app: string, session: number, offer?: string) {
         const key = account + "/" + instance;
-        if (
-            !can(app, account) ||
-            links.has(key) ||
-            links.size >= MAX_PEERS ||
-            Array.from(links.values()).filter((l) => l.account === account).length >= MAX_PER_ACCOUNT
-        )
-            return;
+        if (!can(app, account) || links.has(key)) return;
+        const localDemand = Array.from(pending.values()).some(
+            (q) => q.app === app && q.account === account && (!q.instance || q.instance === instance),
+        );
+        const slot = admission(app, account, localDemand);
+        if (!slot) return;
+        if (slot !== true) slot.drop();
         const pc = new RTCPeerConnection({ iceServers });
         let channel: RTCDataChannel;
         try {
@@ -349,6 +381,8 @@ export function createPeerTransport({
             pc,
             channel,
             active: false,
+            touched: performance.now(),
+            handlers: 0,
             apps: new Set([app]),
             incoming: new Map(),
             outgoing: new Map(),
@@ -372,6 +406,7 @@ export function createPeerTransport({
             if (!current(link) || !can(app, account)) return link.drop();
             clearTimeout(timer);
             link.active = true;
+            link.touched = performance.now();
             for (const query of pending.values()) {
                 if (matches(link, query.account, query.instance) && can(query.app, account)) query.finish(link);
             }
@@ -424,6 +459,7 @@ export function createPeerTransport({
         if (kind === HELLO) {
             if (!(await permit(app, from)) || links.has(key) || !can(app, from)) return;
             if (first) return make(from, instance, app, session);
+            if (!admission(app, from, ours)) return;
             const now = performance.now();
             for (const [id, wait] of offered) if (wait.until <= now) offered.delete(id);
             if (offered.size >= MAX_TASKS) return;
@@ -487,16 +523,29 @@ export function createPeerTransport({
             for (const job of link.outgoing.values()) if (!can(job.app, link.account)) job.finish(false);
             if (!link.apps.size) link.drop();
         }
+        // A contact removal can demote a still-authorized route. Reclaim
+        // surplus public links, preferring idle ones in least-recently-used order.
+        const external = Array.from(links.values()).filter((link) => !reserved(link));
+        if (external.length > PUBLIC_LINKS) {
+            external.sort((a, b) => Number(!!busy(a)) - Number(!!busy(b)) || a.touched - b.touched);
+            for (const link of external.slice(0, external.length - PUBLIC_LINKS)) link.drop();
+        }
     }
     function find(app: string, account: string, instance?: string): Promise<Link> {
         if (!can(app, account) || (instance !== undefined && (!INSTANCE.test(instance) || (account === user && instance === local))))
             throw unavailable();
         const found = Array.from(links.values()).find((l) => l.active && matches(l, account, instance));
-        if (found) return Promise.resolve(found);
+        if (found) {
+            if (!found.apps.has(app) && found.apps.size >= MAX_TASKS) throw unavailable();
+            found.apps.add(app);
+            found.touched = performance.now();
+            return Promise.resolve(found);
+        }
         const key = [app, account, instance].join("/");
         const old = pending.get(key);
         if (old) return old.result;
         if (pending.size >= MAX_TASKS) throw unavailable();
+        if (!admission(app, account, true) && !Array.from(links.values()).some((l) => matches(l, account, instance))) throw unavailable();
         const session = nonce();
         let finish!: (link?: Link) => void;
         const result = new Promise<Link>((resolve, reject) => {
@@ -520,6 +569,13 @@ export function createPeerTransport({
     }
     return {
         ready,
+        inUse(app, account) {
+            for (const link of links.values()) if (link.account === account && link.apps.has(app)) return true;
+            for (const query of pending.values()) if (query.app === app && query.account === account) return true;
+            for (const [id, wait] of offered)
+                if (wait.app === app && id.startsWith(account + "/") && wait.until > performance.now()) return true;
+            return false;
+        },
         peers(account) {
             return Array.from(links.values())
                 .filter((l) => l.active && (!account || account === l.account) && Array.from(l.apps).some((app) => can(app, l.account)))

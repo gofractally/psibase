@@ -234,6 +234,23 @@ background service. An approved app can work with its page closed. No OS backgro
 daemon is installed. The default configuration uses direct ICE candidates. This
 path is separate from existing device replication and foreground media calls.
 
+Supervisor shares up to 12 WebRTC data links across apps on this device.
+The limit includes connections being negotiated and allows up to four devices
+per remote account. At most eight links can go to people outside Contacts.
+The remaining four stay available to contacts and the user's own devices.
+Home supplies contact membership privately with the access decision. Apps
+and peers cannot set it. Selecting **Everyone** under **Messages and calls**
+also allows people outside Contacts to connect, subject to blocking and
+individual overrides. It keeps the separate presence and read receipt settings.
+
+A new request reuses an existing authorized link when possible. When an app
+needs a new outgoing link or a contact calls, Supervisor can reclaim the
+least recently used non-contact link after two minutes idle with no transfers
+or handlers in progress. Incoming requests from strangers cannot displace
+a link. Changes to the contact list reapply the limit. Blocked routes lose
+access even when there is free capacity. An app should limit concurrent
+connection attempts and handle unavailable peers without inferring why.
+
 The broker reserves the following optional client plugin callbacks. Only a trusted
 peer call may enter through the page boundary. The plugin must also check that
 the sender is `<app>/peer/view` and the origin is its own app. Arguments and results

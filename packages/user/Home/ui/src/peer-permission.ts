@@ -74,7 +74,11 @@ export function peerPermission(context: Context) {
         if (!granted() || !accountNamePattern.test(account) || p?.people.get(account)?.blocked) return never;
         const db = store;
         const known = account === owner || await context.contact(account);
-        return db === store && granted() ? rule(app, account, known) : never;
+        if (db !== store || !granted()) return never;
+        const rights = rule(app, account, known);
+        // Only the trusted Home → Supervisor grant carries this classification.
+        // A public opt-in authorizes receipt but never promotes a stranger.
+        return rights.receive ? { ...rights, contact: known } : never;
     };
     const edit = async (change: (rules: Privacy) => void) => {
         if (!current() || !store || !p) throw new Error("Privacy settings unavailable.");

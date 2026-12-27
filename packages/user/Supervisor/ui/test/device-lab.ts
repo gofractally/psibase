@@ -184,7 +184,9 @@ export function createBackgroundClient(
                 config.live?.postMessage({ dock: 1, type: "peer-live-result", id: m.id, value: m.value, error: m.error });
             if (m.op === "chain") service.command({ op: "apps", user, chain, apps: backgroundApps(state, [app]) });
             else if (m.op === "access" && m.app === app && typeof m.account === "string") {
-                const value = access(state, app, m.account, config.contacts.includes(m.account), user === m.account);
+                const contact = user === m.account || config.contacts.includes(m.account);
+                const rights = access(state, app, m.account, contact, user === m.account);
+                const value = rights.receive ? { ...rights, contact } : rights;
                 service.command({ op: "answer", id: m.id, user, chain, value });
             }
         },
