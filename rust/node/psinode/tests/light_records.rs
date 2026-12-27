@@ -1735,14 +1735,16 @@ fn a_joiner_takes_a_change_announced_after_the_end_of_another() {
     assert_eq!(joined.endHeader, record.endHeader);
 }
 
-fn keyed(mut consensus: Consensus, service: &str) -> Consensus {
+/// The consensus with each producer's claim under `code`: a key of the
+/// code of this hash.
+fn keyed(mut consensus: Consensus, code: &psibase::Checksum256) -> Consensus {
     let producers = match &mut consensus.data {
         ConsensusData::BftConsensus(c) => &mut c.producers,
         ConsensusData::CftConsensus(c) => &mut c.producers,
     };
     for producer in producers {
         producer.auth = Claim {
-            service: account(service),
+            verifier: *code,
             rawData: producer.name.to_string().into_bytes().into(),
         };
     }
@@ -1751,8 +1753,8 @@ fn keyed(mut consensus: Consensus, service: &str) -> Consensus {
 
 /// header-v2.md, L5, for a node that follows the chain block by block: a
 /// header that changes the producers and the verify services is refused,
-/// and one whose claims are under a service that is not a verify service
-/// of it; a header that changes one side is taken.
+/// and one whose claims name code that is no verify service's of it; a
+/// header that changes one side is taken.
 #[test]
 fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
     let (x, x_code) = verify_service("verify-x", b"code of x");
@@ -1797,7 +1799,7 @@ fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
     .unwrap();
     // the producers alone, with claims under the service that is there
     run(with_services(three(), &[&x]), None).unwrap();
-    run(keyed(with_services(three(), &[&x]), "verify-x"), None).unwrap();
+    run(keyed(with_services(three(), &[&x]), &x.codeHash), None).unwrap();
     // both
     let error = run(
         with_services(three(), &[&x, &y]),
@@ -1809,7 +1811,7 @@ fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
         "{error}"
     );
     let error = run(
-        keyed(with_services(one(), &[&x, &y]), "verify-y"),
+        keyed(with_services(one(), &[&x, &y]), &y.codeHash),
         Some(vec![y_code.clone()]),
     )
     .expect_err("both");
@@ -1817,9 +1819,9 @@ fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
         error.contains(psinode_native::header_validation::CHANGES_BOTH),
         "{error}"
     );
-    // the producers, with claims under a service that is not there
+    // the producers, with claims under code that is not there
     let error =
-        run(keyed(with_services(three(), &[&x]), "verify-y"), None).expect_err("a claim under y");
+        run(keyed(with_services(three(), &[&x]), &y.codeHash), None).expect_err("a claim under y");
     assert!(
         error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE),
         "{error}"
@@ -1854,7 +1856,8 @@ fn a_node_that_joins_takes_a_header_that_changes_one_thing() {
         error.contains(psinode_native::header_validation::CHANGES_BOTH),
         "{error}"
     );
-    let error = changed(&|consensus| *consensus = keyed(consensus.clone(), "verify-x"));
+    // (claims under code the consensus does not list)
+    let error = changed(&|consensus| *consensus = keyed(consensus.clone(), &[7; 32]));
     assert!(
         error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE),
         "{error}"

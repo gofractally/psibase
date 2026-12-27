@@ -544,10 +544,8 @@ LISTED = together(
         rust/node/psinode/live/bank_bench.py
         rust/node/psinode/live/delta_attest_live.py
         rust/node/psinode/live/relay_line_live.py
-        rust/node/psinode/tests/consensus_sim/harness.rs
         rust/node/psitest/compare.py
         rust/node/psitest/src/host.rs
-        rust/node/psitest/tests/reject_callback.rs
         rust/node/psitest/tests/run_action.rs
         rust/psibase/src/claims.rs
         rust/psibase/src/native_tables.rs
@@ -598,7 +596,6 @@ LISTED = together(
         rust/cargo-psibase/src/main.rs
         rust/node/psinode-native/src/vm_engine.rs
         rust/node/psinode-prover/src/prover.rs
-        rust/node/psinode/tests/consensus_sim/named_block.rs
         rust/node/psizam/src/admission/mod.rs
         rust/node/psizam/tests/claim_code.rs
         rust/node/psizam/tests/sections_the_engine_reads.rs

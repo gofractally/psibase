@@ -6,7 +6,7 @@
 //! answers without a node.
 
 use psibase::{AccountNumber, Claim};
-use psinode_prover::{prover_from_key_option, Prover, SoftwareProver};
+use psinode_prover::{prover_from_key_option, HeldKey, Prover, SoftwareProver};
 use std::path::{Path, PathBuf};
 
 fn fixtures() -> PathBuf {
@@ -23,8 +23,11 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn claim(v: &serde_json::Value) -> Claim {
-    Claim {
+/// A key as the node answered it: the type by its name, and the public
+/// half. (The record calls the answer `claim`, as the node written in C++
+/// does. It is a key: nothing in it is a chain's.)
+fn key(v: &serde_json::Value) -> HeldKey {
+    HeldKey {
         service: AccountNumber::from_exact(v["service"].as_str().unwrap()).unwrap(),
         rawData: unhex(v["rawData"].as_str().unwrap()),
     }
@@ -32,8 +35,8 @@ fn claim(v: &serde_json::Value) -> Claim {
 
 /// Every `key = {...}` line the node wrote to its config file (for keys it
 /// generated and for keys this crate wrote and the node loaded): the
-/// `--key` reader gives the claim the node answered, the same line is
-/// written back, and the key signs for its claim.
+/// `--key` reader gives the key the node answered, the same line is
+/// written back, and the key signs for a claim that holds it.
 #[test]
 fn config_lines_written_by_the_node() {
     let keys = json("keys.json");
@@ -44,21 +47,25 @@ fn config_lines_written_by_the_node() {
     let mut compressed = 0;
     for v in vectors {
         let line = v["line"].as_str().unwrap();
-        let expected = claim(&v["claim"]);
+        let expected = key(&v["claim"]);
         let prover = prover_from_key_option(line).unwrap();
-        assert_eq!(prover.claim(), expected, "{line}");
+        assert_eq!(prover.key(), expected, "{line}");
         assert_eq!(
             psio::json::encode::<psio::json::IJson, _>(&prover.claim_key()),
             line,
             "the line written back"
         );
-        let mut claims = Vec::new();
-        prover.get_claims(&mut claims);
-        assert_eq!(claims, std::slice::from_ref(&expected));
+        let mut keys = Vec::new();
+        prover.get_keys(&mut keys);
+        assert_eq!(keys, std::slice::from_ref(&expected));
         let mut claim_keys = Vec::new();
         prover.get_claim_keys(&mut claim_keys);
         assert_eq!(claim_keys.len(), 1);
-        let signature = prover.prove(b"some data", &expected).unwrap();
+        let claim = Claim {
+            verifier: psibase::sha256(b"a checker's code"),
+            rawData: expected.rawData.clone(),
+        };
+        let signature = prover.prove(b"some data", &claim).unwrap();
         assert_eq!(
             psinode_prover::verify(&expected.rawData, b"some data", &signature),
             Ok(())
@@ -76,7 +83,7 @@ fn config_lines_written_by_the_node() {
 }
 
 /// The unusual and malformed encodings: this crate takes what the node
-/// took and gives the same claim, except for four that it refuses on
+/// took and gives the same key, except for four that it refuses on
 /// purpose (NOTES.md, "Keys the C++ node loads and this crate refuses").
 #[test]
 fn key_encodings_the_node_was_given() {
@@ -108,7 +115,7 @@ fn key_encodings_the_node_was_given() {
         if let Ok(prover) = ours {
             let node: serde_json::Value =
                 serde_json::from_str(entry["node"].as_str().unwrap()).unwrap();
-            assert_eq!(prover.claim(), claim(&node), "{name}");
+            assert_eq!(prover.key(), key(&node), "{name}");
         }
     }
     assert_eq!(seen, 17);
@@ -142,7 +149,7 @@ fn the_recorded_run_passed() {
 
 /// WIF: the vectors every implementation is tested against
 /// (`libraries/psibase/common/tests/wif-vectors.json`). A key read from WIF
-/// claims the public key in the form the string asks for.
+/// has its public key in the form the string asks for.
 #[test]
 fn wif_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -164,8 +171,8 @@ fn wif_vectors() {
             .unwrap(),
         );
         let expected = psinode_prover::spki_from_point(psibase::KeyType::Secp256k1, &point);
-        assert_eq!(prover.claim().rawData, expected, "{wif}");
-        assert_eq!(prover.claim().service, psibase::VERIFY_K1);
+        assert_eq!(prover.key().rawData, expected, "{wif}");
+        assert_eq!(prover.key().service, psibase::VERIFY_K1);
         if v["network"] == "mainnet" {
             assert_eq!(prover.private_key().to_wif().as_deref(), Some(wif));
         }
