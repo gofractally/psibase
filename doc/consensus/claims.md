@@ -775,9 +775,13 @@ CUSTOM SECTION. Of the value types that admission admits it refuses those three 
 other: i32, i64 and the two reference types, funcref (the byte 0x70) and externref
 (0x6F), are written wherever a value type is. A reference type is written in places that
 take no other type too (the type of a table's elements, the type an element segment
-states, the type `ref.null` is the null of), and there, as in the operators that take or
-give a reference (none is one of the 76, none has the prefix 0xFD or 0xFE), the rule
-finds nothing. The bound on references is ADMISSION's, which asks it of every code by
+states, the type `ref.null` is the null of), and there, as in the operators of
+references and of tables that admission admits (none of those is one of the 76, none has
+the prefix 0xFD or 0xFE), the rule finds nothing. (The four atomic operators of tables
+that the engine knows, above, do take or give a reference under the prefix 0xFE. A module
+that holds one is refused by admission, before this rule is asked of it, and the rule's
+own words are of every operator of that prefix.) The bound on references is ADMISSION's,
+which asks it of every code by
 rules of its own that are not this rule: a table is of funcref alone, so is an
 element segment that is put into a table, and a `select` that states no type
 takes no reference. And no name of a feature is read anywhere,
@@ -813,7 +817,7 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 102 modules by their bytes, each
+between nodes, the refusal is. (`vectors/claim-code.json`: 110 modules by their bytes, each
 admitted as code, and what the rule says of each: the three types in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
@@ -825,7 +829,9 @@ four places, admitted, each of funcref and externref in each of the nine, admitt
 funcref where no value type is written (a table of funcref; an element segment that
 writes that type, with the flags 5, 6 and 7) and the operators of references (`ref.null`
 of funcref, `ref.is_null`, `ref.func`, `table.get`, `table.set`, each alone and all
-reached in one module), admitted, and a
+reached in one module), admitted, the other operators of tables (`table.init`,
+`elem.drop`, `table.copy`, `table.grow`, `table.size`, `table.fill` and `call_indirect`,
+each alone and all reached in one module), admitted, and a
 module whose feature list names `simd128` and that holds no vector operator and no
 vector type, which is admitted.) With this rule nothing that code
 named by its id may hold can tell the engine's float profiles apart (section 6). A shared
@@ -1118,7 +1124,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 102 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 110 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

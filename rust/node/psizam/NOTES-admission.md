@@ -234,9 +234,9 @@ Function bodies (`body.rs`):
 | loads and stores: a memory exists; alignment `<=` the natural one (so the multi-memory bit is refused); with a memory16 profile, offset `<= 65535` | parser:2358-2421 |
 | memory.size, memory.grow: a memory exists; the reserved byte is the single byte 0x00 | parser:2423 |
 | numeric instructions by table (generated) | parser:2450-2619 |
-| 0xFD: by table (generated); lane indexes in range; shuffle lanes `< 32`; relaxed SIMD 0x100-0x113 | parser:2621-3143 |
+| 0xFD: by table (generated); lane indexes in range; shuffle lanes `< 32`; relaxed SIMD 0x100-0x113. Its loads and stores (`v128.load`, the loads that extend, splat or zero, `v128.store`, and the loads and stores of one lane) as the loads and stores above: a memory exists; alignment `<=` the natural one; with a memory16 profile, offset `<= 65535` | parser:2621-3143 |
 | 0xFC: 0-7 saturating truncation; 8-17 bulk memory and tables (memory.init and data.drop need the data count section and an index below it; the reserved bytes are single 0x00 bytes; table.init and table.copy need equal element types); 19-22 wide arithmetic | parser:3144-3292 |
-| 0xFE: 0-3 and 0x10-0x4E; a memory exists (not for fence); alignment exactly the access size; the address is i32 | parser:3293 |
+| 0xFE: 0-3 and 0x10-0x4E; a memory exists (not for fence); alignment exactly the access size; the address is i32; with a memory16 profile, offset `<= 65535` (every one of them but fence, which is written with no offset) | parser:3293 |
 | every other opcode is refused: all exception handling (0x06-0x0A, 0x18, 0x19, 0x1F), typed references, GC | parser:1772, :3328 |
 | bytes of parameters + locals + operands `<= max_func_local_bytes` at every push | parser:120, :145 |
 | the function's cost is the counter's maximum + 16 | parser:3331 |
@@ -346,7 +346,10 @@ By admission's reason; counts are over the inputs above
   - a `metadata.code.branch_hint` custom section must parse; the validator does
     not look into custom sections (`parser.hpp:603`);
   - a `psizam.execution` custom section is psizam's own: a malformed one, or a
-    memory16 module with the wrong memory or an offset above 65,535, is refused
+    memory16 module with the wrong memory or an offset above 65,535 in any
+    operator that is written with an offset into memory (every load and every
+    store, those of the prefix 0xFD among them, and every operator of the
+    prefix 0xFE but the fence), is refused
     (`execution_profile.hpp`).
 
 Things I expected to differ and that do not, on these inputs: padded LEB128

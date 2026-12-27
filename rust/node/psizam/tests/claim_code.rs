@@ -636,7 +636,10 @@ fn vector_cases() -> Vec<Case> {
 /// that writes that type, with the flags 5, 6 and 7) and the operators of
 /// references (`ref.null` of funcref, `ref.is_null`, `ref.func`,
 /// `table.get`, `table.set`, each alone and all reached in one module),
-/// accepted; and a
+/// accepted; the other operators of tables (`table.init`, `elem.drop`,
+/// `table.copy`, `table.grow`, `table.size`, `table.fill` and
+/// `call_indirect`, each alone and all reached in one module), accepted;
+/// and a
 /// module whose custom section `target_features` names `simd128` and that
 /// holds no vector operator and no vector type, which is accepted: the rule
 /// goes by what a module holds and takes nothing from a custom section,

@@ -428,11 +428,19 @@ def cases():
              module(type_section([], []), ONE_FUNCTION, code_section_of([(0, value_type)], b"")),
              [("type", value_type)])
 
-    # FUNCREF WHERE NO VALUE TYPE IS WRITTEN, AND THE OPERATORS OF REFERENCES. A module
-    # writes the reference type in two places more, and with one operator more, and four
-    # operators take or give a reference and write no type. The rule finds nothing in any
-    # of them. A reading that let a module hold what the first version of the format has,
-    # and no more, would refuse every one of these.
+    # FUNCREF WHERE NO VALUE TYPE IS WRITTEN, AND THE OPERATORS OF REFERENCES AND OF TABLES.
+    # A module writes the reference type in two places more (the type of a table's
+    # elements, the type an element segment states), and with one operator more
+    # (`ref.null`). Eleven operators that admission admits under code version 0 are of
+    # references or of tables and write no type. Six take or give a reference, whatever
+    # the module: `ref.is_null`, `ref.func`, `table.get`, `table.set`, `table.grow` and
+    # `table.fill`. Five work on a table or on an element segment and take and give no
+    # reference of their own: `table.init`, `elem.drop`, `table.copy`, `table.size`, and
+    # `call_indirect`, which calls the function that an element of a table refers to. The
+    # rule finds nothing in any of the eleven. The first version of the format has the
+    # table of funcref and `call_indirect` and none of the rest: a reading that let a
+    # module hold what that version has, and no more, would refuse 16 of these 18 modules,
+    # every one but the table alone and `call_indirect` alone.
     #
     # A table, of funcref.
     case("a table of funcref", module(ONE_TABLE), [("type", FUNCREF)])
@@ -460,10 +468,10 @@ def cases():
     operator = ZERO[FUNCREF]
     case("the operator 0xd0 (ref.null) of funcref", around(operator), [("operator", operator)])
 
-    # The operators that take or give a reference and write no type: `ref.is_null` (0xD1);
-    # `ref.func` (0xD2) of function 0, which an element segment declares (flags 3: a
-    # declared one that writes no type, with the number of the function); `table.get`
-    # (0x25) and `table.set` (0x26) of table 0.
+    # Four of the six that take or give a reference: `ref.is_null` (0xD1); `ref.func`
+    # (0xD2) of function 0, which an element segment declares (flags 3: a declared one
+    # that writes no type, with the number of the function); `table.get` (0x25) and
+    # `table.set` (0x26) of table 0.
     case("the operator 0xd1 (ref.is_null)", around(b"\xd1"), [("operator", b"\xd1")])
     declares = section(9, vector([bytes([3, 0]) + vector([leb(0)])]))
     operator = b"\xd2" + leb(0)
@@ -494,6 +502,59 @@ def cases():
     case("no float, no vector and no atomic operator: funcref in a table, its null, "
          "ref.is_null, ref.func, table.set and table.get, each reached",
          module(type_section([], []), ONE_FUNCTION, ONE_TABLE, declares,
+                code_section([], b"".join(operators))),
+         [("type", FUNCREF)] + [("operator", operator) for operator in operators])
+
+    # The other two, and the five that take and give no reference of their own. After the
+    # prefix 0xFC: `table.init` (12) of element segment 0 into table 0, and `elem.drop`
+    # (13) of that segment, where the module has one segment that is kept for the code to
+    # use (flags 1: a passive one that writes no type, with the number of the function);
+    # `table.copy` (14) from table 0 to itself; `table.grow` (15), `table.size` (16) and
+    # `table.fill` (17) of table 0. And `call_indirect` (0x11) of the type 0, through table
+    # 0. The module of `elem.drop`, which names no table, has none.
+    kept = section(9, vector([bytes([1, 0]) + vector([leb(0)])]))
+    for number, name, follows, table, segment in (
+            (12, "table.init", leb(0) + leb(0), ONE_TABLE, kept),
+            (13, "elem.drop", leb(0), b"", kept),
+            (14, "table.copy", leb(0) + leb(0), ONE_TABLE, b""),
+            (15, "table.grow", leb(0), ONE_TABLE, b""),
+            (16, "table.size", leb(0), ONE_TABLE, b""),
+            (17, "table.fill", leb(0), ONE_TABLE, b"")):
+        operator = b"\xfc" + leb(number) + follows
+        case("the operator 0xfc %d (%s)" % (number, name),
+             around(operator, more_before_memory=table, more_before_code=segment),
+             ([("type", FUNCREF)] if table else []) + [("operator", operator)])
+    operator = bytes([0x11]) + leb(0) + leb(0)
+    case("the operator 0x11 (call_indirect)", around(operator, more_before_memory=ONE_TABLE),
+         [("type", FUNCREF), ("operator", operator)])
+
+    # A module in which each of those seven is reached:
+    #
+    #   (module
+    #     (type (func))
+    #     (table 1 funcref)
+    #     (elem func 0)
+    #     (func (type 0)
+    #       i32.const 0  i32.const 0  i32.const 1  table.init 0 0
+    #       elem.drop 0
+    #       i32.const 0  i32.const 0  i32.const 1  table.copy 0 0
+    #       ref.null func  i32.const 1  table.grow 0  drop
+    #       table.size 0  drop
+    #       i32.const 0  ref.null func  i32.const 1  table.fill 0
+    #       i32.const 0  call_indirect (type 0)))
+    one = b"\x41\x01"
+    operators = [
+        ZERO[I32], ZERO[I32], one, b"\xfc" + leb(12) + leb(0) + leb(0),  # table.init 0 0
+        b"\xfc" + leb(13) + leb(0),                                     # elem.drop 0
+        ZERO[I32], ZERO[I32], one, b"\xfc" + leb(14) + leb(0) + leb(0),  # table.copy 0 0
+        ZERO[FUNCREF], one, b"\xfc" + leb(15) + leb(0), DROP,            # table.grow 0, drop
+        b"\xfc" + leb(16) + leb(0), DROP,                               # table.size 0, drop
+        ZERO[I32], ZERO[FUNCREF], one, b"\xfc" + leb(17) + leb(0),       # table.fill 0
+        ZERO[I32], bytes([0x11]) + leb(0) + leb(0),                     # call_indirect
+    ]
+    case("no float, no vector and no atomic operator: table.init, elem.drop, table.copy, "
+         "table.grow, table.size, table.fill and call_indirect, each reached",
+         module(type_section([], []), ONE_FUNCTION, ONE_TABLE, kept,
                 code_section([], b"".join(operators))),
          [("type", FUNCREF)] + [("operator", operator) for operator in operators])
 
