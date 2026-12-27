@@ -4018,11 +4018,7 @@ mod tests {
     /// A node's close of an event socket for the token it does not take:
     /// the code 4401, and the node's word with it.
     fn closes_4401() -> Message {
-        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
-        Message::Close(Some(CloseFrame {
-            code: CloseCode::from(4401),
-            reason: "invalid_token".into(),
-        }))
+        events::tests::nodes_close(4401, "invalid_token")
     }
 
     /// THE DRIVER OPENS ITS EVENT SOCKET and runs until the node got the

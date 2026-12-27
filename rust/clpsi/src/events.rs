@@ -35,6 +35,10 @@
 //! holds another token. What the closed connection had not answered yet is
 //! kept and asked with the next one, its plugin told nothing; what it had
 //! answered is over, as at any drop.
+//!
+//! THE SOCKET'S CLOCK IS HANDED TO IT ([`Clock`]): the pause before a
+//! connection is made again is set on that clock, and the socket waits on
+//! no other.
 
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
@@ -42,6 +46,8 @@ use psibase::AccountNumber;
 use psibase_client_plugin::{failure, kind};
 use psio::{PsszPack, PsszUnpack};
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -325,11 +331,24 @@ async fn send_query(
     Ok(())
 }
 
-/// Runs the socket until the command channel closes.
+/// THE SOCKET'S CLOCK: asked for a wait of some length, it gives the wait,
+/// which ends when the clock says. The program's is the runtime's
+/// ([`the_runtimes_clock`]). A test hands the socket one of its own: what
+/// was set on it comes to the test, and a wait ends when the test says.
+pub type Clock = Box<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+/// The runtime's clock: a wait ends when its time has passed.
+pub fn the_runtimes_clock() -> Clock {
+    Box::new(|pause| Box::pin(tokio::time::sleep(pause)))
+}
+
+/// Runs the socket until the command channel closes. `clock`: what its
+/// pauses are set on.
 pub async fn run(
     node: Node,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
+    clock: Clock,
 ) {
     let mut wanted: HashMap<u32, Wanted> = HashMap::new();
     let mut failures = 0u32;
@@ -384,8 +403,7 @@ pub async fn run(
             return;
         }
         // Subscriptions asked for meanwhile are kept for the next connection.
-        let sleep = tokio::time::sleep(Duration::from_millis(pause));
-        tokio::pin!(sleep);
+        let mut sleep = clock(Duration::from_millis(pause));
         loop {
             tokio::select! {
                 _ = &mut sleep => break,
@@ -734,6 +752,16 @@ pub(crate) mod tests {
         Message::Binary(psio::to_pssz(&said).into())
     }
 
+    /// A node's close of an event socket: the code, and the node's words
+    /// with it.
+    pub(crate) fn nodes_close(code: u16, words: &'static str) -> Message {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::from(code),
+            reason: words.into(),
+        }))
+    }
+
     #[test]
     fn the_head_is_read_from_a_block_event() {
         let mut data = vec![88u8];
@@ -873,7 +901,7 @@ pub(crate) mod tests {
         .unwrap();
         let (commands, receiver) = mpsc::unbounded_channel();
         let (events_tx, mut events) = mpsc::unbounded_channel();
-        let running = tokio::spawn(run(node, receiver, events_tx));
+        let running = tokio::spawn(run(node, receiver, events_tx, the_runtimes_clock()));
         commands
             .send(Command::Subscribe {
                 sub: 3,
@@ -1004,7 +1032,7 @@ pub(crate) mod tests {
         // (Held to the end: a client whose commands are gone stops.)
         let (_commands, receiver) = mpsc::unbounded_channel();
         let (events_tx, mut events) = mpsc::unbounded_channel();
-        let running = tokio::spawn(run(node, receiver, events_tx));
+        let running = tokio::spawn(run(node, receiver, events_tx, the_runtimes_clock()));
         let wait = std::time::Duration::from_secs(20);
         let head = loop {
             let event = tokio::time::timeout(wait, events.recv())
@@ -1204,5 +1232,218 @@ pub(crate) mod tests {
                 Some("second".to_string()),
             )
         );
+    }
+
+    /// A NODE'S EVENT SOCKETS, PLAYED FOR THE SOCKET'S OWN TESTS: the node
+    /// says `says[n]` to its connection number n when that connection's
+    /// first message has come, and nothing after it; it takes no
+    /// connection beyond those. The node client to reach it with, which
+    /// holds `token`; and the tokens the connections' first messages
+    /// named, as they come.
+    async fn a_node_that_says(
+        token: &str,
+        says: Vec<Message>,
+    ) -> (Node, mpsc::UnboundedReceiver<Option<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (got, hellos) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // (Each connection stays as the node left it until the test ends.)
+            let mut open = Vec::new();
+            for says in says {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let Some(Ok(hello)) = socket.next().await else {
+                    return;
+                };
+                let _ = got.send(the_token_of(&hello.into_data()).unwrap_or_default());
+                let _ = socket.send(says).await;
+                open.push(socket);
+            }
+            std::future::pending::<()>().await;
+        });
+        let api = format!("http://psibase.localhost:{port}/");
+        let node = Node::new(&api, None, None, false).unwrap();
+        node.token.set(Some(token.to_string()));
+        (node, hellos)
+    }
+
+    /// What was set on a test's clock: the wait's length, and its end,
+    /// which the test holds. The wait ends when the test says so, or lets
+    /// go of its end, and never by itself.
+    type Set = (Duration, tokio::sync::oneshot::Sender<()>);
+
+    /// A CLOCK OF THE TEST'S OWN for the socket: each wait set on it comes
+    /// to the test when it is set, whatever its length.
+    fn a_clock_of_the_tests() -> (Clock, mpsc::UnboundedReceiver<Set>) {
+        let (set, sets) = mpsc::unbounded_channel();
+        let clock: Clock = Box::new(move |pause| {
+            let (end, ended) = tokio::sync::oneshot::channel();
+            let _ = set.send((pause, end));
+            Box::pin(async move {
+                let _ = ended.await;
+            })
+        });
+        (clock, sets)
+    }
+
+    /// What came to a test of the socket.
+    enum Came {
+        /// The socket said it.
+        Said(Event),
+        /// A wait was set on the socket's clock.
+        Set(Set),
+    }
+
+    /// What comes next: something the socket said, or a wait set on its
+    /// clock (the socket's words first, where both are there). None:
+    /// neither within 20 s.
+    async fn what_came(
+        events: &mut mpsc::UnboundedReceiver<Event>,
+        sets: &mut mpsc::UnboundedReceiver<Set>,
+    ) -> Option<Came> {
+        let came = async {
+            tokio::select! {
+                biased;
+                Some(event) = events.recv() => Some(Came::Said(event)),
+                Some(set) = sets.recv() => Some(Came::Set(set)),
+                else => None,
+            }
+        };
+        let within = Duration::from_secs(20);
+        tokio::time::timeout(within, came).await.ok().flatten()
+    }
+
+    /// The tokens the connections' first messages named, as the node has
+    /// them by now.
+    fn named_so_far(hellos: &mut mpsc::UnboundedReceiver<Option<String>>) -> Vec<Option<String>> {
+        let mut named = Vec::new();
+        while let Ok(token) = hellos.try_recv() {
+            named.push(token);
+        }
+        named
+    }
+
+    /// NO CLOCK CONNECTS THE SOCKET AFTER A 4401: ONLY THE DRIVER'S WORD
+    /// DOES. The node closes the first connection 4401. The socket says
+    /// that it is connecting and that the token is not taken, AND SETS
+    /// NOTHING ON ITS CLOCK, which is the test's own here: a wait shows
+    /// when it is set, whatever its length. At the driver's word, with
+    /// another token in the holder, the socket connects, names that token,
+    /// and lives. THE FAULT: a wait set on the clock after a 4401, however
+    /// long, at whose end the socket connects by itself.
+    #[tokio::test]
+    async fn after_a_4401_nothing_is_set_on_the_clock_and_the_drivers_word_connects() {
+        let says = vec![nodes_close(4401, "invalid_token"), nodes_subscribed(7)];
+        let (node, mut hellos) = a_node_that_says("alices-session", says).await;
+        let (clock, mut sets) = a_clock_of_the_tests();
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node.clone(), receiver, events_tx, clock));
+        // Until the node took a connection's token; or a wait is set on
+        // the clock; or nothing comes.
+        let mut came = Vec::new();
+        loop {
+            match what_came(&mut events, &mut sets).await {
+                Some(Came::Said(Event::State(state))) => came.push(format!("{state:?}")),
+                Some(Came::Said(Event::NotTaken { carried })) => {
+                    came.push(format!("not taken: {carried:?}"));
+                    // The driver's word, with another token.
+                    node.token.set(Some("the-next".to_string()));
+                    commands.send(Command::Connect).unwrap();
+                }
+                Some(Came::Said(Event::Taken { carried })) => {
+                    came.push(format!("taken: {carried:?}"));
+                    break;
+                }
+                Some(Came::Said(_)) => {}
+                Some(Came::Set((pause, _))) => {
+                    came.push(format!("set on the clock: {} ms", pause.as_millis()));
+                    break;
+                }
+                None => {
+                    came.push("nothing more in 20 s".to_string());
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            (came, named_so_far(&mut hellos)),
+            (
+                vec![
+                    "Connecting".to_string(),
+                    "Connecting".to_string(),
+                    "not taken: Some(\"alices-session\")".to_string(),
+                    "Live".to_string(),
+                    "taken: Some(\"the-next\")".to_string(),
+                ],
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("the-next".to_string())
+                ]
+            )
+        );
+        running.abort();
+    }
+
+    /// A LOST CONNECTION'S PAUSE IS SET ON THE CLOCK THE SOCKET WAS HANDED,
+    /// AND THE SOCKET CONNECTS WHEN THAT WAIT ENDS. The node closes the
+    /// first connection as it goes away (1001): an ordinary close. The
+    /// socket says that it is connecting again, and why, and sets one wait
+    /// on its clock: one second, the first pause. The test ends the wait:
+    /// the socket connects, names the token the session holds, and lives.
+    /// THE FAULT: a pause waited on another clock than the one handed (the
+    /// runtime's): the socket's waits are then out of a test's sight, one
+    /// set after a 4401 among them.
+    #[tokio::test]
+    async fn a_lost_connections_pause_is_set_on_the_clock_the_socket_was_handed() {
+        let says = vec![nodes_close(1001, "going away"), nodes_subscribed(7)];
+        let (node, mut hellos) = a_node_that_says("alices-session", says).await;
+        let (clock, mut sets) = a_clock_of_the_tests();
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node, receiver, events_tx, clock));
+        // Until the node took a connection's token; or nothing comes.
+        let mut came = Vec::new();
+        loop {
+            match what_came(&mut events, &mut sets).await {
+                Some(Came::Said(Event::State(state))) => came.push(format!("{state:?}")),
+                Some(Came::Said(Event::Taken { carried })) => {
+                    came.push(format!("taken: {carried:?}"));
+                    break;
+                }
+                Some(Came::Said(_)) => {}
+                Some(Came::Set((pause, end))) => {
+                    came.push(format!("set on the clock: {} ms", pause.as_millis()));
+                    // The wait ends.
+                    let _ = end.send(());
+                }
+                None => {
+                    came.push("nothing more in 20 s".to_string());
+                    break;
+                }
+            }
+        }
+        let lost = failure(
+            kind::LOST,
+            "the node closed the connection (1001 going away)",
+        );
+        assert_eq!(
+            (came, named_so_far(&mut hellos)),
+            (
+                vec![
+                    "Connecting".to_string(),
+                    format!("{:?}", Connection::Reconnecting(lost)),
+                    "set on the clock: 1000 ms".to_string(),
+                    "Live".to_string(),
+                    "taken: Some(\"alices-session\")".to_string(),
+                ],
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("alices-session".to_string())
+                ]
+            )
+        );
+        running.abort();
     }
 }

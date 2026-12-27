@@ -4363,7 +4363,8 @@ impl Driver {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            let clock = events::the_runtimes_clock();
+            tokio::spawn(events::run(self.node.clone(), receiver, events_tx, clock));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
