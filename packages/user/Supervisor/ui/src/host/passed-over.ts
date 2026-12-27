@@ -26,7 +26,8 @@
  * A member is the sign where it is the scheme `Bearer` (in any case, as a scheme is read), spaces, and the one
  * parameter as the node writes it.
  *
- * This file imports nothing: it is read by the code that sends a plugin's request (plugin/plugin-host.ts).
+ * This file imports nothing: it is read by the code that sends a plugin's request (plugin/plugin-host.ts) and by
+ * the host's own requests, where there may be no page (deps.ts).
  */
 
 /** The answer's header that carries the sign. */
