@@ -1,6 +1,7 @@
 //! The node, as clpsi reaches it: HTTP for queries, transactions, sign-in
 //! and an app's files; the WebSocket of the event socket.
 
+use crate::driver::renewal::Shared;
 use anyhow::{anyhow, bail, Context, Result};
 use psibase::{AccountNumber, Tapos, TimePointSec, Transaction, TransactionTrace};
 use reqwest::Url;
@@ -49,31 +50,46 @@ impl reqwest::dns::Resolve for LocalhostResolver {
 /// afterwards which token it went with (a plugin's read: what the node
 /// refused is that token, whatever is held by then: [`Node::fixed`]), and a
 /// sign-in, which is made as nobody ([`Node::as_nobody`]).
+///
+/// BESIDE THE TOKEN, UNDER THE SAME LOCK, is what the quiet renewal keeps
+/// for every driver that holds this holder ([`Shared`]): the drivers of one
+/// process at one network (the home's own, the home's side of a carry)
+/// count as one for the sign-ins a renewal makes. The lock is held for a
+/// look or a write, never across a request, a vault's answer or a wait.
 #[derive(Clone, Default)]
-pub struct Held(Arc<std::sync::Mutex<Option<String>>>);
+pub struct Held(Arc<std::sync::Mutex<(Option<String>, Shared)>>);
 
 impl Held {
     /// A holder of its own, with `token`.
     pub fn of(token: Option<String>) -> Held {
-        Held(Arc::new(std::sync::Mutex::new(token)))
+        Held(Arc::new(std::sync::Mutex::new((token, Shared::default()))))
     }
 
     /// The token as it is now.
     pub fn get(&self) -> Option<String> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().unwrap().0.clone()
     }
 
     /// From now on, for everything that holds this holder.
     pub fn set(&self, token: Option<String>) {
-        *self.0.lock().unwrap() = token;
+        self.0.lock().unwrap().0 = token;
     }
 
     pub fn is_some(&self) -> bool {
-        self.0.lock().unwrap().is_some()
+        self.0.lock().unwrap().0.is_some()
     }
 
     pub fn is_none(&self) -> bool {
         !self.is_some()
+    }
+
+    /// THE TOKEN AND THE RENEWAL'S STATE BESIDE IT, as one: `with` looks at
+    /// both, and may write both, under the holder's lock. (It asks nothing
+    /// of this holder itself, and waits for nothing.)
+    pub(crate) fn renewal<T>(&self, with: impl FnOnce(&mut Option<String>, &mut Shared) -> T) -> T {
+        let mut held = self.0.lock().unwrap();
+        let (token, shared) = &mut *held;
+        with(token, shared)
     }
 }
 
