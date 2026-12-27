@@ -466,6 +466,13 @@ impl TestChain {
             .map(|(_, revision)| revision.clone())
     }
 
+    /// `testerCutRuns`: whether a limit that a service arms for a run of
+    /// this chain (`setMaxCpuTime`) ends the run, as on a node that
+    /// produces. A new chain starts with no.
+    pub fn set_cut_runs(&self, on: bool) {
+        self.sys.cut_runs.set(on);
+    }
+
     /// `testerVault`: the chain's vault (`psinode/VAULT.md`, section 9).
     /// A new chain has none, as a node that nobody signed in to. Mode 1
     /// makes it (the first time) and unlocks it with the fixed test
@@ -524,6 +531,13 @@ impl TestChain {
         }
         let vault = sys.vault.borrow().clone();
         *sys.watchdog_manager.borrow_mut() = Some(shared.watchdog_manager.clone());
+        // A limit that a service arms for a run (`setMaxCpuTime`: the
+        // default run limit of `transact`, a billing service's) ends no
+        // run of this chain until its test asks for that
+        // (`testerCutRuns`). Such a limit is on the clock, and a test is
+        // not to fail because its machine is busy. A chain that is a fork
+        // of another starts so too, whatever the other was told.
+        sys.cut_runs.set(false);
         *sys.sockets.borrow_mut() = Some(sockets.clone());
         // A test sees the trace of what it runs unless it is told not to
         // (PSITEST_TRACE=0), which is how a node on a live chain runs.

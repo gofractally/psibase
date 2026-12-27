@@ -297,18 +297,9 @@ export const closed = (desk: Desk, app: string) => {
     delete desk.routes[app];
 };
 
-/**
- * THE APPS THAT LEFT THE ACCOUNT'S LIST (main.ts `listSaid`: the list changed or was read, and an app that was loaded
- * or kept open is no longer one the dock may frame: the person removed it, here or on another device, or this
- * device's copy of the list was stale). Each is returned once, loaded ones first, and nothing of it stays on the
- * desk: not open, no route. The caller takes its frame away: a page that is loaded would otherwise go on running as
- * the account, behind a gate that only refuses to load it again (review 3, "a removed app keeps running").
- */
-export const leftTheList = (desk: Desk, loaded: Iterable<string>, mayShow: (app: string) => boolean): string[] => {
-    const gone = [...new Set([...loaded, ...desk.open, ...Object.keys(desk.routes)])].filter((app) => !mayShow(app));
-    for (const app of gone) closed(desk, app);
-    return gone;
-};
+// (THE APPS THAT LEFT THE ACCOUNT'S LIST, and what goes with them from the desk and the stage: what-goes.ts `whatGoes`.
+// A page that is loaded would otherwise go on running as the account, behind a gate that only refuses to load it
+// again: review 3, "a removed app keeps running". The desk's part of it is `closed`, above.)
 
 /** What an app says of itself, as the dock shows it: its words, cut short, one line. */
 export const said = (title: unknown): string =>

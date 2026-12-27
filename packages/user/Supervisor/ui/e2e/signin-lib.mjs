@@ -128,8 +128,8 @@ if (wrongAt !== undefined && !(Number.isInteger(wrongAt) && wrongAt >= 1)) {
     console.error(`signin-lib.mjs: WRONG_AT_STEP is ${JSON.stringify(process.env.WRONG_AT_STEP)}: it is the number of the step at which the walk's wrong expectation is made, 1 or more. Nothing was started.`);
     process.exit(2);
 }
-// The app the visitor is on their way to, and the network's wallet (which
-// is entered as whoever is signed in, without asking).
+// The app the visitor is on their way to, and the network's wallet. (Each
+// asks which account it is to see; only the dock is entered unasked.)
 export const app = process.env.APP ?? "profiles";
 export const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).

@@ -368,8 +368,9 @@ describe("what a sign-in page takes up of it into its own record", () => {
         expect(takeUpLeft(r.doors)).toEqual(["home", "chat", "files"]);
         expect(r.apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
         expect(r.done.marked).toEqual(["alice"]);
-        // Once: the notes are gone, and a second page takes nothing up.
-        expect(takeUpLeft(r.doors)).toEqual([]);
+        // The account's note is taken once: a second page marks nobody again. (The apps stay noted until their
+        // sessions were ended, and a second page takes them up again: left-list-until-ended.test.ts.)
+        expect(takeUpLeft(r.doors)).toEqual(["home", "chat", "files"]);
         expect(r.done.marked).toEqual(["alice"]);
     });
 
@@ -386,10 +387,12 @@ describe("what a sign-in page takes up of it into its own record", () => {
         noteSignedOut("alice");
         const r = record({ chat: "alice", files: "alice" });
         expect(takeUpLeft(r.doors)).toEqual(["chat", "files"]);
-        // (Also where the record's answer still names an app that was noted.)
+        // (Also where the record's answer still names an app that was noted. Another scene: nothing stands noted.)
+        takeLeft();
         noteLeft("chat");
         noteSignedOut("alice");
         expect(takeUpLeft({ entered: () => ["chat", "files"], leave: () => undefined, mark: () => undefined })).toEqual(["chat", "files"]);
+        takeLeft();
         const idle = record({ chat: "alice" });
         expect(takeUpLeft(idle.doors)).toEqual([]);
         expect(idle.apps).toEqual({ chat: "alice" });
@@ -409,6 +412,8 @@ describe("what a sign-in page takes up of it into its own record", () => {
         expect(new Set(takeUpLeft(r.doors))).toEqual(new Set(["home", "chat"]));
         expect(r.apps).toEqual({ home: "", chat: "", tokens: "bob" });
         // (Carol came to the dock since, by no sign-in page: the record names her there once her arrival was settled.)
+        // (Another scene: only the account is noted, and no app stands noted from the one above.)
+        takeLeft();
         noteSignedOut("alice");
         const later = record({ home: "carol", chat: "alice", tokens: "bob" });
         expect(takeUpLeft(later.doors)).toEqual(["chat"]);

@@ -504,11 +504,31 @@ class TestSites(unittest.TestCase):
         # set has Supervisor. The entering page, on the app's own host, with the path
         self.assertEqual(sent_to('/about.html?x=1'), '/common/enter?path=/about.html%3Fx%3D1')
 
-        # A vault that takes no part (one from before the entering page: its site has no
-        # frame for it): straight to the sign-in page, as before
+        # A vault that takes no part (one from before the entering page: its published site
+        # has no frame for it): straight to the sign-in page, as before
         gate(False)
-        # (The vault's site is kept in Files: the frame is that file of its folder `site`.)
+        # (The vault's pages are its PUBLISHED folder: the one its code entry names, which the
+        # file store holds. The frame is a file of that folder. `/site` of the vault's files is
+        # only where a folder is kept, and changing it publishes nothing: so the frame is taken
+        # out there, and the folder that is left is published again as an account publishes
+        # its site. The id of the folder kept at `/site` is read from the file store; then, in
+        # one transaction, the vault's own setcode.setEntry names that folder (kind 1: the
+        # pages; the digest of the id) and ipfs.followEntry makes the file store hold it.)
+        import base64
+        from psinode import Transaction, Action
         a.push_action('vault', 'ipfs', 'unpin', {'path': '/site/enter.html'})
+        with a.get('/@vault/site', 'ipfs') as reply:
+            reply.raise_for_status()
+            kept = reply.json()
+        self.assertNotIn('enter.html', [entry['name'] for entry in kept['entries']])
+        # (A folder's id in text, as packages/user/Ipfs/FORMAT.md writes it ("text form", and
+        # "Folders"): 59 characters, `b` and then the base32, lower case and not padded, of
+        # 01 70 12 20 and the 32 bytes of the digest.)
+        raw = base64.b32decode(kept['id'][1:].upper() + '======')
+        self.assertEqual((kept['id'][:1], raw[:4], len(raw)), ('b', bytes.fromhex('01701220'), 36), kept['id'])
+        a.push_transaction(Transaction(a.get_tapos(), actions=[
+            Action('vault', 'setcode', 'setEntry', {'account': 'vault', 'kind': 1, 'hash': raw[4:].hex()}),
+            Action('vault', 'ipfs', 'followEntry', {'account': 'vault'})], claims=[]))
         a.wait(new_block())
         gate(True)
         self.assertIn('//supervisor.%s/sign-in.html?app=foo&path=' % a.hostname, sent_to('/about.html?x=1'))

@@ -177,9 +177,12 @@ export const renewedLogIn = (name: string, shown: string | undefined, back?: { k
  * WHETHER A LOG-IN IS ONE A PERSON PRESSED FOR ON THIS PAGE: the only log-in
  * after which the vault's own page is told that the account is their choice
  * for the app, and so asks nothing (main.ts `signIn`; passkey.ts
- * `tellVaultChosen`). A log-in the page asks for BY ITSELF (a key round the
- * dock or an app sent the tab on, an arrival nobody pressed for) is nobody's
- * choice: nothing is told, and the vault's own page asks what it asks.
+ * `personChose`, the page's one door for a choice, which also drops the
+ * standing note that the dock was left where the choice is for the dock:
+ * gofractally/psibase#3452). A log-in the page asks for BY ITSELF (a key
+ * round the dock or an app sent the tab on, an arrival nobody pressed for)
+ * is nobody's choice: nothing is told, nothing is dropped, and the vault's
+ * own page asks what it asks.
  *
  * `pressed`: said by the press itself, in the document it was made in
  * ("Log in" with the name typed, "Other options", a row's "Log in as", the

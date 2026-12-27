@@ -3,6 +3,8 @@
 //! `app-build plan [<project>]` reads the project's `app.toml` and prints
 //! what it comes to; nothing is compiled. `app-build build <project>
 //! <built> <target> <cargo-psibase>` compiles the app's Rust services.
+//! `app-build build-cpp <project> <built> [options]` compiles its C++
+//! services, with psibase's own library, from places that are each named.
 //! `app-build layout <project> <built> <folder>` makes the folder to
 //! deploy from parts that are built.
 
@@ -11,6 +13,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: app-build plan [<project>]
        app-build build <project> <built> <target> <cargo-psibase>
+       app-build build-cpp <project> <built> [--toolchain <folder>]
+                 [--psibase <folder>] [--boost <folder>] [--cache <folder>]
+                 [--wasm-opt <program> | --not-optimised] [--jobs <number>]
        app-build layout <project> <built> <folder>
 
   plan    read the project's app.toml and print every part, where its source
@@ -24,6 +29,22 @@ const USAGE: &str = "usage: app-build plan [<project>]
           part's kind (service.wasm, service.schema.json, query.wasm, ...).
           cargo-psibase writes the schema with the tester: it finds it as
           it always does (CARGO_PSIBASE_PSITEST, or psitest beside it).
+  build-cpp
+          compile the app's C++ services into <built>: psibase's own
+          library from its sources, each service's sources, the link, and
+          the optimiser. Every command is printed before it is run. EVERY
+          PLACE IS NAMED, by its option or else by its variable, and none
+          is looked for: the toolchain's folder, a WASI SDK (--toolchain,
+          WASI_SDK_PREFIX); the psibase source tree, with PSIO at its pin
+          in external/psio (--psibase, APP_BUILD_PSIBASE); the folder of
+          an unpacked Boost that holds `boost` (--boost, APP_BUILD_BOOST);
+          the folder in which the compiled library is kept (--cache,
+          APP_BUILD_CACHE); Binaryen's wasm-opt, the program itself, never
+          the one of PATH (--wasm-opt, APP_BUILD_WASM_OPT). With no
+          optimiser named the build refuses, unless --not-optimised is
+          said: then it stops after the link, and what it leaves is named
+          <kind>.not-optimised.wasm, which is not what a deploy takes.
+          --jobs says how many compilers may run at one time (unsaid: 1).
   layout  make <folder>, the folder to deploy, from the modules in <built>
           (a file for each part the app has: service.wasm and
           service.schema.json, query.wasm and its schema, plugin.wasm,
@@ -39,6 +60,7 @@ fn main() -> ExitCode {
         ["plan"] => plan("."),
         ["plan", project] => plan(project),
         ["build", project, built, target, builder] => build(project, built, target, builder),
+        ["build-cpp", project, built, options @ ..] => build_cpp(project, built, options),
         ["layout", project, built, folder] => layout(project, built, folder),
         _ => {
             eprintln!("{USAGE}");
@@ -77,6 +99,25 @@ fn build(project: &str, built: &str, target: &str, builder: &str) -> Result<(), 
     )?;
     for line in said {
         println!("{line}");
+    }
+    Ok(())
+}
+
+fn build_cpp(project: &str, built: &str, options: &[&str]) -> Result<(), String> {
+    use app_build::cpp_build::{build, environment, places, Given};
+    let given = Given::from_words(options)?;
+    let app = read(project)?;
+    let places = places(&given, &environment)?;
+    let made = build(
+        Path::new(project),
+        &app,
+        Path::new(built),
+        &places,
+        given.jobs.unwrap_or(1),
+        &mut |line| println!("{line}"),
+    )?;
+    for module in made {
+        println!("{module}");
     }
     Ok(())
 }

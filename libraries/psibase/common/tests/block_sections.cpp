@@ -4,6 +4,10 @@
 // and reads. And the section of failed events
 // (doc/consensus/header-v2.md, section 10): `failedEvents` of the same
 // file.
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There
+// a refusal ends the program instead of throwing, so the lines that expect
+// one are the native build's alone (#ifndef COMPILING_WASM).
 
 #include "tree_by_hand.hpp"
 
@@ -307,9 +311,11 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
          CHECK(plainParts[i].size == parts[i].size);
       CHECK(fromStoredWithin(row, parts[0].size + parts[1].size + parts[2].size).header.blockNum ==
             block.header.blockNum);
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(
           fromStoredWithin(row, parts[0].size + parts[1].size + parts[2].size - 1),
           StartsWith("block log row is not a stored block: its parts say they are longer"));
+#endif
 
       // This library's row need not be the same bytes (S4); it is shorter
       // than the plain one and reads back the same, from either start
@@ -326,6 +332,7 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
       auto headerOfRow = storedHeaderBytes(row);
       CHECK(headerOfRow.data() == row.data() + 5);
 
+#ifndef COMPILING_WASM
       // S5: a deflated part that is not exactly what it says
       std::size_t at = 5 + headerOfRow.size() + 32;
       REQUIRE(row[at] == 2);
@@ -347,11 +354,13 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
       wrong.push_back(0);
       wrong.insert(wrong.end(), rowPlain.end() - 1, rowPlain.end());
       CHECK_THROWS_WITH(fromStored(wrong), StartsWith("block log row is not a stored block: "));
+#endif
    }
 
    // Rows a reader refuses
    const auto& refused = doc["notStored"];
    REQUIRE(refused.Size() == 5);
+#ifndef COMPILING_WASM
    for (const auto& c : refused.GetArray())
    {
       INFO("not stored: " << c["why"].GetString());
@@ -359,6 +368,7 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
       CHECK_THROWS_WITH(fromStored(row), StartsWith("block log row is not a stored block: "));
       CHECK_THROWS_WITH(storedParts(row), StartsWith("block log row is not a stored block: "));
    }
+#endif
 }
 
 // The record of failed events is a section of the block
@@ -559,6 +569,7 @@ TEST_CASE("block sections: a row and the hash of the commits are of the bytes re
                CHECK(psio::to_pssz(fromStored(row)) == packed);
                CHECK(viewed(packed));
                CHECK(block.bodyMatchesHeader());
+#ifndef COMPILING_WASM
                // every cut of the bytes is refused or read; none is read
                // past its end
                for (std::size_t cut = 0; cut < packed.size(); ++cut)
@@ -576,6 +587,7 @@ TEST_CASE("block sections: a row and the hash of the commits are of the bytes re
                      CHECK(std::string_view{e.what()} == "the bytes are not those of a block");
                   }
                }
+#endif
                ++seen;
             }
    CHECK(seen == 36);
@@ -1000,10 +1012,12 @@ TEST_CASE("block sections: the record of failed events", "[block][block-sections
          said += part.size;
       CHECK(said == parts[0].size + parts[1].size + parts[2].size + record.size());
       CHECK(psio::to_pssz(fromStoredWithin(row, said)) == packed);
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(
           fromStoredWithin(row, said - 1),
           Equals("block log row is not a stored block: its parts say they are longer than a "
                  "block may be"));
+#endif
    }
    // This library's own row, whatever it deflates, ends with the part as
    // it is and reads back the same; so does the row compressed later
@@ -1028,12 +1042,14 @@ TEST_CASE("block sections: the record of failed events", "[block][block-sections
    {
       INFO("not stored: " << c["why"].GetString());
       const auto  bad = unhex(c["row"]);
+#ifndef COMPILING_WASM
       const char* why = "block log row is not a stored block: it has bytes after its last part";
       CHECK_THROWS_WITH(fromStored(bad), Equals(why));
       CHECK_THROWS_WITH(storedParts(bad), Equals(why));
       CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(why));
       CHECK_THROWS_WITH(storedWithoutProofs(bad), Equals(why));
       CHECK_THROWS_WITH(compressStored(bad), Equals(why));
+#endif
       // (the header is read from a row's first bytes whatever follows)
       CHECK(psio::to_pssz(storedHeader(bad)) == unhex(section["header"]));
    }

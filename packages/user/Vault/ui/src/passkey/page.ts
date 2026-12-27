@@ -23,11 +23,11 @@
 //        node (transit.ts `otk`); the account's sign-in for the app is
 //        signed. The window that opened this one is told the name and the
 //        two public keys and creates the account with the invite's
-//        credential. The new account's first transaction (it takes the
-//        gift that waits for it) is signed here and handed to that window
-//        to send. Then the sealed keys and the sign-in are left for the
-//        app, and the visitor goes there. Nothing of the invite comes
-//        here, and a window opened by anybody else is told nothing.
+//        credential. Then the sealed keys and the sign-in are left for
+//        the app, that window is told so, and the visitor goes there.
+//        Nothing is signed for the account once it exists. Nothing of the
+//        invite comes here, and a window opened by anybody else is told
+//        nothing.
 //   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
@@ -74,7 +74,7 @@ import { ownPageStarts } from "../own-page";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
-import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
+import { type Channel, inviteAddress, inviteOrigin, openChannel, readOutcome } from "./invite";
 import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
@@ -115,7 +115,7 @@ const back = ((): URL | undefined => {
         // The vault's own page that gives an app's pages their keys asks for
         // the passkey here too, and is come back to (enter/page.ts).
         if (what === "get" && url.origin === location.origin && url.pathname === "/grant.html") return url;
-        // A sign-up with a gift invite is opened by that invite's own page, in a window of its own.
+        // A sign-up with an invite is opened by that invite's own page, in a window of its own.
         if (what === "invite") return inviteAddress(url.href, root, location.protocol);
         return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
     } catch {
@@ -276,10 +276,10 @@ onPasskeyWithoutSecret(async (evidence) => {
 
 // --------------------------------------------------------------- leaving
 
-/** The window that opened a sign-up with a gift invite: the invite service's page, or nothing. */
+/** The window that opened a sign-up with an invite: the invite service's page, or nothing. */
 const inviter: Channel | undefined = what === "invite" && back ? openChannel(inviteOrigin(rootHost(), location.protocol)) : undefined;
 
-/** A sign-up with a gift invite that ends without an account: the invite's page is told why, and this window goes. */
+/** A sign-up with an invite that ends without an account: the invite's page is told why, and this window goes. */
 const endInvite = (code: string) => {
     inviter?.tell("failed", { code });
     window.close();
@@ -570,7 +570,7 @@ const dropPasskey = async (credentialId: string): Promise<boolean> => {
 };
 
 /**
- * A sign-up: with a gift invite, as every sign-up is (invite.ts). `via`: the
+ * A sign-up: with an invite, as every sign-up is (invite.ts). `via`: the
  * window that opened this one, the invite's own page, which is asked where
  * the sign-up stands and told the keys.
  */
@@ -636,8 +636,6 @@ const signUp = async (via: Channel) => {
     const guestKey = unlocked.guest.publicKey;
     const guestSecret = unlocked.guest.secret.slice();
     let keys: ReturnType<typeof publicKeys>;
-    // (With a gift invite: the active key once more, for the account's first transaction; wiped when that is signed.)
-    let firstKey: Uint8Array | undefined;
     try {
         keys = publicKeys(unlocked, account, 0n, 0n);
         // The account's vault, made with its passkey before the account
@@ -658,7 +656,6 @@ const signUp = async (via: Channel) => {
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
             login = await signedLogin(account, app, keys.active.key, active, askHead, askCheckers);
-            firstKey = active.slice();
         } finally {
             active.fill(0);
         }
@@ -686,7 +683,6 @@ const signUp = async (via: Channel) => {
         const code = outcome.code;
         const again = asksAgain(code);
         if (!again) {
-            firstKey?.fill(0);
             // The passkey and the vault made for this name open nothing and never will: the password manager is
             // told to drop the passkey where the browser can tell it, and the visitor is told to where it cannot.
             await forgetAccountKey(account).catch(() => undefined);
@@ -705,7 +701,6 @@ const signUp = async (via: Channel) => {
         });
         $("cancel").textContent = "Cancel";
         if (chosen === "back") {
-            firstKey?.fill(0);
             await forgetAccountKey(account).catch(() => undefined);
             if (!keyUsed) await dropPasskey(credentialId);
             return backWith(code);
@@ -716,20 +711,6 @@ const signUp = async (via: Channel) => {
     // The account exists, with this passkey's keys: the vault is its own.
     screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
     await store.confirm(await idOf(account));
-    // WITH A GIFT INVITE: the account's first transaction, by which it takes the gift that waits for it. The
-    // invite's page says which two actions; they are signed here and handed back for it to send. If any of it
-    // fails the gift goes on waiting for the account, which takes it in its wallet: the sign-up goes on.
-    if (firstKey) {
-        try {
-            const claim = readClaim(await via.ask("claim", {}, 20_000));
-            if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey, askHead, askCheckers) }, 30_000);
-        } catch (e) {
-            console.warn("The gift was not taken:", e);
-        } finally {
-            firstKey.fill(0);
-        }
-        via.tell("done");
-    }
     // What waits for the app's pages: the sealed keys with their sealed
     // one-time key, and the sign-in, if it is still good when it gets
     // there. Without either, the app's entering page takes the visitor
@@ -740,6 +721,9 @@ const signUp = async (via: Channel) => {
     const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));
     const fresh = Date.now() - signedAt < (LOGIN_SECONDS - 20) * 1000;
     const loginLeft = fresh && (await putFor("login", app, `${account}.${login}`));
+    // THE INVITE'S PAGE IS TOLD, once, that this window's part is over (`done`): after the account exists it is asked
+    // nothing, and it is told only when the keys and the sign-in are left for the app (or could not be).
+    via.tell("done");
     // FOR THE SUPERVISOR: a guest login signed by the passkey's guest key, as its sign-in pages make one where the
     // passkey is used: public material and one signature, good for two minutes (the node takes none that ends
     // later). The supervisor's frame at the app exchanges it for the guest's session, which names no account: its

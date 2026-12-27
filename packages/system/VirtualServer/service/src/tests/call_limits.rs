@@ -68,11 +68,21 @@ fn depth_of(
         .max()
 }
 
-/// The service a table is opened through. Opening a table is a call of
-/// it IN ANOTHER RUN MODE (RPC), and the names called in another run mode
-/// are not counted towards `maxServicesPerTransaction`: they have a count
-/// of their own (doc/consensus/service-count.md, "Calls in another run
-/// mode").
+/// The service a table is opened through, where the open is not of the
+/// service's own rows (those are opened from the handles a service starts
+/// with, which is no call: see `a_write_costs_no_call_depth`). A call of
+/// it is a plain call, made without a run-mode flag, and its name IS
+/// counted towards `maxServicesPerTransaction` like any service called.
+///
+/// THE NAME THAT IS NOT COUNTED IS `cpu-limit`: the chain's own services
+/// ask it in another run mode (RPC) and nowhere else, and the names called
+/// in another run mode have a count of their own
+/// (doc/consensus/service-count.md, "Calls in another run mode").
+/// `measured` below finds the names counted as the names of a trace less
+/// one, and the one it takes out is this name, where `cpu-limit` is the
+/// one that is not counted. Both are in every trace it looks at (this one
+/// it holds to be there; the clock of a billed transaction is read from
+/// `cpu-limit`), so the number it finds is the same.
 const DB: AccountNumber = account!("db");
 
 /// The distinct services in a trace, by name: those the transaction
@@ -199,8 +209,10 @@ fn the_producers_set_the_call_limits_with_billing_on(
                     .collect::<Vec<_>>(),
                 actions_of(trace, DB)
             );
-            // THE ONE NAME THAT IS NOT COUNTED, BY NAME: the trace shows it,
-            // and every call of it is the opening of a table.
+            // `db`, BY NAME: the trace shows it, and every call of it is
+            // the opening of a table. (It is counted. It is the name taken
+            // out below in the place of `cpu-limit`, the one name of the
+            // trace that is not counted: see `DB`.)
             assert!(names.contains(&DB), "{what}: {DB} is not in the trace");
             assert_eq!(
                 actions_of(trace, DB),
@@ -243,9 +255,10 @@ fn the_producers_set_the_call_limits_with_billing_on(
     // a row was three calls deep.)
     assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
     // 10 NAMES ARE COUNTED: the 11 names the widest of the three traces
-    // shows, less `db`, which is only called in another run mode (see
-    // `DB`; `measured` holds that it is there and what it is called
-    // for). This is the transaction's service count of
+    // shows, less the one that is only called in another run mode, which
+    // is `cpu-limit` (`measured` takes `db` out in its place and holds
+    // that `db` is there and what it is called for: see `DB`). This is
+    // the transaction's service count of
     // doc/consensus/service-count.md, "The floor, and objective
     // callbacks", and of the comment at the floor in `nativeTables.hpp`:
     // both say 10, and 6 to spare under the floor of 16.
@@ -301,6 +314,14 @@ fn the_producers_set_the_call_limits_with_billing_on(
 /// leaves one its size, and nothing is called below it. (Before, a write
 /// that made a row needed three levels below the service that wrote.)
 /// That is the same with billing on and off.
+///
+/// The bottom opens its table before it writes, and that is no call
+/// either: the service library answers the open of a service's own rows
+/// from the handle the service starts with (gofractally/psibase#3406), the
+/// C++ library as the Rust one. So nest(13) is the deepest applied, with
+/// its bottom at call depth 14, the limit itself. (It was nest(12) while
+/// the C++ library asked the database service for that open, one level
+/// below the bottom.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
@@ -385,19 +406,19 @@ fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Err
         );
     };
 
-    assert_eq!(deepest(&chain), 12);
-    let (bottom, applied, below) = first_write(&chain, fresh[0], 12);
-    assert_eq!((bottom, applied), (13, true), "{below:?}");
+    assert_eq!(deepest(&chain), 13);
+    let (bottom, applied, below) = first_write(&chain, fresh[0], 13);
+    assert_eq!((bottom, applied), (14, true), "{below:?}");
     no_billing_below(&below);
-    assert_eq!(first_write(&chain, fresh[1], 13).1, false);
+    assert_eq!(first_write(&chain, fresh[1], 14).1, false);
 
     billing_on(&chain, token);
     chain.finish_block();
     // The same with billing on.
-    assert_eq!(deepest(&chain), 12);
-    let (bottom, applied, below) = first_write(&chain, fresh[3], 12);
-    assert_eq!((bottom, applied), (13, true), "{below:?}");
+    assert_eq!(deepest(&chain), 13);
+    let (bottom, applied, below) = first_write(&chain, fresh[3], 13);
+    assert_eq!((bottom, applied), (14, true), "{below:?}");
     no_billing_below(&below);
-    assert_eq!(first_write(&chain, fresh[4], 13).1, false);
+    assert_eq!(first_write(&chain, fresh[4], 14).1, false);
     Ok(())
 }

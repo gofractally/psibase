@@ -28,7 +28,6 @@
         - [Block consistency](specifications/app-architecture/client-plugins/blocks.md)
       - [Transactions](specifications/app-architecture/client-plugins/transactions.md)
         - [Evidence](specifications/app-architecture/client-plugins/evidence.md)
-        - [Fuel](specifications/app-architecture/client-plugins/fuel.md)
         - [Asking the user](specifications/app-architecture/client-plugins/permissions.md)
         - [Signing checks](specifications/app-architecture/client-plugins/signing.md)
       - [Hosts and views](specifications/app-architecture/client-plugins/hosts.md)

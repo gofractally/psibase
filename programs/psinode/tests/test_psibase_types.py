@@ -84,6 +84,36 @@ class TestPsibaseTypes(unittest.TestCase):
                 changed = bytearray(packed)
                 changed[22] ^= 1
                 self.assertEqual(psibase.unpack_signing_head(bytes(changed))['refBlockNum'], c['refBlockNum'])
+    def test_signing_head_cases(self):
+        '''A head that gained a member is read as the format says: the member is passed over where it is present, the head of today is read where it is absent, and bytes in the fixed part that are not offsets are no head (the cases every reader of a head shares, gofractally/psibase#3481)'''
+        import psibase
+        with open(pathlib.Path(__file__).parent / '../../../doc/consensus/vectors/signing-head.json') as f:
+            cases = json.load(f)['cases']
+        # A refused case is refused FOR ITS OWN REASON, by the case's name; an accepted one is
+        # named here too. A case the file gains has to be given its place here.
+        accepted = ['an added member is present', 'an added member is absent']
+        refused_for = {
+            'four bytes more in the fixed part that are not offsets':
+                'not a packed SigningHead: 71 bytes (pssz: invalid record payload offset)',
+        }
+        self.assertEqual([c['name'] for c in cases], accepted + list(refused_for))
+        for c in cases:
+            with self.subTest(c['name']):
+                packed = bytes.fromhex(c['packed'])
+                if c['outcome'] == 'refused':
+                    with self.assertRaises(ValueError) as refused:
+                        psibase.unpack_signing_head(packed)
+                    self.assertEqual(str(refused.exception), refused_for[c['name']])
+                    continue
+                self.assertEqual(c['outcome'], 'accepted')
+                self.assertIn(c['name'], accepted)
+                # The eight members the case gives, and nothing of a member it gained
+                self.assertEqual(psibase.unpack_signing_head(packed), {
+                    'headNum': c['headNum'], 'headTime': int(c['headTime']),
+                    'refBlockIndex': c['refBlockIndex'], 'refBlockNum': c['refBlockNum'],
+                    'refBlockId': bytes.fromhex(c['refBlockId']), 'isFinal': c['isFinal'],
+                    'claimGasLimit': int(c['claimGasLimit']), 'claimGasSetup': int(c['claimGasSetup']),
+                })
     def test_checkers(self):
         '''What a node answers GET /common/checkers is read as the vectors say: taken whole or refused whole. A claim made from an id has the id's 8 bytes, in order, where it names its checker'''
         import psibase

@@ -296,7 +296,7 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
    }
    // How many of those are counted cannot be read from a trace: a trace
    // does not say which calls the chain's own services make in another run
-   // mode (opening a table is one), and those are not counted. So the two
+   // mode (`cpu-limit` is asked so), and those are not counted. So the two
    // numbers are found with the rule itself: the first of sixteen services
    // refused at a limit of 16 says how many names were counted before
    // them, and the smallest limit at which ten services are applied says
@@ -668,7 +668,7 @@ TEST_CASE("calls in another run mode are bounded by numExecutionMemories, not by
    {
       INFO(mode);
       // The chain's own services call names in another run mode too
-      // (opening a table is a call), which share the bound
+      // (`cpu-limit` is asked so), which share the bound
       const auto room = bound - vectors.chain.otherModes;
       // At the bound, with the transaction at its limit: applied
       auto at = inMode(mode, room);

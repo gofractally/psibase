@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/settings";
-import { HOME_SETTINGS, type HomeSettings, cleanSettings, leftTheList, opened, read } from "./desk";
+import { HOME_SETTINGS, type HomeSettings, cleanSettings, closed, opened, read } from "./desk";
 import { frontAfter, listWith } from "./grid";
 import { ownPage } from "./own-page";
 import { SECTIONS, deskFor, settingsAddress, settingsAt, settingsCopy, settingsStoreFor, shownFor } from "./settings-core";
+import { whatGoes } from "./what-goes";
 
 const ROLE = [{ account: "acme1", level: "active" }] as unknown as Parameters<typeof settingsStoreFor>[1];
 
@@ -126,7 +127,12 @@ describe("the desk in use (deskFor)", () => {
         const roleHas = (app: string) => app === "notes";
         const role = deskFor(stored, "alice1", ROLE);
         const entered = frontAfter({ app: "shop", at: "/cart", listed: true }, { has: roleHas, left: undefined, place: (app) => role.routes[app] });
-        const gone = leftTheList(role, [], roleHas);
+        // (What main.ts `dropGone` does with the desk in use: what `whatGoes` names goes from it. Everything else is known, and no reason.)
+        const gone = whatGoes(
+            { storeSaid: true, blocked: [], offer: undefined, refused: undefined, open: role.open, places: Object.keys(role.routes), loaded: [], front: undefined, onTop: [] },
+            { inDock: roleHas, sessionAuth: { answer: undefined }, stack: { inUse: true, confirmed: true, auth: [] }, networksOwn: () => false },
+        ).desk;
+        for (const app of gone) closed(role, app);
         // (The role is left: the person's own desk and list are in use again.)
         const back = deskFor(stored, "alice1", []);
         const left = frontAfter(undefined, { has: (app) => app === "shop" || app === "notes", left: entered.put, place: (app) => back.routes[app] });

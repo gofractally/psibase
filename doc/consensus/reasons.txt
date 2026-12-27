@@ -32,3 +32,4 @@ e6767f644a1b0863f198057af5125b52c2e219f3 none, comments only in rust/psibase/src
 # doc/consensus/claims-build.md (gofractally/psibase#3275).
 c352989b41f2ccab20768f223ccc433b8267da69 none, the test of Consensus::listed in rust/psibase/src/block.rs with the function declared and not built: the library's lookup of listed code, which nothing calls, so no node's verdict changes
 d786b43d472c657170f698ab4ed68d12901f9d2f none, Consensus::listed in rust/psibase/src/block.rs, the library's lookup of listed code, with no caller yet: no node's verdict changes
+05cfb9b3ff7d18120bff190afe55dee7db1d34b8 none, node-local: what the host call setMaxCpuTime does in the trial run of a pushed transaction on a worker of the run queue (it moves the worker's time budget); no thread that produces or applies a block has such a budget, a trial writes nothing and its result is in no block (gofractally/psibase#3445)

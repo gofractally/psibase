@@ -1,14 +1,17 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <services/system/Db.hpp>
 #include <services/system/Transact.hpp>
 #include <services/test/AskRegion.hpp>
 #include <services/test/TestExport.hpp>
 #include <services/test/TestImport.hpp>
 #include <services/test/TestKV.hpp>
+#include <services/test/TestModes.hpp>
 #include <services/test/TestServiceEntry.hpp>
 #include <services/test/TestTable.hpp>
 
 #include <utility>
+#include <variant>
 
 using namespace psibase;
 using namespace SystemService;
@@ -28,6 +31,62 @@ TEST_CASE("called entry point")
    CHECK(called.count == 4);
    auto start = counters.get(CallCounterRow::start).value_or(CallCounterRow{});
    CHECK(start.count == 1);
+}
+
+namespace
+{
+   // The calls `sender` made to the `open` action of the db service,
+   // anywhere below `trace` (as in test_modes.cpp, where the other cases
+   // of the two starting handles are)
+   std::size_t dbOpens(const ActionTrace& trace, AccountNumber sender)
+   {
+      std::size_t count = trace.action.service == Db::service && trace.action.sender == sender &&
+                          trace.action.method == MethodNumber{"open"};
+      for (const auto& inner : trace.innerTraces)
+         if (auto* a = std::get_if<ActionTrace>(&inner.inner))
+            count += dbOpens(*a, sender);
+      return count;
+   }
+   std::size_t dbOpens(const TransactionTrace& trace, AccountNumber sender)
+   {
+      std::size_t count = 0;
+      for (const auto& a : trace.actionTraces)
+         count += dbOpens(a, sender);
+      return count;
+   }
+}  // namespace
+
+// The twin of `a_table_opened_outside_a_dispatch_costs_no_call`
+// (rust/test_package/service/src/lib.rs; gofractally/psibase#3406). This
+// service has entries of its own, `start` and `called`, and never enters
+// the library's dispatch: each open of its table is an open outside a
+// dispatch, one in `start` and one in each of the four calls. There the
+// library keeps nothing the db service grants and asked it for every open;
+// now each is answered from the handle of its own rows that the instance
+// starts with.
+TEST_CASE("called entry point: a table opened outside a dispatch costs no call to db")
+{
+   DefaultTestChain t;
+   t.addService(TestServiceEntry::service, "TestServiceEntry.wasm");
+   t.addService(TestModes::service, "TestModes.wasm");
+
+   // THE COUNT COUNTS: a table in the write-only database, which neither
+   // starting handle is of, is asked of the db service, once, and the call
+   // is in the trace. (A tester that keeps no trace, PSITEST_TRACE=0,
+   // stops here.)
+   auto asked = t.from(TestModes::service).to<TestModes>().writeOther(TestModes::service, 1);
+   REQUIRE(asked.succeeded());
+   REQUIRE(dbOpens(asked.trace(), TestModes::service) == 1);
+
+   auto result =
+       t.from(TestServiceEntry::service).to<TestServiceEntry>().call(3, "Counting down");
+   REQUIRE(result.returnVal() == 3);
+   CHECK(dbOpens(result.trace(), TestServiceEntry::service) == 0);
+
+   // The five opens were made: what was written through each
+   auto counters = TestServiceEntry{}.open<CallCounterTable>();
+   CHECK(counters.get(CallCounterRow::called).value_or(CallCounterRow{}).count == 4);
+   CHECK(counters.get(CallCounterRow::start).value_or(CallCounterRow{}).count == 1);
 }
 
 TEST_CASE("kv")

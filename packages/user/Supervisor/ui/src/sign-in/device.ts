@@ -4,12 +4,14 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
+import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { keyStandsIn } from "../host/sign-out";
 import { nodeOwn } from "./node-own";
-import { forgetSignedOut, notedSignedOut } from "../left-list";
+import { forgetKeyStands, forgetLeft, forgetSignedOut, notedSignedOut } from "../left-list";
 import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
 import { markSigned, seesOwnPage } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
@@ -18,6 +20,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { adopting, bringing, loggingIn } from "./adopt-tries";
 import { DEVICE_KEY, markedSignedOut } from "./device-mark";
 import { bytesToHex, hexToBytes } from "./key-format";
+import { forgets } from "./key-stands";
 import { type RemoveDoors } from "./remove-here";
 import {
     type ListedAccount,
@@ -34,6 +37,7 @@ import {
     adoptInVault,
     chooseOtherWay,
     dropBroughtInVault,
+    forgetVaultKey,
     keepBroughtInVault,
     leaveWayToVault,
     noteFor,
@@ -123,6 +127,12 @@ export interface DeviceAccounts {
      * keep the accounts they use elsewhere to themselves.
      */
     apps?: Record<string, string>;
+    /**
+     * The accounts whose key the vault did not say it forgot when they signed out of the dock (gofractally/
+     * psibase#3400): names, listed above or not. Read by `keyStandsAccounts` only, which takes nothing on trust of
+     * what is found here; written by `markKeyStands` and by the frame that did the sign-out (../host/sign-out.ts).
+     */
+    keyStands?: unknown;
 }
 
 /**
@@ -157,7 +167,7 @@ const storedDevice = (): DeviceAccounts => {
  * signed in (`signedInAs` reads what is stored), AND IT IS NEVER WRITTEN BACK: what is read here is not handed to
  * `saveDevice` (`storedDevice` is). Written back, the guess became the account in front: once the one in front was
  * removed from this browser, the next write of the record, whatever it was about, put the next account in the list
- * there, and the wallet and the dock were entered as it with no log-in and no switch.
+ * there, and the dock was entered as it with no log-in and no switch.
  */
 export const loadDevice = (): DeviceAccounts => {
     const device = storedDevice();
@@ -263,13 +273,47 @@ export const sameAccount = (a: unknown, b: unknown): boolean => {
 };
 
 /**
+ * THE ACCOUNTS WHOSE KEY THE VAULT DID NOT SAY IT FORGOT WHEN THEY SIGNED OUT OF THE DOCK (gofractally/psibase#3400):
+ * who the record's list `keyStands` names. NAMES BESIDE `accounts`, NOT A MARK ON AN ENTRY (../host/sign-out.ts
+ * `keyStandsWith`, by which the frame that did the sign-out writes the same list): an entry is made anew from the
+ * chain's facts (`rememberOnDevice`) and leaves by roads that ask the vault nothing (`dropFromDevice`), and the key
+ * stands whatever became of the entry. So an account is named here whether this browser lists it or not.
+ */
+export const keyStandsAccounts = (): string[] => keyStandsIn(loadDevice().keyStands);
+
+/**
+ * `name`'s key stands in the vault although it signed out of the dock (true: a sign-in page took the frame's note up,
+ * ../left-list.ts `takeUpLeft`), or stands so no longer (false): the vault said it forgot the key, or a key of the
+ * account was stored here since and the key there is that one. The record's part, and nothing else of the record
+ * changes. BY THE ACCOUNT'S NUMBER (`sameAccount`): the note may write a hashed name the other way than the list
+ * does. AND NO LONGER STANDING, AN OLDER NOTE OF IT IS DROPPED TOO (../left-list.ts `forgetKeyStands`), as
+ * `forgetSignedOut` is for the other mark: a page that never took the note up has no name to remove, and the next
+ * page to start would take the note up and have the vault forget the key that is there now. (What is no account's
+ * name is not written, and takes no name out.)
+ */
+export const markKeyStands = (name: string, stands: boolean) => {
+    if (!stands) forgetKeyStands(name);
+    else if (!isAccountName(name)) return;
+    const device = storedDevice();
+    const was = keyStandsIn(device.keyStands);
+    const others = was.filter((each) => !sameAccount(each, name));
+    const now = stands ? [...others, name] : others;
+    if (now.length === was.length && now.every((each, at) => each === was[at])) return;
+    const { keyStands: _was, ...rest } = device;
+    saveDevice({ ...rest, ...(now.length ? { keyStands: now } : {}) });
+};
+
+/**
  * `name` signed out of the dock (true), or was logged in to again with its passkey (false). The record's part: nothing
  * if the account is not on this browser. AND LOGGED IN TO AGAIN, IT IS NO LONGER NOTED AS SIGNED OUT, whatever the
  * record said of it (a page that was open before the sign-out, kept apart from the frame that did it, never took
  * the note up and has no mark to remove): ../left-list.ts `forgetSignedOut` says what an older note would do.
+ * NOR IS IT ANY LONGER ONE WHOSE KEY THE VAULT DID NOT SAY IT FORGOT (`markKeyStands`): the key the vault keeps for it
+ * now is the one this log-in put there, and a forget asked for after it would sign the account out again.
  */
 export const markSignedOut = (name: string, out: boolean) => {
     if (!out) forgetSignedOut(name);
+    if (!out) markKeyStands(name, false);
     const device = storedDevice();
     const entry = device.accounts.find((a) => sameAccount(a.name, name));
     if (!entry || !!entry.signedOut === out) return;
@@ -476,15 +520,14 @@ export const choiceFor = (app: string): string | undefined => {
 };
 
 /**
- * The apps that are entered without asking which account: the network's
- * own pages, which are its wallet and the dock. With no account of its own
- * yet, one of them is entered as the current user: someone signed in on
- * this browser who opens it is not asked who they are. Any other app is entered as an
- * account only after the visitor chose one for it.
+ * The apps that are entered without asking which account: the dock, the
+ * network's own page, and no other. With no account of its own yet, it is
+ * entered as the current user: someone signed in on this browser who opens
+ * it is not asked who they are. Any other app is entered as an account only
+ * after the visitor chose one for it.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
-    "tokens",
-    // The dock (gofractally/psibase#2444, an experiment): the network's own page too, and the one that shows who
+    // The dock (gofractally/psibase#2444, an experiment): the network's own page, and the one that shows who
     // is signed in for every app it runs. Why the rule is there: an app must not learn of an account the visitor
     // uses elsewhere without the visitor's word. The dock is not an app author's code, so it learns nothing the
     // network's own pages do not already hold.
@@ -496,9 +539,9 @@ const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
  * switched to, if it is still an account this browser holds the key of.
  * Unlike `loadDevice().current` it is never a guess (the first account).
  *
- * NOBODY WHERE THE DOCK SIGNED THAT ACCOUNT OUT (`inHere`; gofractally/psibase#3409): the wallet and the dock, which
- * are entered as this account while none is chosen for them (`accountFor`), are then entered as nobody, and the
- * sign-in page shows the accounts. Never the next account in the list.
+ * NOBODY WHERE THE DOCK SIGNED THAT ACCOUNT OUT (`inHere`; gofractally/psibase#3409): the dock, which is entered
+ * as this account while none is chosen for it (`accountFor`), is then entered as nobody, and the sign-in page
+ * shows the accounts. Never the next account in the list.
  */
 export const signedInAs = (): string | undefined => {
     try {
@@ -518,7 +561,7 @@ export const signedInAs = (): string | undefined => {
  * sees only that account. Different apps may be different accounts, and
  * an app keeps its account until it is switched there
  * (gofractally/psibase#2328): entering another app as somebody else does
- * not change it. The wallet, while no account has been chosen for it, is
+ * not change it. The dock, while no account has been chosen for it, is
  * entered as who this browser is signed in as. "" for a guest (logged out
  * of that app), undefined: the visitor is to choose.
  */
@@ -926,6 +969,18 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
 });
 
 /**
+ * THE FORGETS THIS PAGE ASKS OF THE VAULT FOR AN ACCOUNT, AND WHAT WAITS FOR THEM (key-stands.ts; gofractally/
+ * psibase#3400): ONE for the document, so that a key stored through either door below waits for a forget of that
+ * account asked anywhere on the page (the start's own retry, "Try again", "Sign out of this browser"), and names the
+ * account no longer once it is stored.
+ */
+export const keyForgets = forgets({
+    forget: (account) => forgetVaultKey(account),
+    unmark: (account) => markKeyStands(account, false),
+    warn: (...said) => console.warn(...said),
+});
+
+/**
  * Signs an account in to `app` with a key the visitor brought as a key
  * file (imported-key.ts). The key is theirs and was pasted into this page;
  * the vault keeps it from then on and signs with it.
@@ -934,41 +989,58 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
  * gofractally/psibase#3409). `host:crypto` hands the vault the same key once the plugins have checked the name and
  * the key, and names nobody: kept by that alone, the key was nobody's to the vault, and stayed when the account was
  * signed out of this browser. Where the plugins refuse the account, the vault takes the name off again.
+ *
+ * ONE OF THE TWO DOORS BY WHICH THESE PAGES STORE AN ACCOUNT'S KEY (`keyForgets.storing`; gofractally/psibase#3400):
+ * begun only once no forget of the account asked on this page is on its way; stored, the account is no longer named
+ * as one whose key the vault did not say it forgot. A store that fails leaves the name.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    bringing({
-        keep: () => keepBroughtInVault(account, activePem),
-        adopt: () => adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true),
-        drop: (publicKey) => dropBroughtInVault(account, publicKey),
-        warn: (e) => console.warn(`sign-in: the vault did not take ${account}'s name off the key the plugins refused:`, e),
-    });
+    keyForgets.storing(account, () =>
+        bringing({
+            keep: () => keepBroughtInVault(account, activePem),
+            adopt: () => adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true),
+            drop: (publicKey) => dropBroughtInVault(account, publicKey),
+            warn: (e) => console.warn(`sign-in: the vault did not take ${account}'s name off the key the plugins refused:`, e),
+        }),
+    );
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
  * account's active key and keeps it in its own key store (passkey.ts
  * `adoptInVault`); the plugins are told the account is to be used here,
  * and sign its login with that key, in the vault.
+ *
+ * THE OTHER DOOR (`keyForgets.storing`, as `adoptFor`): a log-in with the passkey, a recovery, a new account, the
+ * passkey's list and a signing key replaced all store here.
  */
-export const adoptFromVault = async (
+export const adoptFromVault = (
     app: string,
     unlocked: Unlocked,
     account: string,
     keys: Pick<AccountKeys, "owner" | "active">,
-) => {
-    await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
-    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)), true);
-};
+): Promise<void> =>
+    keyForgets.storing(account, async () => {
+        await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
+        await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)), true);
+    });
 
 /**
  * Logs an account in to `app`. One this browser lists that the plugins here have not met is told to them on the
  * way, and where the vault's frame here holds no key for it that is the answer at once (adopt-tries.ts `loggingIn`):
  * a round nobody pressed for goes on to the vault's own page, a pressed one asks for the passkey.
+ *
+ * THE LOG-IN MADE, THE NOTE THAT THE APP WAS LEFT IS DROPPED (../left-list.ts `forgetLeft`; gofractally/psibase#3409).
+ * That note stands until the app's session was ended, which may be a later page's doing, and this log-in is newer
+ * than it: the next sign-in page would take the app up, leave it in the record and end the session just made, a
+ * log-out nobody asked for. A log-in that was not made drops nothing.
  */
 export const loginFor = async (app: string, account: string) => {
-    return await loggingIn({
+    const made = await loggingIn({
         login: () => callPlugin(loginAdmin("loginFor", app, account)),
         adopt: () => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)),
     });
+    forgetLeft(app);
+    return made;
 };
 /**
  * The session `account` has for `app` on this browser, as `loginFor` left

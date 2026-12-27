@@ -102,6 +102,7 @@ import { erasedOf } from "./erase-core";
 import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ErasedSaid, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
+import type { Carrying } from "./what-goes";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -199,8 +200,14 @@ export interface Carrier {
     from(page: PageId, app: string, data: unknown): boolean;
     /** A message from the supervisor's frame (already known to be from its window and its origin). */
     back(data: unknown): void;
-    /** The page is gone: its channels are closed, and what was shown for its calls is over. */
+    /** The page is gone: its channels are closed, and what was shown for its calls is over. (An `open` of it that was kept for the stack's confirmation is forgotten: `confirmed`.) */
     gone(page: PageId): void;
+    /**
+     * THE STACK OF ROLES IN USE IS CONFIRMED (main.ts `confirmedRole`). An `open` that a page posted while its
+     * requests were answered and not carried (`carrying`: "answered") was KEPT, one for a page: it is posted now if
+     * the dock speaks for that page, and forgotten if not (an `open` waits for no answer: there is none to give).
+     */
+    confirmed(): void;
     /** The person closed the approval page for `asked` without deciding. */
     undecided(asked: Asked): void;
     /**
@@ -480,9 +487,20 @@ export const carrier = (deps: {
     dismiss(app: string, request: string): void;
     /**
      * Whether the dock speaks for A PAGE of `app`: an app the account has installed, or one of the dock's own (main.ts
-     * `mayShow`: the same rule a frame is made by). For any other page nothing is answered and nothing is carried.
+     * `mayShow`: the same rule a frame is made by). For any other page nothing is carried, and nothing is answered
+     * but in the one case `carrying` names.
      */
     serves(app: string): boolean;
+    /**
+     * WHAT IS DONE WITH A REQUEST OF A PAGE THE DOCK DOES NOT SPEAK FOR NOW (what-goes.ts `carrying`, where the rule is;
+     * gofractally/psibase#3431). "answered": a page only the stack of roles frames, while that stack is confirmed
+     * again: each request that waits for an answer is told at once that there is none (`notCarried`), an `open` is
+     * kept for the confirmation (`confirmed`), and NOTHING goes to the supervisor. WHO IS SIGNED IN (`session`,
+     * `accounts`) is held to the confirmation by the wait every page gets (`shownTo`), and said then only if the dock
+     * speaks for the page by then. Anything else, or no rule handed in: told nothing, as ever. `serves` ALONE SAYS
+     * WHAT IS CARRIED: "carried" from here carries nothing.
+     */
+    carrying?(app: string): Carrying;
     /**
      * Whether THE DOCK ITSELF may ask `app`'s plugin a question of its own (`ask`): an app this network's store lists,
      * installed or not (the store is asked what it lists), and the few the dock names (asks.ts `dockMayAsk`). Wider
@@ -521,10 +539,17 @@ export const carrier = (deps: {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string }>();
     /**
+     * AN `open` KEPT FOR THE STACK'S CONFIRMATION (`deps.carrying`: "answered"), as the page posted it: ONE FOR A PAGE,
+     * a second replaces it. Posted at the confirmation if the dock speaks for the page then (`confirmed`); forgotten
+     * there if not, and when the page goes (`gone`).
+     */
+    const keptOpens = new Map<PageId, { app: string; data: unknown }>();
+    /**
      * A REQUEST OF A PAGE THE DOCK SPEAKS FOR THAT IT DOES NOT CARRY NOW IS ANSWERED, where it is one that waits for
      * an answer: the page is told at once that there is none, in that answer's own shape, and does not wait for
      * nothing. It is told NOTHING ELSE: not who is signed in (`session`: "cannot be said"; `accounts`: none), and
-     * nothing reaches the supervisor. (A page the dock does NOT speak for is told nothing at all: `serves`.)
+     * nothing reaches the supervisor. (A page the dock does NOT speak for is told nothing at all, `serves`; but the
+     * one that waits for the stack's confirmation is answered the same, `deps.carrying`.)
      */
     const notCarried = (page: PageId, m: { channel?: unknown; action?: unknown; id?: unknown }) => {
         if (typeof m.id !== "number" || typeof m.channel !== "string") return;
@@ -828,7 +853,7 @@ export const carrier = (deps: {
     };
     /** The dock's requests for a send in a role that wait for the frame's answer (`roles`). */
     const roling = new Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
-    return {
+    const made: Carrier = {
         roles(action, as, payload) {
             return new Promise((resolve, reject) => {
                 own();
@@ -1112,7 +1137,12 @@ export const carrier = (deps: {
             if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
             // NOTHING FOR A PAGE THE DOCK DOES NOT SPEAK FOR: not who is signed in, not a channel, not a call. (The dock
             // makes a frame only for such an app; this holds it here too, where the account's name and the calls go out.)
-            if (!deps.serves(app)) return true;
+            // ONE CASE IS NOT LEFT WAITING (`waits`; gofractally/psibase#3431): a page that only the stack of roles
+            // frames, while that stack is confirmed again. The dock does not speak for it for that long, and NOTHING of
+            // it is carried; what it asks is answered below. `serves` alone says what is carried.
+            const served = deps.serves(app);
+            const waits = !served && deps.carrying?.(app) === "answered";
+            if (!served && !waits) return true;
             // THE DOCK CARRIES FOR NOBODY NOW (this device's supervisor is not entered as its account): a page it
             // does speak for is not left waiting. It is answered that there is no answer, and is told nothing else.
             if (deps.parted()) return notCarried(page, m), true;
@@ -1121,6 +1151,9 @@ export const carrier = (deps: {
                 // (WHO A PAGE IS TOLD the dock is signed in as: in a role, the role account and never the person. `shownTo`.)
                 const { action, id, channel } = m;
                 const answer = (user: string | null) => {
+                    // (IT WAITED FOR THE STACK'S CONFIRMATION, and the dock does not speak for the page now that it
+                    // is there: who is signed in is not said. What a request not carried is answered.)
+                    if (waits && !deps.serves(app)) return notCarried(page, m);
                     const payload = action === "session" ? { kind: "session", id, user, accounts: user ? [user] : [] } : { kind: "accounts", id, accounts: user ? [user] : [] };
                     deps.tell(page, { type: MESSAGE, channel, payload });
                 };
@@ -1128,6 +1161,13 @@ export const carrier = (deps: {
                 const said = deps.shownTo ? deps.shownTo(app) : deps.who();
                 if (said instanceof Promise) void said.then(answer);
                 else answer(said);
+                return true;
+            }
+            // WHILE THE STACK IS CONFIRMED AGAIN: an `open` is kept for the confirmation (`confirmed`), and each other
+            // request is told at once that there is no answer, where it is one that waits for one. Nothing is posted.
+            if (waits) {
+                if (m.action === "open") keptOpens.set(page, { app, data });
+                else notCarried(page, m);
                 return true;
             }
             if (!CARRIED.has(m.action)) return true;
@@ -1424,7 +1464,16 @@ export const carrier = (deps: {
             }
             if (BACK.has(kind)) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
-        gone: closeAll,
+        gone(page) {
+            keptOpens.delete(page);
+            closeAll(page);
+        },
+        confirmed() {
+            for (const [page, kept] of [...keptOpens]) {
+                keptOpens.delete(page);
+                if (deps.serves(kept.app)) made.from(page, kept.app, kept.data);
+            }
+        },
         roleAnswer(asked, answer) {
             if (channels.has(asked.channel)) roleAnswers.set(asked.channel, answer);
         },
@@ -1432,6 +1481,7 @@ export const carrier = (deps: {
             if (channels.has(asked.channel)) deps.post({ type: REQUEST, channel: asked.channel, action: "undecided", app: asked.app, request: asked.request });
         },
     };
+    return made;
 };
 
 /**

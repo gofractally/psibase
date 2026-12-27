@@ -90,6 +90,43 @@ export const isNetworksOwn = (app: { listed: boolean; offered?: boolean; standin
     (!app.listed || app.offered === true) && !app.silent && app.standing?.there === true && app.standing.producers === true;
 
 /**
+ * "NOT KNOWN YET" IS NOT "NO" (gofractally/psibase#3428). `mayFrame` answers yes or no from what the dock holds at
+ * that moment, and three of the things it is handed can be NOT KNOWN YET: the auth service of the account in use (the
+ * accounts service has not answered), the services of the stack in use (the frame has not confirmed the stack, or
+ * confirms it again), and whether the app is one of the network's own (the chain has not said where its account
+ * stands). For GIVING, "no" is the right reading of all three and stays (`mayFrame`: no frame is made, no page is put
+ * on top, and main.ts `show` waits for the answer). For TAKING AWAY it is not: a block the person set, a place that was
+ * kept and a page that is loaded went on it, before the answer was there. So what takes away asks this instead:
+ *
+ *   "may"        a reason is KNOWN TO HOLD: exactly where `mayFrame` says yes;
+ *   "may-not"    EVERY reason is known not to hold;
+ *   "not-known"  none is known to hold, and at least one is not known.
+ *
+ * `sessionAuth`: `{ answer }` as the accounts service said it for the account in use (`answer` undefined: it has
+ * none); undefined: NOT KEPT. `stackAuth`: the services of the stack in use as the frame confirmed them (none with no
+ * role in use); undefined: NOT CONFIRMED. `networksOwn`: `networksOwnKnown`, below; undefined: NOT KNOWN.
+ * Only "may-not" takes anything away (what-goes.ts), and what was not known is decided when its answer is kept.
+ */
+export type Framing = "may" | "may-not" | "not-known";
+export const framing = (app: { app: string; inDock: boolean; sessionAuth: { answer: string | undefined } | undefined; stackAuth: readonly string[] | undefined; networksOwn: boolean | undefined }): Framing =>
+    mayFrame({ app: app.app, inDock: app.inDock, sessionAuth: app.sessionAuth?.answer, stackAuth: app.stackAuth ?? [], networksOwn: app.networksOwn === true })
+        ? "may"
+        : app.sessionAuth === undefined || app.stackAuth === undefined || app.networksOwn === undefined
+          ? "not-known"
+          : "may-not";
+
+/**
+ * WHETHER AN APP IS ONE OF THE NETWORK'S OWN PAGES, AS FAR AS THE DOCK KNOWS (`isNetworksOwn`, with its third state).
+ * KNOWN "NO" without the chain's answer: an app the store has named to the dock that no row of the dock's own menu
+ * offers a page of (it is the person's to add, whoever speaks for it); a page that did not come up in the dock's
+ * frame (`silent`); a name no account can have (`account` false: `mayBeAccount`). KNOWN BY THE CHAIN'S ANSWER where
+ * it is kept (`standing`): yes or no, as `isNetworksOwn` says. Otherwise UNDEFINED: not known, which `isNetworksOwn`
+ * reads as "no" and this does not.
+ */
+export const networksOwnKnown = (app: { listed: boolean; offered?: boolean; standing: { there: boolean; producers: boolean } | undefined; silent?: boolean; account?: boolean }): boolean | undefined =>
+    (app.listed && app.offered !== true) || app.silent === true || app.account === false ? false : app.standing === undefined ? undefined : isNetworksOwn(app);
+
+/**
  * WHETHER THE CHAIN IS ASKED WHERE AN ACCOUNT STANDS BEFORE ANYTHING IS SHOWN FOR IT (main.ts `show`: an app the dock
  * may not frame as things are, once the store has said whether it lists it). `standing`: the chain's answer as kept;
  * undefined while there is none. AN ACCOUNT THE STORE DOES NOT LIST: yes, as before (whether it is one of the
@@ -237,9 +274,25 @@ export const approvalAsksFirst = (
     now: Omit<AskState, "last" | "at"> & { waiting: boolean },
 ): "store" | "chain" | undefined => {
     if (!now.mayAsk(asked.askerApp) || now.waiting || !refusedForNotInstalled(asked, now)) return undefined;
-    if (waitsForList(asked.app, now.listRead) || !now.account(asked.app)) return undefined;
-    if (!now.storeNamed(asked.app) && (!now.storeAsked(asked.app) || now.storeAsking(asked.app))) return "store";
-    return asksStandingFirst({ listed: now.storeNamed(asked.app), offered: now.offered(asked.app), standing: now.standing(asked.app) }) ? "chain" : undefined;
+    if (waitsForList(asked.app, now.listRead)) return undefined;
+    return nextAsking(asked.app, now);
+};
+
+/** What the store and the chain have said of an app, as the dock keeps it (`AskState`): what `nextAsking` reads. */
+export type AskedOf = Pick<AskState, "account" | "storeNamed" | "storeAsked" | "storeAsking" | "offered" | "standing">;
+/**
+ * THE TWO QUESTIONS ABOUT AN APP THAT IS NOT IN THE ACCOUNT'S LIST, IN THEIR ORDER: which is still open. "store":
+ * the store has not said whether it lists it (not named, and not asked about by name; or that asking is on its way).
+ * "chain": the store has said, and where the account stands is not kept (`asksStandingFirst`). Undefined: nothing is
+ * open (the store lists it and no row of the menu offers it; the chain has answered), or the name can be no
+ * account's, about which nothing is asked of anybody. THE ORDER IS THE RULE (the one main.ts `show` puts the two in
+ * for a page of the account), and whoever else wants the answers goes by this: an approval page
+ * (`approvalAsksFirst`), and a block the person set on an app outside their list (what-goes.ts `blockAsker`).
+ */
+export const nextAsking = (app: string, now: AskedOf): "store" | "chain" | undefined => {
+    if (!now.account(app)) return undefined;
+    if (!now.storeNamed(app) && (!now.storeAsked(app) || now.storeAsking(app))) return "store";
+    return asksStandingFirst({ listed: now.storeNamed(app), offered: now.offered(app), standing: now.standing(app) }) ? "chain" : undefined;
 };
 
 /**

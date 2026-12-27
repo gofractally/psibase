@@ -240,10 +240,9 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
         Cause::Argument,
         "StatusRow has invalid format",
     )?;
-    // TODO (C++): Verify that only nextConsensus has changed
-    // (Of what a service's put may not change, `verify_status_change`
-    // holds the consensus in office and the chain's debug status. The
-    // row's other members are not held to the row before.)
+    // (What a service's put may change of the row before it is asked by
+    // `verify_status_change`: the change it asks for and the root of
+    // events, and nothing else.)
     check_as(
         key == psio::to_key(&nt::status_key()).as_slice(),
         Cause::Argument,
@@ -258,19 +257,74 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// still has. In a block that announces the verify services, no change of
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
-/// one. The genesis block sets both.
+/// one.
+///
+/// A CHAIN'S FIRST BLOCK IS ASKED THE SAME, in the same order and the
+/// same words, with one difference and no other: nothing is asked of the
+/// claims of the change, which name verify services that the state has
+/// and the consensus in office does not have yet. (The first change of a
+/// chain sets both sides; its services side is the node's to write too,
+/// where the block ends, so the change a put of that block asks for has
+/// the verify services and their limits as in office: none. The row's
+/// debug status is asked there as in any block: the row before has the
+/// node's copy of the genesis record's, written when the genesis record
+/// was read, before any service of the block ran.)
+///
+/// OF THE ROW A SERVICE WRITES TWO THINGS AND NO OTHER
+/// (gofractally/psibase#3430): the change it asks for (`consensus.next`)
+/// and the root of events of the header being built
+/// (`current.eventMerkleRoot`, which the `transact` service writes after
+/// a transaction). Every other member is the node's: the chain's id, the
+/// head, the debug status, the consensus in office, and the rest of the
+/// header being built, from which the block's end forms the block's own
+/// header. The row as it may be is THE ROW BEFORE WITH THOSE TWO TAKEN
+/// FROM THE PUT, and the put is compared with it whole: a member the row
+/// gains later is the node's until it is named here. Without this a put
+/// wrote the number of the block being built, and with it what the
+/// block's end took for the block a change is of.
+///
+/// THE BLOCK'S NUMBER IS THE NODE'S OWN, that of the header the block
+/// context is building: not the row's and not the put's. With it a put is
+/// asked whether a change is pending, and whether the change it asks for
+/// is numbered for this block. A change of another number was not
+/// announced by the block that took it, and a block's start made it
+/// current by its number: a consensus in office that no header had
+/// announced.
+///
+/// THE ROW BEFORE IS ALWAYS THERE. The node writes the status row before
+/// any service of a block runs, a first block's too, and no service
+/// removes it ([`verify_remove_constrained`]). A put that finds no row
+/// before it, or one that is not a status row, is a put on a state the
+/// node never makes: it is refused, not passed. What is in office is
+/// held to the row before, and with none it would be held to nothing.
 ///
 /// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
-/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). Outside
-/// the first block a put whose `consensus.current` is not the row's as it
-/// was is refused, whatever it has as the change. The node writes what is
-/// in office, by its own hand, where a change ends: the change it then
-/// makes current is one a service asked for (the producers) or one the
-/// node announced from the state (the verify services, with the limits
-/// for proofs). Without this a service put limits into the consensus in
-/// office that nothing had asked anything of, alone or with a change that
-/// has them too (which the checks below take for no change of the
-/// services' side): the block's own header then announced them.
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). A put
+/// whose `consensus.current` is not the row's as it was is refused,
+/// whatever it has as the change, IN A CHAIN'S FIRST BLOCK AS IN EVERY
+/// OTHER. The node writes what is in office, by its own hand, where a
+/// change ends: the change it then makes current is one a service asked
+/// for (the producers) or one the node announced from the state (the
+/// verify services, with the limits for proofs). Without this a service
+/// put limits into the consensus in office that nothing had asked
+/// anything of, alone or with a change that has them too (which the
+/// checks below take for no change of the services' side): the block's
+/// own header then announced them.
+///
+/// A first block needs no such put (gofractally/psibase#3430). The node
+/// begins it with no consensus in office and a change of the block
+/// itself pending; what its services ask goes into that change, the node
+/// writes the verify services and the limits of the state into it where
+/// the block ends, and the block, final by itself, is followed by one
+/// that begins with the change in office. While the first block was
+/// exempt, limits put in office by one of its services were asked by
+/// nothing as long as they were in office, and a node that loaded the
+/// block's state held them where a node that followed the chain's
+/// headers held none. And a verify service listed in the change of such
+/// a put, for an account the block did not touch, was announced without
+/// its code being looked up: with no code row and the hash of stored
+/// code, the block's end passed and the header carried no code, so that
+/// no state could be made of it.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -278,53 +332,78 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
+        CHANGE_OF_ANOTHER_BLOCK, CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
+        NO_STATUS_ROW, REST_NOT_WRITTEN, SERVICES_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
-    if bc.is_genesis_block.get() {
-        return Ok(());
-    }
-    let status: StatusRow = psio::from_pssz_trusted(value);
-    let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    let mut status: StatusRow = psio::from_pssz_trusted(value);
+    // The row before, which the node wrote
+    let Some(mut old) =
+        old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok())
+    else {
+        return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
+    };
     // The chain's debug status is the genesis record's for good
     check_as(
-        old.as_ref()
-            .is_none_or(|old| old.is_debug() == status.is_debug()),
+        old.is_debug() == status.is_debug(),
         Cause::Argument,
         "the chain's debug status does not change",
     )?;
     // What is in office stays as the row before has it
     check_as(
-        old.as_ref()
-            .is_none_or(|old| old.consensus.current == status.consensus.current),
+        old.consensus.current == status.consensus.current,
         Cause::Argument,
         CURRENT_NOT_WRITTEN,
     )?;
-    let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
-    if old_next == status.consensus.next.as_ref() {
+    // The rest of the row is the node's. The row as it may be is the row
+    // before with the two members a service writes taken from the put:
+    // here the change is taken out of both and the put's root of events
+    // is given to the row before, and the two are compared whole.
+    let old_next = old.consensus.next.take();
+    let next = status.consensus.next.take();
+    old.current.eventMerkleRoot = status.current.eventMerkleRoot;
+    check_as(old == status, Cause::Argument, REST_NOT_WRITTEN)?;
+    if old_next == next {
         return Ok(());
     }
+    // The number of this block: the node's own, of the header it builds
+    let block = bc.current.borrow().header.blockNum;
     // (One asked for in this block is not announced yet: it may be asked
     // for again, or not at all.)
     check_as(
-        !old_next.is_some_and(|pending| pending.blockNum != status.current.blockNum),
+        !old_next.is_some_and(|pending| pending.blockNum != block),
         Cause::Argument,
         CHANGE_PENDING,
     )?;
-    let Some(next) = &status.consensus.next else {
+    let Some(next) = &next else {
         return Ok(());
     };
+    // The block's end announces a change that has the block's number
+    check_as(
+        next.blockNum == block,
+        Cause::Argument,
+        CHANGE_OF_ANOTHER_BLOCK,
+    )?;
     let current = &status.consensus.current;
+    // The services side of a change is the node's to announce, from the
+    // state: asked once, of every block, in one text.
     check_as(
         !services_differ(current, &next.consensus),
         Cause::Argument,
-        CHANGES_BOTH,
+        SERVICES_NOT_WRITTEN,
     )?;
+    // (The block that announces the verify services takes no change of
+    // the producers: that would be a change of both sides.)
     check_as(
         !(bc.services_change_due.get() && producers_differ(current, &next.consensus)),
         Cause::Argument,
         CHANGES_BOTH,
     )?;
+    // A first block's claims name verify services that the consensus in
+    // office does not have yet: nothing is asked of them.
+    if bc.is_genesis_block.get() {
+        return Ok(());
+    }
     check_claims(&next.consensus)?;
     for service in claimed_services(&next.consensus) {
         let row = bc
@@ -340,9 +419,12 @@ fn verify_status_change(
 }
 
 /// A verify service that a producer's claim names, of the consensus or of
-/// the change that is pending, stays one (header-v2.md, L5).
+/// the change that is pending, stays one (header-v2.md, L5). The claims
+/// are read from the status row, which the node wrote before any service
+/// ran and no service removes: a state without the row is one the node
+/// never makes, and the write is refused there, not passed.
 fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
-    use crate::header_validation::{claimed_services, SERVICE_OF_A_CLAIM};
+    use crate::header_validation::{claimed_services, NO_STATUS_ROW, SERVICE_OF_A_CLAIM};
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
@@ -351,7 +433,7 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
         .db
         .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?
     else {
-        return Ok(());
+        return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
     };
     let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
     check_as(
@@ -1046,7 +1128,10 @@ pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Recor
 /// The row of the claim gas record (32), which a service writes, is held
 /// to its form and its key and is never removed; that the record changed
 /// by its rule needs the row before and the block, and is held by the
-/// nodes that ran the blocks.
+/// nodes that ran the blocks. The status row (1) is held to its form and
+/// its key and is never removed either; what a service's put of it may
+/// change needs the row before and the block ([`verify_status_change`]),
+/// and is held by the nodes that ran the blocks.
 ///
 /// A code row is held to its account too, as a put of it in a block is:
 /// no row is of a number that is no account ([`CODE_ROW_OF_NO_ACCOUNT`]).
@@ -1067,8 +1152,13 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
             return crate::deployments::validate(key, value);
         }
         let Some(value) = value else {
+            // (The status row is never removed either: the node writes
+            // it where every block ends, so the delta of no block has
+            // its removal, and no service removes it in a block.)
             return check_as(
-                (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
+                (service_written_native_table(table)
+                    && table != nt::CLAIM_GAS_TABLE
+                    && key != psio::to_key(&nt::status_key()).as_slice())
                     || table == nt::DELTA_COMMIT_TABLE
                     || table == nt::DELTA_ATTEST_TABLE,
                 Cause::Argument,
@@ -1465,7 +1555,8 @@ fn verify_write_session(
 /// deployment tree, 33) or is not a table of this database: a service
 /// neither puts nor removes there.
 /// The one row of the claim gas record (32) is put by a service and
-/// removed by nobody ([`verify_remove_constrained`]). An account's row of
+/// removed by nobody ([`verify_remove_constrained`]); so is the status
+/// row, which the node writes too. An account's row of
 /// code entries (34) is put and removed by a service: an account with no
 /// entry has no row.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
@@ -1499,6 +1590,18 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
         service_written_native_table(table),
         Cause::Argument,
         "Unrecognized key in nativeConstrained",
+    )?;
+    // The status row is the node's: it writes the row before any service
+    // of a block runs and where the block ends, so a removal has no
+    // meaning; and a put is held to the row before it
+    // (`verify_status_change`), which a removal would take away. (The
+    // row is the one at the status key. No put makes a row at another key
+    // of its table, `verify_status_row`; of such a key nothing more is
+    // asked here than before.)
+    check_as(
+        key != psio::to_key(&nt::status_key()).as_slice(),
+        Cause::Argument,
+        crate::header_validation::STATUS_ROW_NOT_REMOVED,
     )?;
     // A chain that has set its pair does not fall back to the default
     // record (doc/consensus/claims-build.md, 4.2).
@@ -2437,7 +2540,13 @@ impl Host for NativeFunctions {
         // applies no limit. The exact value is not visible to wasm and does
         // not affect consensus.
         if tc.block_context.is_producing.get() {
-            tc.set_watchdog(std::time::Duration::from_nanos(nanoseconds));
+            let limit = std::time::Duration::from_nanos(nanoseconds);
+            // (kept to be read whether or not it ends the run: a tester's
+            // chain ends no run at it unless its test asks)
+            tc.block_context.armed_run_limit.set(Some(limit));
+            if tc.block_context.system_context.cut_runs.get() {
+                tc.set_watchdog(limit);
+            }
         }
         Ok(())
     }
