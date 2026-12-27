@@ -2488,3 +2488,61 @@ fn the_first_producer_whose_auth_fails_closes_no_decision(
 ) -> Result<(), psibase::Error> {
     with_a_producer_whose_auth_fails(&chain, A)
 }
+
+/// S29. BYTES AFTER AN ACTION'S ARGUMENTS ARE REFUSED. A `vote` and a
+/// `propose` whose packed arguments are followed by 64 bytes that are
+/// no part of them are not taken: the service's reader of an action's
+/// arguments refuses them, in the library's words, before the action
+/// runs, and nothing changes. The same bytes without the 64 are taken.
+///
+/// One case is no case of it: the names of a `Set` are the last
+/// member of the arguments and run to their end, so bytes put after
+/// them ARE names (64 bytes: eight more). Such a proposal is read
+/// whole, as the set it then names, and is held to what any set is.
+///
+/// A PIN OF A FACT, asked for by the billing design (which lets a
+/// transaction of nothing but these two actions through unbilled, and
+/// so needs to know that such an action cannot carry bytes of somebody
+/// else's): it was not written red. It fails if the reader ever takes
+/// bytes after the arguments.
+#[psibase::test_case(packages("Producers"))]
+fn bytes_after_an_actions_arguments_are_refused(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    let with_more = |action: &Action| {
+        let mut bytes: Vec<u8> = action.rawData.to_vec();
+        bytes.extend_from_slice(&[0x5a; 64]);
+        Action {
+            rawData: bytes.into(),
+            ..action.clone()
+        }
+    };
+
+    // A vote: its arguments are a record of a fixed size.
+    let vote = voting(B, id, YES);
+    assert_eq!(vote.rawData.to_vec(), vec![5, 2, 0, 0, 0, 1]);
+    send(&chain, with_more(&vote)).match_error(
+        "invalid argument encoding for vote: pssz: fixed record has trailing payload",
+    )?;
+    assert_eq!(decision(&chain, id).map(|open| open.yes), Some(vec![A]));
+    assert_eq!(most(&chain), None);
+
+    // A proposal: its arguments hold a change, of a size of its own.
+    let another = proposing(B, &Change::MaxProducers(21));
+    assert_eq!(another.rawData.to_vec(), vec![2, 0, 2, 0, 3, 21]);
+    send(&chain, with_more(&another))
+        .match_error("invalid argument encoding for propose: pssz: primitive span mismatch")?;
+    // (a set's names run to the end of the arguments: eight more names,
+    // of no account)
+    let set = proposing(B, &set_of(false, &[A, B, C]));
+    send(&chain, with_more(&set)).match_error("is not a registered candidate")?;
+    assert_eq!(decision(&chain, id + 1), None);
+
+    // The same without the 64 bytes are taken.
+    send(&chain, vote).get()?;
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(Proposed(push_signed(&chain, vec![another], &[])).get()?, id + 1);
+    Ok(())
+}
