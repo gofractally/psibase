@@ -31,6 +31,9 @@
 //
 // What a key signs for the packed transaction is `whatAKeySigns(packed,
 // head)` of transaction-bytes.ts, with the same head, and nothing else.
+//
+// ITS TESTS run under vitest, in the Supervisor page's suite:
+// packages/user/Supervisor/ui/src/common-lib-tapos.test.ts.
 import { limitDoesNotCover } from "./refusal";
 import { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG, type SigningHead, readSigningHead, signatureBudget } from "./transaction-bytes";
 
