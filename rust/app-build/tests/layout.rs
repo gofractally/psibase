@@ -4,9 +4,9 @@
 //! begin as a module does. Each project is written into a folder of its
 //! own under the build's scratch folder and removed when its test ends.
 
-use app_build::{compressed, layout, read, schema_layout};
+use app_build::{layout, read, schema_layout};
+use ipfs_core::compress::{compress, BEST, INTERACTIVE};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// A project, the folder of what is built for it, and where its folder
@@ -54,7 +54,15 @@ impl Drop for Made {
 
 const MODULE: &str = "\0asm\x01\0\0\0 the service";
 const ASKS: &str = "\0asm\x01\0\0\0 the query service";
-const PLUGIN: &str = "\0asm\x01\0\0\0 the plugin, the plugin, the plugin, the plugin";
+/// (Long enough, and varied enough, that Brotli's best quality and the one
+/// below it give other bytes: the test says so before it relies on it.)
+const PLUGIN: &str = "\0asm\x01\0\0\0 the plugin: a page asks it to sign in, to list what the \
+     account holds, to move a token from one account to another, to name the account that pays, \
+     to ask the wallet for a key, to show what a transaction will do before it is sent, to send \
+     it, to say what came of it, to list the transactions that were sent and what came of each, \
+     to move a token back, to list what the other account holds, and to sign out. A page asks \
+     the plugin and the plugin asks the wallet; the wallet asks the person, and nothing is sent \
+     that the person did not see first. The plugin, the page and the wallet are three programs.";
 const VIEW: &str = "\0asm\x01\0\0\0 the terminal view";
 const CRATE: &str = "[package]\nname = \"x\"\n";
 
@@ -94,12 +102,9 @@ fn whole(name: &str, more: &[(&'static str, &'static str)]) -> Made {
     Made::new(name, &files)
 }
 
+/// The file a compressed file of the folder is of.
 fn unpacked(stream: &[u8]) -> Vec<u8> {
-    let mut module = Vec::new();
-    brotli::Decompressor::new(stream, 4096)
-        .read_to_end(&mut module)
-        .unwrap();
-    module
+    ipfs_core::compress::decompress_up_to(stream, 1 << 20).unwrap()
 }
 
 /// Every file of the folder, and where each part went: services as they
@@ -141,7 +146,10 @@ fn every_part_goes_where_it_runs() {
         unpacked(&made.out("client/client-plugin.wasm.br")),
         PLUGIN.as_bytes()
     );
-    assert_ne!(made.out("client/client-plugin.wasm.br"), PLUGIN.as_bytes());
+    // The compressed form is the file store's own, at its best quality.
+    let best = compress(PLUGIN.as_bytes(), BEST);
+    assert_ne!(best, compress(PLUGIN.as_bytes(), INTERACTIVE));
+    assert_eq!(made.out("client/client-plugin.wasm.br"), best);
     assert_eq!(unpacked(&made.out("cli/cli.wasm.br")), VIEW.as_bytes());
     assert_eq!(made.out("site/index.html"), b"<p>the page</p>");
     assert_eq!(made.out("site/img/a.svg"), b"<svg/>");
@@ -300,60 +308,4 @@ fn a_schema_is_written_in_one_layout() {
     );
     assert_eq!(schema_layout(b"{\"a").unwrap_err(), "a text is not closed");
     assert_eq!(schema_layout(b" \n").unwrap_err(), "it is empty");
-}
-
-/// The compressed form is one Brotli stream of the whole module, the
-/// same bytes each time.
-#[test]
-fn a_module_is_compressed_whole_and_the_same_each_time() {
-    let module: Vec<u8> = (0..20_000u32)
-        .flat_map(|n| (n % 251).to_le_bytes())
-        .collect();
-    let stream = compressed(&module);
-    assert!(stream.len() < module.len() / 4);
-    assert_eq!(unpacked(&stream), module);
-    assert_eq!(compressed(&module), stream);
-    assert_eq!(unpacked(&compressed(b"")), b"");
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// A module has ONE compressed form in the tree: the file store's
-/// (`files_format::compress` at its best quality). The settings are held
-/// to that source, and the bytes to two files compressed by the tree's
-/// own command (`cargo-psibase compress-site`, which uses that rule).
-#[test]
-fn the_compressed_form_is_the_file_stores() {
-    let store = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/user/Ipfs/core/src/lib.rs"),
-    )
-    .unwrap();
-    for word in [
-        format!("pub const BEST: u32 = {};", app_build::QUALITY),
-        format!("pub const WINDOW: u32 = {};", app_build::WINDOW),
-        "brotli::CompressorWriter::new(".to_string(),
-    ] {
-        assert!(store.contains(&word), "the file store has no `{word}`");
-    }
-    assert_eq!(
-        hex(&compressed("the plugin, ".repeat(100).as_bytes())),
-        "1baf04f825cbd0e88a13c36a019d9c32d10b"
-    );
-    let mixed: Vec<u8> = (0..3000u32)
-        .map(|n| ((n * n + 7 * n) % 251) as u8)
-        .collect();
-    assert_eq!(
-        hex(&compressed(&mixed)),
-        "\
-         1bb70bf867609cce4807986444c8489caf783454c9dd09000010246e491533afc8c2eef557a48479\
-         58dd0643d82e73962e13d8f6221ad4cfd4ccb9108fde158a3991cfffb01ce14c7e735c53e8e429c1\
-         a5439320a9e802f666b9398bc70842bbf65d3cdf520071c287bc102c72556c8a5a4d33c01e547acb\
-         feefd4871809fc9d8f9547b9e94ab3c1a84fa75b8b53a3438343a3538b5ba74f54189bb4ae5b54f9\
-         d8f99f805148fdcebfac77e501d6206d15655a7c2512bc40f69920062cf1c5df69b713221e2de6e4\
-         9ad90bd0a99024683aae84a75361cdf12d9973c4f2235ffe244668375afc224793d91f24fad21628\
-         439fcdb413666cd485994b205fd7bb0b23bdcc5424b94908008b46a1d05804\
-         "
-    );
 }

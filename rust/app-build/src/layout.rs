@@ -15,11 +15,12 @@
 //! ```
 //!
 //! Code under `server/` is the module as compiled. The client plugin and
-//! the terminal view are compressed with Brotli, as the file store
-//! compresses ([`compressed`]). A
-//! schema is written in one fixed layout, whatever spacing the build
-//! left it in ([`schema_layout`]): the file is in the folder, so its
-//! bytes are part of the folder's id.
+//! the terminal view are compressed by the file store's own function
+//! (`ipfs_core::compress::compress`, at its best quality): a module has
+//! one compressed form in the tree, whichever tool made it. A schema is
+//! written in one fixed layout, whatever spacing the build left it in
+//! ([`schema_layout`]): the file is in the folder, so its bytes are part
+//! of the folder's id.
 //!
 //! The pages are taken from where their own build left them
 //! ([`crate::Pages::built`]), and the site's settings are written beside
@@ -30,8 +31,8 @@
 
 use crate::plan::schema_file;
 use crate::{manifest, App, Role};
+use ipfs_core::compress::{compress, BEST};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 /// Makes the folder `out` of the app described in `project`, from the
@@ -74,7 +75,7 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
         }
         let file = unit.role.file();
         match unit.role {
-            Role::Plugin | Role::Cli => files.push((file.clone(), compressed(&module))),
+            Role::Plugin | Role::Cli => files.push((file.clone(), compress(&module, BEST))),
             _ => files.push((file.clone(), module)),
         }
         if unit.role.code_of().is_some() {
@@ -126,24 +127,6 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
     files.push(("psibase.json".to_string(), manifest(app).into_bytes()));
     files.sort();
     Ok(files)
-}
-
-/// The quality and the window (as a power of two) of the compressed
-/// form: the file store's own, for a file compressed once where it is
-/// built (`packages/user/Ipfs/core`, `files_format::BEST` and `WINDOW`).
-pub const QUALITY: u32 = 11;
-pub const WINDOW: u32 = 22;
-
-/// A module as a client fetches it: one Brotli stream, made as the file
-/// store makes the stored form of any file (`files_format::compress`),
-/// so that a module has ONE compressed form in the tree, whichever tool
-/// made it.
-pub fn compressed(module: &[u8]) -> Vec<u8> {
-    let mut stream = brotli::CompressorWriter::new(Vec::new(), 1 << 16, QUALITY, WINDOW);
-    stream
-        .write_all(module)
-        .expect("writing to memory does not fail");
-    stream.into_inner()
 }
 
 /// A schema in the folder's fixed layout: two spaces a level, a member

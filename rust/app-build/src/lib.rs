@@ -66,7 +66,7 @@ mod manifest;
 mod plan;
 
 pub use build::{build, steps, Step};
-pub use layout::{compressed, folder, layout, schema_layout, QUALITY, WINDOW};
+pub use layout::{folder, layout, schema_layout};
 pub use manifest::manifest;
 pub use plan::plan;
 
