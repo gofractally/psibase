@@ -787,7 +787,9 @@ set(rust_node_dir ${CMAKE_CURRENT_SOURCE_DIR}/node)
 set(rust_node_manifest ${rust_node_dir}/Cargo.toml)
 set(rust_node_state_dump ${rust_node_fixtures}/state-dump-target/wasm32-wasip1/release/state-dump.wasm)
 set(rust_node_ci ${Python_EXECUTABLE} ${rust_node_dir}/psinode/ci/rust_node_ci.py)
-set(rust_node_ci_inputs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures} --tools ${rust_node_tools} --state-dump ${rust_node_state_dump})
+# --tester: the build's own tester (PSIBASE_TESTER, the top CMakeLists.txt)
+# runs state-dump.wasm. The scripts take no tester from the build directory.
+set(rust_node_ci_inputs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures} --tools ${rust_node_tools} --state-dump ${rust_node_state_dump} --tester ${PSIBASE_TESTER_EXECUTABLE})
 
 # What every test of the node is told. PSINODE_CPP_BUILD is the one name of
 # the C++ build directory; the more specific variables are derived from it.
@@ -830,8 +832,9 @@ add_test(
     NAME rust-node-build-difftest-tools
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode-difftest --bins
 )
-# The C++ psitest, which the captures and the snapshot tests run from
-# PSINODE_CPP_BUILD. With PSIBASE_TESTER=rust it is not part of `all`
+# The C++ psitest, which the snapshot tests run from PSINODE_CPP_BUILD (the
+# captures run the build's tester, whichever it is: rust_node_ci_inputs).
+# With PSIBASE_TESTER=rust it is not part of `all`
 # (programs/psitest/CMakeLists.txt), so a build directory can hold one that is
 # days older than the tree: its host functions are then not the tree's, and
 # what it runs is refused ("native WASM imports env.kvPut with a signature
@@ -846,7 +849,7 @@ set_tests_properties(rust-node-build-node rust-node-build-difftest-tools rust-no
     LABELS rust-node
     TIMEOUT 7200
 )
-# state-dump.wasm, which the C++ psitest runs to dump a node's databases.
+# state-dump.wasm, which the build's tester runs to dump a node's databases.
 add_test(
     NAME rust-node-build-state-dump
     COMMAND cargo build --release --locked --manifest-path ${rust_node_dir}/psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --target-dir ${rust_node_fixtures}/state-dump-target
@@ -874,7 +877,7 @@ add_test(
     COMMAND ${rust_node_ci} corpus ${rust_node_ci_inputs} ${rust_node_capture_node}
 )
 # A capture that kept the directories of its C++ nodes, with every database
-# dumped by the C++ psitest (PSINODE_STORAGE_CPP_CAPTURE, and
+# dumped by the build's tester (PSINODE_STORAGE_CPP_CAPTURE, and
 # PSINODE_REPLAY_CAPTURE for its traces): about 5 minutes, about 1.2 GB.
 add_test(
     NAME rust-node-capture-kept

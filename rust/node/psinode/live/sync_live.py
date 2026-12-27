@@ -36,7 +36,7 @@ Phases (one chain each; run them one at a time, each under a time limit):
            on the same directory: it must recover its store, read a head
            that is not behind any head it had reported, and go on. At the
            end every node is compared with the C++ producer (block ids,
-           state rows), and its store is read by the C++ psitest.
+           state rows), and its store is read by the build's tester.
   bad      A relay between the C++ producer and the node under test changes
            one block (its signature, a header field, its producer, a
            transaction). A Rust node and a C++ node are put behind the same
@@ -740,11 +740,16 @@ class Live(cc.Capture):
                 self.note('%s (C++) reported the --skip-consensus-record-wait of its first start' % node.hostname)
         return lines
 
-    def cpp_statedump(self, directory, path, dbs=('0', '2')):
+    def tester_statedump(self, directory, path, dbs=('0', '2')):
+        """The databases of a stopped node's directory, read by state-dump.wasm
+        under the build's tester (--tester): the C++ psitest in a build that
+        chose it, psitest-rs in every other. Under psitest-rs a Rust node's
+        directory is read by the node's own storage code a second time, not
+        by C++ code."""
         tool = self.args.state_dump
         if not os.path.exists(tool):
             raise Exception('%s not built (see psinode-difftest/state-dump)' % tool)
-        r = subprocess.run([os.path.join(self.build, 'psitest'), tool, directory, path] + list(dbs),
+        r = subprocess.run([self.args.tester, tool, directory, path] + list(dbs),
                            capture_output=True, text=True, timeout=180)
         if r.returncode != 0 or not os.path.exists(path):
             raise Exception('state-dump of %s failed: %s' % (directory, (r.stdout + r.stderr)[-600:]))
@@ -1108,9 +1113,9 @@ class Live(cc.Capture):
 
         # ---- state, row for row ----
         dump_a = os.path.join(out, 'a.statedump')
-        self.cpp_statedump(a.dir, dump_a)
+        self.tester_statedump(a.dir, dump_a)
         dump_b = os.path.join(out, 'b.statedump')
-        self.cpp_statedump(b.dir, dump_b)
+        self.tester_statedump(b.dir, dump_b)
         ok, rows, text = self.compare_dumps('C++ b against C++ a (reference)', dump_a, dump_b)
         self.note(text)
         for rs in (rs1, rs2):
@@ -1120,14 +1125,14 @@ class Live(cc.Capture):
             ok, rows, text = self.compare_dumps('%s against the C++ producer' % rs.name, dump_a, path)
             self.check(ok, text)
             self.report.setdefault('rows', {})[rs.name] = rows
-            # The same database read by the C++ storage code.
+            # The same database read through the build's tester.
             try:
-                path_cpp = os.path.join(out, rs.name + '.by-cpp.statedump')
-                self.cpp_statedump(rs.dir, path_cpp)
-                ok, rows, text = self.compare_dumps("%s's database read by the C++ psitest, against the C++ producer" % rs.name, dump_a, path_cpp)
+                path_tester = os.path.join(out, rs.name + '.by-tester.statedump')
+                self.tester_statedump(rs.dir, path_tester)
+                ok, rows, text = self.compare_dumps("%s's database read by the build's tester, against the C++ producer" % rs.name, dump_a, path_tester)
                 self.check(ok, text)
             except Exception as e:
-                self.note("the C++ psitest could not read %s's database: %s" % (rs.name, str(e)[:300]))
+                self.note("the build's tester could not read %s's database: %s" % (rs.name, str(e)[:300]))
 
         # ---- cross_engine.py's final check: `psibase create-snapshot` of each
         # node's directory (the C++ tool reads the Rust node's database),
@@ -1164,7 +1169,7 @@ class Live(cc.Capture):
                        'the C++ node behind rs3 ended on block %s (the producer: %d); %d block ids equal to the producer\'s'
                        % (head_x and head_x['blockNum'], final_a, len(common)))
             dump_x = os.path.join(out, 'x.statedump')
-            self.cpp_statedump(x.dir, dump_x)
+            self.tester_statedump(x.dir, dump_x)
             ok, rows, text = self.compare_dumps('the C++ node that got every block from rs3, against the C++ producer', dump_a, dump_x)
             self.check(ok, text)
             sent = len(re.findall(r'Sending message: block:', rs3.log_text()))
@@ -1872,13 +1877,13 @@ class Live(cc.Capture):
         # ---- state, row for row ----
         dump_a = os.path.join(out, 'a.statedump')
         self.note(self.rs_dump_dir(a.dir, dump_a))
-        dump_a_cpp = os.path.join(out, 'a.by-cpp.statedump')
-        self.cpp_statedump(a.dir, dump_a_cpp)
-        ok, rows, text = self.compare_dumps("the Rust producer's database read by the C++ psitest, against its own dump", dump_a_cpp, dump_a)
+        dump_a_tester = os.path.join(out, 'a.by-tester.statedump')
+        self.tester_statedump(a.dir, dump_a_tester)
+        ok, rows, text = self.compare_dumps("the Rust producer's database read by the build's tester, against its own dump", dump_a_tester, dump_a)
         self.check(ok, text)
         for n in (b, x):
             path = os.path.join(out, n.hostname + '.statedump')
-            self.cpp_statedump(n.dir, path)
+            self.tester_statedump(n.dir, path)
             ok, rows, text = self.compare_dumps('the Rust producer against C++ node %s' % n.hostname, path, dump_a)
             self.check(ok, text)
             self.report.setdefault('rows', {})[n.hostname] = rows
@@ -1906,7 +1911,7 @@ class Live(cc.Capture):
             snap = os.path.join(out, 'a.blocks.snapshot')
             try:
                 self.create_snapshot(b, a.dir, snap, blocks=True)
-                r = subprocess.run([replay, '--quiet', '--artifacts', self.rs_artifacts, snap, dump_a_cpp],
+                r = subprocess.run([replay, '--quiet', '--artifacts', self.rs_artifacts, snap, dump_a_tester],
                                    capture_output=True, text=True, timeout=900)
                 tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
                 self.check(r.returncode == 0, 'psinode-replay executed the chain the Rust node produced from genesis (its snapshot with the block log, %d blocks) and found block ids, signed checksums and state equal: %s'
@@ -3433,7 +3438,7 @@ class Live(cc.Capture):
                 dump_a = os.path.join(out, 'a.statedump')
                 self.rs_dump_dir(a.dir, dump_a)
                 dump_b = os.path.join(out, 'b.statedump')
-                self.cpp_statedump(b.dir, dump_b)
+                self.tester_statedump(b.dir, dump_b)
                 ok, rows, text = self.compare_dumps('the Rust producer of the dev chain against its C++ follower', dump_b, dump_a)
                 self.check(ok, text)
                 for path in (dump_a, dump_b):
@@ -4115,7 +4120,7 @@ class Live(cc.Capture):
 
         # ---- state ----
         dump_hub = os.path.join(out, 'hub.statedump')
-        self.cpp_statedump(ref.dir, dump_hub)
+        self.tester_statedump(ref.dir, dump_hub)
         head_rows = self.head_of_dump(dump_hub)
         for n in everyone:
             if n is ref:
@@ -4125,7 +4130,7 @@ class Live(cc.Capture):
                 if getattr(n, 'is_rust', False):
                     self.rs_dump_dir(n.dir, path)
                 else:
-                    self.cpp_statedump(n.dir, path)
+                    self.tester_statedump(n.dir, path)
                 ok, rows, text = self.compare_dumps('%s against %s' % (n.hostname, 'the C++ hub' if hub is not None else ref_name), dump_hub, path)
                 if not ok and self.head_of_dump(path) != head_rows:
                     text += ' (the two stopped at different blocks)'
@@ -4684,14 +4689,14 @@ class Live(cc.Capture):
                 self.note('%s: %s' % (name, line[:260]))
             self.report.setdefault('rs_complaints', {})[name] = lines[:40]
         dump_ref = os.path.join(out, 'node1.statedump')
-        self.cpp_statedump(cu.dir, dump_ref)
+        self.tester_statedump(cu.dir, dump_ref)
         for name, n in cpp_nodes[1:] + rust_nodes:
             path = os.path.join(out, name + '.statedump')
             try:
                 if getattr(n, 'is_rust', False):
                     self.rs_dump_dir(n.dir, path)
                 else:
-                    self.cpp_statedump(n.dir, path)
+                    self.tester_statedump(n.dir, path)
                 ok, rows, text = self.compare_dumps('%s (%s) against C++ node 1' % (name, 'Rust' if getattr(n, 'is_rust', False) else 'C++'), dump_ref, path)
                 self.check(ok, text)
                 self.report.setdefault('rows', {})[name] = rows
@@ -4897,7 +4902,7 @@ class Live(cc.Capture):
         again on the same directory: it must recover its store, read a head
         that is not behind any head it had reported, and go on. At the end
         each node must be equal to the C++ producer, and its store readable
-        by the C++ psitest."""
+        by the build's tester."""
         import random
         scenario = 'kill'
         out = os.path.join(self.out, scenario)
@@ -5065,7 +5070,7 @@ class Live(cc.Capture):
             code = rs.stop(signal.SIGTERM)
             self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
         dump_a = os.path.join(out, 'a.statedump')
-        self.cpp_statedump(a.dir, dump_a)
+        self.tester_statedump(a.dir, dump_a)
         for rs in everyone:
             s = final[rs.name]
             self.check(s is not None and s['head']['blockNum'] == final_a and s['head']['id'].upper() == ids_a[final_a],
@@ -5090,13 +5095,13 @@ class Live(cc.Capture):
             ok, rows, text = self.compare_dumps('%s against the C++ producer' % rs.name, dump_a, path)
             self.check(ok, text)
             self.report.setdefault('rows', {})[rs.name] = rows
-            path_cpp = os.path.join(out, rs.name + '.by-cpp.statedump')
+            path_tester = os.path.join(out, rs.name + '.by-tester.statedump')
             try:
-                self.cpp_statedump(rs.dir, path_cpp)
-                ok, rows, text = self.compare_dumps("%s's database read by the C++ psitest, against the C++ producer" % rs.name, dump_a, path_cpp)
+                self.tester_statedump(rs.dir, path_tester)
+                ok, rows, text = self.compare_dumps("%s's database read by the build's tester, against the C++ producer" % rs.name, dump_a, path_tester)
                 self.check(ok, text)
             except Exception as e:
-                self.check(False, "the C++ psitest reads %s's database: %s" % (rs.name, str(e)[:300]))
+                self.check(False, "the build's tester reads %s's database: %s" % (rs.name, str(e)[:300]))
         p2p = [line for line in complaints if '[p2p]' in line or '[peer ' in line or '[consensus]' in line]
         self.note('lines above info about a peer in the C++ producer\'s log (its peers were killed %d times): %d' % (len(self.kills), len(p2p)))
         for line in p2p[:4]:
@@ -5705,7 +5710,7 @@ class Live(cc.Capture):
         self.report['cpp_shutdown_hung'] = hung
         reference_only = ('ce', 'cf', 'cg')
         dump_a = os.path.join(out, 'a.statedump')
-        self.cpp_statedump(a.dir, dump_a)
+        self.tester_statedump(a.dir, dump_a)
         for cn in cpp_followers:
             if cn.hostname in hung and cn.hostname in reference_only:
                 continue
@@ -5718,7 +5723,7 @@ class Live(cc.Capture):
                        % (cn.hostname, h and h['blockNum'], final_a, len(common)))
             try:
                 path = os.path.join(out, cn.hostname + '.statedump')
-                self.cpp_statedump(cn.dir, path)
+                self.tester_statedump(cn.dir, path)
                 ok, rows, text = self.compare_dumps('the state of C++ node %s against the C++ producer' % cn.hostname, dump_a, path)
                 self.check(ok, text)
             except Exception as e:
@@ -5824,8 +5829,8 @@ class Live(cc.Capture):
                    % (head_x and head_x['blockNum'], final_a, len(common)))
         dump_a = os.path.join(out, 'a.statedump')
         dump_x = os.path.join(out, 'x.statedump')
-        self.cpp_statedump(a.dir, dump_a)
-        self.cpp_statedump(x.dir, dump_x)
+        self.tester_statedump(a.dir, dump_a)
+        self.tester_statedump(x.dir, dump_x)
         ok, rows, text = self.compare_dumps('the C++ node that got every block from the Rust node, against the C++ producer', dump_a, dump_x)
         self.check(ok, text)
         sent = len(re.findall(r'Sending message: block:', rs.log_text()))
@@ -6031,7 +6036,7 @@ class Live(cc.Capture):
         code_e, lines_e = self.cpp_load(e.dir, snap)
         self.check(code_e == 0 and 'Snapshot successfully loaded' in lines_e, 'C++ load-snapshot into a new directory: %s' % ' / '.join(lines_e)[:300])
         dump_e = os.path.join(out, 'e-loaded.statedump')
-        self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
+        self.tester_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
         snap_head = None
         for line in lines_e:
             if line.startswith('Head: '):
@@ -6060,7 +6065,7 @@ class Live(cc.Capture):
             text = ''
             if ok and c1 == 0:
                 p1, p2 = os.path.join(out, 'cpp-load-blocks.statedump'), os.path.join(out, 'rs-load-blocks.statedump')
-                self.cpp_statedump(d_cpp, p1, dbs=('0', '2', '3', '4'))
+                self.tester_statedump(d_cpp, p1, dbs=('0', '2', '3', '4'))
                 self.rs_dump_dir(d_rs, p2, dbs='0,2,3,4')
                 ok, n, text = self.compare_dumps('with --blocks', p1, p2)
                 os.remove(p1)
@@ -6348,11 +6353,11 @@ class Live(cc.Capture):
 
         # state, row for row
         dump_a = os.path.join(out, 'a.statedump')
-        self.cpp_statedump(a.dir, dump_a)
+        self.tester_statedump(a.dir, dump_a)
         for cn in cpp_followers:
             path = os.path.join(out, cn.hostname + '.statedump')
             try:
-                self.cpp_statedump(cn.dir, path)
+                self.tester_statedump(cn.dir, path)
                 ok, n, text = self.compare_dumps('C++ node %s against the C++ producer' % cn.hostname, dump_a, path)
                 if cn in (h, h2):
                     self.check(ok, 'serve: the state of ' + text)
@@ -6519,7 +6524,7 @@ class Live(cc.Capture):
         code_e, lines_e = self.cpp_load(e.dir, snap)
         self.check(code_e == 0, 'C++ load-snapshot into a new directory: %s' % ' / '.join(lines_e)[:300])
         dump_e = os.path.join(out, 'e-loaded.statedump')
-        self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
+        self.tester_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
         rsf = RustNode(self, scenario, 'rsf', [b.socketpath, c.socketpath])
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
@@ -6677,11 +6682,11 @@ class Live(cc.Capture):
 
         # state, row for row, against C++ node e (a follower as they are)
         dump_ref = os.path.join(out, 'e.statedump')
-        self.cpp_statedump(e.dir, dump_ref)
+        self.tester_statedump(e.dir, dump_ref)
         for cn in (b, g, h, h2):
             path = os.path.join(out, cn.hostname + '.statedump')
             try:
-                self.cpp_statedump(cn.dir, path)
+                self.tester_statedump(cn.dir, path)
                 ok, n, text = self.compare_dumps('C++ node %s against C++ node e' % cn.hostname, dump_ref, path)
                 if cn in (h, h2):
                     self.check(ok, 'serve: the state of ' + text)
@@ -6777,9 +6782,10 @@ class Live(cc.Capture):
 
     def block_log(self, directory, path, by):
         """({block: value}, {block: proof}) of a stopped node's directory at
-        its head, read by the C++ psitest (`by` = 'cpp') or by psinode-rs."""
+        its head, read by the build's tester (`by` = 'cpp', the road for a
+        C++ node's directory) or by psinode-rs."""
         if by == 'cpp':
-            self.cpp_statedump(directory, path, dbs=('3', '4'))
+            self.tester_statedump(directory, path, dbs=('3', '4'))
         else:
             self.rs_dump_dir(directory, path, dbs='3,4')
         rows = read_dump(path)
@@ -6931,7 +6937,7 @@ class Live(cc.Capture):
                    'load: psinode-rs-load-snapshot loads it with the result lines of the C++ tool: %s' % ' / '.join(lines)[:300])
         dump_e, dump_f = os.path.join(out, 'e-loaded.statedump'), os.path.join(out, 'rsf-loaded.statedump')
         try:
-            self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
+            self.tester_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
             self.note(self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4'))
             ok, n, text = self.compare_dumps('load: what the two programs loaded from the Rust-made file (service, native, block log, block proofs)', dump_e, dump_f)
             self.check(ok, text)
@@ -6971,7 +6977,7 @@ class Live(cc.Capture):
                 log_cpp, proofs_cpp = self.block_log(directory, os.path.join(work, 'log.statedump'), 'cpp')
                 log_rs, proofs_rs = self.block_log(directory, os.path.join(work, 'log.statedump'), 'rs')
                 self.check(log_cpp == log_rs and proofs_cpp == proofs_rs,
-                           'truncate: %s: the C++ psitest and psinode-rs read the same block log and proofs from the truncated directory (%d blocks, %d proofs)'
+                           "truncate: %s: the build's tester and psinode-rs read the same block log and proofs from the truncated directory (%d blocks, %d proofs)"
                            % (name, len(log_cpp), len(proofs_cpp)))
                 # Below the start: the headers the snapshot file holds, and
                 # those a snapshot of another stored state would hold (a
@@ -7156,11 +7162,11 @@ class Live(cc.Capture):
             self.check(heads[name] == last_block, 'follow: %s (%s) ended on block %s, the producer\'s last (%d)' % (name, how.get(name, ''), heads[name], last_block))
         # state, row for row, against the C++ node that was the first producer
         dump_a = os.path.join(out, 'a.statedump')
-        self.cpp_statedump(a.dir, dump_a)
+        self.tester_statedump(a.dir, dump_a)
         for cn in cpp_nodes[1:]:
             path = os.path.join(out, cn.hostname + '.statedump')
             try:
-                self.cpp_statedump(cn.dir, path)
+                self.tester_statedump(cn.dir, path)
                 ok, n, text = self.compare_dumps('the state of %s (%s) at the end, against C++ node a' % (cn.hostname, how.get(cn.hostname, '')), dump_a, path)
                 self.check(ok, text)
                 os.remove(path)
@@ -7394,7 +7400,7 @@ class Live(cc.Capture):
         failed_steps = [st for st in self.steps if not st['ok']]
         self.check(not failed_steps, 'every step ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
         dump_a = os.path.join(out, 'a.statedump')
-        self.cpp_statedump(a.dir, dump_a)
+        self.tester_statedump(a.dir, dump_a)
         for rs in (rsref, rsfull):
             path = os.path.join(out, rs.name + '.statedump')
             try:
@@ -7919,7 +7925,7 @@ class Live(cc.Capture):
 
         # ---- state ----
         dump_f = os.path.join(out, 'f.statedump')
-        self.cpp_statedump(f.dir, dump_f)
+        self.tester_statedump(f.dir, dump_f)
         path = os.path.join(out, 'rs.statedump')
         self.note(rs.dump(path))
         ok, rows, text = self.compare_dumps('rs against the C++ follower f', dump_f, path)
@@ -7944,7 +7950,7 @@ class Live(cc.Capture):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
+    parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
                                                            'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits', 'service-count',
@@ -7952,7 +7958,9 @@ def main():
     parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
-    parser.add_argument('--state-dump', required=True, help='the state-dump wasm tool (psinode-difftest/state-dump), run under <build>/psitest')
+    parser.add_argument('--state-dump', required=True, help='the state-dump wasm tool (psinode-difftest/state-dump), run under --tester')
+    parser.add_argument('--tester', required=True,
+                        help="the tester that runs --state-dump: the build's own (CMake: PSIBASE_TESTER_EXECUTABLE)")
     parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinode-rs-sync-*)')
     parser.add_argument('--out', help='where reports and logs go (default: <work>/out)')
     parser.add_argument('--keep', action='store_true', help='keep the scratch directory')
@@ -8001,6 +8009,7 @@ def main():
     args.work = socket_paths.work_path(args.work)
     if args.out is None:
         args.out = os.path.join(args.work, 'out')
+    args.tester = os.path.abspath(args.tester)
     os.makedirs(args.aot_cache, exist_ok=True)
     os.environ['PSIBASE_NATIVE_AOT_CACHE'] = args.aot_cache
     live = Live(args)
