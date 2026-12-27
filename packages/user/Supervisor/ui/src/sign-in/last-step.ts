@@ -1,3 +1,5 @@
+import { noteRound, notesFor } from "./arrival-does";
+import { readDestination } from "./destination";
 import { finishedByThePage, grantText } from "./enter";
 import { atNodeOwn, forNodeOwn } from "./node-own";
 // The last step of a sign-in round, made so that it leaves no entry in the
@@ -31,8 +33,9 @@ interface Kept {
 /**
  * Posts the form. NOT TO ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): a session is posted to
  * an app's host and to no other, whatever a record says. Then nothing is posted, and the answer is no.
+ * `posting`: run as the form goes, and only then.
  */
-const submit = (kept: Kept): boolean => {
+const submit = (kept: Kept, posting?: () => void): boolean => {
     if (atNodeOwn(kept.action)) return false;
     const form = document.createElement("form");
     form.method = "POST";
@@ -46,6 +49,7 @@ const submit = (kept: Kept): boolean => {
         form.append(input);
     }
     (document.body ?? document.documentElement).append(form);
+    posting?.();
     form.submit();
     return true;
 };
@@ -111,17 +115,24 @@ const fromVaultPage = (): boolean => {
     here.hash = "";
     if (here.href !== kept.back) return false;
     window.sessionStorage.removeItem(RETURN_KEY);
-    return submit({
-        action: kept.action + (kept.entering && sealed ? `#grant=${sealed}` : ""),
-        fields: {
-            token: kept.token,
-            path: kept.path,
-            maxAge: String(Math.max(0, kept.exp - Math.floor(Date.now() / 1000))),
-            ...(kept.visitorOnly ? { visitorOnly: "1" } : {}),
-            ...(kept.again ? { again: "1" } : {}),
+    // THE SESSION IS POSTED INTO THE APP BY THIS LOAD ITSELF: the tab's mark is written here, as main.ts writes it
+    // where it posts (`postSession`), and under the name main.ts reads it by on the arrival that may follow: the
+    // app's name AS THE ADDRESS HAS IT (arrival-does.ts R1; gofractally/psibase#3394).
+    const notes = notesFor(readDestination(here.searchParams).app);
+    return submit(
+        {
+            action: kept.action + (kept.entering && sealed ? `#grant=${sealed}` : ""),
+            fields: {
+                token: kept.token,
+                path: kept.path,
+                maxAge: String(Math.max(0, kept.exp - Math.floor(Date.now() / 1000))),
+                ...(kept.visitorOnly ? { visitorOnly: "1" } : {}),
+                ...(kept.again ? { again: "1" } : {}),
+            },
+            at: Date.now(),
         },
-        at: Date.now(),
-    });
+        () => noteRound(window.sessionStorage, notes, "posts", Date.now()),
+    );
 };
 
 /** True when this page load is the last step and has left for the app: nothing else of the page is to run. */

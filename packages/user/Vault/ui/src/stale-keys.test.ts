@@ -93,6 +93,18 @@ const signedIn = async (account: string, secret: number, epoch?: number) => {
 };
 /** The names of the signing-key records in the storage, by the account each is kept for ("": none named). */
 const keysKept = () => [...rows.entries()].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { account?: string }).account ?? "").sort();
+/** The same storage in a document of the vault's that is loaded WITH NO NETWORK: its modules anew, and every request fails as a browser's does off-line. */
+const loadedOffline = async () => {
+    vi.resetModules();
+    chainAsked = 0;
+    vi.stubGlobal("fetch", async () => {
+        ++chainAsked;
+        throw new TypeError("Failed to fetch");
+    });
+    session = await import("./session");
+    store = await import("./store");
+    keystore = await import("./keystore");
+};
 
 describe("whether a kept signing key still stands (`keptStands`: the epoch it was kept at, the account's present epoch)", () => {
     it("while the account's epoch has not moved past the one the key was kept at", () => {
@@ -117,7 +129,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await signedIn("bob", 0x2a, 3);
         expect(await keystore.forgetStaleKeys({ bob: 3 })).toEqual([]);
         expect(keysKept()).toEqual(["bob"]);
-        expect(await keystore.keepsAccountKey("bob")).toBe(true);
+        expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(true);
         expect(await session.stateOf("bob")).toBe("unlocked");
     });
 
@@ -126,13 +138,14 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await signedIn("carol", 0x2b, 5);
         expect(await keystore.forgetStaleKeys({ bob: 4, carol: 5 })).toEqual(["bob"]);
         expect(keysKept()).toEqual(["carol"]);
-        expect(await keystore.keepsAccountKey("bob")).toBe(false);
+        // (Asked with the epoch the key was kept at, where one that is still here stands: it is the record that is gone.)
+        expect(await keystore.keepsAccountKey("bob", { bob: 3, carol: 5 })).toBe(false);
         expect(await session.stateOf("bob")).toBe("locked");
         // (What the vault keeps is still there, sealed: only the passkey opens it. And it was not its holder's lock.)
         const bob = await store.load(await session.idOf("bob"));
         expect(bob).toBeDefined();
         expect(bob?.lockedAt).toBeUndefined();
-        expect(await keystore.keepsAccountKey("carol")).toBe(true);
+        expect(await keystore.keepsAccountKey("carol", { bob: 4, carol: 5 })).toBe(true);
         expect(await session.stateOf("carol")).toBe("unlocked");
     });
 
@@ -169,5 +182,54 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(await keystore.forgetStaleKeys({ bob: 4 })).toEqual([]);
         expect(chainAsked).toBe(0);
         expect(rows.size).toBe(0);
+    });
+});
+
+// WHAT THE VAULT SAYS IT KEEPS IS WHAT STANDS. A frame of the vault that is kept apart is not reached by the sign-out
+// another frame is told of: the account's epoch is raised, and the key's record stays in its storage until something
+// asks it to sign. Asked meanwhile whether a key of the account is kept, it said yes, for a key that signs nothing: the
+// sign-in page then ended an app's session for a login that could not be signed, and said that the passkey is not
+// needed again where the passkey was the only way.
+describe("whether a signing key is kept for an account (`keepsAccountKey`): ONLY ONE THAT STANDS, by the account's present epoch as the one who asks reads it", () => {
+    it("THE ACCOUNT LEFT SINCE ITS KEY WAS KEPT (its epoch moved): NOT kept, though the key's record is still here; another account's, kept at its present epoch, is. Asking forgets nothing: that is `forgetStaleKeys`", async () => {
+        await signedIn("bob", 0x2a, 3);
+        await signedIn("carol", 0x2b, 5);
+        const now = { bob: 4, carol: 5 };
+        expect([await keystore.keepsAccountKey("bob", now), await keystore.keepsAccountKey("carol", now)]).toEqual([false, true]);
+        expect(keysKept()).toEqual(["bob", "carol"]);
+    });
+
+    it("THE ACCOUNT'S PRESENT EPOCH CANNOT BE READ (no cookie for it): behind, not kept", async () => {
+        await signedIn("bob", 0x2a, 3);
+        expect(await keystore.keepsAccountKey("bob", {})).toBe(false);
+    });
+
+    it("A KEY KEPT WITH NO EPOCH is behind, whatever the account's epoch is now: not kept", async () => {
+        await signedIn("bob", 0x2a);
+        expect(await keystore.keepsAccountKey("bob", { bob: 1 })).toBe(false);
+    });
+});
+
+// SIGNING OUT WITH NO NETWORK. The vault asked the network which chain this is before it deleted anything, to spare a
+// key kept under the same account's name for another chain. Off-line that question fails, and nothing was deleted: the
+// key of somebody leaving a shared machine stayed in the browser. The sparing kept nothing worth keeping: keeping a
+// key for an account deletes every other key record of that name whatever its chain (`keepAccountKey`), and a record
+// that names another chain is still a key the store signs with (`signWithKept` asks no chain).
+describe("an account's key is forgotten (`forgetAccountKey`): EVERY key record of the account goes, and the network is not asked which chain this is", () => {
+    it("WITH NO NETWORK, in a document of the vault's loaded off-line: the account's key is gone, another account's stays, and nothing was asked of the network", async () => {
+        await signedIn("bob", 0x2a, 3);
+        await signedIn("carol", 0x2b, 5);
+        await loadedOffline();
+        await expect(keystore.forgetAccountKey("bob")).resolves.toBeUndefined();
+        expect(keysKept()).toEqual(["carol"]);
+        expect(chainAsked).toBe(0);
+    });
+
+    it("WHATEVER CHAIN THE RECORD NAMES: a key kept under the account's name for another chain (a host moved to a new chain) goes too; a key a caller handed in names no account and stays", async () => {
+        const given = { id: "key:given", iv: new Uint8Array(12), data: new Uint8Array(4) };
+        await store.putRecord(given);
+        await store.putRecord({ id: "key:elsewhere", account: "bob", chain: OTHER_CHAIN, epoch: 1, iv: new Uint8Array(12), data: new Uint8Array(4) });
+        await keystore.forgetAccountKey("bob");
+        expect([...rows.keys()].filter((id) => id.startsWith("key:"))).toEqual(["key:given"]);
     });
 });

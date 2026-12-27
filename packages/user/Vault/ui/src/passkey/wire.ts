@@ -97,9 +97,11 @@ export type PasskeyOp =
      */
     | { op: "pk/terminal"; account: string }
     /**
-     * Whether the vault keeps a signing key for the account at all (not
-     * which): so that the sign-in page can say why it asks for the passkey
-     * when a transaction found no key the network takes.
+     * Whether the vault keeps a signing key for the account that still
+     * stands (not which; keystore.ts `keepsAccountKey`): so that the sign-in
+     * page can say why it asks for the passkey when a transaction found no
+     * key the network takes. A key from before the account last left this
+     * browser is not kept.
      */
     | { op: "pk/keeps-account-key"; account: string }
     /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */

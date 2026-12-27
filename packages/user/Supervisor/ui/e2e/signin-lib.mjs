@@ -235,6 +235,53 @@ const browserSays = async (context, tab, seen) => {
     }
 };
 
+/** How long a frame's own fetch has to be answered (request-record.mjs, "THE FRAME'S OWN FETCH"). One constant. */
+const AGAIN_MS = 10000;
+/**
+ * THE FRAME'S OWN FETCH, as the record's `askedAgain` asks for it: the frame that asked for `request` (the browser
+ * library's object for it) GETs `url` itself, from inside the frame and past the browser's cache, and has AGAIN_MS to
+ * be answered; with it, the addresses of the workers the browser library lists for that frame's page. (What the frame
+ * is given to run touches nothing of the page's: it fetches, reads the status line, and lets the body go.)
+ */
+const frameFetches = async (request, url) => {
+    const frame = request.frame();
+    if (frame.isDetached()) return { gone: true };
+    let late;
+    const got = await Promise.race([
+        frame.evaluate(
+            async ({ url, limit }) => {
+                const began = performance.now();
+                const ms = () => Math.round(performance.now() - began);
+                const end = new AbortController();
+                const timer = setTimeout(() => end.abort(), limit);
+                try {
+                    return { status: (await fetch(url, { cache: "no-store", signal: end.signal })).status, ms: ms() };
+                } catch (e) {
+                    return end.signal.aborted ? { none: true, ms: ms() } : { error: String(e?.message ?? e), ms: ms() };
+                } finally {
+                    clearTimeout(timer);
+                    end.abort();
+                }
+            },
+            { url, limit: AGAIN_MS },
+        ),
+        // (A frame that does not run what it is given: said as that, a little after the fetch's own limit.)
+        new Promise((resolve) => {
+            late = setTimeout(() => resolve({ error: "the frame did not run what the walk gave it", ms: AGAIN_MS + 5000 }), AGAIN_MS + 5000);
+        }),
+    ]).finally(() => clearTimeout(late));
+    return { ...got, workers: frame.page().workers().map((worker) => worker.url()) };
+};
+/**
+ * What `p`'s window says of its unanswered requests of kind script once the frames that asked for them have fetched
+ * them themselves: lines (request-record.mjs `askedAgain`), none where it has no such request. FOR A STEP'S OWN LINE,
+ * where the step found nothing to go on with. NOTHING IT MEETS FAILS A WALK: what is thrown is a line.
+ */
+export const scriptsAskedAgain = (p) =>
+    Promise.resolve()
+        .then(() => p.unanswered.askedAgain(frameFetches))
+        .catch((e) => [`could not ask: ${String(e?.message ?? e).slice(0, 120)}`]);
+
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
 export const person = async (label, hasPrf, { userAgent } = {}) => {
