@@ -456,6 +456,9 @@ TWINS = ("the 8 zero bytes are a producer's name, the account 0, before its clai
 MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
              "tools find the module's folder by it and compare it with the type asked for; no claim's "
              'code is made from it or compared with it')
+RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
+            'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
+            'speaks the whole hash')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
@@ -733,8 +736,6 @@ LISTED = together(
         packages/system/Transact/test/VerifyFlagsService.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
-        packages/user/Supervisor/ui/src/host/answers.applied.fixture.json
-        packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
         rust/clpsi/src/checker.rs
         rust/clpsi/src/checkers.rs
         rust/clpsi/src/driver.rs
@@ -750,6 +751,12 @@ LISTED = together(
     # waits for these three as for a file that forms a claim.
     listed(BROWSER, 'Hc', FORMS, '''
     '''),
+    # These two keep their entry on purpose. Each is the test of a reader
+    # of a layer's set of keys, and holds one row that hands the reader a
+    # key in the form before the whole hash, a verify service's name in a
+    # member `service` beside the key's bytes, and holds that the reader
+    # takes it for no set of keys. That row is all that is found in them,
+    # one line each: the refusal is tested with the form it refuses.
     listed(BROWSER, '5m', SHOWS, '''
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
@@ -769,6 +776,10 @@ LISTED = together(
     listed(BROWSER, 'none', STAYS, '''
         packages/user/Home/ui/src/intro-wire.ts  16 hex digits=1
     ''', why=WIDE_OF),
+    listed(BROWSER, 'none', STAYS, '''
+        packages/user/Supervisor/ui/src/host/answers.applied.fixture.json  a verify- account packed before bytes=1
+        packages/user/Supervisor/ui/src/host/answers.refused.fixture.json  a verify- account packed before bytes=1
+    ''', why=RECORDED),
 )
 
 
