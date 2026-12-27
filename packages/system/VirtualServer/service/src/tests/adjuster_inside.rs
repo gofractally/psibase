@@ -321,16 +321,20 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     println!("DISK surge (ppm) a page is told, block by block: {disk:?}");
     println!("DISK multiplier of the row, block by block: {multiplier:?}");
 
-    // THE SURGE A PAGE IS TOLD IS THE MULTIPLIER OF THE ROW, as the block
-    // before left it.
-    assert_eq!(disk[0], 0, "{disk:?}");
-    for block in 1..BLOCKS {
-        assert_eq!(
-            disk[block],
-            multiplier[block - 1] - SURGE_FLOOR,
-            "block {block}: {disk:?} {multiplier:?}"
-        );
-    }
+    // THE SURGE A PAGE IS TOLD, in parts per million: THE FIGURES A PAGE
+    // WAS TOLD IN THE OLD SERVICE'S RUN. (They are the multiplier of the
+    // row as the block before left it, less the floor: the figures
+    // further down, a block later. Both lists are written out, so that
+    // neither reading of the chain is held to the other.)
+    assert_eq!(
+        disk,
+        [
+            0, 0, 0, 185_719, 611_199, 1_265_234, 2_295_136, 3_959_411, 6_214_238, 7_850_521,
+            8_802_978, 9_142_719, 9_494_235, 9_494_235, 8_766_827, 8_089_839, 7_459_776, 6_873_386,
+            6_327_642, 5_819_726, 5_347_016, 4_907_072, 4_497_623, 4_116_555, 3_761_900, 3_431_828,
+            3_124_635, 2_838_735, 2_572_653, 2_325_014,
+        ]
+    );
 
     // BANDWIDTH: up after each busy block, and down again when the blocks
     // are empty. THE FIGURES THE OLD SERVICE GAVE FOR THIS RUN.

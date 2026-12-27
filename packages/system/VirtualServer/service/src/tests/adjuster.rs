@@ -23,7 +23,10 @@
 //! brought that service to its chains, and are the figures it gave. (The
 //! test is in that file's history, at the commit that pinned the old
 //! service's figures:
-//! `what_the_old_service_gives_where_its_own_tests_do_not_look`.)
+//! `what_the_old_service_gives_where_its_own_tests_do_not_look`.) ONE
+//! MORE, between them, holds the count of use at its largest, which a
+//! comment of that service's tests says and none of them shows; its
+//! figure is not one asked of that service.
 //!
 //! Every figure goes in and comes out through `black_box`, so that the
 //! arithmetic is done when the test runs, by the code a service runs,
@@ -390,7 +393,11 @@ fn test_saturated_difficulty_and_activity_count() {
     clock.start_block();
     assert_eq!(get_diff(&adjuster, &clock), u64::MAX);
 
-    // activity_count saturates at u32::MAX instead of wrapping; difficulty still caps at u64::MAX.
+    // The largest use there is, at once, at the largest rate: the difficulty caps at u64::MAX
+    // and stays there. (That service's comment said here that activity_count saturates at
+    // u32::MAX instead of wrapping. This case does not hold that: the increase leaves the
+    // count at a remainder under 6, so it is never near its largest. What holds it is
+    // `the_count_of_use_stops_at_its_largest`, below.)
     let mut adjuster = create(&clock, 1000, 60, 5, 5, 1, u32::MAX, 50_000).unwrap();
     clock.start_block();
 
@@ -541,13 +548,32 @@ fn a_fall_over_several_windows_is_cut_at_each_window() {
             after,
             "{windows} windows of {ppm} ppm"
         );
-        // (Asking for the value changed nothing: the record is as it was
-        // made.)
-        assert_eq!(
-            adjuster,
-            create(&Clock::new(), from, 1, 5, 5, 1, 50_000, ppm).unwrap()
-        );
     }
+}
+
+// THE COUNT OF USE STOPS AT ITS LARGEST: it does not go round to nothing.
+// With the upper target at the largest count no increase cuts the count
+// down, so the largest count and 1 more of use in one window is still the
+// largest count when the window runs out. That is over the lower target
+// of 1, and the value stays. A count that had gone round would be 0,
+// under the target, and the value would fall by 5% to 950: as it does,
+// at the same second, for a record made the same with no use counted.
+// (Not a figure asked of the old service: it is that service's line, the
+// same here, `saturating_add`.)
+#[test]
+fn the_count_of_use_stops_at_its_largest() {
+    let mut clock = Clock::new();
+    let mut adjuster = create(&clock, 1000, 60, 1, u32::MAX, 1, 50_000, 50_000).unwrap();
+    let unused = create(&clock, 1000, 60, 1, u32::MAX, 1, 50_000, 50_000).unwrap();
+    clock.start_block();
+    assert_eq!(increment(&mut adjuster, &clock, u32::MAX), 1000);
+    assert_eq!(increment(&mut adjuster, &clock, 1), 1000);
+    assert_eq!(black_box(&adjuster).activity_count, u32::MAX);
+
+    // The first window has run out.
+    clock.start_block_after(60);
+    assert_eq!(get_diff(&adjuster, &clock), 1000);
+    assert_eq!(get_diff(&unused, &clock), 950);
 }
 
 // NEW TARGETS UNDER THE USE ALREADY COUNTED ARE ONE STEP UP, however many

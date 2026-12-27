@@ -9,7 +9,7 @@
 //! opens services like any other, so a
 //! limit below what it needs could never be raised again. The floors of the
 //! limits (`ConfigRow::CALL_DEPTH_FLOOR`, `SERVICES_PER_TRANSACTION_FLOOR`)
-//! are what this measures plus a margin (depth 5 and 10 services, against 8
+//! are what this measures plus a margin (depth 3 and 10 services, against 8
 //! and 16), and the node refuses a row below them whoever writes it. The numbers are held here: if the path grows
 //! deeper or wider, this says the floors have to move.
 
@@ -68,17 +68,40 @@ fn depth_of(
         .max()
 }
 
-/// The distinct services in a trace: those the transaction opened, and those
-/// calls in another run mode opened (counted on their own by the node), so
-/// this is at least what `maxServicesPerTransaction` counts.
-fn services(trace: &TransactionTrace) -> usize {
+/// The service a table is opened through. Opening a table is a call of
+/// it IN ANOTHER RUN MODE (RPC), and the names called in another run mode
+/// are not counted towards `maxServicesPerTransaction`: they have a count
+/// of their own (doc/consensus/service-count.md, "Calls in another run
+/// mode").
+const DB: AccountNumber = account!("db");
+
+/// The distinct services in a trace, by name: those the transaction
+/// opened, and those calls in another run mode opened. A trace does not
+/// say which run mode a call was made in.
+fn services(trace: &TransactionTrace) -> BTreeSet<AccountNumber> {
     fn walk(atrace: &ActionTrace, seen: &mut BTreeSet<AccountNumber>) {
         seen.insert(atrace.action.service);
         children(atrace).for_each(|c| walk(c, seen));
     }
     let mut seen = BTreeSet::new();
     trace.action_traces.iter().for_each(|a| walk(a, &mut seen));
-    seen.len()
+    seen
+}
+
+/// The actions of `service` that a trace shows called, by name.
+fn actions_of(trace: &TransactionTrace, service: AccountNumber) -> BTreeSet<String> {
+    fn walk(atrace: &ActionTrace, service: AccountNumber, seen: &mut BTreeSet<String>) {
+        if atrace.action.service == service {
+            seen.insert(atrace.action.method.to_string());
+        }
+        children(atrace).for_each(|c| walk(c, service, seen));
+    }
+    let mut seen = BTreeSet::new();
+    trace
+        .action_traces
+        .iter()
+        .for_each(|a| walk(a, service, &mut seen));
+    seen
 }
 
 /// Billing on, as `helpers::enable_billing` turns it on, with fuel for
@@ -159,15 +182,34 @@ fn the_producers_set_the_call_limits_with_billing_on(
             .propose::<transact::Wrapper>(proposer, transact::SERVICE)
             .setMaxServicesPerTransaction(count)
     };
-    let measured = |what: &str, trace: &TransactionTrace| {
-        let (k, s) = (call_depth(trace), services(trace));
-        println!(
-            "GOVERNANCE {what}: call depth {k}, services in the trace {s}, the setter at depth {:?}",
+    let measured =
+        |what: &str, trace: &TransactionTrace| {
+            let (k, names) = (call_depth(trace), services(trace));
+            println!(
+            "GOVERNANCE {what}: call depth {k}, services in the trace {}, the setter at depth {:?}",
+            names.len(),
             depth_of(trace, transact::SERVICE, method!("setMaxCallDepth"))
                 .or(depth_of(trace, transact::SERVICE, method!("setMaxServicesPerTransaction")))
         );
-        (k, s)
-    };
+            println!(
+                "GOVERNANCE {what}: the names {:?}; the actions of {DB} called {:?}",
+                names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+                actions_of(trace, DB)
+            );
+            // THE ONE NAME THAT IS NOT COUNTED, BY NAME: the trace shows it,
+            // and every call of it is the opening of a table.
+            assert!(names.contains(&DB), "{what}: {DB} is not in the trace");
+            assert_eq!(
+                actions_of(trace, DB),
+                BTreeSet::from(["open".to_string()]),
+                "{what}: {DB} is called for more than a table's opening"
+            );
+            let counted = names.iter().filter(|name| **name != DB).count();
+            (k, counted)
+        };
 
     // The path as it is: one producer, its own authority.
     let plain = set_depth(PRODUCER_ACCOUNT, ConfigRow::CALL_DEPTH_CEILING);
@@ -192,7 +234,7 @@ fn the_producers_set_the_call_limits_with_billing_on(
 
     let k = k_plain.max(k_delegated).max(k_wide);
     let s = s_plain.max(s_delegated).max(s_wide);
-    println!("GOVERNANCE needs: call depth {k}, services {s}");
+    println!("GOVERNANCE needs: call depth {k}, services counted {s}");
     // What the floors were chosen from. If either of these fails the path
     // has grown and the floors must be looked at again.
     // (3: the setter runs at depth 2 and calls one level below itself. Its
@@ -200,14 +242,17 @@ fn the_producers_set_the_call_limits_with_billing_on(
     // (gofractally/psibase#2437); it was 5, 4 and 5 when a write that grew
     // a row was three calls deep.)
     assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
-    // The trace shows 11 names; the transaction's service count
-    // (doc/consensus/service-count.md) is 10: one of them is only called in
-    // another run mode, which is not counted. (Measured from the node, and
-    // held by the floor test below: at a limit of 16 the path runs.)
-    // (Each was one more while the price adjusters were records of
-    // another service, which every billed transaction called for a
-    // price: gofractally/psibase#2599.)
-    assert_eq!(s, 11, "the services in the trace");
+    // 10 NAMES ARE COUNTED: the 11 names the widest of the three traces
+    // shows, less `db`, which is only called in another run mode (see
+    // `DB`; `measured` holds that it is there and what it is called
+    // for). This is the transaction's service count of
+    // doc/consensus/service-count.md, "The floor, and objective
+    // callbacks", and of the comment at the floor in `nativeTables.hpp`:
+    // both say 10, and 6 to spare under the floor of 16.
+    // (11 while the price adjusters were records of another service,
+    // which every billed transaction called for a price:
+    // gofractally/psibase#2599.)
+    assert_eq!(s, 10, "the names counted");
     assert!(
         k < ConfigRow::CALL_DEPTH_FLOOR,
         "the floor leaves no margin over {k}"
