@@ -166,9 +166,11 @@ pub fn fingerprint_text(id: &[u8; 32]) -> String {
 ///
 /// Who is sent which: the candidates and what each says of its node,
 /// the results, (with `Decided`) every change that was made, a key a
-/// producer took and the releases that are named are public. An open
-/// decision and its votes go to the producers in force when the event
-/// is emitted, and for an `Admit` to the candidate it names.
+/// producer took and the releases that are named are public, and so is
+/// that a decision for a named release is open (`ReleaseHeld`: the
+/// release and nothing of the decision). An open decision and its
+/// votes go to the producers in force when the event is emitted, and
+/// for an `Admit` to the candidate it names.
 ///
 /// NOT TOLD: the moment a decided set takes over. That is the node's
 /// act, at the first block after block `Decided::block` is final; no
@@ -264,6 +266,13 @@ pub enum ProducersUi {
     /// it was named a week with none.
     #[bit(9)]
     ReleaseGone { id: [u8; 32] },
+    /// A decision for the named release `id` is open: the release is
+    /// not past its time while that is, and goes when the decision ends
+    /// (`ReleaseGone`). Said to anybody, since anybody reads how long a
+    /// release stays named; it says nothing of the decision (its
+    /// number, who opened it, its votes are the producers').
+    #[bit(10)]
+    ReleaseHeld { id: [u8; 32] },
 }
 
 #[cfg(test)]
@@ -544,8 +553,9 @@ mod tests {
                 named: 100,
             },
             ProducersUi::ReleaseGone { id: [5; 32] },
+            ProducersUi::ReleaseHeld { id: [5; 32] },
         ];
-        assert_eq!(ProducersUi::MASK, 0b11_1111_1111);
+        assert_eq!(ProducersUi::MASK, 0b111_1111_1111);
         for (bit, event) in events.into_iter().enumerate() {
             assert_eq!(event.ui_event_bit(), bit as u8);
             let data = event.clone().into_data();

@@ -2922,13 +2922,42 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
     said(&chain);
 
     // A decision is opened for the third, a while later, with one yes of
-    // three.
+    // three. THAT THE RELEASE IS HELD BY A DECISION IS SAID TO ANYBODY
+    // (anybody reads how long a release stays named), with the release
+    // and nothing of the decision; the decision itself is said to the
+    // producers.
     chain.start_block_after(MicroSeconds::from_ticks(10_000_000));
     let third = Change::Upgrade { release: ids[2] };
+    let (block, at) = here(&chain);
     let open = propose(&chain, A, third.clone()).get()?;
     assert_eq!(decision(&chain, open).map(|open| open.yes), Some(vec![A]));
     let until = |id: &[u8; 32]| named(&chain, id).map(|row| row.until);
     assert_eq!(until(&ids[2]), Some(NEVER));
+    let held = |block, id| to_anybody(block, ProducersUi::ReleaseHeld { id });
+    assert_eq!(
+        said(&chain),
+        vec![
+            to(block, &[A, B, C], proposed(open, &third, A, at)),
+            held(block, ids[2]),
+        ]
+    );
+    // Once: a vote that leaves the decision open says the vote, and the
+    // release is not said again.
+    let (block, _) = here(&chain);
+    vote(&chain, C, open, NO).get()?;
+    assert_eq!(
+        said(&chain),
+        vec![to(
+            block,
+            &[A, B, C],
+            ProducersUi::Voted {
+                id: open,
+                voter: C,
+                vote: NO,
+            }
+        )]
+    );
+    vote(&chain, C, open, NONE).get()?;
     said(&chain);
 
     // A WEEK AFTER THE LAST WAS NAMED, the seven with no decision are
@@ -2995,9 +3024,16 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
         })
     );
     let eighth = Change::Upgrade { release: ids[7] };
-    assert_eq!(propose(&chain, B, eighth).get()?, open + 1);
+    let (block, at) = here(&chain);
+    assert_eq!(propose(&chain, B, eighth.clone()).get()?, open + 1);
     assert_eq!(until(&ids[7]), Some(NEVER));
-    said(&chain);
+    assert_eq!(
+        said(&chain),
+        vec![
+            to(block, &[A, B, C], proposed(open + 1, &eighth, B, at)),
+            held(block, ids[7]),
+        ]
+    );
 
     // THE DECISION ENDS, here by its proposer taking it back: the release
     // goes with it. (A withdrawal takes nothing else out.)
