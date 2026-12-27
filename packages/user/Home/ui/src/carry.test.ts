@@ -617,11 +617,26 @@ describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked
 });
 
 describe("THE DOCK'S OWN PLUGIN (its settings file)", () => {
+    it("keeps the dock's Vault and plugin exchanges binary", async () => {
+        const { carry, posted } = made();
+        const data = new Uint8Array([0, 255, 1]);
+        const sealed = carry.sealBytes("seal", "direct-installs", data, "alice");
+        expect(posted.at(-1)).toMatchObject({ channel: "dock", action: "seal", data });
+        carry.back(back("dock", { kind: "seal", id: 101, ok: true, data }));
+        expect(await sealed).toBe(data);
+        const saved = carry.askHome("save_direct_installs", data);
+        expect(posted.at(-1)).toMatchObject({ channel: "dock/home", action: "call", args: data });
+        carry.back(back("dock/home", { kind: "reply", id: 1, ok: true, packed: data, json: "" }));
+        expect(await saved).toBe(data);
+        const malformed = carry.askHome("direct_installs", data);
+        carry.back(back("dock/home", { kind: "reply", id: 2, ok: true, json: "[]" }));
+        await expect(malformed).rejects.toThrow();
+    });
     it("is asked on a channel that names no view: the dock's page is that app's page by its origin", async () => {
         const { carry, posted } = made();
         void carry.ask("home", "settings_read").catch(() => undefined);
         expect(posted).toEqual([
-            { type: REQUEST, channel: "dock/home", action: "open" },
+            { type: REQUEST, channel: "dock/home", action: "open", packed: true },
             { type: REQUEST, channel: "dock/home", action: "call", id: 1, method: "settings_read", args: "{}" },
         ]);
     });

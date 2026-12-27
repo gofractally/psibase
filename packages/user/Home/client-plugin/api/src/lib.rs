@@ -1,7 +1,7 @@
 //! The interface of the dock's client plugin (`home`'s
 //! `/client/client-plugin.wasm`).
 //!
-//! The dock keeps ONE thing for an account: its settings (how things
+//! The dock keeps settings (how things
 //! look, the favourites), as every app keeps its settings: a file in the
 //! user's own files, `@<user>/apps/home/preferences`, whose bytes the
 //! vault sealed (common-lib `settings.ts`). This plugin is how the dock's
@@ -11,7 +11,8 @@
 //!
 //! The bytes are whatever the page hands over: the vault's sealed bytes.
 //! Nothing here seals, opens or reads them, and no key is anywhere near.
-//! Both methods are for the dock's own page and no other caller.
+//! The direct install list is sealed separately and lives in a shared
+//! client table. Only the dock's own page may access either setting.
 
 use psibase_client_plugin::interface;
 
@@ -37,5 +38,23 @@ interface! {
         /// dock has no folder in the user's files the error's kind is
         /// [`NO_FOLDER`].
         fn settings_write(bytes: Vec<u8>);
+
+        /// Vault ciphertext for the current account. Empty for a new account.
+        fn direct_installs(account: String) -> Vec<u8>;
+        /// Compare and exchange the sealed list without a network transaction.
+        fn save_direct_installs(account: String, previous: Vec<u8>, sealed: Vec<u8>) -> bool;
+        /// Invalidate the dock's list when a device delivers a new version.
+        fn shared_changed(table: String, keys: Vec<Vec<u8>>);
+    }
+}
+
+pub mod events {
+    use super::*;
+
+    interface! {
+        pub trait Api = "home.events" {
+            /// The signed-in dock should reread its private app list.
+            fn installs_changed();
+        }
     }
 }
