@@ -61,8 +61,9 @@ namespace LocalService
       // THE PAGE THAT OPENED THE SOCKET (gofractally/psibase#3424): the
       // Origin header of the opening request as it came, which a browser
       // writes and a page cannot. Empty: the request named none (a client
-      // that is no browser). A query on the socket is a request of that
-      // page, and says so with this.
+      // that is no browser). What a message on the socket asks of a
+      // service, by a query or by a subscribe, is asked by that page, and
+      // is held to the rule between two apps' hosts by this.
       std::string origin;
       // One entry per service
       std::vector<psibase::UiEventFilter> filters;
@@ -180,7 +181,10 @@ namespace LocalService
    /// Where the socket is closed nothing else is said on it first. What
    /// comes before the token is looked at stays before it and closes the
    /// socket as it did: a message that is not this record, and a query
-   /// over the sizes above.
+   /// over the sizes above. One more refusal comes before the token is
+   /// looked at, in the shape of 4 and under a code of its own: of a
+   /// message that asks a service the page that opened the socket may
+   /// not ask (`betweenHostsCode`, below).
    ///
    /// 8. A SOCKET'S SIGN-IN ENDS WHEN ITS TOKEN ENDS
    ///    (gofractally/psibase#3381). The socket is held to ONE token: the
@@ -252,6 +256,17 @@ namespace LocalService
    inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
    inline constexpr std::uint16_t    tokenNotTakenStatus = 401;
 
+   /// THE CLOSE CODE OF A MESSAGE THAT THE RULE BETWEEN TWO APPS' HOSTS
+   /// REFUSES and that carries no query (gofractally/psibase#3424; the
+   /// rule is at XEvents, below: "WHAT A PAGE MAY ASK OVER ITS SOCKET").
+   /// The close frame's reason is the words a request of that page is
+   /// refused with (SystemService::http_detail::betweenHostsRefusal, as
+   /// the chain's HTTP service gives them, and no more of them than the
+   /// 123 bytes a close frame holds). Not `tokenNotTakenCode`: that one
+   /// tells a page to sign in again, and no sign-in changes what a page
+   /// may ask.
+   inline constexpr std::uint16_t betweenHostsCode = 4403;
+
    /// A message from the client: binary, this record packed (pssz), with
    /// one or more of the members. They are applied in the order listed
    /// here. Both ends have the types and nothing on this socket is JSON:
@@ -284,14 +299,20 @@ namespace LocalService
       /// may be many of these messages over the life of a socket, one as
       /// each app's query is made. If the token the socket keeps is no
       /// longer a session nothing is subscribed to: the socket is closed
-      /// (`tokenNotTakenCode`).
+      /// (`tokenNotTakenCode`). If the page that opened the socket may
+      /// not ask one of the services, nothing is subscribed to either:
+      /// the message is refused whole, and without a query the socket is
+      /// closed (`betweenHostsCode`).
       std::optional<std::vector<EventFilterRequest>> subscribe;
       /// A query, and with it the subscription to what changes its answer.
       /// It replaces what the socket had subscribed to of that service.
       /// If the token the socket keeps is no longer a session the query is
       /// not answered: the socket is closed (`tokenNotTakenCode`). If the
       /// message brings a token of its own that is no session, the query
-      /// is answered `tokenNotTakenStatus` and starts no subscription.
+      /// is answered `tokenNotTakenStatus` and starts no subscription. If
+      /// the page that opened the socket may not ask a service the
+      /// message names, the query is answered 403 and starts no
+      /// subscription (`betweenHostsCode`).
       std::optional<EventQueryRequest> query;
       PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe, query)
    };
@@ -332,34 +353,52 @@ namespace LocalService
    /// opens (gofractally/psibase#3386), and not a token in the
    /// Authorization header. So a socket that reads as somebody holds that
    /// somebody's token. A socket that has sent no token reads as nobody:
-   /// public events only. That is what an app's page gets if it opens one
-   /// itself, since a page has no token.
+   /// public events only. That is what an app's page gets of its OWN
+   /// service if it opens one itself, since a page has no token (of
+   /// another app's service it gets nothing: below).
    /// What an app may read of the user's services is decided by the
    /// supervisor, which owns the signed-in socket.
    ///
-   /// WHAT A PAGE MAY ASK OVER ITS SOCKET (gofractally/psibase#3424). A
-   /// `query` is a request to the service it names, made by the page
-   /// that opened the socket, and it is held to what that page's own
-   /// request to the service's host is held to. This service keeps the
-   /// Origin of the request that opened the socket and names it on the
-   /// request it builds for a query; the chain's HTTP service asks the
-   /// one rule between two apps' hosts of it
-   /// (SystemService::http_detail::betweenHosts), as it does of a request
-   /// that comes by itself. So a query from a page of one app's host to
-   /// ANOTHER app's service is answered 403 in the ordinary answer frame,
-   /// in the words a request of that page is refused with, whatever token
-   /// the socket has and where it has none. The socket stays open. What
-   /// that rule lets through is let through here: the service's own
-   /// page, the supervisor's pages and the node's own services' pages
-   /// (which act for the person at every app), and a socket that names
-   /// no page at all (a client that is no browser).
+   /// WHAT A PAGE MAY ASK OVER ITS SOCKET (gofractally/psibase#3424).
+   /// What a message asks of a service is asked by the page that opened
+   /// the socket, and is held to what that page's own request to the
+   /// service's host is held to: the one rule between two apps' hosts
+   /// (SystemService::http_detail::betweenHosts). A `query` is a request
+   /// to the service it names. A `subscribe`, and the subscription a
+   /// query starts, ask for the service's events as the socket's account:
+   /// that service's data for the account, which a page of another app's
+   /// host is not to have for a token. This service keeps the Origin of
+   /// the request that opened the socket, and of every service a message
+   /// names in its `query` or in its `subscribe` it asks the chain's HTTP
+   /// service, which holds the rule (HttpServer::hostsRefusal, by way of
+   /// x-http). It reads no rule itself.
    ///
-   /// NOT HELD TO THAT RULE: A FILTER. What a socket is sent of a
-   /// service's events goes by who the socket is (its token) and not by
-   /// the page that opened it, for a `subscribe` and for the filter a
-   /// query makes, a refused query too. Whether a page of one app's host
-   /// should be sent another app's events as the account is asked in the
-   /// same issue and not decided.
+   /// A MESSAGE THAT NAMES A SERVICE THE RULE REFUSES THE PAGE IS REFUSED
+   /// WHOLE, in the shape of 4 above (`tokenNotTakenCode`), so that the
+   /// socket has one way of refusing a message. Nothing of it is applied:
+   /// no filter is made or replaced, an `unsubscribe` in it is not done,
+   /// and a `token` in it is not taken (it is not looked at: this
+   /// refusal comes before 2 to 7). Then:
+   /// - if the message carries a `query`, the query is answered in the
+   ///   ordinary answer frame (`QueryResult`), under its own `sub` and
+   ///   with the head block: the status 403 and, as the body, the words
+   ///   a request of that page is refused with. The socket stays open,
+   ///   and what the page asks of its own service on it is answered;
+   /// - if it carries no query, the socket is closed, with the close
+   ///   frame's code `betweenHostsCode` and those words as its reason.
+   /// The refusal does not go by the token: a socket that has said none
+   /// is refused the same. It is not read as nobody instead: a page that
+   /// gave a token and was sent public events only could not tell.
+   ///
+   /// What the rule lets through is let through here: the service's own
+   /// page, the supervisor's pages and the node's own services' pages
+   /// (which act for the person at every app), every page that asks the
+   /// supervisor's service, and a socket that names no page at all (a
+   /// client that is no browser), for which nothing is asked. An
+   /// `unsubscribe` asks nothing of a service and is not held to the
+   /// rule. (The chain's HTTP service asks the same rule of the request
+   /// a query is answered from, HttpServer::query: a road that answers a
+   /// request holds the rule itself, whoever calls it.)
    ///
    /// On a node that keeps no events (psinode --ui-events off) the socket
    /// is closed when it asks for a subscription.

@@ -1100,6 +1100,17 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   changes the answer from the next block on ("a query, and with it the
   subscription"). The service does not evaluate anything per block per
   socket: the page applies the events to what it holds.
+* **What a page may ask** (gofractally/psibase#3424). `x-events` keeps the
+  `Origin` of the request that opened the socket. Of every service a
+  message names in its `query` or its `subscribe` it asks the chain's HTTP
+  service whether the rule between two apps' hosts refuses that page
+  (`hostsRefusal`, by way of `x-http`; `x-events` reads no rule). A
+  message that names a refused one is refused whole, before its token is
+  looked at: with a query, the query is answered 403 in the rule's words
+  and the socket stays open; with none, the socket is closed, `4403` and
+  those words. No filter is made, so the hub is told nothing. A socket
+  that names no page is asked nothing. All of it is in the wasm services:
+  neither node program has a part in it.
 
 **What the Rust node has of it** (since gofractally/psibase#2389, gap b):
 the history indexer on the node, the hub with a dispatch thread, the

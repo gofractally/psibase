@@ -222,6 +222,15 @@ namespace LocalService
       /// to the chain's HTTP service.
       std::optional<psibase::HttpReply> query(psibase::HttpRequest request);
 
+      /// Whether the rule between two apps' hosts refuses the page that
+      /// `request` names in its `Origin` the host of `target`, and with
+      /// what (gofractally/psibase#3424): the chain's HTTP service's
+      /// answer (HttpServer::hostsRefusal), passed on as it comes. Called
+      /// by x-events, for what a message on its socket asks of a service,
+      /// by the road its queries take.
+      std::optional<psibase::HttpReply> hostsRefusal(psibase::HttpRequest   request,
+                                                     psibase::AccountNumber target);
+
       /// Whether this node answers only requests it can bill to somebody
       /// (gofractally/psibase#2285). Called by x-events, whose socket is
       /// not a request the chain's HTTP service sees and has to be held to
@@ -250,6 +259,7 @@ namespace LocalService
                 method(rootHost, attr(host, utf8)),
                 method(serveSys, request, socket),
                 method(query, request),
+                method(hostsRefusal, request, target),
                 method(identityRequired),
                 method(startSession),
                 method(isSecure, socket))

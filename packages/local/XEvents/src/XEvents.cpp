@@ -145,6 +145,55 @@ namespace
                                  .status = tokenNotTakenStatus,
                                  .body{tokenNotTakenReason.begin(), tokenNotTakenReason.end()}});
    }
+
+   // WHAT THE RULE BETWEEN TWO APPS' HOSTS SAYS OF THE PAGE THAT OPENED
+   // THE SOCKET ASKING `service` (gofractally/psibase#3424): the answer a
+   // request of that page to the service's host is refused with, or
+   // nothing where the rule lets it through. The chain's HTTP service is
+   // asked, which holds the rule in its one place
+   // (HttpServer::hostsRefusal, by way of x-http): nothing of the rule is
+   // read here. The page is named as a browser names it, in `Origin`; the
+   // host is the one the socket was opened at, for the network's root.
+   std::optional<HttpReply> askedBetweenHosts(const EventSocket& socket, AccountNumber service)
+   {
+      return to<XHttp>().hostsRefusal(
+          HttpRequest{
+              .host    = socket.host,
+              .method  = "GET",
+              .target  = "/",
+              .headers = {{"origin", socket.origin}},
+          },
+          service);
+   }
+
+   // A MESSAGE THAT THE RULE BETWEEN TWO APPS' HOSTS REFUSES IS REFUSED
+   // WHOLE (XEvents.hpp, betweenHostsCode), in the shape a message whose
+   // token the node does not take is refused in. Where it asks a query,
+   // the query is answered what the page's own request is (`refusal`:
+   // 403 and the rule's words) and the socket stays open. Where it asks
+   // none, the socket is closed and told why: this service's code for
+   // it, and those words as the reason. The caller returns at once,
+   // having applied nothing of the message.
+   void refuseBetweenHosts(std::int32_t              socket,
+                           const EventSocketRequest& request,
+                           HttpReply                 refusal)
+   {
+      if (request.query)
+         return answer(socket, QueryResult{.sub    = request.query->sub,
+                                           .block  = headBlock(),
+                                           .status = static_cast<std::uint16_t>(refusal.status),
+                                           .body   = std::move(refusal.body)});
+      // A close frame's reason is at most `maxCloseReason` bytes of UTF-8,
+      // and the node refuses the call for more: what is over is left out,
+      // from the first byte of a character on.
+      std::string_view words{refusal.body.data(), refusal.body.size()};
+      auto             size = std::min(words.size(), maxCloseReason);
+      while (size > 0 && size < words.size() &&
+             (static_cast<unsigned char>(words[size]) & 0xc0) == 0x80)
+         --size;
+      to<XHttp>().send(socket, closePayload(betweenHostsCode, words.substr(0, size)),
+                       WebSocketFlags::close);
+   }
 }  // namespace
 
 auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> socket)
@@ -178,10 +227,10 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    // be kept for as long as the socket lives.
    // THE PAGE THAT OPENED THE SOCKET IS KEPT (gofractally/psibase#3424):
    // the Origin of this request, which a browser writes and a page cannot.
-   // Not for who the socket is. A query on the socket is a request of
-   // that page to the service it names, and is held to what the page's
-   // own request there is held to (recv). A client that names no origin
-   // is no page.
+   // Not for who the socket is. What a message on the socket asks of a
+   // service, by a query or by a subscribe, is asked by that page, and is
+   // held to what the page's own request to that service's host is held
+   // to (recv). A client that names no origin is no page.
    std::string origin;
    if (auto named = request.getHeader("origin"))
       origin = std::string{*named};
@@ -228,6 +277,46 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    {
       to<XHttp>().asyncClose(socket);
       return;
+   }
+   // WHAT A PAGE MAY ASK (XEvents.hpp, "WHAT A PAGE MAY ASK OVER ITS
+   // SOCKET"; gofractally/psibase#3424). A query is a request of the page
+   // that opened the socket to the service it names, and a subscribe asks
+   // for that service's events as the socket's account. Both are held to
+   // the rule between two apps' hosts, as that page's own request to the
+   // service's host is: the chain's HTTP service is asked of every
+   // service the message names in either. A message that names one the
+   // rule refuses the page is REFUSED WHOLE, and BEFORE ITS TOKEN IS
+   // LOOKED AT: this comes first of all that a message asks, so nothing
+   // of the message has been applied. An `unsubscribe` asks nothing of a
+   // service, and names what it likes. A socket that names no page (a
+   // client that is no browser) is not what the rule is about: nothing is
+   // asked for it.
+   if (!row->origin.empty() && (request.query || request.subscribe))
+   {
+      // Each service once. More of them than a socket may hold filters of
+      // is refused in the words it is refused in below, before anything
+      // is asked of another service.
+      std::vector<AccountNumber> named;
+      auto                       name = [&](AccountNumber service)
+      {
+         if (std::find(named.begin(), named.end(), service) != named.end())
+            return;
+         check(named.size() < maxUiEventFilters, "Too many subscriptions");
+         named.push_back(service);
+      };
+      if (request.query)
+         name(request.query->service);
+      if (request.subscribe)
+         for (const auto& filter : *request.subscribe)
+            name(filter.service);
+      for (auto service : named)
+      {
+         if (auto refusal = askedBetweenHosts(*row, service))
+         {
+            refuseBetweenHosts(socket, request, std::move(*refusal));
+            return;
+         }
+      }
    }
    // To tell whether this message changed what the node is given for
    // the socket
@@ -411,11 +500,12 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       // request names it, as a browser names the page of a request that
       // comes by itself. The chain's HTTP service holds the query to the
       // rule between two apps' hosts by it (HttpServer::query, which asks
-      // http_detail::betweenHosts as serve does): a page of one app's host
-      // that asks another app's service is answered 403 there, whatever
-      // token the socket has. The rule is read in that one place and not
-      // here. Nothing else of the opening request is passed on, and a
-      // client's message cannot name an origin.
+      // http_detail::betweenHosts as serve does): a road that answers a
+      // request holds the rule itself, whoever calls it. (This message
+      // was asked the same above, before anything of it was applied, so a
+      // refusal is not expected from here.) The rule is read in that one
+      // place and not here. Nothing else of the opening request is passed
+      // on, and a client's message cannot name an origin.
       if (!row->origin.empty())
          http.headers.push_back({"origin", row->origin});
       auto reply = to<XHttp>().query(std::move(http));

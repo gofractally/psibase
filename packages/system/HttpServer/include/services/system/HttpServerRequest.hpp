@@ -619,7 +619,9 @@ namespace SystemService::http_detail
    /// decides it; the chain's HTTP service answers such a request 403, and
    /// x-http charges it to no account. A query over the events socket is
    /// asked the same (HttpServer::query): it is a request of the page that
-   /// opened the socket, whose origin x-events names on it.
+   /// opened the socket, whose origin x-events names on it. So is what a
+   /// message on that socket asks of a service's events, before anything
+   /// of the message is applied (HttpServer::hostsRefusal).
    ///
    /// What is let through:
    ///  - every request to the supervisor's host (every app embeds its
