@@ -3,6 +3,10 @@
 // microseconds. The bytes of a header as this program packs it, and what its
 // readers make of a status row that a node wrote before the change: no chain
 // or stored block of before is to be read as one of after.
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There
+// a refusal ends the program instead of throwing, so the lines that expect
+// one are the native build's alone (#ifndef COMPILING_WASM).
 
 #include <psibase/block.hpp>
 #include <psibase/exactPssz.hpp>
@@ -178,9 +182,12 @@ TEST_CASE("block time: the header's fixed part is 152 bytes, 4 of them the time"
 // place, with another of PSSZ's refusals).
 TEST_CASE("block time: a header or a status row of before the change is not read as one of now")
 {
+#ifndef COMPILING_WASM
    const std::string_view refusal = "pssz: invalid record payload offset";
-   auto                   trusted = [](const auto& bytes, auto&& read) -> std::string
+#endif
+   auto trusted = [](const auto& bytes, auto&& read) -> std::string
    {
+#ifndef COMPILING_WASM
       try
       {
          read(psio::trusted{std::span<const char>{bytes}});
@@ -189,8 +196,13 @@ TEST_CASE("block time: a header or a status row of before the change is not read
       {
          return e.what();
       }
+#else
+      // (the wasm build gives it only bytes that are read)
+      read(psio::trusted{std::span<const char>{bytes}});
+#endif
       return "(read)";
    };
+#ifndef COMPILING_WASM
    for (int shape = 0; shape < 16; ++shape)
    {
       auto header = headerBefore(9, newYear, true);
@@ -244,6 +256,7 @@ TEST_CASE("block time: a header or a status row of before the change is not read
          high(tail);
       CHECK(takenHigh == 0);
    }
+#endif
    // The status row: with and without a head, hashes of zeros or not, the
    // head's header with a previousDelta or not, `debug` there or not
    for (int shape = 0; shape < 16; ++shape)
@@ -256,7 +269,9 @@ TEST_CASE("block time: a header or a status row of before the change is not read
       REQUIRE(psio::validate_pssz<StatusBefore>(std::span<const char>{bytes}).ok());
       CHECK_FALSE(psio::validate_pssz<StatusRow>(std::span<const char>{bytes}).ok());
       CHECK_FALSE(isExactPssz<StatusRow>(bytes));
+#ifndef COMPILING_WASM
       CHECK(trusted(bytes, [](auto b) { (void)psio::from_pssz<StatusRow>(b); }) == refusal);
+#endif
    }
    // (the row as it is now reads, by the same three)
    {

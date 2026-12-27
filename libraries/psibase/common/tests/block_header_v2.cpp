@@ -3,6 +3,10 @@
 // doc/consensus/vectors/block-header-v2.json, which the Rust node makes and
 // reads (rust/node/psinode-net/tests/block_header_v2.rs). Each case is a
 // header's PSSZ, the bytes its id is the hash of, and the id.
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There
+// a refusal ends the program instead of throwing, so the lines that expect
+// one are the native build's alone (#ifndef COMPILING_WASM).
 
 #include <psibase/block.hpp>
 #include <psibase/nativeTables.hpp>
@@ -126,10 +130,13 @@ TEST_CASE("block header v2: deployment roots are signed", "[block][header-v2]")
       CHECK(BlockInfo{header}.blockId == id);
       header.deploymentRoot.reset();
       CHECK(BlockInfo{header}.blockId != id);
+#ifndef COMPILING_WASM
       CHECK_THROWS(headerWithoutAuthCode(std::span<const char>{packed}.first(packed.size() - 1)));
+#endif
    }
 }
 
+#ifndef COMPILING_WASM
 TEST_CASE("block header v2: bytes that are not a header are refused", "[block][header-v2]")
 {
    auto        doc    = loadVectors();
@@ -145,6 +152,7 @@ TEST_CASE("block header v2: bytes that are not a header are refused", "[block][h
    longer.push_back(0);
    CHECK_THROWS(headerWithoutAuthCode(longer));
 }
+#endif
 
 // The head of a status row is found where the packing puts it, and its
 // id is of the header's bytes as the row has them (P of
@@ -196,6 +204,7 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
       none.head.reset();
       CHECK(!packedStatusHead(psio::to_pssz(none)).has_value());
    }
+#ifndef COMPILING_WASM
    // (cut anywhere, it is a head, no head or a refusal: nothing outside
    // the bytes is read)
    for (std::size_t cut = 0; cut < packed.size(); ++cut)
@@ -215,6 +224,7 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
          CHECK(std::string(e.what()) == "the bytes are not those of a status row");
       }
    }
+#endif
 
    // P: the id is of the header's bytes as the row has them. A row whose
    // head's header has four more places, each holding nothing, reads
@@ -257,8 +267,10 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
    REQUIRE(found.has_value());
    CHECK(bytesOf(found->header) == longer);
    CHECK(found->blockId == id);
+#ifndef COMPILING_WASM
    // (the bytes the row holds are no header's, L3, and have no id)
    CHECK_THROWS(packedHeaderBlockId(found->header));
+#endif
    // What the strict reader of a row a block writes says of such a row
    // (the write check of the status row, and of a delta's record of it)
    CHECK(!psio::validate_strict<StatusRow>(psio::pssz{}, std::span<const char>{other}).ok());

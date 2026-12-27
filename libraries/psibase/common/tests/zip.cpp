@@ -6,6 +6,10 @@
 // The two zip64 records are there when a value does not fit the end record: more than 65535
 // files, or a central directory whose size or offset needs more than 32 bits. The end record
 // then holds 0xffff or 0xffffffff in that field, which says "read it from the zip64 record".
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There a refusal ends the
+// program instead of throwing, so the lines that expect one are the native build's alone
+// (#ifndef COMPILING_WASM).
 
 #include <psibase/zip.hpp>
 
@@ -248,6 +252,7 @@ TEST_CASE("zip: an archive of more than 65535 files", "[zip][zip64]")
 TEST_CASE("zip: a zip64 end record that is not where its locator says is refused", "[zip][zip64]")
 {
    auto b = body(twoFiles);
+#ifndef COMPILING_WASM
    SECTION("bytes between the zip64 record and its locator")
    {
       // The record is not taken, and the end record alone does not say where the central
@@ -255,13 +260,16 @@ TEST_CASE("zip: a zip64 end record that is not where its locator says is refused
       CHECK_THROWS(listing(zip64Archive(b, inZip64Record16, inZip64Record32, inZip64Record32, {},
                                         std::string(4, '\0'))));
    }
+#endif
    SECTION("a locator that points behind itself")
    {
       auto        at      = b.bytes.size();
       std::string archive = b.bytes + zip64EndRecord(b);
       archive += zip64Locator(archive.size() + 1);
       archive += endRecord(inZip64Record16, inZip64Record32, inZip64Record32);
+#ifndef COMPILING_WASM
       CHECK_THROWS(listing(archive));
+#endif
       // and the same bytes with the locator pointing at the record are an archive
       archive = b.bytes + zip64EndRecord(b) + zip64Locator(at) +
                 endRecord(inZip64Record16, inZip64Record32, inZip64Record32);

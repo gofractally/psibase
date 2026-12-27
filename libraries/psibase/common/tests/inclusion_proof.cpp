@@ -9,7 +9,12 @@
 // The cases are also doc/consensus/vectors/inclusion-proof.json, which the
 // readers in other languages are held to: this test writes the file's
 // text and requires the file to be that text
-// (PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 writes it again).
+// (PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 writes it again: see the last
+// test for which file that is in each build).
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There
+// a refusal ends the program instead of throwing, so the lines that expect
+// one are the native build's alone (#ifndef COMPILING_WASM).
 
 #include <services/system/BlockProofRow.hpp>
 #include <services/system/InclusionProof.hpp>
@@ -546,11 +551,13 @@ TEST_CASE("A proof made from a block's tree is the record built by hand, and pro
       const TransactionTreeLevels tree(c.header.previous, c.leaves);
       const auto proof = makeInclusionProof(tree, c.place, c.subjective, c.proofHash, c.headerBytes);
       CHECK(proof == c.expected);
+#ifndef COMPILING_WASM
       // A place the tree does not have: no proof is made for it
       const auto count = static_cast<std::uint32_t>(c.leaves.size());
       CHECK_THROWS(makeInclusionProof(tree, count, c.subjective, c.proofHash, c.headerBytes));
       CHECK_THROWS(
           makeInclusionProof(tree, 0xffffffffu, c.subjective, c.proofHash, c.headerBytes));
+#endif
       // The bytes of the header are the bytes the block's id is the hash
       // of: no code of auth services, and a header a reader can unpack
       CHECK(headerWithoutAuthCode(c.headerBytes) == c.headerBytes);
@@ -1112,6 +1119,15 @@ TEST_CASE("A row that is not a stored block gives no proof, and nothing aborts",
    }
 }
 
+// The native program reads, and with the variable writes, the tree's file
+// (doc/consensus/vectors/inclusion-proof.json). The wasm program reads and
+// writes the build's copy of it,
+// psibase-common-tests-vectors/inclusion-proof.json in the build directory.
+// To make the tree's file again where only the wasm program is built: in the
+// build directory, run the tester on psibase-common-tests.wasm with
+// PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 in its environment, and copy that
+// file over the tree's. (A configure of the build puts the tree's file over
+// the copy again.)
 TEST_CASE("The vector file of inclusion proofs is what this test writes", "[inclusion-proof]")
 {
    const std::string path = PSIBASE_INCLUSION_PROOF_VECTORS;
