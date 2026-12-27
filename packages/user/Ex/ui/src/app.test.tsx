@@ -1031,20 +1031,21 @@ describe("the page", () => {
     it("a limit order is at ONE price, the grid price not past the figure typed, and takes nothing beyond it: with the pool at 64,000 a purchase typed at 64,010 takes nothing and waits whole at 63,984.375, and a sale typed at 63,990 waits whole at 64,062.50; the lines say so before the press, and the limit sent is that grid price", async () => {
         const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
         const { field, press, until } = orderForm(doc);
-        /** Before the press: the lines' places, where the order rests, what it pays or brings, its fee. */
-        const lines = () => [lineIds(doc), saidAt(doc, "#rests"), saidAt(doc, "#est"), saidAt(doc, "#fee")];
+        /** Before the press: the lines' places, where the order rests, what it pays or brings, its fee's label and its fee. */
+        const lines = () => [lineIds(doc), saidAt(doc, "#rests"), saidAt(doc, "#est"), saidAt(doc, "#l-fee"), saidAt(doc, "#fee")];
         await type(field("price"), "64010");
         await type(field("amount"), "0.01");
-        // NOTHING FILLS (no "Fills to", and no fee: an order that only waits pays none) and ALL OF IT WAITS at
-        // 63,984.375: what is paid is the amount at THAT price (0.01 BTC there: 639.84375 USD)
-        expect(lines()).toEqual([["r-avail", "r-rests", "r-est", "r-fee"], "63,984.375", "639.8438 USD", "—"]);
+        // NOTHING FILLS (no "Fills to") and ALL OF IT WAITS at 63,984.375: what is paid is the amount at THAT price
+        // (0.01 BTC there: 639.84375 USD). AN ORDER THAT ONLY WAITS PAYS NO FEE, AND THE LINE SAYS SO: "Fee" with no
+        // rate, and 0 of the token a purchase's fee is charged in (never a dash, which reads as a figure that is missing)
+        expect(lines()).toEqual([["r-avail", "r-rests", "r-est", "r-fee"], "63,984.375", "639.8438 USD", "Fee", "0 USD"]);
         await press("#go");
         await until(() => placed.mock.calls.length === 1 && field("amount").value === "");
         await press(".sides .s");
         await type(field("price"), "63990");
         await type(field("amount"), "0.01");
-        // (the sale: 0.01 BTC at 64,062.50 brings 640.625 USD)
-        expect(lines()).toEqual([["r-avail", "r-rests", "r-est", "r-fee"], "64,062.50", "640.625 USD", "—"]);
+        // (the sale: 0.01 BTC at 64,062.50 brings 640.625 USD; its fee of nothing is of the token a sale's fee is charged in)
+        expect(lines()).toEqual([["r-avail", "r-rests", "r-est", "r-fee"], "64,062.50", "640.625 USD", "Fee", "0 BTC"]);
         await press("#go");
         await until(() => placed.mock.calls.length === 2);
         // THE LIMIT SENT is the grid price (819 and 820 * 2^-7 quote atoms a base atom), not the figure typed

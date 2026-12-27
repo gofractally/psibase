@@ -190,6 +190,17 @@ export function marketPrice(m: { pool: Pair; last: Ratio | null; base: { precisi
     return { pool, last, decimals, text: write(last), write, scale: (price) => BigInt(write(price).replace(/\D/g, "") || "0") };
 } // prettier-ignore
 export const pct = (ppm: number): string => (ppm / 1e4).toFixed(2) + "%";
+/**
+ * A SHARE OF WHAT A LOAN HAS WON OR LOST, for reading: the plugin's millionths (the size, and whether it is a loss) as
+ * hundredths of a percent, ROUNDED TO THE NEAREST, a half away from nothing: 65,690 lost reads "−6.57%", 65,650 won
+ * "+6.57%", 65,649 won "+6.56%", and 50 lost "−0.01%". A SHARE THAT ROUNDS TO NOTHING HAS NO SIGN ("0.00%", never
+ * "−0.00%"), and `nothing` says so: its place then writes it in no colour of a gain or of a loss. EXACT: whole-number
+ * arithmetic. (A margin level, and every figure with a safe side, is cut and not rounded: not this one.)
+ */
+export const share = (ppm: number, loss: boolean): { says: string; nothing: boolean } => {
+    const hundredths = Math.floor((ppm + 50) / 100), nothing = hundredths === 0; // prettier-ignore
+    return { says: `${nothing ? "" : loss ? "−" : "+"}${Math.floor(hundredths / 100)}.${String(hundredths % 100).padStart(2, "0")}%`, nothing };
+};
 
 // TIMES ARE THE PERSON'S OWN: every time shown is in the device's time zone and written the device's way (a day as
 // "Dec 19", an hour as "2:03 PM" or "14:03", whichever the device says). No time on the page is in another zone, and

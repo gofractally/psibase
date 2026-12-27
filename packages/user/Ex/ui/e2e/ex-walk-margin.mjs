@@ -115,11 +115,11 @@ const exact = (amount, places) => {
 };
 const pct = (ppm) => `${(ppm / 1e4).toFixed(2)}%`;
 const times = (ppm) => `${(Math.floor(ppm / 1e4 + 1e-6) / 100).toFixed(2)}x`;
-/** What a loan has won or lost as the page writes it, of the model's tool's figure (`profit` of what an account owes: quote atoms, a loss where it says so, the share in millionths; null: no figure). `places`, `name`: the quote token's. */
+/** What a loan has won or lost as the page writes it, of the model's tool's figure (`profit` of what an account owes: quote atoms, a loss where it says so, the share in millionths; null: no figure). `places`, `name`: the quote token's. THE SHARE IS TO THE NEAREST HUNDREDTH OF A PERCENT, a half away from nothing; one that rounds to nothing has no sign. */
 const wonOrLost = (profit, places, name) => {
     if (!profit) return "—";
-    const sign = profit.loss ? "−" : "+";
-    return `${profit.loss ? "▼" : "▲"} ${sign}${reads(profit.amount, places, 2)} ${name} ${sign}${(Math.floor(profit.ppm / 100) / 100).toFixed(2)}%`;
+    const sign = profit.loss ? "−" : "+", hundredths = Math.floor((Number(profit.ppm) + 50) / 100); // prettier-ignore
+    return `${profit.loss ? "▼" : "▲"} ${sign}${reads(profit.amount, places, 2)} ${name} ${hundredths === 0 ? "" : sign}${Math.floor(hundredths / 100)}.${String(hundredths % 100).padStart(2, "0")}%`;
 };
 /** A price (argent atoms an aurum atom, as two amounts) with the market's places. */
 const priced = (pair, places) => (Number(pair.quote) / Number(pair.base) / SCALE).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
@@ -706,7 +706,8 @@ try {
             check(would.answer.refused === null, `the walk's own order is refused by the model: ${would.answer.refused}`);
             const after = would.of(who).owes, result = would.answer.result; // prettier-ignore
             const before = {
-                borrows: await shows(p, `${N}'s order: Borrows`, () => x.text("#borrows [data-owed]"), `${reads(result.borrowed, PQ)} ${called[1]}`),
+                // (what the order borrows is an exact amount of the order: to the token's last unit, as what it pays is)
+                borrows: await shows(p, `${N}'s order: Borrows`, () => x.text("#borrows [data-owed]"), `${exact(result.borrowed, PQ)} ${called[1]}`),
                 rate: await shows(p, `${N}'s order: the rate of what it borrows`, () => x.text("#borrows [data-apr]"), `@ ${pct(after.ratePpm)} APR`),
                 owed: await shows(p, `${N}'s order: Owed after`, () => x.text("#owedafter [data-owed]"), `≈ ${reads(after.amount, PQ)} ${called[1]}`),
                 level: await shows(p, `${N}'s order: Margin level after`, () => x.text("#mafter b"), times(after.levelBefore)),

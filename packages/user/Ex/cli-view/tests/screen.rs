@@ -4171,8 +4171,9 @@ fn told(open: &mut Open) -> serde_json::Value {
 
 /// WHAT THE LOAN HAS WON OR LOST, THE SCREEN'S LINES of market 1 from what the plugin says of the loan, by
 /// this test's own hand: the page's "Profit / loss", a shape and a sign, the amount in USD (2 decimals), and
-/// the same in hundredths of a percent, cut; under it what the figure counts, in the words of the page's tip.
-/// Where the plugin says none: the one line, with a dash.
+/// the same in hundredths of a percent, to the nearest (a half away from nothing; one that rounds to nothing
+/// has no sign); under it what the figure counts, in the words of the page's tip. Where the plugin says none:
+/// the one line, with a dash.
 fn profit_lines(owes: &serde_json::Value) -> Vec<String> {
     let p = &owes["profit"];
     if p.is_null() {
@@ -4182,16 +4183,51 @@ fn profit_lines(owes: &serde_json::Value) -> Vec<String> {
         true => ("▼", "−"),
         false => ("▲", "+"),
     };
-    let ppm = figure(&p["ppm"]);
+    let hundredths = (figure(&p["ppm"]) + 50) / 100;
+    let share = match hundredths {
+        0 => "0.00%".to_string(),
+        h => format!("{sign}{}.{:02}%", h / 100, h % 100),
+    };
     vec![
         format!(
-            "Profit / loss {shape} {sign}{} USD {sign}{}.{:02}%",
+            "Profit / loss {shape} {sign}{} USD {share}",
             model::amount(figure(&p["amount"]), 2, 2),
-            ppm / 10_000,
-            ppm % 10_000 / 100
         ),
         "Interest so far counted in, the closing fee left out".to_string(),
     ]
+}
+
+/// A SHARE OF PROFIT OR LOSS IS SAID TO THE NEAREST HUNDREDTH OF A PERCENT, a half away from nothing, with its
+/// sign: 6.569% lost reads −6.57% (cut, it read −6.56%), 6.565% won +6.57%, 6.5649% won +6.56%, 22.4557%
+/// lost −22.46%, and 0.005% lost −0.01%. The plugin's millionths, written by the screen.
+#[test]
+fn a_share_of_profit_is_said_to_the_nearest_hundredth() {
+    assert_eq!(
+        [
+            model::share(65_690, true),
+            model::share(65_650, false),
+            model::share(65_649, false),
+            model::share(224_557, true),
+            model::share(50, true),
+            model::share(24_000, false),
+        ],
+        ["−6.57%", "+6.57%", "+6.56%", "−22.46%", "−0.01%", "+2.40%"]
+    );
+}
+
+/// A SHARE THAT ROUNDS TO NOTHING HAS NO SIGN: 0.00%, never −0.00% nor +0.00%, of a loss and of a gain,
+/// at nothing and just under half a hundredth.
+#[test]
+fn a_share_that_rounds_to_nothing_has_no_sign() {
+    assert_eq!(
+        [
+            model::share(0, true),
+            model::share(49, true),
+            model::share(0, false),
+            model::share(49, false),
+        ],
+        ["0.00%", "0.00%", "0.00%", "0.00%"]
+    );
 }
 
 /// THE FORCED-COVER PRICE'S LINE of market 1, from what the plugin says of the loan (`owes`), by this test's
