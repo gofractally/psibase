@@ -230,7 +230,9 @@ F1 (or Ctrl-G) is the way home: from any app to the landing page, and from
 the landing page back to the app you came from. It is clpsi's own key: no
 view is sent it. clpsi's bar names the app in front, and the corner at the
 foot the app F1 goes back to, as the home screen's list names it: by the
-name a person reads, not by its account's. Esc is the view's: back one
+name a person reads, not by its account's. So do clpsi's own notices about
+an app (that it could not be opened, that it has no view for a terminal,
+that it was updated on the network). Esc is the view's: back one
 level, and at an app's top
 level out to the landing page (a view that does nothing with Esc twice is
 left by clpsi). The pointer works too: on clpsi's bar, `clpsi` is the home

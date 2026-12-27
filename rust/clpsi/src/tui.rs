@@ -328,7 +328,7 @@ impl App {
                     let runs = vec![
                         line(
                             1,
-                            format!("{service} cannot be shown here"),
+                            about(service, "cannot be shown here"),
                             term::indexed(11),
                             term::style::BOLD,
                         ),
@@ -396,7 +396,7 @@ impl App {
         self.front = None;
         if let Some(home) = self.home.clone() {
             if let Err(error) = self.open(driver, &home) {
-                self.notice = format!("{home} could not be opened: {error:#}");
+                self.notice = not_opened(&home, &error);
                 self.home = None;
             }
         }
@@ -416,7 +416,7 @@ impl App {
         if self.at_home() {
             if let Some(back) = self.back.take() {
                 if let Err(error) = self.open(driver, &back) {
-                    self.notice = format!("{back} could not be opened: {error:#}");
+                    self.notice = not_opened(&back, &error);
                 }
             }
         } else {
@@ -647,9 +647,9 @@ impl App {
             let known = driver.term(self.seat).listed.contains(&app)
                 || self.home.as_deref() == Some(app.as_str());
             if !known {
-                self.notice = format!("{app} has no view for a terminal");
+                self.notice = about(&app, "has no view for a terminal");
             } else if let Err(error) = self.open(driver, &app) {
-                self.notice = format!("{app} could not be opened: {error:#}");
+                self.notice = not_opened(&app, &error);
                 self.go_home(driver);
             }
         }
@@ -697,14 +697,19 @@ impl App {
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                     driver.tell_view(self.seat, &app, "resize", psio::to_pssz(&(cols, rows)));
                     driver.settle();
-                    self.notice = format!(
-                        "{app} was updated on the network: {} started again",
-                        if plugin { "it was" } else { "its view was" }
+                    self.notice = about(
+                        &app,
+                        format_args!(
+                            "was updated on the network: {} started again",
+                            if plugin { "it was" } else { "its view was" }
+                        ),
                     );
                 }
                 Err(error) => {
-                    self.notice =
-                        format!("{app} was updated, and its view does not start: {error:#}")
+                    self.notice = about(
+                        &app,
+                        format_args!("was updated, and its view does not start: {error:#}"),
+                    )
                 }
             }
         }
@@ -1143,7 +1148,7 @@ impl App {
         };
         self.home_selected = index;
         if let Err(error) = self.open(driver, &service) {
-            self.notice = format!("{service} could not be opened: {error:#}");
+            self.notice = not_opened(&service, &error);
             self.front = None;
         }
     }
@@ -1517,6 +1522,17 @@ impl App {
 const HOME_FIRST_ROW: u16 = 3;
 /// The lines the home screen keeps under its list: an empty one and the two of the accounts.
 const HOME_BELOW: u16 = 3;
+
+/// What the client says about an app: the app by the name the list reads
+/// it by, then `what`.
+fn about(app: &str, what: impl std::fmt::Display) -> String {
+    format!("{} {what}", psibase_client_plugin::apps::name_of(app))
+}
+
+/// That an app could not be opened, and why.
+fn not_opened(app: &str, error: &anyhow::Error) -> String {
+    about(app, format_args!("could not be opened: {error:#}"))
+}
 
 /// The account after `current` among those the vault has a key for.
 fn next_account(accounts: &[String], current: &str) -> Option<String> {
@@ -3183,6 +3199,71 @@ mod tests {
             (name.is_some(), on_the_name, app.signin.is_some()),
             (true, false, true),
             "{drawn}"
+        );
+    }
+
+    /// `app` is given with `--dev` from a folder that holds no module: it
+    /// does not open, and nothing is asked of a node for it.
+    fn has_no_module(driver: &mut Driver, home: &crate::driver::tests::OwnHome, app: &str) {
+        driver
+            .apps
+            .dev
+            .insert(app.to_string(), home.0.join("no-module"));
+    }
+
+    /// What the client's notice says before its first colon.
+    fn notice_begins(app: &App) -> String {
+        app.notice.split(':').next().unwrap_or_default().to_string()
+    }
+
+    /// WHAT THE CLIENT SAYS ABOUT AN APP THAT DOES NOT OPEN NAMES IT AS THE
+    /// LIST DOES: the row "Sign-in & security" is pressed and its app has no
+    /// module. THE FAULT: the notice by the account's name.
+    #[test]
+    fn an_app_that_does_not_open_is_named_as_the_list_names_it() {
+        let (mut driver, home, mut app) = at_a_list_of("tui-notice-open", &["auth-sig"], &[]);
+        has_no_module(&mut driver, &home, "auth-sig");
+        let rows = rows_read(&app, &driver);
+        press(&mut app, &mut driver, &["Enter"]);
+        assert_eq!(
+            (rows, notice_begins(&app)),
+            (
+                vec!["  ▸ 1  Sign-in & security".to_string()],
+                "Sign-in & security could not be opened".to_string()
+            )
+        );
+    }
+
+    /// AN APP A VIEW ASKS FOR THAT IS NOT LISTED IS NAMED AS THE LIST WOULD
+    /// NAME IT: the view in front asks, after the person's key, for the
+    /// sign-in app, which this terminal does not list. THE FAULT: the notice
+    /// by the account's name.
+    #[test]
+    fn an_app_asked_for_that_has_no_view_is_named_as_the_list_names_it() {
+        let (mut driver, _plugin, _home, mut app, shop, _bank) = at_two_views("tui-notice-view");
+        press(&mut app, &mut driver, &["x"]);
+        will_ask_to_open(&shop, "auth-sig");
+        poked(&mut app, &mut driver, "shop");
+        assert_eq!(app.notice, "Sign-in & security has no view for a terminal");
+    }
+
+    /// AN APP THAT WAS UPDATED ON THE NETWORK AND WHOSE VIEW DOES NOT START
+    /// IS NAMED AS THE LIST NAMES IT: the sign-in app is open, its plugin
+    /// was started again, and its view has no module now. THE FAULT: the
+    /// notice by the account's name.
+    #[test]
+    fn an_app_updated_whose_view_does_not_start_is_named_as_the_list_names_it() {
+        let listed = ["auth-sig"];
+        let (mut driver, home, mut app) = at_a_list_of("tui-notice-updated", &listed, &listed);
+        has_no_module(&mut driver, &home, "auth-sig");
+        driver
+            .terminal(1)
+            .restarted
+            .push_back(("auth-sig".to_string(), true));
+        app.settle(&mut driver);
+        assert_eq!(
+            notice_begins(&app),
+            "Sign-in & security was updated, and its view does not start"
         );
     }
 
