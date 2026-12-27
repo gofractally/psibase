@@ -518,8 +518,8 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         expect(await signedOutWhile([REQUEST])).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 2, asked: ENDS_SESSION });
     });
 
-    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails with that failure", async () => {
-        expect(await signedOutWhile([], "throws")).toEqual({ ended: JAR_THREW, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails as where the browser keeps no write, with the sentence that says copies still stand (the browser's error is nobody's to read: enter/epoch.ts `raiseEpoch`)", async () => {
+        expect(await signedOutWhile([], "throws")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the FIRST of the three failures", async () => {
