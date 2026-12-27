@@ -525,7 +525,7 @@ if(DEFINED WASI_SDK_PREFIX)
     set(SERVICES Accounts AuthDelegate AuthSig AuthAny AuthNone CommonApi
         CpuLimit Db DynLd Events EventIndex Explorer Invite
         Nop Packages Producers HttpServer Sites RAccounts
-        RAuthSig RAuthDelegate RDynLd REvents RInvite RPackages RProducers
+        RAuthSig RAuthDelegate RDynLd REvents RInvite RPackages
         RHttpServer RSetCode RTransact SetCode
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
@@ -2166,6 +2166,15 @@ cargo_psibase_service(ProducersRust
     SCHEMA PRODUCERS_RUST_SCHEMA
     UI_EVENTS PRODUCERS_RUST_UI_EVENTS
 )
+# Its query service is Rust too (the crate beside the service's): pql and
+# nothing else. The package carries the schema of its queries as text.
+cargo_psibase_service(ProducersQueryRust
+    MANIFEST packages/system/Producers/query-service/Cargo.toml
+    CRATE r-producers
+    WASM PRODUCERS_QUERY_WASM
+    SCHEMA PRODUCERS_QUERY_SCHEMA
+    QUERY_SCHEMA PRODUCERS_QUERY_TEXT
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Producers.psi
     NAME Producers
@@ -2179,10 +2188,11 @@ psibase_package(
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/RProducers.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RProducers-schema.json
+        WASM ${PRODUCERS_QUERY_WASM}
+        SCHEMA ${PRODUCERS_QUERY_SCHEMA}
+        QUERY_SCHEMA ${PRODUCERS_QUERY_TEXT}
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm ProducersRust
+    DEPENDS wasm ProducersRust ProducersQueryRust
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
