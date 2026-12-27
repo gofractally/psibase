@@ -1448,56 +1448,52 @@ fn a_state_with_limits_no_block_could_have_written_is_not_made_final() {
     );
 }
 
-/// A CHAIN'S FIRST BLOCK, WHOSE SERVICE WRITES INTO THE CONSENSUS IN
-/// OFFICE LIMITS FOR PROOFS THAT NO BLOCK COULD HAVE WRITTEN: WHAT A NODE
-/// DOES WITH THEM. THIS TEST RECORDS WHAT IS, NOT WHAT SHOULD BE. It
-/// passes while the road it walks is open; no rule says the road is
-/// right, and nothing is mended here. Whoever closes the road changes
-/// what this test asserts, at the line that says "TAKEN".
+/// A CHAIN'S FIRST BLOCK DOES NOT WRITE THE CONSENSUS IN OFFICE EITHER
+/// (gofractally/psibase#3430; doc/consensus/claims-build.md, 4.3). The
+/// rule of `a_service_does_not_write_the_consensus_in_office` has no
+/// exception for a first block: a service's put of the status row that
+/// changes `consensus.current` in any member is refused there, in the
+/// same words. A first block needs no such put. The node begins it with
+/// no consensus in office and a change of the block itself pending; what
+/// its services ask goes into that change (the producers), the node
+/// writes the verify services and the limits of the state into it where
+/// the block ends, and the block, which is final by itself, is followed
+/// by one that begins with all of it in office.
 ///
-/// Outside a chain's first block a service's put of the status row that
-/// changes `consensus.current` is refused
-/// (`a_service_does_not_write_the_consensus_in_office`). In the first
-/// block the check of that put asks nothing
-/// (`native_functions::verify_status_change` returns at once: "the
-/// genesis block sets both"), and where the block ends the database asks
-/// the limits of the NEWEST consensus alone, which is the pending one
-/// the node itself announces from the state (`Database::write_light`).
-/// So the limits a first block's service writes as in office are asked
-/// by nothing while they are in office.
+/// BEFORE THE RULE HELD THERE the check of the put asked nothing in a
+/// first block, and limits for proofs that no block could have written,
+/// put in office by a first block's service, were asked by nothing while
+/// they were in office: where a block ends the database asks the limits
+/// of the newest consensus alone, which was the pending one. A node that
+/// loaded the state of such a first block as its current one held the
+/// written limits as in office, where a node that followed the chain's
+/// headers held none; and `fork_db::verify_state_limits`, which both
+/// loaders of a snapshot ask, refused that state, which the node had made
+/// by executing a block and held as its head. (This test recorded that
+/// while the road was open; it now holds the road shut.)
 ///
-/// The limits written here are the default of the proofs' table with one
-/// member above a ceiling: one page more than the limits for proofs may
-/// allow, and a branch table of one label more than any limits may. What
-/// the run shows, for each:
+/// What the run shows:
 ///
-/// 1. WHAT THE STATE HOLDS AS IN OFFICE. After the first block: the
-///    limits the service wrote, with a change pending that has the
-///    limits the state holds for proofs (the node's own announcement,
-///    which is what the block's header says). After the next block, which
-///    ends the change: the limits the state holds, and no trace of the
-///    written ones. A node that followed the chain's headers never held
-///    the written limits as in office; a node that LOADS the state of the
-///    first block as its current one does
-///    (`BlockAuthState::load_current`).
-/// 2. WHAT CODE IS ADMITTED AND RUN UNDER, WHILE THEY ARE IN OFFICE. Not
-///    under them. The code of a transaction's claim goes by the state's
-///    own row of limits for proofs, which is held where it is written,
-///    in the first block too. A verify service for a producer's
-///    signature goes by the row of the database the node checks
-///    signatures with, and that row has the pending consensus's limits:
-///    a verify service that fits the written limits and not the held
-///    ones is refused there in admission's words, and one that fits the
-///    held ones is run.
-/// 3. A SNAPSHOT OF THAT STATE. `fork_db::verify_state_limits`, which
-///    both loaders of a snapshot ask, refuses the state of the first
-///    block, in the words of the check: a state this node made by
-///    executing a block and holds as its head. It takes the state of the
-///    next block, and the state of a first block with no such put.
+/// 1. THE PUT IS REFUSED for every member of the consensus in office,
+///    alone and with a change that has it too: limits no block could have
+///    written (one page more than the limits for proofs may allow, a
+///    branch table of one label more than any limits may), limits a block
+///    could have written (the ones the state holds), a verify service,
+///    producers, finality by one signature. Nothing of a refused put is
+///    written.
+/// 2. WHAT A FIRST BLOCK'S SERVICE WRITES AS BEFORE: the row as it is;
+///    the root of events, which is of the row's block header and not of
+///    its consensus (taken in the first block as in the next); a change
+///    of the producers.
+/// 3. THE FIRST BLOCK ENDS WITH NOTHING IN OFFICE and with what was asked
+///    and what the state holds pending. A node that loads its state as
+///    the current one holds what a node that followed the headers holds,
+///    and the state is one a snapshot may hold. The next block begins
+///    with the change in office.
 #[test]
-fn a_first_block_puts_limits_in_office_that_nothing_asks() {
+fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
     use psibase::{BlockHeaderWasmConfig, WasmConfigRow, PROOF_WASM_CONFIG_TABLE};
-    const SNAPSHOT_HOLDS: &str = "Snapshot holds limits no block could have written: ";
+    use psinode_native::header_validation::CURRENT_NOT_WRITTEN;
     let default = WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE);
     // What the state holds for proofs: no row is written, so the default
     // of the proofs' table.
@@ -1511,6 +1507,12 @@ fn a_first_block_puts_limits_in_office_that_nothing_asks() {
         db.kv_get(StatusRow::DB, &psibase::status_key())
             .unwrap()
             .expect("a status row")
+    };
+    let stored_status = |node: &Producing| -> StatusRow {
+        let revision = node.chain.get_head_state().revision.clone().unwrap();
+        let db = Database::new(node.shared.clone(), revision);
+        let _session = db.start_read().unwrap();
+        status_of(&db)
     };
     // What both loaders of a snapshot ask of a state's limits.
     let as_a_snapshot = |node: &Producing| -> Option<String> {
@@ -1532,205 +1534,159 @@ fn a_first_block_puts_limits_in_office_that_nothing_asks() {
             .wasm_config
     };
 
-    // A FIRST BLOCK WITH NO SUCH PUT, for comparison: no limits in office,
-    // the held ones pending, and its state is one a snapshot may hold.
-    {
-        let node = Producing::new("first-block-limits-plain");
-        assert_eq!(node.stored_head(), 2);
-        let head = node.chain.get_head_state();
-        let db = Database::new(node.shared.clone(), head.revision.clone().unwrap());
-        let status = {
-            let _session = db.start_read().unwrap();
-            status_of(&db)
-        };
-        assert_eq!(status.consensus.current.wasmConfig, no_limits);
-        assert_eq!(
-            status.consensus.next.map(|next| next.consensus.wasmConfig),
-            Some(held.clone())
-        );
-        assert_eq!(as_a_snapshot(&node), None);
-        assert_eq!(loaded_as_current(&node), no_limits);
-    }
-
-    // A verify service of one page, and one of 9 pages: the held limits
-    // have 8, the first case's written ones 513.
-    let small = verify_code(1);
-    let nine_pages = wat::parse_str(
-        r#"(module (memory 9) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)))"#,
-    )
-    .unwrap();
-    assert_eq!(held.vmOptions.max_pages, 8);
-
-    type Case = (&'static str, fn(&mut BlockHeaderWasmConfig), &'static str);
-    let cases: [Case; 2] = [
+    let x = verify_code(1);
+    type Change<'a> = &'a dyn Fn(&mut Consensus);
+    let changes: [(&str, Change); 6] = [
         (
             "one page more than the limits for proofs may allow",
-            |c| c.vmOptions.max_pages = 513,
-            "wasm configuration for proofs: max_pages is 513, above its ceiling of 512",
+            &|consensus| {
+                consensus.wasmConfig = held.clone();
+                consensus.wasmConfig.vmOptions.max_pages = 513;
+            },
         ),
         (
             "a branch table of one label more than any limits may allow",
-            |c| c.vmOptions.max_br_table_elements = 65_521,
-            "wasm configuration: max_br_table_elements is 65521, above its ceiling of 65520",
+            &|consensus| {
+                consensus.wasmConfig = held.clone();
+                consensus.wasmConfig.vmOptions.max_br_table_elements = 65_521;
+            },
         ),
+        ("the limits the state holds for proofs", &|consensus| {
+            consensus.wasmConfig = held.clone()
+        }),
+        ("a verify service", &|consensus| {
+            consensus.services.push(psibase::BlockHeaderAuthAccount {
+                codeNum: account("verify-x"),
+                codeHash: stored_hash(&x),
+                vmType: 0,
+                vmVersion: 1,
+            })
+        }),
+        ("producers", &|consensus| {
+            consensus.data = producers(&["a", "b"], None)
+        }),
+        ("finality by one signature", &|consensus| {
+            consensus.aggregateFinality = Some(account("verify-x"))
+        }),
     ];
-    for (index, (what, change, words)) in cases.into_iter().enumerate() {
-        let mut written = held.clone();
+    // (the first two are limits no block could have written: the check
+    // of a write of the row refuses them)
+    for (name, change) in &changes[..2] {
+        let mut written = Consensus::default();
         change(&mut written);
-        // No block could have written them, and no header may announce
-        // them: the check of a write of the row refuses them.
-        assert_eq!(
-            psinode_native::header_validation::check_announced_limits(&no_limits, &written)
-                .err()
-                .as_deref(),
-            Some(words),
-            "{what}"
+        let refused = psinode_native::header_validation::check_announced_limits(
+            &no_limits,
+            &written.wasmConfig,
         );
-
-        // THE FIRST BLOCK: after the genesis transaction, a script of the
-        // privileged conformance service stores two verify services and
-        // puts the status row with the written limits in office.
-        let mut node =
-            Producing::with_first_block(&format!("first-block-limits-{index}"), |node, bc| {
-                node.put(bc, &Producing::verify_service("verify-x", &small));
-                node.put(bc, &Producing::verify_service("verify-wide", &nine_pages));
-                let mut row = status_of(&bc.db);
-                // (the first block as the node starts it: no consensus in
-                // office, and a change pending from this block)
-                assert_eq!(row.consensus.current, Consensus::default());
-                assert_eq!(
-                    row.consensus.next,
-                    Some(PendingConsensus {
-                        consensus: Consensus::default(),
-                        blockNum: 2,
-                    })
-                );
-                row.consensus.current.wasmConfig = written.clone();
-                // TAKEN. (Outside the first block: `a service does not
-                // write the consensus in office: it asks for a change of
-                // it`.)
-                assert_eq!(node.try_put(bc, &[Put::Status(row)]), Ok(()), "{what}");
-            });
-
-        // 1. AFTER THE FIRST BLOCK, which the node finished and holds as
-        // its head.
-        assert_eq!(node.stored_head(), 2);
-        let (header2, revision, followed, pending_set) = {
-            let head = node.chain.get_head_state();
-            (
-                head.info.header.clone(),
-                head.revision.clone().expect("the state of the first block"),
-                head.producers.consensus.clone(),
-                head.next_producers.clone().expect("a change is pending"),
-            )
-        };
-        let db = Database::new(node.shared.clone(), revision);
-        let (status, proofs_row) = {
-            let _session = db.start_read().unwrap();
-            (
-                status_of(&db),
-                db.kv_get::<WasmConfigRow, _>(
-                    WasmConfigRow::DB,
-                    &WasmConfigRow::key(PROOF_WASM_CONFIG_TABLE),
-                )
-                .unwrap(),
-            )
-        };
-        // In office: the limits the service wrote.
-        assert_eq!(status.consensus.current.wasmConfig, written, "{what}");
-        // Pending: the limits the state holds, announced by the node,
-        // and the block's header says those.
-        let pending = status.consensus.next.as_ref().expect("a change is pending");
-        assert_eq!(
-            (&pending.consensus.wasmConfig, pending.blockNum),
-            (&held, 2)
-        );
-        assert_eq!(
-            header2.newConsensus.as_ref().map(|c| &c.wasmConfig),
-            Some(&held)
-        );
-        // The node that made the block follows its own headers: for it
-        // no limits are in office, and the held ones are pending.
-        assert_eq!(followed.wasmConfig, no_limits);
-        assert_eq!(pending_set.consensus.wasmConfig, held);
-        // A node that loads this state as its current one holds the
-        // written limits as in office.
-        assert_eq!(loaded_as_current(&node), written, "{what}");
-
-        // 2. WHAT CODE IS ADMITTED AND RUN UNDER MEANWHILE.
-        // The code of a transaction's claim: the state's own row, and
-        // the state has none (so the default, 8 pages).
-        assert_eq!(proofs_row, None);
-        // A verify service for a producer's signature: the database the
-        // node checks signatures with, which has the pending limits.
-        let auth = pending_set
-            .auth_state
-            .borrow()
-            .clone()
-            .expect("the database signatures are checked with");
-        assert_eq!(auth.wasm_config, held);
-        {
-            let auth_db = Database::new(node.shared.clone(), auth.revision.clone());
-            let _session = auth_db.start_read().unwrap();
-            let row: WasmConfigRow = auth_db
-                .kv_get(
-                    WasmConfigRow::DB,
-                    &WasmConfigRow::key(PROOF_WASM_CONFIG_TABLE),
-                )
-                .unwrap()
-                .expect("the limits signatures are checked under");
-            assert_eq!(
-                (row.numExecutionMemories, &row.vmOptions),
-                (held.numExecutionMemories, &held.vmOptions)
-            );
-        }
-        let checked = |service: &str| {
-            node.chain
-                .verify_revision(
-                    auth.revision.clone(),
-                    b"what a producer signs",
-                    &Claim {
-                        service: account(service),
-                        ..Default::default()
-                    },
-                    &[],
-                )
-                .map_err(|e| e.to_string())
-        };
-        // One that fits the held limits is run
-        assert_eq!(checked("verify-x"), Ok(()), "{what}");
-        // One of 9 pages is not admitted: the held limits have 8. (The
-        // written limits of the first case have 513 and would admit it.)
-        assert_eq!(
-            checked("verify-wide"),
-            Err("native WASM exceeds max_pages: 9 is more than 8".to_string()),
-            "{what}"
-        );
-
-        // 3. A SNAPSHOT OF THAT STATE is refused, by the function both
-        // loaders ask.
-        assert_eq!(
-            as_a_snapshot(&node),
-            Some(format!("{SNAPSHOT_HOLDS}{words}")),
-            "{what}"
-        );
-
-        // THE NEXT BLOCK ENDS THE CHANGE: the limits the state holds are
-        // in office, nothing is pending, and nothing is left of the
-        // written ones.
-        let bc = node.start();
-        let (header3, state3) = node.finish(bc);
-        assert!(state3.is_some());
-        assert_eq!(header3.newConsensus, None);
-        let status = {
-            let revision = node.chain.get_head_state().revision.clone().unwrap();
-            let db = Database::new(node.shared.clone(), revision);
-            let _session = db.start_read().unwrap();
-            status_of(&db)
-        };
-        assert_eq!(status.consensus.current.wasmConfig, held, "{what}");
-        assert_eq!(status.consensus.next, None);
-        assert_eq!(as_a_snapshot(&node), None, "{what}");
-        assert_eq!(loaded_as_current(&node), held, "{what}");
+        assert!(refused.is_err(), "{name}");
     }
+    let refused: Result<(), String> = Err(CURRENT_NOT_WRITTEN.to_string());
+    let root_of_first = psibase::sha256(b"the first block's root of events");
+    let root_of_next = psibase::sha256(b"the next block's root of events");
+    let asked = producers(&["a", "b"], None);
+
+    // THE FIRST BLOCK: after the genesis transaction, a script of the
+    // privileged conformance service stores a verify service and puts
+    // the status row.
+    let mut node = Producing::with_first_block("first-block-office", |node, bc| {
+        node.put(bc, &Producing::verify_service("verify-x", &x));
+        // (the first block as the node starts it: no consensus in office,
+        // and a change pending from this block)
+        let begun = status_of(&bc.db);
+        assert_eq!(begun.consensus.current, Consensus::default());
+        assert_eq!(
+            begun.consensus.next,
+            Some(PendingConsensus {
+                consensus: Consensus::default(),
+                blockNum: 2,
+            })
+        );
+        // 2. The row written again as it is: taken.
+        node.put(bc, &[Put::Status(begun.clone())]);
+
+        // 1. REFUSED, each of them.
+        for (name, change) in &changes {
+            // alone
+            let mut row = status_of(&bc.db);
+            change(&mut row.consensus.current);
+            assert_ne!(row.consensus.current, begun.consensus.current, "{name}");
+            assert_eq!(
+                node.try_put(bc, &[Put::Status(row.clone())]),
+                refused,
+                "{name}, alone"
+            );
+            // with a change that has it too
+            row.consensus.next = Some(PendingConsensus {
+                consensus: row.consensus.current.clone(),
+                blockNum: row.current.blockNum,
+            });
+            assert_eq!(
+                node.try_put(bc, &[Put::Status(row)]),
+                refused,
+                "{name}, with a change that has it too"
+            );
+            assert_eq!(status_of(&bc.db).consensus, begun.consensus, "{name}");
+        }
+
+        // 2. The root of events, which is not of the consensus: taken.
+        let mut row = status_of(&bc.db);
+        row.current.eventMerkleRoot = root_of_first;
+        node.put(bc, &[Put::Status(row)]);
+        // A change of the producers, with the consensus in office handed
+        // back as it was read: taken.
+        let change = Producing::ask(bc, |consensus| consensus.data = asked.clone());
+        node.put(bc, &[change]);
+        assert_eq!(status_of(&bc.db).consensus.current, begun.consensus.current);
+    });
+
+    // 3. AFTER THE FIRST BLOCK, which the node finished and holds as its
+    // head: nothing is in office. Pending, and announced by the block's
+    // header: the producers that were asked for, with the verify service
+    // and the limits of the state, which the node wrote.
+    assert_eq!(node.stored_head(), 2);
+    let (header2, followed) = {
+        let head = node.chain.get_head_state();
+        (head.info.header.clone(), head.producers.consensus.clone())
+    };
+    let status = stored_status(&node);
+    assert_eq!(status.consensus.current, Consensus::default());
+    let pending = status.consensus.next.expect("a change is pending");
+    assert_eq!(pending.blockNum, 2);
+    assert_eq!(pending.consensus.data, asked);
+    assert_eq!(pending.consensus.wasmConfig, held);
+    assert_eq!(
+        pending
+            .consensus
+            .services
+            .iter()
+            .map(|service| service.codeNum)
+            .collect::<Vec<_>>(),
+        [account("verify-x")]
+    );
+    assert_eq!(header2.newConsensus.as_ref(), Some(&pending.consensus));
+    assert_eq!(header2.eventMerkleRoot, root_of_first);
+    // A node that loads this state as its current one holds what a node
+    // that followed the chain's headers holds: no limits.
+    assert_eq!(followed.wasmConfig, no_limits);
+    assert_eq!(loaded_as_current(&node), followed.wasmConfig);
+    // And the state is one a snapshot may hold.
+    assert_eq!(as_a_snapshot(&node), None);
+
+    // THE NEXT BLOCK begins with the change in office and nothing
+    // pending. Its root of events is written as the first block's was.
+    let bc = node.start();
+    let mut row = status_of(&bc.db);
+    assert_eq!(row.consensus.current, pending.consensus);
+    assert_eq!(row.consensus.next, None);
+    row.current.eventMerkleRoot = root_of_next;
+    node.put(&bc, &[Put::Status(row)]);
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some());
+    assert_eq!(header3.newConsensus, None);
+    assert_eq!(header3.eventMerkleRoot, root_of_next);
+    let status = stored_status(&node);
+    assert_eq!(status.consensus.current, pending.consensus);
+    assert_eq!(status.consensus.next, None);
+    assert_eq!(as_a_snapshot(&node), None);
+    assert_eq!(loaded_as_current(&node), held);
 }
