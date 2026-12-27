@@ -190,20 +190,38 @@ fn the_names_a_boot_gives_the_producer_are_never_reserved() {
     assert!(generated.reserved.iter().any(|r| r == "pr0d"));
 }
 
-/// Names that code of this tree answers to while no package of the tree
-/// makes the account. A page or a caller is given standing by the name
-/// alone, and the tool's other seeds are the accounts that packages
-/// declare: for these names the names file is the only seed.
-///   cli         the terminal page: the dock and the supervisor let a page
-///               at this account say which app it is the view of
-///   invite      named by the pages of the vault, the dock, the supervisor
-///   contacts    named by the pages of the dock and the supervisor
-///   namemarket  the accounts service takes `preapproveAcc` from it
-/// The fault this catches: one of the lines leaving generic-names.txt, or
-/// never entering it, while the code that answers to the name stays.
+/// A name that code of this tree answers to while no package of the tree
+/// makes the account: the accounts service takes `preapproveAcc` from
+/// `namemarket`. The tool's other seeds are the accounts that packages
+/// declare, so for this name the names file is the only seed. (The names
+/// that plugins and pages answer to are the accounts of the package
+/// BaseNames, whose file the build gives the tool with the others: they
+/// need no line here.)
+/// The fault this catches: the line leaving generic-names.txt, or never
+/// entering it, while the code that answers to the name stays.
 #[test]
 fn names_answered_to_without_a_package_are_reserved() {
-    // The names file of this tree, as the build gives it to the tool
+    // `narnemarket`: the look-alike spellings are taken with the name
+    let missing = not_reserved_by_the_names_file(&["namemarket", "narnemarket", "namernarket"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// A name that nothing in this tree answers to, and that a network built
+/// on this one will want for an app of its own: `contacts`. No package of
+/// the tree makes the account, so the names file is its only seed, and the
+/// sets that have the reserved names hold it for the network. (The package
+/// BaseNames is not its place: that list is of names code answers to.)
+/// The fault this catches: the line leaving generic-names.txt, or never
+/// entering it.
+#[test]
+fn names_held_for_an_app_of_a_network_on_top_are_reserved() {
+    let missing = not_reserved_by_the_names_file(&["contacts", "c0ntacts"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// Those of `names` that the tool does not reserve when its only seeds are
+/// the names file of this tree, as the build gives it to the tool.
+fn not_reserved_by_the_names_file<'a>(names: &[&'a str]) -> Vec<&'a str> {
     let seeds: BTreeSet<String> = include_str!("../generic-names.txt")
         .lines()
         .map(str::trim)
@@ -211,13 +229,11 @@ fn names_answered_to_without_a_package_are_reserved() {
         .map(str::to_string)
         .collect();
     let generated = generate(&seeds).unwrap();
-    // `c1i`, `cl1`: the look-alike spellings are taken with the name
-    let answered_to = ["cli", "c1i", "cl1", "invite", "contacts", "namemarket"];
-    let missing: Vec<&str> = answered_to
-        .into_iter()
+    names
+        .iter()
+        .copied()
         .filter(|name| !generated.reserved.iter().any(|r| r == name))
-        .collect();
-    assert!(missing.is_empty(), "not reserved: {missing:?}");
+        .collect()
 }
 
 #[test]
