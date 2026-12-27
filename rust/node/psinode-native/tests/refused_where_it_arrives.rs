@@ -9,6 +9,13 @@
 //! rules 5 and 6). A header WITHOUT the root is
 //! `tests/deployment_root.rs`, `a_block_whose_header_has_no_root_is_not_taken`.
 //!
+//! And: a block whose header's bytes are not exactly a packed header, at
+//! the door where a block's bytes come in (`ForkDb::insert`;
+//! doc/consensus/header-v2.md, L2 and L3). That the forms are no headers
+//! for the functions that take a header's bytes is
+//! `psinode-net/tests/block_header_v2.rs`; here a whole block with such a
+//! header is handed to a node.
+//!
 //! The chain is the one of `tests/deployment_root.rs`, cut down to what
 //! these cases need: a first block whose one service is a `transact` with
 //! the privilege that puts the row of the `native` database a transaction
@@ -21,8 +28,8 @@
 mod common;
 use common::Scratch;
 use psibase::{
-    AccountNumber, Action, BlockTime, Checksum256, CodeRow, GenesisActionData, GenesisService,
-    SignedBlock, SignedTransaction, Tapos, Transaction,
+    sha256, AccountNumber, Action, BlockTime, Checksum256, CodeRow, GenesisActionData,
+    GenesisService, SignedBlock, SignedTransaction, Tapos, Transaction,
 };
 use psinode_native::db::SharedDatabase;
 use psinode_native::fork_db::{execute_block, ForkDb, ForkError};
@@ -189,6 +196,12 @@ impl Node {
         self.db
             .insert_block(block.clone())
             .map_err(ForkError::Other)?;
+        self.chooses_a_head()
+    }
+
+    /// The fork database chooses a head among the blocks it has: the id
+    /// of the new head, if the head moved.
+    fn chooses_a_head(&mut self) -> Result<Option<Checksum256>, ForkError> {
         self.db
             .async_switch_fork(&mut |_, _| Ok(()))
             .map(|head| head.map(|info| info.blockId))
@@ -346,4 +359,238 @@ fn a_block_whose_header_has_a_root_that_is_not_the_trees_is_not_taken() {
         assert_eq!(node.receive(&first), Ok(Some(id_of(&first))));
         executes(&node, block, &format!("a later block, {how}, executed"));
     }
+}
+
+// ── Header bytes that are not exactly a packed header ───────────────────────
+
+/// What `ForkDb::insert` says of bytes that read as a signed block and
+/// are not the packing of the block read from them
+/// (doc/consensus/header-v2.md, L3; `psibase::NOT_EXACT` after the
+/// door's own word).
+const NOT_A_PACKING: &str = "block: its bytes are not exactly the packing of what they hold";
+
+/// What it says of a block whose header has 33 bytes where its root is:
+/// no reader makes a root of them, so the refusal is the reader's.
+const NOT_A_ROOT: &str = "block: pssz: optional<fixed> span mismatch";
+
+fn le32(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "odd hex length");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The first member of a packed record whose first member is of variable
+/// size: its bytes lie from where the fixed part ends to where the second
+/// member begins. A signed block's block, and a block's header.
+fn first_member(record: &[u8]) -> &[u8] {
+    let body = &record[4..];
+    assert_eq!(le32(body, 0), le32(record, 0), "the first member is first");
+    &body[le32(body, 0)..le32(body, 4)]
+}
+
+/// The same record with `member` for its first member. `later`: where in
+/// the fixed part the offsets of the members after it lie; each moves by
+/// what the first member grew.
+fn with_first_member(record: &[u8], later: &[usize], member: &[u8]) -> Vec<u8> {
+    let (fixed, body) = (le32(record, 0), &record[4..]);
+    let was = first_member(record).len();
+    let mut out = record[..4 + fixed].to_vec();
+    for &at in later.iter().filter(|at| **at + 4 <= fixed) {
+        let moved = (le32(body, at) + member.len() - was) as u32;
+        out[4 + at..8 + at].copy_from_slice(&moved.to_le_bytes());
+    }
+    out.extend_from_slice(member);
+    out.extend_from_slice(&body[fixed + was..]);
+    out
+}
+
+/// The header's bytes as they lie in a packed signed block.
+fn header_in(signed: &[u8]) -> &[u8] {
+    first_member(first_member(signed))
+}
+
+/// The packed signed block with these bytes where its header's lay, and
+/// nothing else of it changed: a signed block has the offsets of its
+/// signature and of its consensus data after the block's; a block those
+/// of its transactions and subjective data, the 32 bytes of `proofHash`,
+/// then those of the sections it has.
+fn with_header(signed: &[u8], header: &[u8]) -> Vec<u8> {
+    let block = with_first_member(first_member(signed), &[4, 8, 44, 48, 52], header);
+    with_first_member(signed, &[4, 8], &block)
+}
+
+/// A packed header with one more place after its own, holding `tail`: as
+/// a later program that knew one more member would pack it. The header's
+/// own places come after its 152 bytes of fixed-size members; each points
+/// four bytes later.
+fn with_a_place(header: &[u8], tail: &[u8]) -> Vec<u8> {
+    let fixed = le32(header, 0);
+    let mut out = ((fixed + 4) as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(&header[4..4 + fixed]);
+    for at in (152..fixed).step_by(4) {
+        let moved = (le32(&out, 4 + at) + 4) as u32;
+        out[4 + at..8 + at].copy_from_slice(&moved.to_le_bytes());
+    }
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header[4 + fixed..]);
+    out.extend_from_slice(tail);
+    out
+}
+
+/// One byte after the header's last.
+fn with_a_byte(header: &[u8]) -> Vec<u8> {
+    [header, &[0]].concat()
+}
+
+/// Three of the forms of `refused` in
+/// doc/consensus/vectors/block-header-v2.json, each as what makes it of a
+/// header that has a deployment root and nothing after it (which is what
+/// the header of a block is): the form's name, whether a reader that
+/// skips places it does not know reads the form (the file's
+/// `aReaderThatSkipsReadsIt`), and the making. Each making is held to the
+/// file: of the file's header it makes the file's bytes, and the file
+/// says of the form that it is one of those it refuses.
+///
+/// * a sixth place, which no node knows, holding the number 7;
+/// * a sixth place holding nothing;
+/// * a root of 33 bytes: the 32 and one byte 00 more.
+#[allow(clippy::type_complexity)]
+fn forms_of_the_vectors() -> Vec<(&'static str, bool, Box<dyn Fn(&[u8]) -> Vec<u8>>)> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/block-header-v2.json");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let field = |of: &serde_json::Value, name: &str| unhex(of[name].as_str().unwrap());
+    let named = |list: &str, name: &str| {
+        file[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("{list} of the vectors has no {name}"))
+            .clone()
+    };
+    // The header the three are forms of: one with a root after an empty
+    // place, as a block's has. (The file makes the form with 33 bytes of
+    // the same header without its root, by giving the root's place those
+    // bytes: the same bytes as this header and one more.)
+    let with_root = field(
+        &named("deploymentCases", "deploymentRoot-previousDelta"),
+        "header",
+    );
+    let forms: Vec<(&'static str, Box<dyn Fn(&[u8]) -> Vec<u8>>)> = vec![
+        (
+            "unknownSixthAfterDeploymentRoot",
+            Box::new(|header: &[u8]| with_a_place(header, &[7, 0, 0, 0])),
+        ),
+        (
+            "sixthEmptyAfterDeploymentRoot",
+            Box::new(|header: &[u8]| with_a_place(header, &[])),
+        ),
+        ("deploymentRootOf33Bytes", Box::new(with_a_byte)),
+    ];
+    forms
+        .into_iter()
+        .map(|(name, make)| {
+            let form = named("refused", name);
+            assert_eq!(make(&with_root), field(&form, "bytes"), "{name}");
+            let skipped = form["aReaderThatSkipsReadsIt"].as_bool().unwrap();
+            (name, skipped, make)
+        })
+        .collect()
+}
+
+/// A BLOCK WHOSE HEADER BYTES ARE NOT EXACTLY A PACKED HEADER IS REFUSED
+/// AT THE DOOR, AND A BLOCK'S ID IS OF THE BYTES RECEIVED. A node is
+/// handed (`ForkDb::insert`, which is what a block message's bytes are
+/// given to) a block its producer made, whole and signed, with one thing
+/// changed: where the header's bytes lay, a form of that same header that
+/// the vectors say is no header. Two of the forms a reader that skips
+/// unknown places reads as the very block the producer made, from bytes
+/// that hash to another id: those are the dangerous ones, and the door
+/// refuses them in its own words. The third no reader takes, and the door
+/// refuses it with the reader's words. Nothing of a refused block is
+/// kept, under the block's id or under the hash of the bytes that came,
+/// and the head stays.
+///
+/// The kept side: the same block with its exact bytes is taken, its id
+/// is the hash of the header's bytes as they lie in what was received
+/// (the header has no `authCode`, so those bytes are what is hashed),
+/// with the block's number over its first four bytes, and the bytes the
+/// node keeps for its peers are the bytes that came.
+///
+/// Why it matters: were the door to take such bytes, one block would
+/// have two byte strings. A node that hashed what it received and a node
+/// that hashed what it read would name the block by different ids, and a
+/// node that named it by the header it read would still store and send
+/// on bytes that hash to the other.
+#[test]
+fn a_block_whose_header_is_not_exactly_a_packed_header_is_refused_at_the_door() {
+    let (first, later) = two_blocks("inexact-header-producer");
+    let mut node = Node::new("inexact-header-follower");
+    assert_eq!(node.receive(&first), Ok(Some(id_of(&first))));
+    let head = node.head();
+
+    let exact = psio::to_pssz(&later);
+    let header = header_in(&exact).to_vec();
+    assert_eq!(header, psio::to_pssz(&later.block.header));
+    assert_eq!(with_header(&exact, &header), exact);
+    assert!(later.block.header.authCode.is_none());
+    let hash_of = |header: &[u8]| {
+        let mut id = sha256(header);
+        id[..4].copy_from_slice(&later.block.header.blockNum.to_be_bytes());
+        id
+    };
+    let id = hash_of(&header);
+
+    let forms = forms_of_the_vectors();
+    assert_eq!(
+        forms.iter().map(|form| form.1).collect::<Vec<_>>(),
+        [true, true, false],
+        "which of the forms a reader that skips reads"
+    );
+    for &(name, skipped, ref make) in &forms {
+        let inexact = make(&header);
+        let bytes = with_header(&exact, &inexact);
+        assert_eq!(header_in(&bytes), inexact, "{name}");
+        // What a reader that skips makes of the bytes, and with it what
+        // the door has to say of them.
+        let read = psio::from_pssz::<SignedBlock>(&bytes);
+        let words = if skipped {
+            assert_eq!(read, Ok(later.clone()), "{name}: the same block");
+            NOT_A_PACKING
+        } else {
+            assert!(read.is_err(), "{name}: no reader takes it");
+            NOT_A_ROOT
+        };
+        assert_ne!(hash_of(&inexact), id, "{name}");
+
+        let error = node
+            .db
+            .insert(&bytes)
+            .expect_err(&format!("{name}: the block was taken"));
+        assert_eq!(error.to_string(), words, "{name}");
+        for of in [id, hash_of(&inexact)] {
+            assert!(node.db.get(&of).unwrap().is_none(), "{name}: a block");
+            assert!(node.db.get_state(&of).is_none(), "{name}: a state");
+        }
+        assert_eq!(node.chooses_a_head(), Ok(None), "{name}");
+        assert_eq!(node.head(), head, "{name}");
+    }
+
+    assert_eq!(node.db.insert(&exact), Ok((Some(id), true)));
+    assert_eq!(node.chooses_a_head(), Ok(Some(id)));
+    assert_eq!(node.head(), id);
+    assert_eq!(id, id_of(&later));
+    let kept = node.db.get(&id).unwrap().expect("the block");
+    assert_eq!(
+        *kept.packed, exact,
+        "the bytes that came are the bytes kept"
+    );
 }
