@@ -55,9 +55,12 @@ Exit 2: wrong use, the table below no longer says what a build.sh does, or a cra
 Exit 3: nothing was compared (no cargo-psibase, not a git checkout, or only rows that cannot
         be built here were asked for): a caller shows that as skipped, never as passed.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -438,6 +441,246 @@ def top_of(given):
     return os.path.realpath(given)
 
 
+# What stands in for cargo-psibase in the self-test: `build --manifest-path M --target-dir T`.
+# It leaves a module named after the crate's package and says where and how it was started.
+MADE_BUILDER = r'''#!/bin/sh
+[ "$1" = build ] && [ "$2" = --manifest-path ] && [ "$4" = --target-dir ] && [ $# = 5 ] || exit 9
+crate=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$3")
+mkdir -p "$5/wasm32-wasip1/release"
+printf '\000asm\001\000\000\000' > "$5/wasm32-wasip1/release/$crate.wasm"
+{ pwd; echo "$3"; echo "$5"; echo "$RUSTUP_TOOLCHAIN"
+  echo "$CC_wasm32_wasip1"; echo "$AR_wasm32_wasip1"; echo "$CFLAGS_wasm32_wasip1"
+} > "$5/$crate.said"
+'''
+# What stands in for the compiler: it is of the release it is named by, unless MADE_RELEASE
+# says another (a machine where naming a compiler does not get that compiler).
+MADE_RUSTC = r'''#!/bin/sh
+printf 'rustc %s (made here)\nrelease: %s\nhost: made\nLLVM version: 0\n' \
+    "$RUSTUP_TOOLCHAIN" "${MADE_RELEASE:-$RUSTUP_TOOLCHAIN}"
+'''
+MADE_CARGO = '#!/bin/sh\n[ "$1" = -V ] && echo "cargo (made here)" || exit 1\n'
+
+
+def told(arguments):
+    """What the tool ends with and says, given these arguments."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        code = main(['check-stored-modules.py'] + arguments)
+    return code, out.getvalue().splitlines()
+
+
+def snapshot(tree):
+    """Every file of a tree but git's own: its bytes, or for a link where it points."""
+    files = {}
+    for folder, names, leaves in os.walk(tree):
+        if '.git' in names:
+            names.remove('.git')
+        for leaf in leaves:
+            path = os.path.join(folder, leaf)
+            if os.path.islink(path):
+                files[path] = os.readlink(path)
+            else:
+                with open(path, 'rb') as file:
+                    files[path] = file.read()
+    return files
+
+
+def self_test_on_a_tree():
+    """The tool run on a tree made to the table, with a builder, a compiler and a cargo made
+    here. How many faults it found (each is said)."""
+    faults = []
+
+    def wrong(text):
+        faults.append(text)
+        say('self-test: ' + text)
+
+    built = b'\0asm\x01\0\0\0'
+    other = built + bytes([11, 3]) + b'old'
+    kept = dict(os.environ)
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as made:
+        root = os.path.realpath(made)
+        tree = os.path.join(root, 'tree')
+
+        def put(path, content, mode=0o644):
+            path = os.path.join(root, path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'wb') as file:
+                file.write(content if isinstance(content, bytes) else content.encode())
+            os.chmod(path, mode)
+
+        # THE TREE. Every stored file is what the builder builds. The compiler is named in
+        # three ways: `packages/` has the file; one crate elsewhere has a file of its own,
+        # of another channel; the other crate elsewhere is under a LINK to the first file,
+        # two folders above it.
+        for name in [row[0] for row in TABLE] + [name for name, _ in NOT_BUILT_HERE]:
+            put('tree/%s/%s.wasm' % (STORED, name), built)
+        for _, manifest, module, _ in TABLE:
+            put('tree/' + manifest, '[package]\nname = "%s"\n' % module[:-len('.wasm')])
+        put('tree/packages/rust-toolchain.toml', '[toolchain]\nchannel = "made-here"\n')
+        link = os.path.join(tree, 'rust/node/rust-toolchain.toml')
+        os.symlink('../../packages/rust-toolchain.toml', link)
+        asker = os.path.dirname([row[1] for row in TABLE if row[0] == 'asker-rs'][0])
+        own = 'tree/%s/rust-toolchain.toml' % asker
+        put(own, '[toolchain]\nchannel = "made-there"\n')
+        put('tree/' + BUILDER, MADE_BUILDER, 0o755)
+        put('bin/rustc', MADE_RUSTC, 0o755)
+        put('bin/cargo', MADE_CARGO, 0o755)
+        subprocess.run(['git', 'init', '-q', tree], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        try:
+            os.chdir(root)
+            os.environ['PATH'] = os.path.join(root, 'bin') + os.pathsep + kept.get('PATH', '')
+            for unset in ('CC_wasm32_wasip1', 'AR_wasm32_wasip1', 'CFLAGS_wasm32_wasip1',
+                          'MADE_RELEASE'):
+                os.environ.pop(unset, None)
+            os.environ['WASI_SDK_PREFIX'] = '/made/sdk'
+            os.environ['RUSTUP_TOOLCHAIN'] = 'named-by-the-environment'
+
+            refused = table_errors(tree)
+            if refused:
+                wrong('a tree made to the table was refused: %r' % refused)
+
+            # THE COMPILER'S FILE, as `--list` says it for each crate.
+            code, lines = told(['tree', '--list'])
+            for name, said in (
+                    ('accounts-service', 'made-here (packages/rust-toolchain.toml)'),
+                    ('asker-rs', 'made-there (%s/rust-toolchain.toml)' % asker),
+                    ('sdkconform-rs', 'made-here (rust/node/rust-toolchain.toml)')):
+                at = [n for n, line in enumerate(lines) if line.split() == [name, [
+                    row[1] for row in TABLE if row[0] == name][0]]]
+                if code != 0 or len(at) != 1 or not lines[at[0] + 1].endswith('compiler ' + said):
+                    wrong('--list does not say that the compiler of %s is %s' % (name, said))
+            # No file above a crate, and a file that names no channel: refused by the crate.
+            os.remove(link)
+            refused = table_errors(tree)
+            if len(refused) != 1 or not refused[0].startswith('rust/node/conformance/sdk: no '):
+                wrong('a crate no rust-toolchain.toml governs was not refused by its name: %r'
+                      % refused)
+            os.symlink('../../packages/rust-toolchain.toml', link)
+            put(own, '[toolchain]\n')
+            refused = table_errors(tree)
+            if len(refused) != 1 or not refused[0].startswith(asker + ': '):
+                wrong('a crate whose rust-toolchain.toml names no channel was not refused by its '
+                      'name: %r' % refused)
+            put(own, '[toolchain]\nchannel = "made-there"\n')
+
+            # A settings file of cargo in a crate's own folder: refused, by the file's name.
+            folder = os.path.dirname(TABLE[0][1])
+            for settings in ('.cargo/config.toml', '.cargo/config'):
+                named = '%s/%s' % (folder, settings)
+                put('tree/' + named, '[target.wasm32-wasip1]\n'
+                    'rustflags = ["-C", "link-arg=-zstack-size=16384"]\n')
+                refused = table_errors(tree)
+                os.remove(os.path.join(tree, named))
+                if len(refused) != 1 or refused[0].split(' ', 1)[0] != named:
+                    wrong('%s was not refused by its name: %r' % (named, refused))
+            os.rmdir(os.path.join(tree, folder, '.cargo'))
+
+            # THREE ROWS ARE BUILT, with SOURCE_DIR given three ways from a folder that is not
+            # the tree's top. Each build is started in a folder of its own outside the tree
+            # (gone afterwards), by the one command, with the compiler its file names and not
+            # the environment's, and the row's own variables set.
+            for way, given in enumerate(('tree', os.path.join('.', 'tree'), tree)):
+                scratch = 'scratch-%d' % way
+                code, lines = told([given, scratch, '--only', 'accounts-service',
+                                    '--only', 'asker-rs', '--only', 'verify-bls-service'])
+                if code != 0 or not any('3 the same, 0 not the same' in line for line in lines):
+                    wrong('three rows were not built and found the same with SOURCE_DIR given '
+                          'as "%s": ended %d, said %r' % (given, code, lines[-2:]))
+                    continue
+                if not any('named-by-the-environment' in line and 'not with that one' in line
+                           for line in lines):
+                    wrong('nothing says that the environment\'s RUSTUP_TOOLCHAIN is not what '
+                          'the builds are run with')
+                target = os.path.join(root, scratch, 'target')
+                for name, channel, variables in (
+                        ('accounts-service', 'made-here', ['', '', '']),
+                        ('asker-rs', 'made-there', ['', '', '']),
+                        ('verify-bls-service', 'made-here',
+                         ['/made/sdk/bin/clang', '/made/sdk/bin/llvm-ar',
+                          '--sysroot=/made/sdk/share/wasi-sysroot'])):
+                    manifest, module = [row[1:3] for row in TABLE if row[0] == name][0]
+                    try:
+                        with open(os.path.join(target, module[:-len('.wasm')] + '.said')) as file:
+                            said = file.read().splitlines()
+                    except OSError:
+                        said = []
+                    if len(said) != 7:
+                        wrong('%s was not built by the one command (SOURCE_DIR "%s")'
+                              % (name, given))
+                        continue
+                    if said[0] == root or said[0].startswith(tree) or os.path.exists(said[0]):
+                        wrong('%s was started in %s: not in a folder of its own outside the '
+                              'tree that is gone afterwards' % (name, said[0]))
+                    if said[1:3] != [os.path.join(tree, manifest), target]:
+                        wrong('%s was built from %s into %s' % (name, said[1], said[2]))
+                    if said[3] != channel:
+                        wrong('%s was built with the compiler named "%s", not "%s" as its file '
+                              'says' % (name, said[3], channel))
+                    if said[4:] != variables:
+                        wrong('%s was built with the variables %r' % (name, said[4:]))
+
+            # A row whose variables name one that is not set is not built.
+            del os.environ['WASI_SDK_PREFIX']
+            code, lines = told([tree, 'scratch-unset', '--only', 'verify-bls-service'])
+            if code != 3 or not any(line.startswith('verify-bls-service') and 'NOT CHECKED' in line
+                                    and 'WASI_SDK_PREFIX' in line for line in lines):
+                wrong('a row that needs WASI_SDK_PREFIX was not left out where it is not set: '
+                      'ended %d' % code)
+
+            # A STORED FILE THAT IS NOT WHAT IS BUILT. Comparing writes nothing in the tree.
+            stored = os.path.join(tree, STORED, 'db-service.wasm')
+            put('tree/%s/db-service.wasm' % STORED, other)
+            before = snapshot(tree)
+            code, lines = told([tree, 'scratch-other', '--only', 'db-service'])
+            if code != 1 or not any(line.startswith('db-service') and 'NOT THE SAME' in line
+                                    for line in lines):
+                wrong('a stored file that is not what is built was not found: ended %d' % code)
+            if snapshot(tree) != before:
+                wrong('a run without --store wrote in the tree')
+
+            # THE COMPILER FOUND IS NOT THE ONE NAMED: a comparing run says so and goes on; a
+            # storing run is refused before anything is built, and writes nothing.
+            os.environ['MADE_RELEASE'] = 'another'
+            code, lines = told([tree, 'scratch-warned', '--only', 'db-service'])
+            if code != 1 or not any('WARNING' in line and 'another' in line and 'made-here' in line
+                                    for line in lines):
+                wrong('a comparing run does not warn that the compiler found (another) is not '
+                      'the one named (made-here): ended %d' % code)
+            code, lines = told([tree, 'scratch-refused', '--store', 'db-service'])
+            if code != 2 or not any('--store db-service' in line and 'another' in line
+                                    and 'made-here' in line for line in lines):
+                wrong('--store was not refused, in words that name both, where the compiler '
+                      'found (another) is not the one named (made-here): ended %d' % code)
+            if snapshot(tree) != before or os.path.exists(os.path.join(root, 'scratch-refused',
+                                                                       'target')):
+                wrong('the refused --store built or wrote something')
+            del os.environ['MADE_RELEASE']
+
+            # --store: the rebuilt module is written over the stored file, nothing else is
+            # written in the tree, and one line says what was replaced.
+            code, lines = told([tree, 'scratch-stored', '--store', 'db-service'])
+            about = [line for line in lines if line.startswith('db-service')]
+            words = ['STORED', 'was %d bytes sha256 %s' % (len(other), sum_of(other)),
+                     'now %d bytes sha256 %s' % (len(built), sum_of(built))]
+            if code != 0 or len(about) != 1 or any(word not in about[0] for word in words):
+                wrong('--store did not end 0 with one line of what it replaced (%r): ended %d, '
+                      'said %r' % (words, code, about))
+            before[stored] = built
+            if snapshot(tree) != before:
+                wrong('--store did not write the rebuilt module over the stored file and '
+                      'nothing else')
+            code, lines = told([tree, 'scratch-cpp', '--store', NOT_BUILT_HERE[0][0]])
+            if code != 2:
+                wrong('--store of a module this tool does not build ended %d, not 2' % code)
+        finally:
+            os.chdir(here)
+            os.environ.clear()
+            os.environ.update(kept)
+    return len(faults)
+
+
 def self_test():
     def module(parts):
         out = b'\0asm\x01\0\0\0'
@@ -468,85 +711,15 @@ def self_test():
         if got != expected:
             failed += 1
             say('self-test: wrong words for a difference: %r, not %r' % (got, expected))
-    script = ('rm -f target/wasm32-wasip1/release/x-service.wasm\n'
-              '../../../../rust/target/release/cargo-psibase build >/dev/null 2>&1 || true\n'
-              'cp target/wasm32-wasip1/release/x-service.wasm \\\n'
-              '   ../../../../rust/node/psinode-native/tests/data/x-service.wasm\n')
-    module_path = 'target/wasm32-wasip1/release/x-service.wasm'
-    if agrees(script, 'x-service', module_path) != []:
-        failed += 1
-        say('self-test: a build.sh that is the table\'s build was refused')
-    for gone in ('rm -f', 'cargo-psibase build', 'cp target', 'tests/data/x-service.wasm'):
-        if agrees(script.replace(gone, 'no'), 'x-service', module_path) == []:
-            failed += 1
-            say('self-test: a build.sh without "%s" was taken for the table\'s build' % gone)
-    if not os.path.isabs(os.path.join(top_of('.'), BUILDER)):
-        failed += 1
-        say('self-test: a SOURCE_DIR given as "." leaves the builder\'s path relative; started '
-            'inside a module\'s folder it would not be found')
-    # A BUILD IS STARTED, with SOURCE_DIR given three ways from a folder that is not the
-    # tree's top: a small tree whose builder writes a module, built by the step that builds
-    # every row. Each way must find the builder, start it inside the module's folder of
-    # that tree and bring the module's bytes back.
-    given_ways = 0
-    here = os.getcwd()
-    with tempfile.TemporaryDirectory() as root:
-        tree = os.path.join(root, 'tree')
-        os.makedirs(os.path.join(tree, os.path.dirname(BUILDER)))
-        os.makedirs(os.path.join(tree, 'service'))
-        with open(os.path.join(tree, BUILDER), 'w', encoding='utf-8') as file:
-            file.write('#!/bin/sh\nmkdir -p out && printf module > out/x.wasm\n')
-        os.chmod(os.path.join(tree, BUILDER), 0o755)
-        os.chdir(root)
-        try:
-            for given in ('tree', os.path.join('.', 'tree'), tree):
-                given_ways += 1
-                try:
-                    built, why = build(top_of(given), 'x', 'service', 'out/x.wasm', root, 60)
-                except OSError as error:
-                    built, why = None, 'the builder was not started: %s' % error
-                if built != b'module':
-                    failed += 1
-                    say('self-test: no build with SOURCE_DIR given as "%s": %s' % (given, why))
-        finally:
-            os.chdir(here)
-    # A CRATE OF THE TABLE WITH A SETTINGS FILE OF CARGO IN ITS OWN FOLDER IS REFUSED, and the
-    # file is named. A tree made here holds every row's build.sh and every stored file, and
-    # nothing is wrong with it; then one crate is given the file, under each name cargo reads.
-    settings_names = 0
-    with tempfile.TemporaryDirectory() as tree:
-        os.makedirs(os.path.join(tree, STORED))
-        for name in [name for name, _, _, _ in TABLE] + [name for name, _ in NOT_BUILT_HERE]:
-            with open(os.path.join(tree, STORED, name + '.wasm'), 'wb'):
-                pass
-        for name, folder, module, _ in TABLE:
-            os.makedirs(os.path.join(tree, folder))
-            with open(os.path.join(tree, folder, 'build.sh'), 'w', encoding='utf-8') as file:
-                file.write('rm -f %s\ncargo-psibase build\ncp %s tests/data/%s.wasm\n'
-                           % (module, module, name))
-        wrong = table_errors(tree)
-        if wrong:
-            failed += 1
-            say('self-test: a tree made to the table was refused: %r' % wrong)
-        folder = TABLE[0][1]
-        os.makedirs(os.path.join(tree, folder, '.cargo'))
-        for settings in ('.cargo/config.toml', '.cargo/config'):
-            settings_names += 1
-            named = '%s/%s' % (folder, settings)
-            with open(os.path.join(tree, named), 'w', encoding='utf-8') as file:
-                file.write('[target.wasm32-wasip1]\n'
-                           'rustflags = ["-C", "link-arg=-zstack-size=16384"]\n')
-            wrong = table_errors(tree)
-            os.remove(os.path.join(tree, named))
-            if len(wrong) != 1 or wrong[0].split(' ', 1)[0] != named:
-                failed += 1
-                say('self-test: %s was not refused by its name: %r' % (named, wrong))
+    failed += self_test_on_a_tree()
     if failed:
         return 1
-    say('check-stored-modules: self-test passed (%d differences worded, 5 build scripts judged, '
-        'a relative SOURCE_DIR made whole, a build started with SOURCE_DIR given %d ways, '
-        'a settings file of cargo in a crate\'s folder refused under %d names)'
-        % (len(cases), given_ways, settings_names))
+    say('check-stored-modules: self-test passed (%d differences worded; on a tree made here: '
+        'the file that names each crate\'s compiler found three ways and its two refusals, a '
+        'settings file of cargo refused under two names, three rows built by the one command '
+        'with SOURCE_DIR given three ways, a row left out for a variable not set, nothing '
+        'written without --store, the warning and the refusal where the compiler found is not '
+        'the one named, --store)' % len(cases))
     return 0
 
 
