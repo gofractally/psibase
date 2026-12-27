@@ -14,7 +14,7 @@
    "events"
   ],
   "otherModeOnly": [
-   "db"
+   "cpu-limit"
   ],
   "pre": 6,
   "post": 1,
