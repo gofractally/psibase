@@ -216,6 +216,74 @@ describe("A ROW DRAWN WHILE THE ACCOUNT WAS IN, AND PRESSED AFTER THE DOCK SIGNE
     });
 });
 
+// A ROW SAYS WHAT ITS PRESS DOES, ALSO WHERE ONLY THE NOTE KNOWS OF THE SIGN-OUT (device.ts `accountsAsDrawn`): on a page
+// that takes no note up (one in the dock's frame; one that was open before the sign-out), the record has no mark, and
+// the row read "Continue as <name>" while its press was the account's log-in.
+describe("THE ROWS WHERE THE DOCK'S SIGN-OUT IS IN NO RECORD THIS PAGE READS, the note of it standing: drawn as signed out, by the note", () => {
+    /** The small link under the rows: its words, or nothing where it is not offered. */
+    const link = () => (document.getElementById("acct-other")!.hidden ? undefined : document.getElementById("acct-other-way")!.textContent);
+    const record = () => window.localStorage.getItem(DEVICE);
+
+    it("A PAGE THAT STARTS WITH THE NOTE STANDING: each row says its own way back in, in the words of its kind, and the small link for the other way is offered. The record is not written and the note is left", async () => {
+        keep([PAT, KAY, KIT]);
+        const before = record();
+        at();
+        for (const name of ["pat", "kay", "kit"]) (await notes()).noteSignedOut(name);
+        await run();
+        expect({ rows: labels(), link: link(), record: record(), noted: (await notes()).takeSignedOut() }).toEqual({
+            rows: ["Log in as pat", "Log in as kay with a secret key", "Log in as kit with a key file", "Log in to another account"],
+            link: "Other options",
+            record: before,
+            noted: ["pat", "kay", "kit"],
+        });
+    });
+
+    for (const [row, does] of [
+        ["Log in as pat", { did: ["log in pat"], form: undefined }],
+        ["Log in as kay with a secret key", { did: ["log in kay, with its secret key"], form: undefined }],
+        ["Log in as kit with a key file", { did: [], form: "kit" }],
+    ] as const) {
+        it(`THE PRESS OF "${row}" IS THAT LOG-IN: the app is not entered and the vault is told nothing`, async () => {
+            keep([PAT, KAY, KIT]);
+            at();
+            for (const name of ["pat", "kay", "kit"]) (await notes()).noteSignedOut(name);
+            await run();
+            await press(row);
+            expect({ did, form: form().name, vault: seen.vault }).toEqual({ ...does, vault: [] });
+        });
+    }
+
+    it("A PAGE OPEN FROM BEFORE THE SIGN-OUT, ITS ROWS DRAWN ANEW (the small link pressed twice): the row that read \"Continue as pat\" reads \"Log in as pat\", and its press is the log-in", async () => {
+        keep([PAT, out(KAY)]);
+        await run();
+        const drawn = labels();
+        (await notes()).noteSignedOut("pat");
+        for (const _press of [1, 2]) document.getElementById("acct-other-way")!.click();
+        const anew = labels();
+        await press("Log in as pat");
+        expect({ drawn, anew, did, vault: seen.vault }).toEqual({
+            drawn: ["Continue as pat", "Log in as kay with a secret key", "Log in to another account"],
+            anew: ["Log in as pat", "Log in as kay with a secret key", "Log in to another account"],
+            did: ["log in pat"],
+            vault: [],
+        });
+    });
+
+    it("THE NOTE OF ONE ACCOUNT'S SIGN-OUT CHANGES NO OTHER ROW: the accounts that are in read \"Continue as\", and no link is offered beyond what that one row needs", async () => {
+        keep([PAT, KAY, KIT]);
+        at();
+        (await notes()).noteSignedOut("kit");
+        await run();
+        expect({ rows: labels(), link: link() }).toEqual({ rows: ["Continue as pat", "Continue as kay", "Log in as kit with a key file", "Log in to another account"], link: undefined });
+    });
+
+    it("AN ACCOUNT LISTED WITH NO KEY HERE KEEPS ITS OWN ROW where nothing says it signed out: \"Continue as\", as before", async () => {
+        keep([PAT, listed("ned", { held: false })]);
+        await run();
+        expect({ rows: labels(), link: link() }).toEqual({ rows: ["Continue as pat", "Continue as ned", "Log in to another account"], link: undefined });
+    });
+});
+
 /** A key file the form takes for none it can use: one protected by a password. (No key is in it.) */
 const LOCKED_FILE = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----";
 const LOCKED_SAID = "That key file is protected by a password. Remove the password first.";

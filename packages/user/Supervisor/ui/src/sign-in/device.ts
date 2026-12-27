@@ -274,6 +274,17 @@ export const signedOutAccounts = (): string[] =>
 export const inHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.held !== false && a.signedOut !== true) && !notedSignedOut(name);
 
 /**
+ * THIS BROWSER'S ACCOUNTS AS THE CHOOSER DRAWS THEM (account.ts `showChooser`): each entry as the record has it, AND
+ * AS ONE SIGNED OUT ALSO WHERE THE NOTE OF ITS SIGN-OUT NAMES IT (../left-list.ts `notedSignedOut`), which is the
+ * dock's word where this record could not be written (`inHere`). A row then says what its press does: on a page that
+ * takes no note up (one in the dock's frame; one that was open before the sign-out) the row read "Continue as <name>"
+ * while its press was the account's log-in. BY THE TWO WORDS OF A SIGN-OUT, the record's mark or the note, and not by
+ * whether the account is in: one listed with no key here, of which neither says anything, keeps its own row. Nothing
+ * is written, and the note is left.
+ */
+export const accountsAsDrawn = (): DeviceEntry[] => loadDevice().accounts.map((a) => (a.signedOut !== true && notedSignedOut(a.name) ? { ...a, signedOut: true } : a));
+
+/**
  * Notes which passkey opened `name` here. Nothing if the account is not on this browser.
  * `byKey`: THE VAULT'S WORD of what was just used (passkey.ts `Unlocked.byKey`): no passkey, but the account's secret
  * key typed in one's place, whose id only stands in for a passkey's. The kind is noted with the id (../opened-by.ts):

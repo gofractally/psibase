@@ -34,6 +34,7 @@ import {
 import {
     type ChainRecord,
     accountFor,
+    accountsAsDrawn,
     adoptFor,
     adoptFromVault,
     connectedAccounts,
@@ -188,7 +189,10 @@ export const runAccountStep = async (ctx: PageContext) => {
         );
         const list = $("acct-list");
         list.textContent = "";
-        const ordered = [...device.accounts].sort(
+        // (EACH AS ONE SIGNED OUT WHERE THE RECORD'S MARK OR THE NOTE OF ITS SIGN-OUT SAYS SO: device.ts
+        // `accountsAsDrawn`. The row and the small link below are drawn by the same accounts.)
+        const accounts = accountsAsDrawn();
+        const ordered = [...accounts].sort(
             (a, b) => Number(b.name === device.current) - Number(a.name === device.current),
         );
         ordered.forEach((account, i) => {
@@ -240,7 +244,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             (e) => console.warn(e),
         );
         // (One small link, no second button: the rows that log in then ask for the account's secret key, and say so.)
-        const other = chooserOther(device.accounts, otherWay);
+        const other = chooserOther(accounts, otherWay);
         const otherLink = $<HTMLButtonElement>("acct-other-way");
         otherLink.textContent = other?.label ?? "";
         otherLink.onclick = () => {
