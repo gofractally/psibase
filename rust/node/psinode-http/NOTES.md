@@ -1013,10 +1013,11 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   the socket is not the account it was (the empty token, another
   account's, a guest's) drops every filter made as that account, whatever
   else it carries. What the socket asked as nobody stays where the token
-  comes with a query, a subscribe or an unsubscribe. A message that
+  comes WITH a query, a subscribe or an unsubscribe. A message that
   brings a token ALONE (no other member) and makes the socket somebody
-  else drops every filter the socket has: the node is given the empty
-  set. A token of the same account drops nothing. **A socket's sign-in
+  else drops every filter the socket has, what it asked as nobody too:
+  the node is given the empty set. A token of the same account drops
+  nothing. **A socket's sign-in
   ends when its token ends** (gofractally/psibase#3381): the socket is
   held to the token
   of its last `token` message that the node took, and is closed, `4401`

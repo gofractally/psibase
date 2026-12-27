@@ -315,9 +315,11 @@ other account's:
   A subscription does NOT outlive the socket being its account. A message after which the
   socket is another account, a guest, or nobody (the empty token) drops every subscription made
   as the account it was, whatever else the message carries: a query, a subscription, an
-  unsubscribe that names nothing. What a socket asked as nobody reads what is public and stays
-  where such a message makes it an account; a token sent ALONE, a message with nothing else in
-  it, that makes the socket somebody else drops everything the socket was subscribed to.
+  unsubscribe that names nothing. What a socket asked as nobody has two forms. A token sent
+  WITH a query, a subscription or an unsubscribe that makes the socket an account leaves what
+  the socket asked as nobody, which reads what is public. A token sent ALONE, a message with
+  nothing else in it, that makes the socket somebody else drops everything the socket was
+  subscribed to, what it asked as nobody too.
 - A socket that is subscribed to nothing when its account's number moves, or when its token
   expires. It is sent nothing, and is closed where it next asks a subscription or a query.
 - A move of the number that the part of the node that delivers events did not see: in a block
