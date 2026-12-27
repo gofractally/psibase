@@ -772,8 +772,8 @@ these, reachable or not:
 
 THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS, AND TAKES NOTHING FROM A
 CUSTOM SECTION. Of the value types that admission admits it refuses those three and no
-other: i32, i64 and the two reference types, funcref (the byte 0x70) and externref
-(0x6F), are written wherever a value type is. A reference type is written in places that
+other: i32, i64 and the reference type funcref (the byte 0x70) are written wherever a
+value type is. A reference type is written in places that
 take no other type too (the type of a table's elements, the type an element segment
 states, the type `ref.null` is the null of), and there, as in the operators of
 references and of tables that admission admits (none of those is one of the 76, none has
@@ -781,10 +781,30 @@ the prefix 0xFD or 0xFE), the rule finds nothing. (The four atomic operators of 
 that the engine knows, above, do take or give a reference under the prefix 0xFE. A module
 that holds one is refused by admission, before this rule is asked of it, and the rule's
 own words are of every operator of that prefix.) The bound on references is ADMISSION's,
-which asks it of every code by
-rules of its own that are not this rule: a table is of funcref alone, so is an
-element segment that is put into a table, and a `select` that states no type
-takes no reference. And no name of a feature is read anywhere,
+which asks it of every code, a service's as a claim's, by
+rules of its own that are not this rule. THE OTHER REFERENCE TYPE, externref (the byte
+0x6F), IS IN NO CODE AT ALL: a module that writes it is refused, wherever it writes it.
+As a value type: a parameter or a result of a function type, whether or not a function
+has the type; a global; the type of a group of locals, whatever its count; the type of a
+block, a loop or an `if`; the type of a `select` that states one. As a reference type:
+the type of a table's elements, and the type an element segment states. And as the type
+`ref.null` is the null of, in a function and in a constant expression (the value of a
+global, an item of an element segment). The refusal comes where the type is read, before
+anything the type is checked against, but in three places, where a rule of admission
+that is older than this one is asked first and refuses the module in words of its own:
+a table whose elements are of the type is refused as every table that is not of funcref
+is; an imported global or table of the type as everything imported that is no function
+is; and `ref.null` of the type, written where a constant expression is to give a number
+(the offset of a segment is such a place), as any `ref.null` there is. Such a module is
+refused all the same. With none of those a module has no value of the
+type: no host function takes or gives one, and a module imports nothing but functions.
+(Why: a value of the type could be the null alone, so the type gives an author nothing;
+and the engine keeps what an external reference refers to in a heap of its collector. A
+node's engines are made with no collector and their pools of instances with no such heap,
+so a module with a global of the type got no instance from a pool and was run outside the
+pool every time: gofractally/psibase#3420.) Of funcref admission asks one
+thing more: a `select` that states no type takes no reference. And no name of a feature
+is read anywhere,
 by this rule or by admission: of the custom section `target_features`, in which a
 toolchain lists the features a module was built to use, admission reads the section's
 name and passes over the rest. So a module whose list names `simd128` and that holds no
@@ -809,6 +829,94 @@ service's and a claim's alike, and this document does not state them:
 name), 3.3 and 4.2, and `NOTES-engine.md` beside it, 8.2, says how the engine runs such
 a module.
 
+`psizam.execution` ON A CLAIM'S CODE IS ALLOWED, AND THIS IS WHAT DIFFERS IN ITS RUN
+(gofractally/psibase#3420). The one profile a node knows is that of one page. A module
+declares it with the four bytes `01 10 10 00` (pointers of 16 bits) or `01 10 20 00`
+(pointers of 32), and a node runs the two forms alike. Code that declares it is run as
+the same code without the section is, a claim's as a service's, but for what follows.
+
+- THE ADDRESS OF A LOAD OR A STORE is the address the operator takes from the stack, cut
+  to its low 16 bits, plus the offset the operator is written with, which is not cut:
+  `(address AND 65,535) + offset`. So the address 65,536 is the byte 0 and the address
+  4,294,967,295 the byte 65,535, and no load and no store ends a run for where it
+  points. Without the section each of those ends the run.
+- THE BYTES ABOVE THE PAGE. The largest address in 16 bits is 65,535. The largest
+  offset admission lets such a module write is 65,535. The widest access is of 16
+  bytes. So an access ends at the byte 65,535 + 65,535 + 16 - 1 = 131,085 at the most,
+  and the memory of such an instance is 131,086 bytes: the 65,536 of the page, and
+  65,550 above it, the bytes 65,536 to 131,085. They are zero when an instance is made,
+  and an instance is made for each run of a claim's code. A load and a store reach them
+  as they reach the page: code writes them and reads them back. A claim's code holds no
+  vector operator, so its widest access is of 8 bytes and it reaches 65,542 of them, to
+  the byte 65,535 + 65,535 + 8 - 1 = 131,077; the 8 bytes after that are reached by an
+  access of 16 bytes alone, which a service's code may make. In everything else that is
+  said here a claim's code and a service's are run alike.
+- NOTHING BUT A LOAD AND A STORE REACHES THOSE BYTES, AND NOTHING ELSE CUTS AN ADDRESS.
+  The memory's size is one page: `memory.size` answers 1. `memory.fill`, `memory.copy`
+  and `memory.init` take their addresses whole and hold them to the 65,536 bytes of the
+  page, as for a module without the section: a range that passes the byte 65,535 ends
+  the run, a range of no bytes at 65,536 does not, and a range of no bytes that begins
+  beyond does. A data segment is placed the same way. And a call to the node hands over
+  an address whole: the bytes the node is to read or to write lie within the 65,536 of
+  the page, or the call fails, and the run with it. So the byte that a load reads at the
+  address 65,536 is, to a call of the node, no byte of the memory; and what code keeps
+  above the page it can give the node only by copying it into the page first, with
+  loads and stores.
+- `memory.grow` answers as it does for any memory of one page that may never be more:
+  -1 for one page or more, and 1, the size, for none. The profile changes nothing in
+  it; it is said here because the instance holds more bytes than a page.
+- A SPAN OF NO BYTES. Where code hands the node no bytes at an address above 65,536,
+  the call fails for a module with the section and is taken for a module without it:
+  for that one the node holds a span of no bytes to no address. No bytes at the address
+  65,536 itself are taken for both.
+- NO POOL. An instance of such a module is made outside the engine's pool of instances,
+  whose memories are not of this shape. No answer of a node hangs on it.
+
+(`vectors/claim-code-run.json`, the cases whose names begin `code of one page`: nineteen
+codes, each with the section in its two forms and, for sixteen of them, without it, 54
+modules, each with what the check of a claim that names it comes to, and each count
+stated by the rule's numbers. A service's code may hold vector operators and atomic
+operators, which a claim's may not: what the profile changes for those, and how this
+text stands to the document of the profile that the engine's source keeps, is in
+`rust/node/psizam/NOTES-engine.md`, 8.2. As this is written, no checker and no service
+stored in this tree declares the profile; one test module of the native node program
+written in C++ does.)
+
+NOTHING ELSE THAT AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER
+(gofractally/psibase#3420). Code is judged before it is compiled, and no step of a
+compiler is to be part of the judgment: no answer of a node is to be a compiler's word
+on bytes that admission did not judge. A custom section is such bytes, and the engine's
+compiler reads custom sections by their names. It refuses
+a module that has a section named `webidl-bindings` or `wasm-interface-types`. It takes
+the stack cost of each function from a section `psizam.stack-costs`, and the word to
+hold a module's start function back from a section `psizam.defer-start`: the node
+writes both itself, after everything a module holds, and the compiler holds EVERY
+section of the first name to one cost of four bytes for each function, an author's with
+the node's. It reads the names of functions (`name`) on every engine. And where an
+engine is set to, it reads debugging information (the sections whose names begin
+`.debug_`) and the branch hints.
+So A NODE HANDS THE COMPILER A MODULE WITHOUT ITS AUTHOR'S CUSTOM SECTIONS: every section
+of id 0 is left out, whatever its name, whatever it holds and wherever it stands, but
+`psizam.execution`, which admission judged and the run needs; every other section is
+handed on as it is, in its place; and the node's own two come after them. This is of
+every code, a service's as a claim's, on every engine of a node. A module that
+admission admits is therefore taken and run as the same module without its author's
+custom sections: the same result, and for a claim the same count. (Admission itself
+refuses a module for a custom section in the two ways said above, a name that is not
+UTF-8 or is over the limit, and branch hints that do not read: that is its own
+judgment of the bytes as they are stored, and no compiler's.) What is STORED is the
+module as its author
+wrote it, and the id of code is the hash of those bytes (section 5): two modules that
+differ in a custom section alone are two codes with two ids that run alike. The limits
+on a module, on the length of a custom section's name among them, are asked of the
+bytes as they are stored. (`vectors/claim-code-run.json`: code that accepts, with each
+of eleven custom sections after everything it holds and before it, and code whose start
+function accepts, with three: each is accepted as the code without the section is, and
+counts the same, 570 and 572.) ONE CASE OF THE COMPILER'S WORD IS KNOWN AND OPEN
+(gofractally/psibase#3420), of an operator and of no custom section, and this rule does
+not mend it: a `br_table` whose labels differ in the types of their operands is admitted,
+and no engine compiles it (`rust/node/psizam/NOTES-admission.md`, 4.1 and 5.2).
+
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
 may store such code and run it as a service; what is refused is running it by its id. The
@@ -817,15 +925,16 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 110 modules by their bytes, each
-admitted as code, and what the rule says of each: the three types in each of nine places
+between nodes, the refusal is. (`vectors/claim-code.json`: 117 modules by their bytes.
+101 are admitted as code, and the file has what the rule says of each: the three types
+in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
 function has), each of the three as the type of a group of no locals, refused,
 the operators at the ends of each range above and those just outside them,
 two of each prefix, a module of integers alone (an integer type as a parameter, a result,
 a local, a global and the result of a block), each of i32 and i64 in each of the other
-four places, admitted, each of funcref and externref in each of the nine, admitted,
+four places, admitted, funcref in each of the nine, admitted,
 funcref where no value type is written (a table of funcref; an element segment that
 writes that type, with the flags 5, 6 and 7) and the operators of references (`ref.null`
 of funcref, `ref.is_null`, `ref.func`, `table.get`, `table.set`, each alone and all
@@ -833,7 +942,12 @@ reached in one module), admitted, the other operators of tables (`table.init`,
 `elem.drop`, `table.copy`, `table.grow`, `table.size`, `table.fill` and `call_indirect`,
 each alone and all reached in one module), admitted, and a
 module whose feature list names `simd128` and that holds no vector operator and no
-vector type, which is admitted.) With this rule nothing that code
+vector type, which is admitted. The other 16 are refused by admission, for every code,
+before the rule is asked, and the file says of each that the refusal is admission's:
+externref in each of the nine places, as the type of a group of no locals, as the type of
+a table's elements, as the type of an element segment that is kept for the code to use
+and of one that declares, each with one item and with none, and as what `ref.null` is
+the null of in a function.) With this rule nothing that code
 named by its id may hold can tell the engine's float profiles apart (section 6). A shared
 memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
 global or a memory that a module imports; admission refuses them wherever code is stored
@@ -1134,7 +1248,8 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 110 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 81 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (53) or failed (28). Code alone and with a custom section of its author's (27), and nineteen codes of one page with the profile in its two forms and without it (54). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

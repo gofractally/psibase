@@ -78,8 +78,8 @@ describe("the addresses of the sign-in pages", () => {
         expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F&asked=1`);
         expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens&path=${back}&asked=1`);
         expect(account.links.profile()).toBe("https://profiles.psibase.example:8443/");
-        // The way back to the network's front page (gofractally/psibase#2438).
-        expect(account.links.home()).toBe("https://www.psibase.example:8443/");
+        // The way back to the network's front page (gofractally/psibase#2438): on the base system, the dock.
+        expect(account.links.home()).toBe("https://home.psibase.example:8443/");
         // The dock, on a network that has it (gofractally/psibase#2444, an experiment).
         expect(account.links.desktop()).toBe("https://home.psibase.example:8443/");
         expect(Object.keys(account.links).sort()).toEqual(["desktop", "home", "manage", "profile", "signIn", "signOut", "switchTo"]);

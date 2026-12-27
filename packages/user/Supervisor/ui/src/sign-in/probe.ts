@@ -26,7 +26,7 @@ import { signedButApart } from "../signed-mark";
 import { answerFor } from "./probe-answer";
 import { askersToAnswer } from "./probe-askers";
 
-const FRONT_PAGE = "www"; // live/home-page.ts HOME_PAGE_APP
+const FRONT_PAGE = "www";
 
 /** The pages that are answered: the front page and the dock. */
 const ASKERS = [FRONT_PAGE, DOCK_APP];

@@ -1655,22 +1655,16 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         }
     });
 
-    it("QUEUE: the turns that ask who is signed in, the feed's turn and the turn before fetching ahead, issued while the vault is asked, run only after the submit", async () => {
+    it("QUEUE: the turns that ask who is signed in, issued while the vault is asked, run only after the submit", async () => {
         const { supervisor, calls } = signingSupervisor("alice");
         const first = deferred<typeof SIGNED>();
         vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
         const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const before = calls.length;
-        const s = supervisor as unknown as {
-            signedIn(origin: string): Promise<boolean>;
-            asPage(origin: string, app: string | undefined, run: (turn: { user?: string }) => unknown): Promise<unknown>;
-        };
         const turns = [
             supervisor.hostIdentity(ORIGIN),
             supervisor.ownEventsIdentity(ORIGIN).catch(() => undefined),
-            s.signedIn(ORIGIN).catch(() => undefined),
-            s.asPage(ORIGIN, undefined, (turn) => turn.user).catch(() => undefined),
         ];
         for (const turn of turns) expect(await settled(turn)).toBe(false);
         // None of them has asked a plugin anything.
@@ -1681,7 +1675,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(calls.length).toBeGreaterThan(before);
     });
 
-    it("NOT QUEUED, AND HARMLESS: fetching another app's plugins ahead and the chain moving, while the vault is asked, run no plugin of the page's, leave the state alone and push nothing", async () => {
+    it("NOT QUEUED, AND HARMLESS: the chain moving, while the vault is asked, runs no plugin of the page's, leaves the state alone and pushes nothing", async () => {
         const { supervisor, calls, pushed } = signingSupervisor("alice");
         const first = deferred<typeof SIGNED>();
         vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
@@ -1690,12 +1684,6 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const before = calls.length;
         const state = () => (supervisor as unknown as { hostTx?: object }).hostTx;
         const held = state();
-        // warm.ts: another app's plugins, loaded in a set of their own and never run.
-        const prepared = (supervisor as unknown as { prepareFor(app: string, roots: { service: string; plugin: string }[]): Promise<number> }).prepareFor(
-            "symbol",
-            [{ service: "symbol", plugin: "plugin" }],
-        );
-        expect(await settled(prepared)).toBe(true);
         // own-events.ts: the chain moved (what queries answered a moment ago is forgotten).
         chainMoved();
         expect(calls.length).toBe(before);

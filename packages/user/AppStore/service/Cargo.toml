@@ -34,10 +34,11 @@ postinstall = [
     { sender = "appstore", service = "http", method = "setPublic", data = { isPublic = true } },
     # What everybody has without adding it: the network's basics. Kept only
     # where no list was ever set, so installing the package again leaves the
-    # network's own list as it is. (`favor`: sign-up records a favor for
-    # every new person, so everybody has the app that shows it; `invite`:
-    # bringing someone in is what a new person is asked to do next.)
-    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite"] } },
+    # network's own list as it is. THE BASE PRE-ADDS NO APP IT DOES NOT HAVE:
+    # each of the five is the account of a package this one needs, so it is
+    # on every chain that has the store. A network with more apps sets its
+    # own list (`setPreAdded`, sent as `appstore`).
+    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver"] } },
     # The events of an account's own changes to its apps, found by the
     # account (column 1; 0 is the audience): `myAppsStamp` reads the newest
     # of each (query-service/src/lib.rs).

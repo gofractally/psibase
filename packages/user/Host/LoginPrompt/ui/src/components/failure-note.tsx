@@ -1,19 +1,12 @@
-import type { ReactNode } from "react";
-
 import { linesOf } from "../lib/failure";
 
-/**
- * What did not happen, in the page's own sentence, and under it the reason as it came (lib/failure.ts). `children`:
- * what the person can do about it, under the two.
- */
+/** What did not happen, in the page's own sentence, and under it the reason as it came (lib/failure.ts). */
 export const FailureNote = ({
     sentence,
     failure,
-    children,
 }: {
     sentence: string;
     failure: unknown;
-    children?: ReactNode;
 }) => {
     const [said, reason] = linesOf(sentence, failure);
     return (
@@ -27,7 +20,6 @@ export const FailureNote = ({
                     {reason}
                 </p>
             )}
-            {children}
         </div>
     );
 };

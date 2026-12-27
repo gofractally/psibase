@@ -4,23 +4,19 @@
 // page makes), the network's name, and the card, the picture and the "save your key" step around the forms.
 // The test is here because the prompt's page has no test tools of its own (see vitest.config.mts).
 //
-// THE FAULTS THIS HOLDS OFF. The prompt's plugin (host:login-prompt/api) answers a failure as an error since its
-// `can-create-account` and `connect-account` have a `result`, and the invite plugin behind them answers a read of
-// the invite that FAILED as an error and no longer by stopping. On the page:
+// THE FAULTS THIS HOLDS OFF. A call of the prompt's plugin (host:login-prompt/api) that did not go through is
+// rejected with an error: the plugin's own (`create-account` and `connect-account` each have a `result`), or the
+// supervisor's, for a call it could not make. On the page:
 //   - A CHECK THAT FAILED READ AS "NO": `canCreate` was `false` wherever the check failed, and "Create account" said
-//     "Cannot create account ... you must either be logged in ... or have an active invite", for an invite that
-//     nobody had read.
+//     "Cannot create account", for a check that had given no answer.
 //   - A SIGN-IN THAT DID NOT HAPPEN was "There was an error logging in. Please try again." in the accounts' place,
 //     or "Check your private key" under a key that had just been taken.
 //   - AN ACCOUNT THAT WAS NOT CREATED was "An unknown error occurred".
-//   - "YOU WERE NOT SIGNED IN." SAID TO A PERSON WHO WAS: the sign-in and the invite's acceptance were one call, and
-//     a call that fails keeps what it wrote outside its transaction. An acceptance that failed, in the plugin or when
-//     its transaction was sent, failed that call with the log-in standing. They are two calls now (`connect-account`,
-//     then `accept-invite`), made in one place for the page's three roads (LoginPrompt ui hooks/use-sign-in.ts).
 // Held here: the page says in its own sentence what did not happen, ONCE, and the reason follows as it came; the
 // reason never stands alone; a failed check offers to be tried again; a prompt whose sign-in did not happen is
-// not finished; and a person who is signed in is told so where the invite was not accepted, with "Try again" and
-// "Continue".
+// not finished; and THE SIGN-IN IS ONE CALL (`connect-account`), made in one place for the page's three roads
+// (LoginPrompt ui hooks/use-sign-in.ts): the prompt's plugin is asked for nothing else on the way, and the prompt is
+// then finished, once.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -61,17 +57,16 @@ vi.setConfig({ testTimeout: 30000 });
 const CAN_CREATE = "host:login-prompt/canCreateAccount";
 const CREATE = "host:login-prompt/createAccount";
 const CONNECT = "host:login-prompt/connectAccount";
-const ACCEPT = "host:login-prompt/acceptInvite";
 const IMPORT = "host:login-prompt/importExisting";
 const ACCOUNTS = "host:login-prompt/getAllAccounts";
 /** Where the supervisor shows each prompt. */
 const AT = { connect: "/plugin/web/prompt/connect", import: "/plugin/web/prompt/import", create: "/plugin/web/prompt/create" } as const;
 
-/** The words a read of the invite failed with, as the invite plugin's error says them; and a log-in's. */
+/** The words a call failed with, as a plugin's error says them; and a log-in's. */
 const DOWN = "Graphql error: the node answered 503: the node is starting";
 const NO_LOGIN = "Account not found: alice123";
 /** A plugin's error as the page's call is rejected with it. */
-const failing = (words: string, service = "invite") => new PluginError({ service, plugin: "plugin" }, words);
+const failing = (words: string, service = "host") => new PluginError({ service, plugin: "plugin" }, words);
 const says = (call: string, ...answers: unknown[]) => played.says.set(call, answers);
 const asked = (call: string) => played.asked.filter((one) => one === call).length;
 
@@ -198,7 +193,7 @@ describe("whether an account can be created here: a check that failed is not \"n
         await open(AT.import);
         await pressCreateAccount();
         await until(() => dialog() !== null);
-        expect(dialogSays().said).toBe("Cannot create account");
+        expect(dialogSays()).toEqual({ said: "Cannot create account", because: "To create an account here, first sign in with an account you already have." });
     });
     it("goes on to the form at once where the check answered yes", async () => {
         says(CAN_CREATE, true);
@@ -264,87 +259,43 @@ describe("a sign-in that did not happen is said, and the prompt is not finished"
     });
 });
 
-describe("the invite is accepted after the sign-in, as a call of its own: a person who is signed in is told so", () => {
+describe("the sign-in is one call, and the prompt is finished once", () => {
     const account = (name: string) => buttonSaying(name);
-    const SIGNED_IN = "You are signed in. The invite was not accepted.";
-    /** The sign-in and the acceptance, in the order the page asked for them. */
-    const order = () => played.asked.filter((call) => call === CONNECT || call === ACCEPT);
-    /** "Choose an account", with the sign-in going through and the acceptance answering `accepting` (in order). Waits for the note. */
-    const chosen = async (...accepting: unknown[]) => {
-        says(ACCOUNTS, ["alice123"]);
-        says(CONNECT, null);
-        says(ACCEPT, ...accepting);
-        await open(AT.connect);
-        await until(() => account("alice123") !== undefined);
-        await press(account("alice123"));
-        await until(() => note().length > 0);
-    };
+    /** What the page asked of the prompt's own plugin, in order (the list of accounts apart). */
+    const askedOfThePrompt = () => played.asked.filter((call) => call.startsWith("host:login-prompt/") && call !== ACCOUNTS);
 
-    it("let in: the acceptance is asked for once, after the sign-in, and then the prompt is finished", async () => {
+    it("\"Choose an account\", let in: the prompt's plugin is asked for the sign-in and for nothing else, and the prompt is finished", async () => {
         says(ACCOUNTS, ["alice123"]);
         says(CONNECT, null);
         await open(AT.connect);
         await until(() => account("alice123") !== undefined);
         await press(account("alice123"));
         await until(() => finished() > 0);
-        expect({ order: order(), finished: finished() }).toEqual({ order: [CONNECT, ACCEPT], finished: 1 });
+        expect({ asked: askedOfThePrompt(), finished: finished() }).toEqual({ asked: [CONNECT], finished: 1 });
     });
-    it("a sign-in that did not happen asks for no acceptance", async () => {
-        says(ACCOUNTS, ["alice123"]);
-        says(CONNECT, failing(NO_LOGIN, "transact"));
-        await open(AT.connect);
-        await until(() => account("alice123") !== undefined);
-        await press(account("alice123"));
-        await until(() => note().length > 0);
-        expect(asked(ACCEPT)).toBe(0);
-    });
-    it("\"Choose an account\": signed in and not accepted is said so, with the reason and the two presses; the prompt is not finished by itself", async () => {
-        await chosen(failing(DOWN));
-        expect({ note: note(), presses: [buttonSaying("Try again") !== undefined, buttonSaying("Continue") !== undefined], finished: finished() }).toEqual({ note: [SIGNED_IN, DOWN], presses: [true, true], finished: 0 });
-    });
-    it("\"Try again\" asks for the acceptance once more and not for the sign-in; let in, the note is gone and the prompt is finished, once", async () => {
-        await chosen(failing(DOWN), null);
-        await press(buttonSaying("Try again"));
-        await until(() => finished() > 0 && note().length === 0);
-        expect({ note: note(), order: order(), finished: finished() }).toEqual({ note: [], order: [CONNECT, ACCEPT, ACCEPT], finished: 1 });
-    });
-    it("\"Try again\" that fails again stays said, with the reason it failed with now; the prompt is not finished", async () => {
-        await chosen(failing(DOWN), failing("the node answered 401"));
-        await press(buttonSaying("Try again"));
-        await until(() => note()[1] === "the node answered 401");
-        expect({ note: note(), finished: finished() }).toEqual({ note: [SIGNED_IN, "the node answered 401"], finished: 0 });
-    });
-    it("\"Continue\" finishes the prompt, once, and asks for nothing more", async () => {
-        await chosen(failing(DOWN));
-        await press(buttonSaying("Continue"));
-        await until(() => finished() > 0);
-        await press(buttonSaying("Continue"));
-        expect({ order: order(), finished: finished() }).toEqual({ order: [CONNECT, ACCEPT], finished: 1 });
-    });
-    it("\"Sign in\" with a key: signed in and not accepted is said so; the key is not blamed, the prompt not finished", async () => {
-        played.accounts.add("alice123");
-        says(CAN_CREATE, true);
-        says(IMPORT, null);
-        says(CONNECT, null);
-        says(ACCEPT, failing(DOWN));
-        await open(AT.import);
-        await send("alice123", "QUJD");
-        await until(() => note().length > 0 || drawn("Check your private key"));
-        expect({ note: note(), keyBlamed: drawn("Check your private key"), finished: finished() }).toEqual({ note: [SIGNED_IN, DOWN], keyBlamed: false, finished: 0 });
-    });
-    it("a new account's last step: signed in and not accepted is said over the step; the key is not blamed, the prompt not finished", async () => {
+    it("a new account's last step, let in: the account is made, then the sign-in, and nothing else is asked of the prompt's plugin; the prompt is finished", async () => {
         says(CREATE, (params: unknown[]) => (played.accounts.add(String(params[0])), "a key"));
         says("host:login/importExisting", null);
         says(CONNECT, null);
-        says(ACCEPT, failing(DOWN));
         await open(AT.create);
         await send("alice123");
         await until(() => document.querySelector("#key-saved") !== null);
         await press(document.querySelector<HTMLElement>("#key-saved")!);
         await until(() => document.querySelector("#import-account-form") !== null);
         await send("alice123", "QUJD");
-        await until(() => note().length > 0 || drawn("Check your private key"));
-        expect({ note: note(), keyBlamed: drawn("Check your private key"), finished: finished() }).toEqual({ note: [SIGNED_IN, DOWN], keyBlamed: false, finished: 0 });
+        await until(() => finished() > 0);
+        expect({ asked: askedOfThePrompt(), finished: finished() }).toEqual({ asked: [CREATE, CONNECT], finished: 1 });
+    });
+    it("\"Choose an account\": an account pressed twice, both sign-ins let in, finishes the prompt once", async () => {
+        says(ACCOUNTS, ["alice123"]);
+        says(CONNECT, null);
+        await open(AT.connect);
+        await until(() => account("alice123") !== undefined);
+        await press(account("alice123"));
+        await until(() => finished() > 0);
+        await press(account("alice123"));
+        await until(() => asked(CONNECT) === 2);
+        expect({ signIns: asked(CONNECT), finished: finished() }).toEqual({ signIns: 2, finished: 1 });
     });
 });
 

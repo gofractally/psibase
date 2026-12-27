@@ -93,7 +93,10 @@ namespace SystemService
       static constexpr auto service          = psibase::AccountNumber("http");
       static constexpr auto commonApiService = psibase::AccountNumber("common-api");
       static constexpr auto commonApiPrefix  = "/common/";
-      static constexpr auto frontPageDefault = psibase::AccountNumber("www");
+      // Where the network's bare name leads until a front page is set
+      // (setFrontPage): the dock. Its account, the same name as `dockHost`
+      // (HttpServerRequest.hpp) and common-lib's `DOCK_APP` (dock.ts).
+      static constexpr auto frontPageDefault = psibase::AccountNumber("home");
       using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable, PqlSchemaTable>;
@@ -209,8 +212,8 @@ namespace SystemService
       bool isPublic(psibase::AccountNumber app);
 
       /// Sets the app that the network's bare name (the root host, with no
-      /// subdomain) leads to. Until it is set, that is `www`,
-      /// the network's home.
+      /// subdomain) leads to. Until it is set, that is `home`, the dock
+      /// (`frontPageDefault`): the base system has no other front page.
       ///
       /// This is the network's choice, not an app's: only this service may
       /// set it (a boot package does, as this service). It moves the bare

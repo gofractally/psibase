@@ -1548,10 +1548,6 @@ namespace
       return text;
    }
 
-   // The `favor` service, which records what a gift invite gives: the
-   // invite service makes no gift invite without it.
-   constexpr auto favorService = AccountNumber{"favor"};
-
    // What an invite made now carries and what making it takes, in the
    // smallest unit of the token resources are billed in.
    struct Terms
@@ -1583,8 +1579,13 @@ namespace
    // `why`, the reason none can be made, in words for a person.
    std::optional<Terms> termsNow(const SignupConfig& config, std::string& why)
    {
-      if (!hasCode(VirtualServer::service) || !hasCode(Invite::service) || !hasCode(Tokens::service) ||
-          !hasCode(favorService))
+      // What terms need of the network: its billing service, an invite
+      // service and the token service. NOT a `favor` service: a network
+      // without one gives the fuel and the gift all the same, and no favor
+      // is recorded of the invite. (None is of the invites this node makes
+      // on any network: `hostInvite`.)
+      if (!hasCode(VirtualServer::service) || !hasCode(Invite::service) ||
+          !hasCode(Tokens::service))
       {
          why = "This network has no invites to give.";
          return std::nullopt;
@@ -1607,7 +1608,8 @@ namespace
       auto gift = unitsOf(config.gift, terms.precision);
       auto fuel = config.fuel ? unitsOf(*config.fuel, terms.precision)
                               : std::optional{to<VirtualServer>().std_buffer_cost().value};
-      // (What an invite may give at most: `Invite::favorMax`.)
+      // (What an invite may give at most, on a network with a `favor`
+      // service and on one without: `Invite::favorMax`.)
       if (!gift || !fuel || *gift > Invite::favorMax || *fuel > Invite::favorMax)
       {
          why = "What this node is set to give a new account is not an amount of the network's token.";

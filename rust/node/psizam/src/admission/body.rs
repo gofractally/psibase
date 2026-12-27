@@ -11,8 +11,8 @@
 
 use crate::admission::claim::Notes;
 use crate::admission::module::{
-    is_memory16_profile, size_for_type, Body, FuncType, Module, EXNREF, EXTERNREF, F32, F64,
-    FUNCREF, I32, I64, MEMORY16_ADDRESS_MASK, PSEUDO, V128,
+    is_memory16_profile, no_externref, size_for_type, Body, FuncType, Module, EXNREF, EXTERNREF,
+    F32, F64, FUNCREF, I32, I64, MEMORY16_ADDRESS_MASK, PSEUDO, V128,
 };
 use crate::admission::options::{policy, VmOptions};
 use crate::admission::reader::{check, Fail, Ptr, R};
@@ -390,6 +390,7 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                     || first_byte == PSEUDO,
                 invalid,
             )?;
+            no_externref(first_byte)?;
             self.notes.value_type(first_byte);
             Ok(BlockType::Single(first_byte))
         } else if first_byte == 0x63 || first_byte == 0x64 {
@@ -802,6 +803,7 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                             || (valtype == EXNREF && policy::EXCEPTION_HANDLING),
                         "invalid value type for select",
                     )?;
+                    no_externref(valtype)?;
                     self.notes.value_type(valtype);
                     self.op_stack.pop(I32)?;
                     self.op_stack.pop(valtype)?;
@@ -900,6 +902,7 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                 // ref.null
                 0xd0 => {
                     let first = self.code.next()?;
+                    no_externref(first)?;
                     let ref_type = if first == EXTERNREF {
                         EXTERNREF
                     } else if first == FUNCREF {

@@ -90,10 +90,12 @@ on one line or over many, in these forms (package-asked):
 A name is a quoted word of letters and digits that begins with a capital. Each must be a
 declared package. In a Rust test a package that a Cargo.toml of the tree states is taken as
 there too (cargo-psibase packages a test's own crates), and in a Python test so is a package
-the file makes itself (TestPackage('A')). NOT READ, because the name is not written where
-it is handed over: a list kept under another name, a name made of parts, a helper of one
-test file that hands its argument on, and a shell script's command line, whose words are
-not quoted. The files under doc/, docs/ and external/ are not read, nor this check's own.
+the file makes itself (TestPackage('A')). A removed package is not there, whatever still
+declares it: a block left in a build list, or, with --as-if-removed, the block of a package
+that has not left yet. NOT READ, because the name is not written where it is handed over: a
+list kept under another name, a name made of parts, a helper of one test file that hands its
+argument on, and a shell script's command line, whose words are not quoted. The files under
+doc/, docs/ and external/ are not read, nor this check's own.
 
 A cmake TARGET is a removed name too, when a kept cmake file declared it by a plain name
 (ExternalProject_Add, add_custom_target, add_executable, add_library) in lines that named
@@ -918,11 +920,12 @@ def asked_names(path, text):
 def check_asked(path, text, graph, removed=()):
     """package-asked: a name handed to a chain's boot or install list that is no declared
     package. In a Rust test a package that a manifest of the tree states is there too:
-    cargo-psibase packages a test's own crates."""
+    cargo-psibase packages a test's own crates. A removed package is not there, whatever
+    still declares it."""
     found = []
     rust = path.lower().endswith(ASKED_RUST)
     for name, line, what in asked_names(path, text):
-        if name in graph.declared or (rust and name in graph.stated):
+        if name not in removed and (name in graph.declared or (rust and name in graph.stated)):
             continue
         why = 'no build list declares it'
         if name in removed:
@@ -1745,6 +1748,18 @@ def self_test():
     print('%s %-15s %-45s a set of 4 packages in all; a 5th that nothing declares is said: %s'
           % ('ok   ' if fine else 'WRONG', '--sets', 'what a set names, in full',
              ', '.join('%s (named by %s)' % pair for pair in bad[1]) or 'none'))
+    # A removed package is asked for while a block still declares it: a block left in the
+    # build list, or, with --as-if-removed, the block of a package that has not left yet.
+    block = 'psibase_package(\n    NAME Gone\n)\n'
+    left = packages_of([('CMakeLists.txt', SELF_DECLARED + block)], SELF_MANIFESTS)
+    test = 'programs/psinode/tests/test_kept.py'
+    asks = "a.boot(packages=['Kept', 'Gone'])\n"
+    said = [f.text.split(',')[0] for f in check_asked(test, asks, left, {'Gone'})]
+    fine = said == ['Gone'] and not check_asked(test, asks, left, set())
+    wrong += not fine
+    print('%s %-15s %-45s a removed package that a block still declares is said: %s'
+          % ('ok   ' if fine else 'WRONG', 'package-asked',
+             'asked for while its block is still there', ', '.join(said) or 'none'))
     for rule, path, bad, good in SELF_CASES:
         failing = [f for f in self_check(path, bad, ctx) if f.rule == rule]
         passing = self_check(path, good, ctx)

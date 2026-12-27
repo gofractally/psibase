@@ -267,7 +267,10 @@ export interface Account {
         manage(path?: string): string;
         /** The Profiles app's own page. */
         profile(): string;
-        /** The network's front page (`www`): the way back from any app. */
+        /**
+         * The network's front page: the way back from any app. On the base system that is the
+         * dock, the address `desktop()` gives; a network with a front page of its own names it here.
+         */
         home(): string;
         /** The dock (`home`, gofractally/psibase#2444, an experiment): the account's desktop, on a network that has it. */
         desktop(): string;
@@ -336,10 +339,14 @@ const links: Account["links"] = {
     manage: (path) => signInPage({ step: "manage" }, path),
     // `https://profiles.<root>/`: the Profiles app's own page
     profile: () => `${originOf("profiles")}/`,
-    // `https://www.<root>/`: the network's front page, where the apps are
+    // `https://home.<root>/`: the network's front page, where the apps are
     // (gofractally/psibase#2438). THE ONE SPELLING of the way back: an app's
-    // page that shows it takes it from here.
-    home: () => `${originOf("www")}/`,
+    // page that shows it takes it from here. ON THE BASE SYSTEM THE FRONT
+    // PAGE AND THE DOCK ARE ONE: it has no other front page, and the
+    // network's bare address leads to the dock as well (HttpServer's
+    // `frontPageDefault`). The member stays apart from `desktop`, so that a
+    // network with a front page of its own names it here.
+    home: () => `${originOf(DOCK_APP)}/`,
     // `https://home.<root>/`: the dock, where the open apps are.
     desktop: () => `${originOf(DOCK_APP)}/`,
 };

@@ -30,5 +30,4 @@
   (func (export "copy") (param i32 i32 i32) (table.copy $t $t (local.get 0) (local.get 1) (local.get 2)))
   (func (export "init") (param i32 i32 i32) (table.init $t $passive (local.get 0) (local.get 1) (local.get 2)))
   (func (export "drop") (elem.drop $passive))
-  (func (export "null_extern") (result i32) (ref.is_null (ref.null extern)))
 )
