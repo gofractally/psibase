@@ -24,15 +24,27 @@
 // FAULT_BEFORE: a command that is run, and waited for, before each build and each walk (where a machine has a rule
 // of its own for when one may start).
 //
-// It writes the planted lines (put back), the tree's `dist`, and a folder of its own in the system's temporary
-// folder for what the tests said (removed when the run ends, however it ends).
-import { spawn } from "node:child_process";
+// A BUILD THAT FAILED IS NEVER TAKEN AS BUILT, and the page that is walked under a fault is the one built for it: the
+// page is built by the build step of every fault run here (fault-build.mjs), which empties the tree's `dist` before
+// each build and takes as built only a build that ended by itself with 0 and wrote the page. TESTS THAT COULD NOT SAY
+// ARE NEVER TAKEN AS HAVING SAID: ended by a signal, not started, ended with neither 0 nor 1, or with no report that
+// can be read. Either way the fault is said by name (NOT RUN, and why: never an empty reason), nothing is walked for
+// it, and the run ends with 1. Held by mock-faults.selftest.mjs (FAULT_STAND_INS, below).
+//
+// It writes the planted lines (put back), the tree's `dist` (emptied before each build), and a folder of its own in
+// the system's temporary folder for what the tests said (removed when the run ends, however it ends).
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { buildStep, notDone, standIns, toItsEnd } from "./fault-build.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
+// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose yarn.mjs is run, by node, where yarn
+// is; whose walk.mjs is run where the walk is; and whose faults.json is the faults. A run that is handed one SAYS SO
+// IN ITS FIRST LINE: asked here, before anything is printed.)
+const STAND = standIns();
 const [engine, only] = process.argv.slice(2);
 const tree = process.env.FAULT_TREE ? path.resolve(process.env.FAULT_TREE) : undefined;
 if ((engine !== "chromium" && engine !== "webkit") || !tree || !existsSync(path.join(tree, "src", "main.ts"))) {
@@ -40,6 +52,8 @@ if ((engine !== "chromium" && engine !== "webkit") || !tree || !existsSync(path.
     process.exit(2);
 }
 const SIZES = process.env.FAULT_SIZES ?? "1280x900";
+const YARN = STAND ? { command: process.execPath, argv: [path.join(STAND, "yarn.mjs")] } : { command: "yarn", argv: [] };
+const WALK = STAND ? path.join(STAND, "walk.mjs") : path.join(here, "visitor-asks.mjs");
 const MAIN = "src/main.ts";
 const RULE = "src/arrive.ts";
 /** The two files as they were when this started: what is put back, and what they are compared with. */
@@ -55,7 +69,7 @@ const GETS = '(who === undefined ? "nothing" : who ? "panel" : "round")';
 const ASKED = "if (frames.get(app) !== frame || left.has(app) || atSignIn.has(frame)) return;";
 const FRONT = "    // (Its frame was sent to sign in while it was not in front: now that it is, as when that page asks in front.)\n    sendVisitor(app);";
 /** Each `{ name, file, find, put }`: `find` stands exactly once in `file`. `also`: further lines of the same fault. */
-const FAULTS = [
+const OWN = [
     // ---- the listener: who is heard, and what the asking gets ----
     { name: "who-so-far: the asking is ruled by who the dock has so far, not by who it knows is there", file: MAIN, find: "const gets = pageAskGets(knownWho(answered, who));", put: "const gets = pageAskGets(who);" },
     { name: "as-before: the listener starts the round itself, for whoever is not an account", file: MAIN, find: ROUND, put: 'if (gets !== "panel") return void account.signIn({ path: placeForRound() });' },
@@ -115,6 +129,7 @@ const FAULTS = [
     { name: "record-outlives-line: the record of having taken them is kept when the line is shown", file: RULE, find: '            keeper.removeItem(SENT_KEY);\n            return "line";', put: '            return "line";' },
     { name: "line-names-no-call: the dock's line does not point to the bar's call", file: RULE, find: 'hint: `"${SIGN_CALL}", at the top, opens it as you.`,', put: "hint: `Sign in to open it as you.`," },
 ];
+const FAULTS = STAND ? JSON.parse(readFileSync(path.join(STAND, "faults.json"), "utf8")) : OWN;
 const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
 if (!chosen.length) {
     console.error(`no fault is called "${only}"`);
@@ -135,22 +150,8 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
         clean();
         process.exit(130);
     });
-/** A command of this run's own, to its end: what it printed, and how it ended. */
-const run = (command, argv, cwd, env, limit) =>
-    new Promise((done) => {
-        // (`argv` null: a command line as it was given, FAULT_BEFORE, for the shell.)
-        const child = spawn(command, argv ?? [], { cwd, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], shell: argv === null });
-        running.add(child);
-        let out = "";
-        child.stdout.on("data", (chunk) => (out += chunk));
-        child.stderr.on("data", (chunk) => (out += chunk));
-        const tooLong = setTimeout(() => child.kill("SIGKILL"), limit);
-        child.on("close", (status) => {
-            clearTimeout(tooLong);
-            running.delete(child);
-            done({ out, status });
-        });
-    });
+/** A command of this run's own, to its end: what it printed, and how it ended. (`argv` null: a command line as it was given, FAULT_BEFORE, for the shell.) */
+const run = (command, argv, cwd, env, limit) => toItsEnd(command, argv ?? [], { cwd, env, limit, running, shell: argv === null });
 const before = async () => void (process.env.FAULT_BEFORE && (await run(process.env.FAULT_BEFORE, null, tree, {}, 3_600_000)));
 /** A check's words without what it measured: the brackets at its end (whatever stands in them, brackets too). */
 const plain = (line) => {
@@ -168,23 +169,27 @@ const OF_THE_CHANGE = (test) => test.file.endsWith("visitor-asks-wiring.test.ts"
 const tests = async () => {
     const said = path.join(scratch, "tests.json");
     writeFileSync(said, "");
-    const ran = await run("yarn", ["vitest", "run", "src/arrive.test.ts", "src/visitor-asks-wiring.test.ts", "--reporter=json", `--outputFile=${said}`], tree, {}, 180_000);
+    const ran = await run(YARN.command, [...YARN.argv, "vitest", "run", "src/arrive.test.ts", "src/visitor-asks-wiring.test.ts", "--reporter=json", `--outputFile=${said}`], tree, {}, 180_000);
+    let all;
     try {
-        const all = JSON.parse(readFileSync(said, "utf8")).testResults.flatMap((file) => file.assertionResults.map((test) => ({ file: file.name, name: test.fullName, ok: test.status === "passed" })));
-        return { all, mine: all.filter(OF_THE_CHANGE), red: all.filter((test) => !test.ok) };
+        all = JSON.parse(readFileSync(said, "utf8")).testResults.flatMap((file) => file.assertionResults.map((test) => ({ file: file.name, name: test.fullName, ok: test.status === "passed" })));
     } catch {
-        return { broken: ran.out.trim().split("\n").slice(-6).join(" | ") };
+        // (No report that can be read: said below.)
     }
+    // (`broken`: THE TESTS COULD NOT SAY, and why, never empty. They said: they ended by themselves with 0, or with
+    // 1 as they do when a test failed, and left a report that can be read.)
+    const broken = notDone("the run of the tests", ran, { well: [0, 1], lacking: all ? undefined : "left no report that can be read" });
+    return broken === null ? { all, mine: all.filter(OF_THE_CHANGE), red: all.filter((test) => !test.ok) } : { broken };
 };
+/** The page built from the tree as it is now, by THE BUILD STEP (fault-build.mjs). Null: built; else why it is not taken as built. */
 const build = async () => {
     await before();
-    const made = await run("yarn", ["vite", "build", "--logLevel", "error"], tree, {}, 240_000);
-    return made.status === 0 ? null : made.out.trim().split("\n").slice(-6).join(" | ");
+    return buildStep({ command: YARN.command, argv: [...YARN.argv, "vite", "build", "--logLevel", "error"], cwd: tree, limit: 240_000, running, page: path.join(tree, "dist", "index.html") });
 };
 /** The walk on the tree's page: its green checks, and its reds in order (`first`: the first red of its part). */
 const walk = async () => {
     await before();
-    const ran = await run(process.execPath, [path.join(here, "visitor-asks.mjs"), engine, path.join(tree, "dist"), "none"], path.join(here, ".."), { WALK_SIZES: SIZES, WALK_STOP: "", WALK_PARTS: "" }, 540_000);
+    const ran = await run(process.execPath, [WALK, engine, path.join(tree, "dist"), "none"], path.join(here, ".."), { WALK_SIZES: SIZES, WALK_STOP: "", WALK_PARTS: "" }, 540_000);
     const ok = [];
     const red = [];
     let first = true;
@@ -204,9 +209,9 @@ const started = Date.now();
 try {
     // ---- no fault planted: every test and every check is green, and no two checks have the same words ----
     const base = await tests();
-    if (base.broken || base.red.length) throw new Error(`the tests are not green with no fault planted: ${base.broken ?? base.red.map((test) => test.name).join(" | ")}`);
-    const unbuilt = await build();
-    if (unbuilt) throw new Error(`the page could not be built: ${unbuilt}`);
+    if (base.broken !== undefined || base.red.length) throw new Error(`the tests are not green with no fault planted: ${base.broken ?? base.red.map((test) => test.name).join(" | ")}`);
+    const notBuilt = await build();
+    if (notBuilt !== null) throw new Error(`the page could not be built: ${notBuilt}`);
     const whole = await walk();
     if (whole.red.length || whole.status !== 0) throw new Error(`the walk is not green with no fault planted: nothing below would say anything\n   ${whole.red.map((red) => red.words).join("\n   ")}\n   ${whole.last}`);
     const twice = whole.ok.filter((check, n) => whole.ok.indexOf(check) !== n);
@@ -232,7 +237,7 @@ try {
             for (const [file, bytes] of kept) if (text.get(file) !== bytes.toString("utf8")) writeFileSync(path.join(tree, file), text.get(file));
             const tested = await tests();
             const failed = await build();
-            if (tested.broken || failed) {
+            if (tested.broken !== undefined || failed !== null) {
                 wrong++;
                 console.log(`NOT RUN       ${fault.name}: ${tested.broken ?? failed}`);
                 continue;
@@ -280,8 +285,8 @@ try {
     clean();
     // (The page of the sources as they are is what is left built.)
     const left = await build();
-    console.log(`\nthe sources are ${same() ? "byte for byte what they were" : "NOT WHAT THEY WERE"}; the page ${left ? `could NOT be built again: ${left}` : "is built again from them"}`);
-    if (!same() || left) wrong++;
+    console.log(`\nthe sources are ${same() ? "byte for byte what they were" : "NOT WHAT THEY WERE"}; the page ${left !== null ? `could NOT be built again: ${left}` : "is built again from them"}`);
+    if (!same() || left !== null) wrong++;
 }
 console.log(`${wrong ? `${wrong} WRONG` : only ? "every fault that was run was seen as said" : "every fault was seen as said, and every test and every check has a fault that turns it red"} (${chosen.length} of ${FAULTS.length} faults; ${engine}, ${SIZES}; ${((Date.now() - started) / 1000).toFixed(0)} s)`);
 process.exit(wrong ? 1 : 0);

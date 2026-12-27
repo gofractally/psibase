@@ -323,6 +323,7 @@ fn content_type_is_the_type_an_accounts_site_serves_a_file_of_that_name_with(
         a.put(format!("/site/{name}"), name.as_bytes().to_vec(), 0)
             .get()?;
     }
+    publish_site(&chain, alice);
     chain.finish_block();
     for (name, expected) in [
         ("logo.png", "image/png"),

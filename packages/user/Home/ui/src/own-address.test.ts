@@ -122,8 +122,9 @@ describe("where Home's own sources open a tab or move the tab", () => {
         expect(found(/window\.open\(/)).toEqual(['main.ts: if (to) window.open(to, "_blank", "noopener,noreferrer");', 'opener.ts: const opened = window.open(href, "_blank");']);
         expect(lines("main.ts").join("\n")).toContain('const ownTab = (href: string) => {\nconst to = tabAddress(href, here);\nif (to) window.open(to, "_blank", "noopener,noreferrer");\n};');
     });
-    it("THE TAB IS MOVED in two places, each behind its rule: an app that keeps its own address, and Account & keys", () => {
+    it("THE TAB IS MOVED in three places, each behind its rule: the passkey round when this device cannot sign for the account (key-round.ts, which makes the address), an app that keeps its own address, and Account & keys", () => {
         expect(found(/location\.(assign|replace)\(|location\.href\s*=[^=]|location\s*=[^=]/)).toEqual([
+            "main.ts: go: (address) => location.assign(address),",
             "main.ts: if (appMayLeave(app, m.href, here)) return void location.assign(m.href);",
             'main.ts: if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));',
         ]);

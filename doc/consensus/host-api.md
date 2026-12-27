@@ -224,7 +224,10 @@ instance's current action. Database reads never set or clear it.
 - A failure the node raises (time, stack, memory, a trap, storage, gas, a refused host call)
   returns to no service and ends the transaction at once.
 - INVARIANT: an execution that is aborting never succeeds, whatever its callers do or return
-  (transaction, callback, verify run, index event alike). So none of this is consensus.
+  (transaction, callback, verify run, index event alike). So none of this is consensus. On a
+  node that applies a block the execution meant for a call in the callback mode is that call's
+  run alone: a run that is aborting never succeeds, and the transaction that made the call
+  goes on whatever the run did (below).
 - ONE ABORT DOES NOT MAKE AN EXECUTION ABORTING: the abort of code a service asked with
   `call`'s flag value 3 (`claims-build.md`, 3.5; in the Rust node, the node program
   written in C++ follows). The caller is told in the same way (`-size - 1`, the bytes in
@@ -244,6 +247,27 @@ instance's current action. Database reads never set or clear it.
   negative to the caller. That is the form's own and older than the value 3; nothing of
   it is changed here. Section 1 says which chains can meet it, and that it goes one way.)
 - For index services and callbacks the abort bytes go nowhere.
+- A CALL IN THE CALLBACK MODE, ON A NODE THAT APPLIES A BLOCK, LEAVES NO MARK OF AN ABORT ON
+  THE TRANSACTION (gofractally/psibase#3326). `call` with the flag value 2 is answered there
+  what the block recorded. The node runs the callee all the same, with code of its own where
+  it has some in the chain's place, and whatever that run ends with is the node's own
+  business and is dropped: an abort of the callee, an abort below it of which the callee was
+  told, a callee that was told and went on (by a host call or by returning), a trap, a limit.
+  Only a timeout comes out. When the run has ended, what the node knows of aborts is put back
+  to what it was when the call began: that the execution is aborting, the abort that began
+  it, that the failure in flight is a service's own, and the bytes of the last abort. So the
+  caller is told of no abort from that run and goes on as it did on the node that produced
+  the block; a failure the node raises afterwards is the node's and no abort handed to a
+  caller; and an abort the transaction's own services make afterwards is theirs, named by
+  itself. A call with the flag value 3 made inside that run (`claims-build.md`, 3.5) is made
+  there as anywhere and is the node's own business with the rest of the run: the code is run
+  and its abort is an answer to the service that asked, what the call was told of aborts ends
+  with the call and what the run knows of them with the run, the code is counted with the
+  run's own services and takes none of the transaction's room, and when the run has ended
+  nothing of the call is left on the transaction, so that what the transaction asks and
+  calls afterwards is answered, counted and refused as on the node that produced the block.
+  On a node that PRODUCES nothing is dropped: the run's failure reaches the caller as
+  any callee's does. (Built in the Rust node; the node program written in C++ follows.)
 
 ### Types
 - Schema: an `errors` member beside `actions`: the service's error type, ONE pSSZ variant per

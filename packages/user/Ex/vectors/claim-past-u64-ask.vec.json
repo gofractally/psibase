@@ -34,7 +34,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 100, 3, 0, 0, 8]
+            "fields": [1, 1, 2, 100, 3, 0, 0, 8, "", ""]
           },
           {
             "name": "poolChanged",

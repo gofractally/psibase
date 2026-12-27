@@ -2,9 +2,94 @@
 
 (gofractally/psibase#2431, piece 4. The store itself: FORMAT.md.)
 
-Put an `index.html` in the folder `site` of your files and it is live at
+Publish a folder that holds an `index.html` and it is live at
 `https://<account>.<network>/`. Nothing is installed or switched on for the
-account: the http service knows the rule.
+account: the http service knows the rule. What publishing is, and why a
+folder kept at `/site` of your files is not yet published: next.
+
+## What is published
+
+(gofractally/psibase#3374.) An account's pages are the folder its CODE
+ENTRY of the kind `SITE_KIND` (1) names. An entry is in a row the node
+keeps beside the account's code, written by `setcode.setEntry(account,
+kind, hash)`: by the account itself, or by a sender the account gave its
+consent for exactly that entry (`authEntry`). The hash of this entry is
+the digest of the folder's content id.
+
+Every block header carries a root (`deploymentRoot`) that commits to the
+entries and the code of every account that has either, as they are at the
+END of that block. A reader who holds a header is shown an account's entry
+by a proof under that root: a node started with
+`PSIBASE_DEPLOYMENT_PROOFS=1` answers `/native/deployments/<account>` with
+its head's header and the account's proof. So the folder an account's
+address serves is named by a row that can be checked against a block
+header, and not by a path of files that only the file store knows. The
+root says which folder the entry names. It says nothing of whether the
+file store serves that folder: that is the rule below.
+
+Three actions take part. A tool that publishes sends all three in ONE
+transaction, in this order:
+
+1. `ipfs.setPath("/site", <id>)` (for an app folder, `ipfs.deploy`): the
+   folder is KEPT in the account's files. A path is where a folder is
+   kept: it publishes nothing, and nothing that is served is read from it.
+2. `setcode.setEntry(account, 1, <the digest of id>)`, the account's own
+   action: the entry NAMES the folder.
+3. `ipfs.followEntry(account)`: the file store HOLDS the folder the entry
+   names as the account's published one (its row `Published`), so that
+   folder stays whole whatever the account's files become.
+
+**The rule.** The store serves an account's pages only while what it
+holds as published is what the account's entry names. Both are read when
+the pages are asked for (`store::site_of` in `service/src/store.rs`, the
+one place the rule is decided).
+
+| the entry | the store holds as published | `<account>.<network>/…` is answered |
+|---|---|---|
+| names a folder | that folder | its pages |
+| names a folder | nothing, or another folder | 404, `nothing is published here: the file store does not hold the folder this account's entry names` |
+| none | a folder | 404, `nothing is published here: this account's entry names no pages` |
+| none | nothing | the account has no pages here: the not-found of whoever asked |
+
+Never the folder the store followed last, and never the folder at a path.
+
+- **How the two come to differ.** Every tool sends the three together, so
+  only by a `setEntry` sent without the follow (to another folder, or the
+  removal), and only until `followEntry` is sent.
+- **Anyone may send `followEntry`**, for any account. It takes nothing
+  from its sender but the account's name: it makes the store hold the one
+  folder the account's own entry names, or let go where the account has
+  no entry. It is refused, and nothing changes, where the entry names a
+  folder the store does not have whole.
+- **Any folder the store has whole can be published**, whoever stored it
+  and whether or not a path of the account's files names it. A release
+  kept under another name is published again by `setEntry` and
+  `followEntry`, with no upload: that is the roll-back.
+- **Taking pages down** is one transaction too: `setEntry` with the hash
+  of zeros (the entry is removed), `ipfs.unpin("/site")`, `followEntry`.
+- **Who sends them.** `psibase install` and a boot
+  (`SitePlan::switch_actions` in `rust/psibase/src/site_files.rs`, one
+  group that no transaction splits), `psibase files deploy` and `psibase
+  files upload --to site` (`psibase::publish_actions`). An upload to a
+  path below it (`--to site/img`) changes the folder kept at `/site` and
+  publishes nothing: the tool says so in one line, with the command that
+  publishes. NOT YET: the Files
+  app's own page and its client plugin, which keep a folder at `/site`
+  and publish nothing until gofractally/psibase#3385 is built.
+- **Not covered: pages kept by `sites`.** A package without `site-store =
+  "files"` keeps its pages as rows of the `sites` service (`data/<account>/`).
+  Such an account has no entry, and no block header commits to its pages
+  until the package moves them to Files. When this was written these
+  were Branding, Host, HostLoginPrompt, Profiles, Sites and TestIssuers
+  (the node's own packages, XAdmin and the like, keep theirs in the
+  node's `x-sites` and are in no chain's header either way).
+- **Not yet: the node program written in C++.** It has no table of code
+  entries (native table 34): it refuses the put `setEntry` makes
+  (`Unrecognized key in nativeConstrained`, `verifyWriteConstrained` in
+  `libraries/psibase/native/src/NativeFunctions.cpp`). So a boot of this
+  tree fails where the build's tester is that program
+  (`PSIBASE_TESTER=cpp`), and that program cannot follow a chain that
+  publishes a site, until it has the table.
 
 ## Who answers `<account>.<network>/<path>`
 
@@ -16,8 +101,10 @@ answered otherwise now.
 2. **The `sites` service**: where there is no registered server, or the
    registered server has no answer. As before. `sites` stays functional
    until apps have moved.
-3. **The folder `site` of the account's files in `ipfs`**, where `sites`
-   has nothing at that path for the account (no answer, or its 404):
+3. **The account's published folder in `ipfs`** ("What is published":
+   the folder its code entry names; called `site` below, which is its
+   name in `serveSite` and no path), where `sites` has nothing at that
+   path for the account (no answer, or its 404):
    - an account with NO registered server: the folder as a site
      (`serveSite`: its files, its index pages, and with `_spa` its
      `index.html` for a path that names no file);
@@ -96,11 +183,13 @@ holds":
   old one. (A server may keep the name in a row instead and change it by
   an action in the same transaction as the `setCode`:
   `test-site/app` does, for the tests.)
-- For an account with no server the same switch is
-  `setPath("/site", <the new folder's id>)`: one write (FORMAT.md, "An
-  account's files"). The tree that was live is released by that write
-  unless something else names it: to be able to go back, copy it to
-  another name first (`cp("/site", "/previous")`, one entry).
+- For an account with no server the same switch is publishing another
+  folder ("What is published"): `setEntry` with the new folder's digest
+  and `followEntry`, in one transaction, with `setPath("/site", <the new
+  folder's id>)` before them where the folder is kept under that name.
+  The tree that was live is let go by the store with that follow, and is
+  released unless something else names it: to be able to go back, keep
+  it under another name first (`cp("/site", "/previous")`, one entry).
 
 ### A package's site
 
@@ -115,11 +204,12 @@ Rows an account already has in `sites` from elsewhere are the installer's
 other check (it refuses the move where it cannot ask).
 
 A package's service says `site-store = "files"` in its
-`[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then the
-folder `site` of the service account's files, and its server ends with
-`serve_site(&request, "site")` (gofractally/psibase#2443; the wallet,
-`tokens`, does). `psibase install`, an upgrade and
-`--reinstall`:
+`[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then kept
+at `/site` of the service account's files and published as the account's
+site by the install (step 3), and its server ends with
+`serve_site(&request, "site")`, which answers from the published folder
+(gofractally/psibase#2443; the wallet, `tokens`, does). `psibase install`,
+an upgrade and `--reinstall`:
 
 0. (where the package is BUILT: `cargo psibase package` compresses each
    file of the site with Brotli at quality 11 and carries it as
@@ -137,11 +227,14 @@ folder `site` of the service account's files, and its server ends with
    in any order (`putChunks`, at most two an action, in the replicated
    tier: `psibase::SITE_TIER`), then file trees and folders in order.
    Nothing names them yet;
-3. send ONE transaction with the package's `setCode` actions,
-   `setPath("/site", <id>)` from the app's account, and its postinstall
+3. send ONE transaction with the package's `setCode` actions, THE
+   SWITCH from the app's account (`setPath("/site", <id>)`,
+   `setcode.setEntry(account, 1, <the digest of id>)`,
+   `ipfs.followEntry(account)`: "What is published") and its postinstall
    actions. A reader of any block has the old pages with the old code or
    the new pages with the new code
-   (`service/src/tests/install.rs` looks after every transaction).
+   (`service/src/tests/install.rs` looks after every transaction, and
+   cuts the switch in three to show that none of them publishes alone).
 
 The installer's account sends and pays for the uploads and lets go of them
 in that transaction; the app's account holds the site. In a boot the same
@@ -238,8 +331,8 @@ Rows read from the database by `serveSite`, the site one name deep:
 
 | | rows |
 |---|---|
-| the account's top row | 1 |
-| the top folder (to find `site`) | 1 |
+| the account's code entries (the node's row), to find the folder its entry names | 1 |
+| the store's row of the folder it holds as the account's published one | 1 |
 | the site folder (the path's first name, `index.html`, `_spa`, `_csp`: one row, searched) | 1 |
 | each further folder of the path | 1 each |
 | the file: its chunk row (which says where its bytes are), its bytes | 2 |
@@ -458,5 +551,6 @@ registers `sites` as that account's server (`reg_server(…,
 sites::SERVICE)` in `rust/psibase/src/package.rs`).
 
 Moved in the same change that wrote this list, and no longer in it: the
-file store's own page (`ipfs`: the folder `site` of its own account, served
-by its query service) and the web terminal (`cli`).
+file store's own page (`ipfs`: its own account's published folder, kept at
+`/site` of its files, served by its query service) and the web terminal
+(`cli`).

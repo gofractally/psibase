@@ -1,6 +1,8 @@
 // A HOST NO FRAME IS ON ENDS (remote.ts `lastGone`): when the last frame that was on it is gone (it let the host go
 // because the account in front changed, or the frame itself is gone), the host is ended, with every plugin instance
 // it started, and whoever runs it is told (a shared worker closes itself). While another frame is on it, it stays.
+// THE FRAMES HERE LEAVE AS A FRAME DOES THAT LETS A HOST GO (frame.ts `shared`): they say `bye`, then give their lock
+// up. A frame whose lock is freed with no word is another matter (remote-vanished.test.ts).
 // NOT IN THE MIDDLE OF A CALL: it ends once the calls under way have settled (host.ts `settled`: host-settled.test.ts),
 // and no later than `LAST_CALLS_MS` after the last frame went; a frame that comes meanwhile is served by it.
 import { describe, expect, it } from "vitest";
@@ -48,6 +50,7 @@ const setup = () => {
             else timers.push(timer);
         }
     };
+    const said = new Map<string, (message: ToHost) => void>();
     /** A frame connects and says who it is. */
     const frame = async (lock: string) => {
         const ports = memoryPorts();
@@ -55,10 +58,17 @@ const setup = () => {
         ports.frame.onMessage(() => undefined);
         ports.frame.post(hello("ann", lock));
         ports.frame.post({ t: "attach", ch: "1", app: "tokens" });
+        said.set(lock, ports.frame.post);
         await turns();
         return ports;
     };
-    return { frame, connect, gone, made: () => made, ended: () => ended, empty: () => empty, busy: () => void (busy = true), settle: () => settle(), pass };
+    /** The frame that holds `lock` lets the host go: its word, then its lock. */
+    const leave = async (lock: string) => {
+        said.get(lock)!({ t: "bye" });
+        await turns();
+        gone.get(lock)!();
+    };
+    return { frame, connect, said, leave, made: () => made, ended: () => ended, empty: () => empty, busy: () => void (busy = true), settle: () => settle(), pass };
 };
 
 describe("a host no frame is on", () => {
@@ -67,10 +77,10 @@ describe("a host no frame is on", () => {
         await s.frame("lock-a");
         await s.frame("lock-b");
         expect(s.made()).toBe(1);
-        s.gone.get("lock-a")!();
+        await s.leave("lock-a");
         await turns();
         expect([s.ended(), s.empty()]).toEqual([0, 0]);
-        s.gone.get("lock-b")!();
+        await s.leave("lock-b");
         await turns();
         expect([s.ended(), s.empty()]).toEqual([1, 1]);
     });
@@ -80,15 +90,16 @@ describe("a host no frame is on", () => {
         await s.frame("lock-a");
         const arriving = memoryPorts();
         s.connect(arriving.host);
-        s.gone.get("lock-a")!();
+        await s.leave("lock-a");
         await turns();
         expect([s.ended(), s.empty()]).toEqual([0, 0]);
         // It says who it is, is served by the same host, and is the last to go.
         arriving.frame.onMessage(() => undefined);
         arriving.frame.post(hello("ann", "lock-b"));
+        s.said.set("lock-b", arriving.frame.post);
         await turns();
         expect(s.made()).toBe(1);
-        s.gone.get("lock-b")!();
+        await s.leave("lock-b");
         await turns();
         expect([s.ended(), s.empty()]).toEqual([1, 1]);
     });
@@ -99,7 +110,7 @@ describe("a host no frame is on, with a call under way", () => {
         const s = setup();
         await s.frame("lock-a");
         s.busy();
-        s.gone.get("lock-a")!();
+        await s.leave("lock-a");
         await turns();
         expect([s.ended(), s.empty()]).toEqual([0, 0]);
         // (Time short of the bound changes nothing.)
@@ -119,7 +130,7 @@ describe("a host no frame is on, with a call under way", () => {
         const s = setup();
         await s.frame("lock-a");
         s.busy();
-        s.gone.get("lock-a")!();
+        await s.leave("lock-a");
         await turns();
         s.pass(LAST_CALLS_MS);
         await turns();
@@ -134,7 +145,7 @@ describe("a host no frame is on, with a call under way", () => {
         const s = setup();
         await s.frame("lock-a");
         s.busy();
-        s.gone.get("lock-a")!();
+        await s.leave("lock-a");
         await turns();
         await s.frame("lock-b");
         expect(s.made()).toBe(1);
@@ -144,7 +155,7 @@ describe("a host no frame is on, with a call under way", () => {
         await turns();
         expect([s.ended(), s.empty(), s.made()]).toEqual([0, 0, 1]);
         // (When that frame goes it is asked anew, with a bound of its own.)
-        s.gone.get("lock-b")!();
+        await s.leave("lock-b");
         await turns();
         expect([s.ended(), s.empty()]).toEqual([0, 0]);
         s.pass(LAST_CALLS_MS - 1);
@@ -159,11 +170,11 @@ describe("a host no frame is on, with a call under way", () => {
         const s = setup();
         await s.frame("lock-a");
         s.busy();
-        s.gone.get("lock-a")!();
+        await s.leave("lock-a");
         await turns();
         s.pass(LAST_CALLS_MS - 1);
         await s.frame("lock-b");
-        s.gone.get("lock-b")!();
+        await s.leave("lock-b");
         await turns();
         s.pass(1);
         await turns();
@@ -178,7 +189,7 @@ describe("a host no frame is on, with a call under way", () => {
             const s = setup();
             await s.frame("lock-a");
             s.busy();
-            s.gone.get("lock-a")!();
+            await s.leave("lock-a");
             await turns();
             s.connect(memoryPorts().host);
             if (how === "settles") s.settle();

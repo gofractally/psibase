@@ -5,6 +5,9 @@
 // JSON of its reply, and a proof's packed bytes are only ever the file's `packed` (how the bytes lie is the record's
 // own business: inclusion-proof.ts).
 //
+// THE FILE'S RECORDS ARE READ AS THEY ARE: every header of it has a deployment root, as the header of every block
+// has, and a case's `header`, `packed` and `blockId` are the file's own bytes.
+//
 // The file is read from the repository, not copied here: one that is missing fails this whole file.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";

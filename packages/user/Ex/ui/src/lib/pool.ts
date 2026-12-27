@@ -2,7 +2,8 @@
 // (exchange-design.md section 1.10, its integer procedure), what shares are
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
-import type { Level, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio } from "../hooks";
+import type { Level, MarginMarket, Market, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio, TokenId } from "../hooks";
+import { marketPrice, pow10 } from "./num";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
 const M = 1_000_000n;
@@ -171,8 +172,73 @@ export function carried(points: PoolPoint[], interval: number, until: number, mo
 /** What `shares` of the pool are, in both tokens (rounded down). */
 export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
     pool.shares > 0n ? { base: (pool.base * shares) / pool.shares, quote: (pool.quote * shares) / pool.shares } : NOTHING;
+/**
+ * A NEW MARKET OF TWO TOKENS A POOL ALREADY PRICES: nobody has to time the market, the one amount follows from the
+ * other. (1) Shares of a market's pool against one of that pool's two tokens: a share is worth twice its part of
+ * either side (`sharesWorth`, the figure the Pool tab shows as a share's worth). THAT IS ARITHMETIC, and the pair is
+ * `lock`ed to it: one amount is the person's, the other is what it is worth. (2) The two tokens of a market there
+ * is (a market of the same two at another fee is a market of its own): THAT MARKET'S POOL'S PRICE, WRITTEN AS ITS
+ * PRICE LINE WRITES A PRICE (`marketPrice`: its places and its rounding, and no other; never the pool's bare ratio,
+ * which is a hair beside what the page shows: half a token at 100,625.00 is 50,312.5 and not 50,312.4999). THE
+ * POOL'S, NOT THE LAST TRADE'S: a second pool opened at a last trade that the first pool has left behind is traded
+ * against at once by whoever sees the two stand apart, and a default must not cost the person who takes it. Where
+ * that market has no pool to read a price from, its last trade's price as the line writes it; where neither,
+ * nothing is proposed. Of several such markets, the one whose pool holds the most of the token priced in. THAT IS A
+ * PROPOSAL (`lock` false): the other amount is filled at it and may be typed over, and the new market then starts at
+ * a price of its maker's own. `toQuote`, `toBase`: the other amount, ROUNDED DOWN to its own token's atoms, so the
+ * pair never asks more than was typed. `one`: which of the two
+ * the price line counts one of (the shares; without shares the token). Null: no pool prices this pair, and nothing
+ * is filled.
+ */
+export type PairFill = { market: Market; one: "base" | "quote"; lock: boolean; toQuote: (base: Quantity) => Quantity; toBase: (quote: Quantity) => Quantity };
+export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): PairFill | null {
+    for (const m of markets) {
+        const side = (t: TokenId) => (t === m.base.id ? "base" : t === m.quote.id ? "quote" : null);
+        const of = base === m.share_token ? side(quote) : quote === m.share_token ? side(base) : null;
+        if (!of || m.pool.shares <= 0n || m.pool[of] <= 0n) continue;
+        const worth = (shares: Quantity) => 2n * sharesWorth(m.pool, shares)[of], sharesFor = (amount: Quantity) => (amount * m.pool.shares) / (2n * m.pool[of]); // prettier-ignore
+        return base === m.share_token ? { market: m, one: "base", lock: true, toQuote: worth, toBase: sharesFor } : { market: m, one: "quote", lock: true, toQuote: sharesFor, toBase: worth };
+    }
+    let best: PairFill | null = null, most = -1n; // prettier-ignore
+    for (const m of markets) {
+        const same = m.base.id === base && m.quote.id === quote, turned = m.base.id === quote && m.quote.id === base; // prettier-ignore
+        if (!same && !turned) continue;
+        // (of what the new market is priced in, how much that market's pool holds; a pool that holds nothing has no price)
+        const pooled = m.pool.base > 0n && m.pool.quote > 0n, Q = !pooled ? 0n : same ? m.pool.quote : m.pool.base; // prettier-ignore
+        const price = marketPrice(m), scaled = price.scale(pooled ? price.pool : m.last ? price.last : 0), decimals = price.decimals; // prettier-ignore
+        // (that market's own way round: so many atoms of its quote token for an atom of its base, at that price as written)
+        const up = scaled * pow10(m.quote.precision), down = pow10(decimals + m.base.precision); // prettier-ignore
+        if (Q <= most || scaled <= 0n) continue;
+        most = Q;
+        const quoteOf = (x: Quantity) => (x * up) / down, baseOf = (y: Quantity) => (y * down) / up; // prettier-ignore
+        best = { market: m, one: "base", lock: false, toQuote: same ? quoteOf : baseOf, toBase: same ? baseOf : quoteOf };
+    }
+    return best;
+}
+
 /** All that is in the pool, in one token: both sides are worth the same, so twice either. */
 export const poolSize = (pool: Pair, inBase: boolean): Quantity => 2n * (inBase ? pool.base : pool.quote);
+
+/**
+ * WHAT A POOL LENDS NOW, a token a line, the quote token first. THE POOL IS THE LENDER: what a borrower owes came out
+ * of it, and the interest they pay is added to it, so whoever holds its shares earns their part. `amount`: all that
+ * is owed of the token in the market, as its margin side says it (the interest up to now in it). `part_ppm`: that
+ * amount in millionths of what the pool has of the token (its side and the fees kept beside it), CUT, never rounded
+ * up; null where the pool has none of it. `rate_ppm`: what borrowers pay on it a year, now.
+ * No line of a token that has no loans' row, and none at all where margin is not open or its side is not known.
+ */
+export type Lent = { token: TokenId; amount: Quantity; part_ppm: number | null; rate_ppm: Ppm };
+export const lentOut = (pool: Pool, tokens: { base: TokenId; quote: TokenId }, side: MarginMarket | null): Lent[] =>
+    !side?.open ? [] : ([[side.quote, tokens.quote, pool.quote + pool.fee_quote], [side.base, tokens.base, pool.base + pool.fee_base]] as const).flatMap(([s, token, has]) =>
+        s ? [{ token, amount: s.borrowed, part_ppm: has > 0n ? Number((s.borrowed * M) / has) : null, rate_ppm: s.rate_ppm }] : []); // prettier-ignore
+/**
+ * A line's part as it is written: per cent to two places, CUT, never more than is lent; "<0.01%" where something is
+ * lent and the cut would say none of the pool is. Null where the pool has none of the token.
+ */
+export const lentPart = (l: Lent): string | null =>
+    l.part_ppm === null ? null : l.amount > 0n && l.part_ppm < 100 ? "<0.01%" : (Math.floor(l.part_ppm / 100) / 100).toFixed(2) + "%";
+/** What borrowers pay on a line a day at its rate now: the amount times the year's rate, by 365, cut. */
+export const interestADay = (l: Lent): Quantity => (l.amount * BigInt(l.rate_ppm)) / (365n * M);
 
 /** Base atoms the pool alone trades between its own price and `price`: |sqrt(k / price) - X|. */
 export function poolBaseTo(pool: Pair, price: Ratio): Quantity {

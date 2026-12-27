@@ -37,9 +37,43 @@ mod tests {
         Ok(())
     }
 
+    /// PUBLISHES what `/site` of `who`'s files is now, with the actions a
+    /// tool sends (`psibase::publish_actions`, in one transaction): the
+    /// account's own code entry names that folder, then the file store
+    /// follows the entry. A folder at `/site` is not the account's pages
+    /// before that (gofractally/psibase#3374).
+    fn publish_site(chain: &psibase::Chain, who: psibase::AccountNumber) {
+        let at: Value = chain
+            .graphql(
+                ipfs::SERVICE,
+                &format!(
+                    r#"query {{ resolve(account: "{who}", folder: "", path: "/site") {{ handle }} }}"#
+                ),
+            )
+            .unwrap();
+        let id = at["data"]["resolve"]["handle"]
+            .as_str()
+            .and_then(psibase::files_format::Cid::parse)
+            .expect("the account's files have a folder /site");
+        let mut trx = psibase::Transaction {
+            tapos: Default::default(),
+            actions: psibase::publish_actions(who, &id).to_vec(),
+            claims: vec![],
+        };
+        chain.fill_tapos(&mut trx, 2);
+        let trace = chain.push(&psibase::SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        });
+        assert_eq!(trace.error_text(), None, "publishing the site of {who}");
+        chain.finish_block();
+    }
+
     /// Puts one file in `who`'s files as the folder at `path` holding it
-    /// under `name`: what a client that publishes a site does.
-    fn publish(
+    /// under `name`. (At `/site` that keeps a folder there and publishes
+    /// nothing: `publish_site`.)
+    fn put_folder(
         chain: &psibase::Chain,
         who: psibase::AccountNumber,
         path: &str,
@@ -90,14 +124,22 @@ mod tests {
             json!({ "data": { "a0": false, "a1": false } })
         );
 
-        // Its front page is `site/index.html` of its files; `sites` has nothing of it.
-        publish(
+        // Its front page is `index.html` of the folder it publishes;
+        // `sites` has nothing of it. The folder at `/site` of its files is
+        // not its pages until it is published.
+        put_folder(
             &chain,
             app,
             "/site",
             "index.html",
             b"<!doctype html><p>an app</p>",
         );
+        assert_eq!(
+            installed(&chain, &["fileapp"]),
+            json!({ "data": { "a0": false } }),
+            "a folder at /site that is not published is nobody's front page"
+        );
+        publish_site(&chain, app);
         assert_eq!(
             installed(&chain, &["fileapp", "accounts"]),
             json!({ "data": { "a0": true, "a1": false } })
@@ -114,7 +156,8 @@ mod tests {
     ) -> Result<(), psibase::Error> {
         let app = account!("brapp");
         chain.new_account(app)?;
-        publish(&chain, app, "/site", "about.txt", b"an app");
+        put_folder(&chain, app, "/site", "about.txt", b"an app");
+        publish_site(&chain, app);
         assert_eq!(
             installed(&chain, &["brapp"]),
             json!({ "data": { "a0": false } })
@@ -140,6 +183,8 @@ mod tests {
             .setPath("/site/index.html.br".into(), file.to_string())
             .get()?;
         chain.finish_block();
+        // (the write made `/site` another folder: published again)
+        publish_site(&chain, app);
         assert_eq!(
             asked(&chain, "brapp.psibase.io", "GET", "/index.html").status,
             406,
@@ -181,18 +226,20 @@ mod tests {
             .setPath("/site".into(), empty)
             .get()?;
         chain.finish_block();
+        publish_site(&chain, alice);
         assert_eq!(
             installed(&chain, &["alice"]),
             json!({ "data": { "a0": false } })
         );
-        publish(&chain, alice, "/site", "readme.txt", b"no front page here");
+        put_folder(&chain, alice, "/site", "readme.txt", b"no front page here");
+        publish_site(&chain, alice);
         assert_eq!(
             installed(&chain, &["alice"]),
             json!({ "data": { "a0": false } })
         );
 
         // A front page in another folder is not a site's.
-        publish(
+        put_folder(
             &chain,
             alice,
             "/notes",

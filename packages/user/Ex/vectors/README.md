@@ -6,6 +6,195 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-25 (third): GROUPS OF BORROWERS A TOKEN, 16 AS A MARKET IS MADE AND 16 AT THE MOST
+  (`../model/CONTRACT-NOTES.md`, the section of 25 Dec). `stepsMax` is 16 where it was 32, and
+  rule 21 refuses `bad params` over 16. EVERY FILE THAT CARRIES THE PARAMETERS IS WRITTEN AGAIN,
+  ONCE: 105 here and the 24 of `../tests/vectors-2`; 511 lines `"stepsMax": 32` are 16. Beyond
+  those lines ONE FILE OF THIS FOLDER MOVED: `stage2/margin-loan-refusals` gained a step
+  (`stepsMax` 17: `bad params`) and its next `setParams` sets 16, the most. Of the package's
+  own, `part-cover-many-steps` moved in 95 places: its twenty-four borrowers stood on more
+  steps than a token may now have; the last two join the group at step 504, and its note says
+  what follows. Planted, of the family `margin`: `MgStepsNoTop` (`stepsMax` over the most is
+  taken).
+- 2026-12-25 (second): A FORCED COVER AND THE LEVEL LIMIT (`../model/CONTRACT-NOTES.md`, the
+  section of 25 Dec). One purchase of a cover buys from at most `max_levels` levels of resting
+  orders, a take's top; what is then still to buy comes from the pool alone, at the pool's
+  price, and the orders further on stay resting. ONE FILE IS NEW, `stage2/cover-limit-rest-from-pool`
+  (49 steps; rules CV2, CV4; `config.max_levels` 1): a whole cover of 1,001,036 base buys the
+  80,732 left of an ask at 152 and the other 920,304 from the pool, past a second ask of 50,000
+  at 152.25, which is not bought from (its maker's claim: `nothing done`). NO OTHER FILE MOVED:
+  no vector had a cover past its limit. Planted, of the family `cover-limit`: `CvNoLevelLimit`
+  (the purchase buys from every order on its way, as before) and `CvLimitStopsShort` (at the
+  limit the purchase ends: the cover is not supplied).
+- 2026-12-25: MARGIN TO THE WALLET IS TWO STEPS (`../model/CONTRACT-NOTES.md`, the section of
+  25 Dec). The single action `withdrawMargin` is gone from the model and the service: a step
+  that names it is `unknown action`. The way is `toSpot` and then the person's own
+  `tokens.transfer` out of the spot row. THREE FILES MOVED: `place-margin-not-open` and
+  `stage2/open-bits-closed-texts` lose the step (`toMargin` and `toSpot` answer
+  `margin not open`); in `stage2/margin-sell-borrows` the step is `toSpot` and bob's own
+  transfer, and every later step is a second later. A STAGE 2 DRIVER PLAYS A `tokens.transfer`
+  STEP, as a stage 1 driver does: the person's own transfer, with no transfer and no event of
+  `ex` (in a block of several steps it starts no block of its own). The planted fault
+  `CaWithdrawUnhanded` went with the action.
+- 2026-12-22 (fifth): THE MARKET'S FEE IS THE LEAST A POOL LEG PAYS (`../model/CONTRACT-NOTES.md`,
+  the section of 22 Dec, 17:12; the owner that day: "a trade never pays less than the market's
+  fee. Wherever the fee is under the cap this is the same as tested."). What a band charges is
+  the larger of the market's fee and (fee plus surcharge, held to `surchargeCapPpm`). ONE FILE
+  MOVED, `stage2/surcharge-fee-over-cap` (fee 50,000 ppm, cap 30,000): its buy away from the
+  average pays 5,268,427 on top of 100,100,101 quote, the fee, where it paid the cap, 3,095,880;
+  its sell back pays 26,316 base as before; a third step is new, 10,000,000 base more, far out,
+  at the fee still (53,216,684 on 1,011,116,978). ONE FILE IS NEW, `stage2/surcharge-cap-under-fee`
+  (5 steps; rules 9b, 21, P): the usual market with `surchargeCapPpm` set to 0: the same buy pays
+  the fee, 100,201, where the tested figure alone charged nothing; far out 1,013,148 on
+  1,012,134,480; the sell back 501 base. No other file moved: wherever the fee is at or under
+  the cap every figure is the one it was. Planted, of the family `surcharge`: `FeeFloorOff` (the
+  least taken out: these two files fail and no other) and `FeeFloorAtCap` (the cap where the fee
+  must stand: a fee under the cap is raised to it; every file of the family fails, the nine
+  that were there before with the two).
+- 2026-12-22 (fourth): WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO AT THE FIGURE A COVER
+  WROTE (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 11:30; the owner, 18 Dec: "margin
+  to wallet is also allowed on same invariants"; in the tested design atoms that reach no
+  level never left his wallet). A `toSpot` or `withdrawMargin`, in an action that borrows
+  nothing and pays nothing back, of atoms that his margin row holds and his position does not
+  count (what he put in under a step; what a payment back freed; what a claim brought): IT IS
+  ACCEPTED in any amount up to all of them, in one move or in several, and HE STANDS AS HE
+  STOOD. His hand-over is made first, as at every action of his; his event 10 says the same
+  step, the same units and the same `ratio`, and less in his margin row; what is counted for
+  him, his group's figure, its units and the atoms it keeps for roundings, and every other
+  position are as before the move. Also where what his row still holds reaches a higher step:
+  a move out files him on no other step (his other actions file him there, as before). ONE
+  ATOM MORE, an atom his position counts, is judged as before (`collateral in use` at a
+  figure a cover wrote). Before, every move out was `collateral in use` while he stood at a
+  figure that covers had carried past the ladder's next step. A group whose figure is the
+  ladder's own is filed as it was. ONE NEW FILE in `stage2/`, `cover-withdrawal-after-covers`
+  (rules CV2, MG4); no other file moved. Two borrow on one step, two raises of the line cover
+  the group in part; one of them puts 10,000 atoms into his margin row, moves 4,000 of them
+  back out and then the other 6,000, all that his row holds uncounted (each accepted: the same
+  step, units and `ratio`), then one atom more (refused `collateral in use`); a third raise
+  covers the group, both of them still, in part again. Planted faults of the family
+  `cover-withdrawal`: `OutOff` (a move out filed by the ladder whatever leaves: the first move
+  out is refused), `OutCountedAtom` (one counted atom may leave: the last move is accepted).
+- 2026-12-22 (third): A PAYMENT BACK IS ALWAYS ACCEPTED, AND SO ARE A CANCEL AND A CLAIM OF HIS
+  OWN (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 10:00; the model is brought to the
+  tested design, which accepts every payment back and leaves its member on his level with
+  fewer units). The rule of the entry below read "a deposit of collateral"; it now reads AN
+  ACTION OF HIS OWN THAT BORROWS NOTHING AND TAKES NOTHING OUT: collateral put in; a payment
+  back by a `toMargin` of the token he owes, from one atom, or by a margin take that buys it;
+  the `cancel` or `cancelAll` of his own margin order (what rested comes back and pays back);
+  a `claim`. Where what his margin row then holds reaches a higher step of the ladder he is
+  filed there, as before. Where it does not, HE STAYS ON THE GROUP HE STOOD ON, AT THE FIGURE
+  THE COVER WROTE: with the units he had, exactly as his hand-over left him; with fewer, his
+  event 10 says the same step, the units he has left and the same `ratio`, he is counted for
+  exactly those units at that figure, and the collateral this frees lies in his margin row,
+  his own, counted for nothing until it reaches a step. His group's units and count change by
+  his change alone; no other position and nothing else of any group's record moves. Before,
+  each of these was `under the maintenance margin` until it was large enough to reach the
+  next step. ONLY WHERE HIS ROW HOLDS WHAT THE GROUP THEN COUNTS FOR HIM: where it does not
+  (a margin take that spent collateral the group counts and paid nothing back, or paid back
+  less than it cost; the rounding allowance raised since he was filed and a payment that
+  frees less than the raise) the ladder's answer stands, as before. A loan, collateral taken
+  out and a margin order that needs a loan are judged as before. ONE NEW FILE in `stage2/`,
+  `cover-payment-after-covers` (rules CV2, MG4); no other file moved. Two borrow on one step
+  (the least loan set to 100 atoms), and one of them posts a margin ask of 100 base far over
+  the price; two raises of the line cover the group in part; then he moves 1 atom of the
+  token he owes into his margin row, cancels the ask, moves 100 atoms in, and buys 1,000 by a
+  margin take: each is accepted and pays back, and his event 10 says the same step, fewer
+  units and the same `ratio` each time; a third raise covers the group, both of them still,
+  in part again. Planted fault of the family `cover-payment`: `RpOff` (only a deposit of
+  collateral leaves him on his group: the move of one atom is refused).
+- 2026-12-22 (second): A DEPOSIT OF COLLATERAL IS ALWAYS ACCEPTED (`../model/CONTRACT-NOTES.md`,
+  the section of 22 Dec, 08:30; the divergence from the tested design that the section of
+  06:55 pinned is mended). After forced
+  covers in part the figure of a borrower's group is the raised line's own, between two steps
+  of the ladder. A `toMargin` of the token he does not owe, in an action that pays nothing
+  back, borrows nothing and takes nothing out, from one atom up: where what his margin row
+  then holds reaches a higher step of the ladder he is filed there, as before; where it does
+  not, HE STAYS ON THE GROUP HE STOOD ON, AT THE FIGURE THE COVER WROTE, as his hand-over left
+  him (the action hands over for him first, like every action of his): his event 10 says the
+  same step, the same units and the same `ratio`; no other position, no group's record and no
+  debt row changes; what he put in lies in his margin row, his own, counted for nothing until
+  with what he adds later it reaches a step, and then all of it is counted. Before, such a
+  deposit was `under the maintenance margin`. Collateral taken out, a payment back, a loan, an
+  order, a cancel and a claim are filed as they were. ONE NEW FILE in `stage2/`,
+  `cover-deposit-after-covers` (rules CV2, MG4); no other file moved. Two borrow on one step,
+  two raises of the line cover the group in part; one of them puts in 1 atom, 10,000 atoms
+  and then all but one atom of what reaches the next step (each accepted, the same step,
+  units and `ratio`), then the one atom more (filed on the next step: event 11 says two steps
+  in use, his event 10 that step and `ratio` 0); a third raise covers the other one alone.
+  Planted faults of the family `cover-deposit`: `DpOff` (a deposit filed by the ladder under
+  the figure the cover wrote: refused), `DpNeverUp` (he is left on his group though he
+  reaches the next step).
+- 2026-12-22: FORCED COVERS BY THE GROUP'S RECORD (`../model/CONTRACT-NOTES.md`, the sections
+  of 22 Dec). THE PARAMETERS HAVE FOUR MORE FIELDS, after `chaseWindow`, in this order: `sweep`
+  (1), `roundingAtoms` (3), `roundingDebt` (1), `collectMost` (64). Every stage 2 file that
+  sets or lists parameters moved (event 16 and `setParams` carry all of them). A cover writes
+  its group's record and nothing to any account: event 15 and the one transfer of a covered
+  account come with its hand-over, in its own next action or in another's that collects it
+  (one in every action that names the market, `sweep`); the files with covers say who is
+  handed over for in which step. ONE NEW FILE, `cover-collect-for-payment`: an action whose
+  payment needs more than the pool's row holds while covered borrowers are behind hands over
+  for as many as it needs first (at most `collectMost`), then is paid in full; at the most it
+  is refused whole, `order too large to fill in one go right now: a smaller one will go` or
+  `pool is still collecting from covered borrowers: try again shortly`; what all the covered
+  owe would not pay is `pool is lent out` at once. Both new refusals are in the list a stage 2
+  set must show. A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES and is
+  never refused whole for it; the rest stays on the order's row, `unpaid` (a u64). IN A STAGE
+  2 FILE the final `me.orders` query asks `unpaid` too, right after `claimable`: `me(user:
+  "..") { orders { edges { node { id market side kind mode price { m x } generation shares acc0
+  remaining claimable unpaid open } } } }`; `claimable` counts it. The 16 stage 2 files whose
+  final queries ask `me.orders` moved in that query. EVENT 18, `orderUnpaid`, `[account, order,
+  market, unpaid]`, the absolute value, whenever it changes, right after the order's event 4:
+  the fixed order of an action's events is now 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15,
+  10, 14, 5, 6, 17. The new file shows a claim paid in part and the claim that pays the rest.
+  Stage 1's files did not move.
+- 2026-12-21 (second): TWO NEW FILES in `stage2/`, no other file moved. `margin-order-fetches`:
+  what a loan that RESTS will fetch at its order's price is rounded DOWN, on each side (bob's
+  ask of 5,000,001 base at 100.875: cost 504,375,100; carol's bid for 1,000,001 base at 99.125,
+  which offers 99,125,100 quote: cost 1,000,001), and a margin order that trades AND rests
+  splits its loan with the row's own funds trading first (dave, 100,000,000 quote of his own,
+  bids for 6,000,001 base at 100.5: 150,009,230 of his loan trade, 352,688,469 rest, cost
+  5,003,772). `margin-lent-out`: the pool's row cannot pay what it has lent. With half the
+  pool's base lent to a resting ask, a loan of ONE ATOM more than the row holds is `pool is lent
+  out`; a loan of what the row holds is refused by its own test, `under the opening margin`.
+  Planted faults of the family `margin`: `MgRestAskFetchedUp`, `MgRestBidFetchedUp`,
+  `MgSplitLoanFirst`, `MgSplitAllRests`, `MgLentOutUnsaid`. A driver that lists the margin
+  files by name has eleven now.
+- 2026-12-21: AN ORDER'S `kind` IS THE KIND AS PLACED, ITS `mode` IS SAID APART (found by the
+  service's builder). The final `me.orders` answer named an order's kind from the number its row
+  keeps, and a margin order's row keeps the kind as placed plus 2: a margin order placed STANDARD
+  was written POST_ONLY. Now `kind` is STANDARD or POST_ONLY as the order was placed, whatever
+  the row keeps, and IN A STAGE 2 FILE the query asks `mode` too, right after `kind`:
+  `me(user: "..") { orders { edges { node { id market side kind mode price { m x } generation
+  shares acc0 remaining claimable open } } } }`, answered `SPOT` or `MARGIN`. Stage 1's files keep
+  their query and did not move. What moved: in every stage 2 file with an order open at its end,
+  that query's text and `mode` in each of its orders; `margin-order`, which has one step more (a
+  margin bid placed POST_ONLY that stays open, order 4, beside order 3, a margin bid placed
+  STANDARD: its final says STANDARD and POST_ONLY, both MARGIN, where the rows and event 4 keep 2
+  and 3). One new file, `margin-pool-before-trade`: the tests of a loan read the pool as the action
+  found it, BEFORE the action's own trade. One atom under the least amount that passes, a margin
+  sale and then a margin purchase are `under the opening margin`, where the pool read after the
+  trade would let them pass; with the atom each is taken. Planted faults of the family `margin`:
+  `MgPoolAfterTrade`, `MgFinalKindOfRow`, `MgFinalKindStandard`, `MgFinalModeSpot`.
+- 2026-12-20: TWO TAKES NO FILE HELD, found by the service's builder (two faults planted in the
+  service that every file passed). Three new files in `stage2/`, no other file moved.
+  `band-level-past-stop`: an order resting further out than the pool can go in the take (more
+  than about 8% from the average) is taken AFTER the pool has stopped at its limit, with the
+  pool standing there: levels 1, `stopped` 3. `stopped-level-limit` (family `stopped`, new): a
+  take the level limit ends with base left says `stopped` 1; `stopped-level-limit-enough`: the
+  same take with 32 levels is whole, `stopped` 0. Two more of the tested model's own answers in
+  `tested/`: `tested-order-past-the-stop` and `tested-two-orders-on-the-way` (the tested model
+  has no level limit: it is the 32-level take that stands beside it).
+- 2026-12-20: THE MARKET'S SHORT NAMES (family `names`, 6 files). `createMarket` has two more
+  fields at its end, `baseName` and `quoteName`, each optional: 0 to 8 characters, each a capital
+  letter A to Z or a digit. A key not written (an older caller) and the empty text are the same:
+  none given. Anything else is refused `bad name` (after `bad fee`, before `market exists`).
+  `marketCreated` has two fields more at its end, the two names, ALWAYS, empty when none: every
+  file with a market moved in that and in nothing else (150 files, 179 events). A market that
+  was given a name has one more query in its file's `final`,
+  `public { market(id: N) { baseName quoteName } }`; the files of markets without names keep
+  their queries as they were. Planted faults of the family `names`: `NameNineAccepted`,
+  `NameLowercaseAccepted`, `NameSymbolAccepted`, `NameCheckedAfterExists`, `NamesSwapped`,
+  `NamesNotInEvent`.
 - 2026-12-20: SHOWN = PAID. `levelChanged` has two fields more at its end, `due` and `n`: what the
   generation is still due and how many orders it has, as the action left them (never frozen; a
   swept generation says 0 and 0). The event is sent when either moved too, so a claim in an open
@@ -148,7 +337,7 @@ pool leg (the stage 1 trade specification, section 3 and A1) restated as a
 ## In this folder (package A, 2026-12-18, contract list (8))
 
 This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
-fee inside what is handed over and its pool query asks `product`). The 100 `.vec.json` files beside
+fee inside what is handed over and its pool query asks `product`). The 106 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -224,7 +413,8 @@ fresh read after every step") is a property of a driver, not of a file: the mode
 - Thirteen files that show small amounts on purpose say `"min_take": "1"`; the four of
   `take-least` play at the default and set the figure in their own steps (`setMinTake`, rule
   tag `11b`).
-- `marketCreated` has an eighth field, the quote token's precision, and `configChanged` two:
+- `marketCreated` has an eighth field, the quote token's precision (and since the short names a
+  ninth and a tenth, `baseName` and `quoteName`), and `configChanged` two:
   `[maxLevels, "<minTake>"]`.
 
 ### `found/`: traces the stress driver finds (package G)
@@ -274,3 +464,94 @@ The same driver exports any run as vectors for a chain driver to replay
    of `R` (`data.w = "dust"`; a transfer of 0 is not made). NOTHING goes PAID -> POOL (point 6,
    3, 2026-12-20): the last order of a generation, alone in it, is paid all of its `due`.
    Vectors: `claim-open-generation-swept`, `events-closed-generation`.
+
+## Stage 2 (package A2, run 1, 2026-12-18): what `vectors-2.md` adds, as these files hold it
+
+**20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
+holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
+21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
+`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`, `stopped`: 57 files. Gone with their rules, and readable at commit
+46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
+`cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
+`due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files
+that needed a position. So in the lines below, whatever speaks of those families, of events 7,
+9, 10, 11, 13, 15, 18 and 19, of `borrowed`, `repaid` and `covers` in a take's result, of
+`me.position`, `me.margin`, of margin rows, of `config.built` and of `config.byHand` describes
+files that are no longer here. As the files stand: `MarginParams` has eight fields (`speedPpm`,
+`slowWindow`, `exitRatePpm`, `exitDay`, `exitGapCap`, `exitGenerationsMax`, `surchargeCapPpm`,
+`deviationFloorPpm`); `clockChanged` is `[market, slow, time, variance, sample, sum]` (the last
+three are the deviation's stored figures; the clock's query also answers `deviation`, which is
+computed); `surchargeChanged` (event 9, right after `poolChanged` in an action's order) is
+`[market, base, quote]`, the surcharge pot, which also has its query `surchargePot`; `openChanged`
+is `[open, built]`; a take's result gains `stopped` and `surcharge` (the part of `fee` booked to
+the surcharge pot). Since part 1 (c) a pool leg far from the slow average pays by bands (the
+`surcharge` files): `fee` is all the taker pays on top, `surcharge` the part of it that is not the
+market's; `enterPool`'s and `placeLimit`'s `fee` include what their pool legs paid in the same way
+and have no field for the part, event 9 says the pot. NO POOL LEG PAYS LESS THAN THE MARKET'S FEE
+(the owner, 22 Dec): what a band charges is the larger of the market's fee and (fee plus
+surcharge, held to `surchargeCapPpm`); with a fee over the cap, or a cap set under the fee (0
+included), every leg pays the fee and none of it is surcharge (`surcharge-fee-over-cap`,
+`surcharge-cap-under-fee`). The surcharge pot's atoms are in the pool's
+token row with the reserve and the fee pot, and a share's worth counts all three: `quoteEnter`,
+an entry, an exit and a slice of the exit queue read or move a part of each, each rounded by
+itself. The hand-over between the pool and an order knows the fee (the `surcharge-hand-over`
+files): an order's fill pays the market's fee alone, so where the pool's band charges more the
+order is taken earlier, before the pool's price reaches the order's. Far from the slow average
+an order's price must be on a coarser grid (the `grid` files): `placeLimit` refuses
+`not on the grid at this distance from the average`. Everything of margin answers stage 1's `margin not open`. Borrowing, forced closing, interest
+and lending come back in the tested shape (exchange-rules-r4.md), part by part, with their own
+files. The owner's rule for leaving a pool stays as it is: gradual, 5% of the shares a day, pro
+rata, cancellable, new money nets first.
+
+The contract is `mocks/trade/build2/vectors-2.md` with its dated lines `A2 2026-12-18`. This run
+wrote the families of sub-stages 2a (the margin account, no debt), 2b (the clock and the band),
+2f (the exit queue) and of rules 20 and 21: `open-bits`, `params`, `m-open`, `m-move`, `m-credit`,
+`m-take`, `wall`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `events-2`, `bounds`:
+39 files. `ex-vec coverage` prints, for every rule and every refusal (action and text) of these
+sub-stages, the vector that reaches it, then the texts no action can reach until a later
+sub-stage is built, then what is not built.
+
+- **Where.** The stage 2 files are in `stage2/` beside this file, not in the folder itself: the
+  stage 1 service's tests and its chain driver play EVERY `.vec.json` of the folder itself and
+  stop at an action they do not know. `ex-vec` and the model's tests read both folders; a stage 2
+  build plays both (the stage 1 files with every part closed).
+- **Stage 1 or stage 2.** A file WITHOUT `config.open` is a stage 1 vector: play it with every
+  part closed and leave what stage 2 adds out of the comparison (events 7 to 17; `borrowed`,
+  `repaid`, `covers`, `stopped` of a take's result). A file WITH `config.open` (0 counts) is a
+  stage 2 vector: before step 0 the driver sends `setParams(0, config.params over the defaults)`
+  if `config.params` is there, then `setOpen(config.open)`.
+- **`config.params`**: the DEFAULTS new markets start with, as the fields that differ from
+  actions-2.md's table, in the schema's names (`exitRatePpm`, ...). A `setParams` step carries
+  all 36 fields.
+- **`config.built`** (with `modelOnly`): the parts a later build has, so that rule 20's
+  `missing part` can be reached over parts this build lacks.
+- **Time.** Steps with one `time` are one block: the clock step of a market runs in the first
+  of them that names it. `block` in the files advances when `time` does.
+- **Events**, as stage 1's `{name, fields}`, in the fixed order of actions-2.md section 5:
+  `clockChanged [market, slow, time]`; `positionChanged [account, market, heldBase, heldQuote,
+  sharesBase, sharesQuote, lendOrders]`; `queueChanged [market, generation, QR, QS, accBase,
+  accQuote, retired, paidAt, open]`; `exitChanged [account, market, generation, stake, acc0Base,
+  acc0Quote, takenBase, takenQuote, owedBase, owedQuote, sharesIn, burnt]`; `paramsChanged
+  [market, {36 fields}]`; `openChanged [open, built]`. 64-bit and wider numbers are strings.
+- **A refusal with Tokens' own text** (a `tokens.transfer` step to a balance that rejects):
+  compare only that the step was refused.
+- **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
+  `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
+- **Final queries** gain `config { open built }`, `market.clock { time slow variance sample sum deviation sellLimit buyLimit }`,
+  `market.queue`, `me.position`, `me.margin`, `me.exit` with derivation 7's `waiting` and
+  `claimable`, and `params` when they are not the defaults. Not in the files:
+  `clock.reference`, `bandLow`, `bandHigh`, `queue.perDay`, `audit2`.
+- **`clock-functions.txt`**: the paper model's own outputs of `log2_q32`, `exp2_q32`,
+  `exp2_int`, `decay`, `pow_q64`, `ema` (its test's inputs, and edges). A build that has its own
+  copy of these functions recomputes every line; `model/tests/clock.rs` does it for the model.
+- **Run 2 (A2 2026-12-18): rule 18 repaired.** `exit-queue-late-joiner` keeps its steps and now
+  shows the joiner paid his part; `exit-queue-overflow` is gone. New in `exit-queue`:
+  `-last-joiner`, `-bound`, `-busy`, `-generations`, `-three-generations`. `MarginParams` has 37
+  fields (`exitGenerationsMax` after `exitGapCap`), so a `setParams` step and `paramsChanged`
+  carry 37. `accBase`, `accQuote` (event 12, `market.queue`) and `acc0Base`, `acc0Quote` (event
+  14, `me.exit`) are 256-bit numbers as decimal strings: 2^-160 of an atom per stake unit.
+  `market.queue` answers `{ generation waiting retired paidAt live [{ generation waiting units
+  accBase accQuote }] }`: the newest generation's number, the shares waiting over all
+  generations, and the generations that hold waiting shares, oldest first. Event 12's `open` is
+  `QR > 0`; several generations may be open at once, and an action sends one event 12 for each
+  it touched, oldest first.

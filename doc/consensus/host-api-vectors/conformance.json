@@ -1066,6 +1066,14 @@
       "retval": ""
     },
     {
+      "name": "native: code row of no account",
+      "privileged": true,
+      "data": "505349434F4E46020B00000002000000000000000300000010000000000000000B00000000020000000000000000FF3300000032FF0000000000000000000000000000001111111111111111111111111111111111111111111111111111111111111111000100000000",
+      "cause": 8,
+      "error": "CodeRow is of no account: the primary of its account is 0",
+      "retval": ""
+    },
+    {
       "name": "native: code by hash format",
       "privileged": true,
       "data": "505349434F4E46020B000000020000000000000003000000100000000000000003000000000300010000000100000000",
@@ -1095,6 +1103,14 @@
       "data": "505349434F4E46020B000000020000000000000003000000100000000000000003000000000C00010000000100000000",
       "cause": 8,
       "error": "ScheduledSnapshotRow has invalid format",
+      "retval": ""
+    },
+    {
+      "name": "native: code entries row format",
+      "privileged": true,
+      "data": "505349434F4E46020B00000002000000000000000300000010000000000000000B0000000022004BC1C5CA5D63A000010000000100000000",
+      "cause": 8,
+      "error": "CodeEntriesRow has invalid format",
       "retval": ""
     },
     {

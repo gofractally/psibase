@@ -32,7 +32,8 @@ target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
 
 # False positives of GCC 15: an append to a std::vector.
-set_source_files_properties(StateDeltaTests.cpp IndexRefusalTests.cpp PROPERTIES
+set_source_files_properties(StateDeltaTests.cpp IndexRefusalTests.cpp CallbackAbortMarksTests.cpp
+    PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
 
 # State deltas: the canonical form, the merge, the delta set, the schedule
@@ -125,6 +126,8 @@ set_tests_properties(IndexBytesTests PROPERTIES TIMEOUT 60)
 add_executable(UiEventsTests UiEventsTests.cpp)
 target_link_directories(UiEventsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(UiEventsTests PRIVATE
+    PSIBASE_EVENTS_OF_BLOCK_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/events-of-block.json")
 add_test(NAME UiEventsTests COMMAND UiEventsTests)
 set_tests_properties(UiEventsTests PROPERTIES TIMEOUT 60)
 
@@ -321,6 +324,22 @@ else()
     add_test(NAME HostApiConformanceTests COMMAND HostApiConformanceTests)
     set_tests_properties(HostApiConformanceTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
+
+# A call in the callback mode on a node that applies a block: its dropped
+# failure leaves no mark of an abort on the transaction
+# (gofractally/psibase#3326). The cases are those of the Rust node's tests
+# (rust/node/psinode-native/tests/native_functions.rs, mod callback_mode).
+# The services are the psizam-callback-*.wasm modules beside this file,
+# which PsizamFixtureTests holds to their .wat sources.
+add_executable(CallbackAbortMarksTests CallbackAbortMarksTests.cpp)
+# (a check of a std::optional that fails prints its value)
+target_compile_definitions(CallbackAbortMarksTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
+target_compile_definitions(CallbackAbortMarksTests PRIVATE
+    PSIBASE_CALLBACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_directories(CallbackAbortMarksTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(CallbackAbortMarksTests psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME CallbackAbortMarksTests COMMAND CallbackAbortMarksTests)
+set_tests_properties(CallbackAbortMarksTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME PsizamAltTimeout

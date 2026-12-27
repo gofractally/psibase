@@ -13,13 +13,16 @@ export const noteVaultLocked = (account: string) => {
     if (account) window.localStorage.setItem(KEY, JSON.stringify({ account, at: Date.now() }));
 };
 
-/** The account whose vault a transaction just found locked, once. */
-export const takeVaultLocked = (): string | undefined => {
+/**
+ * The account whose vault a transaction just found locked, once. `anyAge`: the note's age is not asked. That is for
+ * the dock's round, which says its cause in its address (sign-in/key-again.ts): the note then only names the account.
+ */
+export const takeVaultLocked = (anyAge = false): string | undefined => {
     const kept = window.localStorage.getItem(KEY);
     window.localStorage.removeItem(KEY);
     try {
         const note = JSON.parse(kept ?? "null") as { account?: unknown; at?: unknown } | null;
-        return note && typeof note.account === "string" && typeof note.at === "number" && Date.now() - note.at < FRESH_MS
+        return note && typeof note.account === "string" && typeof note.at === "number" && (anyAge || Date.now() - note.at < FRESH_MS)
             ? note.account
             : undefined;
     } catch {
@@ -42,13 +45,13 @@ export const noteKeyMissing = (account: string) => {
     if (account) window.localStorage.setItem(MISSING_KEY, JSON.stringify({ account, at: Date.now() }));
 };
 
-/** The account a transaction just found no key for, once. */
-export const takeKeyMissing = (): string | undefined => {
+/** The account a transaction just found no key for, once. `anyAge`: as for `takeVaultLocked`. */
+export const takeKeyMissing = (anyAge = false): string | undefined => {
     const kept = window.localStorage.getItem(MISSING_KEY);
     window.localStorage.removeItem(MISSING_KEY);
     try {
         const note = JSON.parse(kept ?? "null") as { account?: unknown; at?: unknown } | null;
-        return note && typeof note.account === "string" && typeof note.at === "number" && Date.now() - note.at < FRESH_MS
+        return note && typeof note.account === "string" && typeof note.at === "number" && (anyAge || Date.now() - note.at < FRESH_MS)
             ? note.account
             : undefined;
     } catch {
