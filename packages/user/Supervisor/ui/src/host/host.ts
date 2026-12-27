@@ -1550,10 +1550,10 @@ export class ClientHost {
     /**
      * THE NODE TOLD OF A CHANGED SITE (site-changed.ts). FOR AN APP THIS HOST HAS NOT ASKED FOR, NOTHING: the event
      * is read and one name is looked up (every host that listens is told of every such change on the network, and
-     * anybody can cause one by writing to their own site). For an app it runs, nothing is fetched, nothing is
-     * restarted and NOTHING IS SENT ON ANY CHANNEL: the block is noted, so that the app's file is asked for again
-     * when a page of the app next connects (`fresh`). That a SITE changed does not say that the PLUGIN did: a page
-     * that is open is told only once its plugin was replaced (`leftBehind`).
+     * anybody can cause one by writing to their own site or changing their own entry). For an app it runs, nothing
+     * is fetched, nothing is restarted and NOTHING IS SENT ON ANY CHANNEL: the block is noted, so that the app's
+     * file is asked for again when a page of the app next connects (`fresh`). That a SITE changed does not say that
+     * the PLUGIN did: a page that is open is told only once its plugin was replaced (`leftBehind`).
      */
     private siteChanged(block: number, body: Uint8Array) {
         const app = pluginMayHaveChanged(body);
@@ -3206,9 +3206,10 @@ export class ClientHost {
 
     /**
      * One of the services that tell of changed sites is heard from `block` on (undefined: not now). THE HOST HEARS
-     * OF CHANGED SITES ONLY WHILE EVERY ONE OF THEM IS HEARD: an app's plugin is served by either store, and what
-     * one of them could not tell is not assumed because the other is heard. (All that are heard on a connection
-     * are heard from the same block: the node's first answer on it, or the block a fork switch names.)
+     * OF CHANGED SITES ONLY WHILE EVERY ONE OF THEM IS HEARD (site-changed.ts `SITE_FILTERS`: the two stores and
+     * `setcode`): an app's plugin is served by either store, from the entry `setcode` keeps, and what one of them
+     * could not tell is not assumed because the others are heard. (All that are heard on a connection are heard
+     * from the same block: the node's first answer on it, or the block a fork switch names.)
      */
     private heard(service: string, block: number | undefined) {
         if (block === undefined) this.heardOf.delete(service);
