@@ -1,3 +1,0 @@
-query($account: String!) {
-    contact(account: $account) { account nickname note addedAt displayName bio picture pictureBlock }
-}

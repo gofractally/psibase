@@ -53,7 +53,6 @@ function(add suffix)
         DynLd/include
         Events/include
         Explorer/include
-        Invite/include
         Nft/include
         Nop/include
         Packages/include
@@ -70,8 +69,6 @@ if(DEFINED IS_WASM)
     add_subdirectory(DynLd)
     add_subdirectory(Events)
     add_subdirectory(Explorer)
-    add_subdirectory(Invite)
-    add_subdirectory(SimpleService)
     add_subdirectory(Nft)
     add_subdirectory(Nop)
     add_subdirectory(Packages)
@@ -79,7 +76,6 @@ if(DEFINED IS_WASM)
     add_subdirectory(Tokens)
 
     add_subdirectory(BrotliSvc/test)
-    add_subdirectory(Subgroups/service/cpp/test)
 endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS on)

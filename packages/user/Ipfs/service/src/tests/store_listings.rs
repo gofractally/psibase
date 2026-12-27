@@ -60,25 +60,20 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
-/// `chat`, `teams`, `mail` and `forum`: the four apps a network made by
-/// Create has from its boot (top-level CMakeLists.txt, ProdDefault), each
-/// listed by its own package's postboot.
+/// `forum`: the app a network made by Create has from its boot (top-level
+/// CMakeLists.txt, ProdDefault), listed by its own package's postboot.
 /// `verify-384`: the P-384 key type, listed by a package of its own beside
 /// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
-const PRODUCTION: [(&str, &str); 16] = [
+const PRODUCTION: [(&str, &str); 12] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
-    ("chat", "Chat"),
-    ("cli", "Terminal"),
     ("config", "Config"),
     ("contacts", "Contacts"),
     ("favor", "Favor"),
     ("forum", "Forum"),
     ("invite", "Invite"),
     ("ipfs", "Files"),
-    ("mail", "Mail"),
     ("mining", "Mining"),
-    ("teams", "Teams"),
     ("tokens", "Wallet"),
     ("verify-384", "P-384 keys"),
     ("vserver", "Resources"),
@@ -153,10 +148,8 @@ fn a_chain_booted_with_the_production_set_has_its_apps_in_the_store() {
 
 #[test]
 fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
-    let mut development = PRODUCTION.to_vec();
-    development.push(("union-vote", "Union Vote"));
     let chain = booted("DevDefault");
-    assert_eq!(store(&chain), cards(&development));
+    assert_eq!(store(&chain), cards(&PRODUCTION));
     the_store_serves_the_p384_signer(&chain);
 }
 

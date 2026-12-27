@@ -91,7 +91,7 @@ let
   psizam = fetchContentSource "psizam";
 
   # PSIO builds in a copy of its source. Match npm ci by lockfile, not cwd.
-  npmRoots = [ (psio + "/js") (src + "/packages/user/Favor/ui") ];
+  npmRoots = [ (psio + "/js") ];
   npmCase = npmRoot:
     let
       lockHash = builtins.hashFile "sha256" (npmRoot + "/package-lock.json");

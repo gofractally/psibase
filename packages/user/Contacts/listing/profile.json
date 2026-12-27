@@ -1,8 +1,0 @@
-{
-    "name": "Contacts",
-    "summary": "Accounts you gave a name of your own, kept on this device.",
-    "category": "social",
-    "links": {
-        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Contacts"
-    }
-}
