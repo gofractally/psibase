@@ -215,7 +215,6 @@ describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
         const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
         expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
         expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
-        expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
     });
 });
 

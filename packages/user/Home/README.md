@@ -14,11 +14,11 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | The page: the one bar, its two panels, the stage, the approval panel, the notes | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
 | Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
-| The network's panel as drawn: the open apps with their closes, Home, "Get more apps", the website | `ui/src/net-panel.ts` |
+| The network's panel as drawn: the open apps with their closes, Home, "Get more apps" | `ui/src/net-panel.ts` |
 | The stage under an open panel of the bar: it takes no key and is not read aloud until the panel is put away | `ui/src/panel-stage.ts` |
 | The stars of before: the order of a home screen that was never arranged; never written | `ui/src/starred.ts` |
 | The landing page and the welcome's itinerary | `ui/src/main.ts` ("the landing page", "the welcome") |
-| The welcome's three pages, each its app's own | `Profiles/ui/welcome.html`, `Contacts/ui/welcome.html`, `Favor/ui/welcome.html` (and `src/welcome.ts` beside each) |
+| The welcome's page, its app's own | `Profiles/ui/welcome.html` (and `src/welcome.ts` beside it) |
 | The one supervisor for every app, what is carried to it, and the dock's own questions for its bar | `ui/src/carry.ts` |
 | A window of another network: which addresses, and the small frame that opens it | `ui/src/outside.ts`, `ui/src/opener.ts`, `ui/opener.html` |
 | What an app's page does differently in the dock | common-lib `src/dock.ts`, `src/client-plugin.ts`, `src/account.ts` |
@@ -96,8 +96,8 @@ Each with the alternative that was not taken.
    icon alone) opens a panel: THE OPEN APPS (those the dock holds a frame
    of), the one most recently in front first and the one in front marked,
    each with a close at its row's end that is always drawn (on a phone: a
-   grid, Home its first cell, the close in each cell's corner); then Home,
-   "Get more apps", and the network's website. With no app open the list
+   grid, Home its first cell, the close in each cell's corner); then Home
+   and "Get more apps", and nothing after them. With no app open the list
    is not there, and no sentence stands in its place (`net-panel.ts`).
    A CLOSE takes the app's frame away with everything the dock keeps of
    its page, by the one function that also takes away the frame of an app
@@ -136,8 +136,9 @@ Each with the alternative that was not taken.
    button (picture, name, fuel under the name), which opens the account's
    panel: who it is; the fuel section, which is one link to the Resources
    app; the balance of the system token and of no other; the accounts of
-   this device to switch to; "Log in to another account" and, under a rule
-   of its own, "＋ Create a new account"; Profile, Account & keys,
+   this device to switch to; "＋ New account" and "＋ New shared account"
+   (each an auth service's own page that makes one) and "Log in to another
+   account"; Profile, Account & keys,
    Settings, Sign out. On a phone (up to 700 px wide): the network's icon at
    the left, the open app's icon and name CENTRED ON THE SCREEN, the
    account's picture at the right with the fuel under it; Apple's sizes
@@ -336,16 +337,19 @@ Each with the alternative that was not taken.
 
 21. **The welcome of a new account is an itinerary the dock holds; each
     step is one app's own page; a page says "done" by asking for Home**
-    (2026-12-10). After an account is made, three apps each have one
-    question for it: Profile (a picture, a name, a few words), Contacts
-    ("Add @inviter as a contact?"), Favor ("Extend good will"). Only the
-    dock can go from one app to the next, so the dock keeps the list
-    (`desk.ts welcomeSteps`): the app and the fixed path `/welcome.html`,
-    with `?inviter=<account>`. It shows each in the stage like any app's
+    (2026-12-10). After an account is made, an app may have one question
+    for it. THE LIST IS ONE ENTRY: Profile (a picture, a name, a few
+    words). (Until 2026-12-27 it was three, with Contacts' "Add @inviter
+    as a contact?" and Favor's "Extend good will": both ask about who
+    invited the account, and the dock holds no inviter any more, below.)
+    Only the dock can go from one app to the next, so the dock keeps the
+    list (`desk.ts welcomeSteps`): the app and the fixed path
+    `/welcome.html`, with nothing after it. It shows each in the stage
+    like any app's
     page, under the bar, which says only which app it is. Each page asks
     its question AS THE ACCOUNT through its own plugin and draws no
-    header; the dock draws none of it and learns no answer. Save, Add,
-    Extend and every "Not now" end the step alike: the page asks the dock
+    header; the dock draws none of it and learns no answer. Save and
+    "Not now" end the step alike: the page asks the dock
     for Home (`dock.open("home")`, the message a plain link to Home in any
     app's page already sends). From the app the itinerary stands at, the
     dock takes that as "this step is done" and shows the next; after the
@@ -353,8 +357,11 @@ Each with the alternative that was not taken.
     Home. So NOTHING WAS ADDED to what a frame may say, and common-lib is
     unchanged.
     - *Kept with the account's desk, on the device* (`desk.welcome`: the
-      inviter and the step). A reload comes back to the same step. (No
-      step takes a round of its own any more: decision 2.)
+      step, and whether it waits). A reload comes back to the same step.
+      (No step takes a round of its own any more: decision 2.) One kept
+      from before 2026-12-27 has an inviter and an invitation in it:
+      neither is read, and it is kept only where its step is within the
+      list as it is now.
     - *It is an offer.* It ends when its last step is done, and also when
       the person goes anywhere by themselves (an app from the bar, Home,
       Back). An app's welcome page is then taken away, so the app opens at
@@ -374,11 +381,7 @@ Each with the alternative that was not taken.
       under way, so it does not keep Settings from being shown
       (`desk.ts welcomeUnderWay`, `main.ts settingsWanted`). A welcome
       UNDER WAY is as before: Settings pressed ends it, and a reload goes
-      on at its step. The same holds for a welcome that is only now borne
-      out by the invite's record (`desk.ts borneOutWelcomeDoes`): where
-      the person opened Settings while the record was read, it is kept
-      waiting and offered at the first page; at the first page it starts;
-      with an app in front nothing is kept, as before. In a browser:
+      on at its step. In a browser:
       `ui/e2e/welcome-waits.mjs` (a new account on its way to the wallet;
       "Settings" pressed while its welcome waits; then the bar's "Home").
     - *A welcome page is never in the dock's address.* The address during a
@@ -389,46 +392,35 @@ Each with the alternative that was not taken.
       the way back from the sign-in round and every reload. It no longer
       does, for any app's place: "An address that loads", below. The rule
       stays for the itinerary's sake: the step is the itinerary's to show.)
-    - *Where the inviter comes from:* THE INVITE'S RECORD ON THE CHAIN.
-      The dock's address names the inviter AND THE INVITE,
-      `home.<network>/?welcome=<inviter>&invite=<id>` (the id as the
-      invite's link writes it; the invite's accept page,
-      `invite.<network>/i/<id>`, sends the account it made there). An
-      address can name anybody, so it is a claim: the dock reads the
-      invite (`giftInvite(id)` of the invite service, through its own
-      host; `ui/src/invited.ts`) and starts the itinerary only if that
-      invite was USED, IT MADE THE DOCK'S ACCOUNT, and its inviter is THE
-      ONE NAMED. Which account an invite made is told to its inviter
-      alone (gofractally/psibase#2532): the record the dock is given
-      names no account. Whether the invite made THIS account is answered
-      to the account's own session with the invite service (and to its
-      inviter); a request through the dock's host carries no session and
-      is told no. So the dock asks the invite app's plugin through its one
-      supervisor, as the account signed in (`made_me(id)`), and takes
-      nothing but its `true` for a yes. The arrival address may also carry `next=<app>/<path>`
-      (where the visitor was going when they chose to sign up; every byte
-      but letters, digits and -._~/ percent-encoded). Anything else, an address that names an
-      inviter and no invite, and a record that cannot be read: the plain
-      landing page, and nothing is said of anybody. Each page is given
-      both (`/welcome.html?inviter=…&invite=…`) and checks the same
-      record for itself before it names the inviter (Profile's "From
-      @inviter: … fuel · … gift · a … favor" is that record's figures;
-      Contacts says "They invited you" only then; Favor's step is passed
-      over where no favor of the inviter's is on record). `/?welcome`
-      alone names nobody: only Profile's step is shown. (Until
-      2026-12-10 the address named the inviter alone and was believed;
-      that form now starts nothing.)
-      Alternative not taken: keep `/?welcome=<inviter>` and have the
-      pages speak of an "unverified" inviter. A sentence nobody can vouch
-      for is not worth showing, and the pages would each need a second
-      wording.
+    - *How it is asked for, and whom it names: nobody.* The dock's own
+      address with `welcome` in its query, `home.<network>/?welcome`
+      (`desk.ts welcomeAsked`): whatever made the account sends it there.
+      WHAT STANDS AFTER `welcome` IS NOT READ (an inviter, an invitation:
+      an address can name anybody), the dock asks no app about it, and
+      the itinerary's page is handed nothing. The arrival address may
+      also carry `next=<app>/<path>` (where the visitor was going when
+      they chose to sign up; every byte but letters, digits and -._~/
+      percent-encoded): the account is taken there first and its welcome
+      waits (`desk.ts arrivalWelcome`).
+      UNTIL 2026-12-27 the address named the inviter and the invite
+      (`/?welcome=<inviter>&invite=<id>`) and the dock started the
+      itinerary only where the invite app bore both out: it read that
+      app's record through its own host and asked that app's plugin, as
+      the account, whether the invite made it; each page was handed both.
+      That tied the dock, on every network, to one app by its name, and
+      let whoever holds that name have its plugin run by a link. WHAT IS
+      GIVEN UP: the dock names no inviter, and the steps that asked about
+      one are not in its list; a page that speaks of who invited learns
+      it from its own app (Supervisor DOCK-APPS.md, section 9). And any
+      link to `/?welcome` shows a signed-in account Profile's welcome
+      page, which "Not now" ends.
     - *Each page also works at its app's own address*
-      (`profiles.<network>/welcome.html?inviter=…&invite=…`): done then
-      goes to the app's own page.
+      (`profiles.<network>/welcome.html`): done then goes to the app's own
+      page.
     Alternatives not taken: a new message `done` from a page to the dock
     (cleaner to read, but it changes common-lib, which every app on a
     network shares, for something an existing message says); the dock
-    drawing the three questions itself (the dock never asks about an app's
+    drawing the questions itself (the dock never asks about an app's
     action); each app sending the person on to the next (no app navigates
     to another, and no app should know the order).
 22. **With no app in front the dock shows its own landing page**: "Welcome
@@ -550,7 +542,13 @@ Each with the alternative that was not taken.
     lets it move no tab: "Create" (on this device) and "Use it on this
     device" in Invite did nothing in the dock until this (found by
     `demo/e2e/invite-more.mjs`). The dock goes for the app in front, to an
-    address of that app's own origin, and nowhere else. Alternative not
+    address of that app's own origin, and nowhere else. ONLY FOR A HOST
+    THAT KEEPS ITS OWN ADDRESS (decision 46), AND SINCE 2026-12-27 `invite`
+    IS NOT ONE: the dock knows such hosts by name, and names none that the
+    base system does not make. For Invite, as for any app, the page it
+    names is a place in its frame now (`desk.ts leaveInDock`). Not built:
+    a fact of an app's site, read by the dock, that says its page is
+    shown at the top. Alternative not
     taken: `allow-top-navigation-by-user-activation` on the frames, which
     lets any framed page send the tab to any address on a press, and does
     not serve "Create", whose press is spent by the time the wallet has
@@ -932,14 +930,14 @@ Each with the alternative that was not taken.
       the dock's line with a link where the press was spent asking.
     WHAT STILL LEAVES THE DOCK'S HOST, on purpose: the sign-in round and
     the passkey (the supervisor's and the vault's pages, at the top:
-    "The rules it keeps"); an invite's accept page (`leave`, decision 25:
-    "Create" and "Use it on this device" in Invite; the page comes back to
-    the dock by itself when the account is made); "Open <app> in its own
+    "The rules it keeps"); "Open <app> in its own
     tab" on the dock's two notes (an app that cannot be framed, an account
     that is no app); a window of another network (decision 10). Installed,
-    the first two stay inside the app's window under the system's thin bar
+    the first stays inside the app's window under the system's thin bar
     (the tab itself goes there); the last two are windows, so the browser
-    takes them. NOT RUN ON A DEVICE: `demo/README.md`, "By hand".
+    takes them. (Until 2026-12-27 an invite's accept page left too, by
+    `leave`: decision 25 says what it is given now.) NOT RUN ON A DEVICE:
+    `demo/README.md`, "By hand".
     Alternatives not taken: (a) fixing the store's link alone: every other
     `target="_blank"` link to an app of the network (a post in Forum, a
     token's terms at its issuer, a site's banner in Files) would still
@@ -1257,8 +1255,11 @@ Each with the alternative that was not taken.
     line.
     THE HOSTS THAT KEEP THEIR OWN ADDRESS are one list, the node's, said
     once: `desk.ts` `keepsOwnAddress` (the dock, the sign-in page's host,
-    the vault, the front page, an invitation's page, and a node's own
-    `x-` services).
+    the vault, and a node's own `x-` services). EACH NAME IN IT IS MADE BY
+    A PACKAGE OF THE BASE SYSTEM. Until 2026-12-27 it also held `www` (a
+    front page) and `invite` (an invitation's page), which no such package
+    makes: an app of either name is an app like any other to the dock
+    now, shown in its frame under the bar.
     THE NETWORK'S OWN PAGES are framed without being in anybody's list
     (the owner, 2026-12-13: an app is trusted as the producers are where
     the producers speak for its account): an account the store does NOT
@@ -1715,8 +1716,11 @@ it, each with what it needs.
 
 | What they notice | Why | What it needs |
 |---|---|---|
-| A welcome is started only by the invite's accept page (`/?welcome=<inviter>&invite=<id>`, checked against the invite's record); an account made by the plain sign-up gets none by itself | Nothing but an invite says who invited an account | The sign-up page sending its new account to `/?welcome` (no inviter: Profile's step alone) |
-| Favor's welcome page shows no line "Favor @inviter showed you" and offers a fixed 200 PSI | The line is drawn only from the balance Favor has between the two accounts, and nothing records one yet; without it there is no "same" to return, so the page offers `DEFAULT_OFFER` (`Favor/ui/src/goodwill.mjs`) | The invite recording its favor in Favor (in work); the page then shows it and offers the same |
+| A welcome is started only where the page that made the account sends it to `/?welcome` (an invite's accept page does; what stands after `welcome` is not read); an account made by the plain sign-up gets none by itself | The dock starts one only where its own address asks for it | The sign-up page sending its new account to `/?welcome` |
+| The welcome is Profile's page alone, on a network that has Contacts and Favor too: nothing asks "Add @inviter as a contact?" or offers good will to who invited | The dock holds no inviter and its list names no app the base system does not make (decision 21) | Each of the account's apps saying whether it has a welcome page and where it stands, where the dock can read it (not built) |
+| The account's menu has no "＋ Create a new account" on a network with Invite | The row opened an app by its name; the rows that make an account are the auth services' own pages (`roles-hooks.ts makeAccountWays`) | A registry of what can make an account, read by the dock; an app that makes accounts by invitation is then a row of it (not built) |
+| The network's menu has no row for the network's website | The dock writes no host by hand but its own, the sign-in page's and the vault's. The network's bare name leads to the dock unless the network set a front page of its own (the http service's `setFrontPage`), and the dock has no query of that | The dock reading whether a front page is set; the row is then a link to the bare name (not built) |
+| On a network with Invite, "Create" and "Use it on this device" show the invite's accept page in Invite's frame, not at the top | `invite` is no longer a host the dock knows to keep its own address (decision 46) | A fact of an app's site that says its page is shown at the top, read by the dock (not built) |
 | In Firefox, Favor shows its own "Connect your psibase account" in the dock | Favor's page uses the older supervisor, which answers no page in the dock where the browser does not list a frame's ancestors ("The dock's session serves every app", part 3) | Favor's page moving to `clientPlugin()` |
 | In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
 | In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |

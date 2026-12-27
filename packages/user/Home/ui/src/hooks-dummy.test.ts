@@ -29,7 +29,6 @@ const ONCE: [ReadOnce, (hooks: HomeHooks) => Promise<unknown>][] = [
     ["categories", (h) => h.categories()],
     ["claimants", (h) => h.claimants("files.example")],
     ["myHosts", (h) => h.myHosts()],
-    ["madeMe", (h) => h.madeMe(7)],
 ];
 
 describe("the dummy's sample: one person's dock", () => {
@@ -63,7 +62,6 @@ describe("the dummy's sample: one person's dock", () => {
         const { hooks, data } = hooksDummy();
         expect(await hooks.categories()).toEqual(data.categories);
         expect([await hooks.claimants("files.example"), await hooks.claimants("other.example"), await hooks.myHosts()]).toEqual([["files4"], [], ["files4"]]);
-        expect([await hooks.madeMe(7), await hooks.madeMe(8)]).toEqual([true, false]);
     });
     it("its people have names as free accounts have them: four characters or more, with a digit", () => {
         const { data } = hooksDummy();

@@ -267,8 +267,6 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     claimants(domain: string): Promise<string[]>;
     /** The hosts the signed-in account lists as its own. */
     myHosts(): Promise<string[]>;
-    /** Whether the invitation with this number made the signed-in account. */
-    madeMe(invite: number): Promise<boolean>;
 
     // ---- what the person does ----
     addApp(account: string): Promise<Receipt>;

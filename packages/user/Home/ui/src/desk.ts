@@ -103,9 +103,10 @@ export const read = (text: string | null): Stored => {
                 for (const [app, path] of Object.entries(kept.routes)) if (isApp(app) && isRoute(path)) desk.routes[app] = path;
             if (Array.isArray(kept.favs)) desk.favs = [...new Set(kept.favs.filter(isApp))].slice(0, MAX_FAVS);
             const welcome = kept.welcome as Partial<Welcome> | undefined;
-            // (An inviter is kept only with the invite it was checked by: `welcomeAsked`.)
-            if (welcome && typeof welcome === "object" && (welcome.inviter === "" || (isApp(welcome.inviter) && isInviteId(welcome.invite))) && Number.isInteger(welcome.at) && welcome.at! >= 0 && welcome.at! <= WELCOME_APPS.length)
-                desk.welcome = { ...(welcome.inviter ? { inviter: welcome.inviter, at: welcome.at!, invite: welcome.invite } : { inviter: "", at: welcome.at! }), ...(welcome.later === true ? { later: true as const } : {}) };
+            // (The step it stands at, held to the itinerary there is now, and whether it waits: nothing else of what
+            // was kept is read. One kept when the itinerary was longer is not kept where it stood past its end.)
+            if (welcome && typeof welcome === "object" && Number.isInteger(welcome.at) && welcome.at! >= 0 && welcome.at! <= WELCOME_APPS.length)
+                desk.welcome = { at: welcome.at!, ...(welcome.later === true ? { later: true as const } : {}) };
             stored.desks[account] = desk;
         }
     } catch {
@@ -117,21 +118,18 @@ export const read = (text: string | null): Stored => {
 /**
  * THE WELCOME OF A NEW ACCOUNT: an itinerary of the dock's own. A list of steps, each ONE APP'S OWN PAGE at a fixed
  * path (`WELCOME_PATH`), shown one after the other in the stage, and after the last the dock's own landing page.
- * Each page asks its one question as the account (Profile: a name and a picture; Contacts: the inviter as a contact;
- * Favor: good will to the inviter) and, whatever was answered, asks the dock for Home (`dock.open("home")`, what a
- * link to Home is): from the app the itinerary stands at, that is "this step is done" and the dock goes on.
+ * Each page asks its one question as the account (Profile: a name and a picture) and, whatever was answered, asks
+ * the dock for Home (`dock.open("home")`, what a link to Home is): from the app the itinerary stands at, that is
+ * "this step is done" and the dock goes on.
  *
  * Kept with the account's desk, on this device: the first time an app is opened as an account the dock sends the
  * tab through the sign-in page and back ("Open <App> as <you>"), and the itinerary goes on where it was.
  *
- * `inviter`: who invited the account; "": nobody the dock knows of (an account the person made for themselves), and
- * then only the steps that need no inviter are shown. `at`: the step it stands at.
+ * IT NAMES NOBODY: who invited the account, if anybody did, is not the dock's to say, and no page is handed a name.
+ * `at`: the step it stands at.
  */
 export interface Welcome {
-    inviter: string;
     at: number;
-    /** The invite that made the account (its id as its link writes it), when `inviter` is named: what the claim is checked by. */
-    invite?: string;
     /**
      * THE NEW ACCOUNT WAS ON ITS WAY SOMEWHERE (`nextAsked`): it was taken there, and the welcome waits. It is offered
      * the next time the person is at the dock's own page, and until then nothing the person does ends it.
@@ -161,21 +159,11 @@ export const welcomeUnderWay = (welcome: Welcome | undefined): boolean => welcom
 export const waitingWelcomeFires = (welcome: Welcome | undefined, place: { settings: boolean }): boolean => welcome?.later === true && !place.settings;
 
 /**
- * WHAT AN ARRIVAL'S WELCOME DOES ONCE THE INVITE'S RECORD HAS BORNE IT OUT, at the place the person is BY THEN: the
- * record is read after the page is up, and they may have gone somewhere meanwhile.
- * - "wait": the account was on its way somewhere (`next`) and was taken there. Or the person is AT SETTINGS
- *   (`settings`: the dock's own address with a fragment, no app in front): they asked for Settings, and are not
- *   shown a welcome over it (gofractally/psibase#3293). Kept (`welcomeLater`), and offered at the first page.
- * - "start": at the dock's own first page, with no app in front: its first step is shown now.
- * - "nothing": a welcome is kept already (`kept`); or an app is in front (`active`: they went there themselves), or
- *   the address is not the dock's own. None is kept then, as it never was.
+ * THE WELCOME AN ARRIVAL KEEPS (`asked`: what its address asked for, `welcomeAsked`). The account was on its way
+ * somewhere (`next`: `nextAsked`, `nextKept`) and is taken there: the welcome waits for the dock's own first page.
+ * It was going nowhere: the welcome as asked, whose first step is shown now.
  */
-export const borneOutWelcomeDoes = (at: { kept: boolean; next: boolean; active: boolean; pathname: string; settings: boolean }): "start" | "wait" | "nothing" => {
-    if (at.kept) return "nothing";
-    if (at.next) return "wait";
-    if (at.active || at.pathname !== "/") return "nothing";
-    return at.settings ? "wait" : "start";
-};
+export const arrivalWelcome = (asked: Welcome, next: boolean): Welcome => (next ? welcomeLater(asked) : asked);
 
 /** The app `home` names in a destination: the dock itself, whose own address says which app and where. */
 const DOCK = "home";
@@ -184,7 +172,7 @@ const MAX_NEXT = 1536;
 
 /**
  * WHERE THE NEW ACCOUNT WAS GOING before it signed up: the arrival's `next=<app>/<page in the app>` (one value of the
- * query; the node's sign-up service kept it with the sign-up, Invite `arrival.ts`). `home/@<app>/<page>` is an
+ * query; the node's sign-up service kept it with the sign-up). `home/@<app>/<page>` is an
  * address of the dock's own: the app and the page it names. Anything else that is not an app and a route: nothing.
  *
  * An address is anybody's to write, and this one gets what any address of the dock's gets: `show`, which opens only
@@ -196,8 +184,8 @@ export const nextAsked = (search: string): (Place & { key?: string }) | undefine
 
 /**
  * The same for A PLACE OF THE DOCK'S OWN THAT THIS TAB KEPT when it sent the visitor away to sign in
- * (kept-fragment.ts `keptPlaceOf`): where somebody new was going, when the invitation that made their account says
- * nothing of it (a person's invitation: the sign-up service knows no destination for it).
+ * (kept-fragment.ts `keptPlaceOf`): where somebody new was going, when the arrival's address says nothing of it
+ * (whatever made the account knew no destination for it).
  */
 export const nextKept = (place: string | undefined): (Place & { key?: string }) | undefined => (place === undefined ? undefined : nextOf(`${DOCK}${place}`));
 
@@ -212,65 +200,30 @@ const nextOf = (next: string | null): (Place & { key?: string }) | undefined => 
     return place ? { ...place, key: m[2] } : undefined;
 };
 
-/** An invite's id as its link writes it (`invite.<network>/i/<id>`): a 32-bit number in base 36. */
-export const isInviteId = (text: unknown): text is string => typeof text === "string" && /^[0-9a-z]{1,7}$/.test(text) && parseInt(text, 36) <= 0xffffffff;
-
 /** The path every app of the itinerary serves its welcome page at. The dock makes the address; no app names it. */
 export const WELCOME_PATH = "/welcome.html";
-/** The apps of the itinerary, in its order, and whether each one's question is about the inviter. */
-const WELCOME_APPS: readonly { app: string; aboutInviter: boolean }[] = [
-    { app: "profiles", aboutInviter: false },
-    { app: "contacts", aboutInviter: true },
-    { app: "favor", aboutInviter: true },
-];
+/** The apps of the itinerary, in its order. */
+const WELCOME_APPS: readonly string[] = ["profiles"];
 
-/**
- * The steps for an account that `inviter` invited ("": nobody known), of the apps this network has: an app that is
- * not installed is left out, and so is a question about the inviter when there is none.
- */
-export const welcomeSteps = (inviter: string, installed: readonly string[], invite?: string): Place[] => {
-    const named = isApp(inviter) && isInviteId(invite);
-    return WELCOME_APPS.filter((step) => installed.includes(step.app) && (!step.aboutInviter || named)).map((step) => ({
-        app: step.app,
-        path: named ? `${WELCOME_PATH}?inviter=${inviter}&invite=${invite}` : WELCOME_PATH,
-    }));
-};
-
-/**
- * THE WELCOME OF AN ACCOUNT WHOSE INVITE WAS BORNE OUT. A person's invite: the one the address asked for, which
- * names them (Contacts asks about them, Favor about good will to them). A HOST's sign-up (`fromHost`, the invite's
- * record): the account that host signs people up as is nobody to add as a contact or to show good will, and no
- * favor came of the invite, so the welcome is the one that names nobody: no Contacts step, no Favor step.
- */
-export const welcomeBorneOut = (asked: Welcome, fromHost: boolean): Welcome => (fromHost ? { inviter: "", at: 0 } : asked);
+/** The steps, of the apps the account has (`installed`): an app that is not among them is left out. */
+export const welcomeSteps = (installed: readonly string[]): Place[] => WELCOME_APPS.filter((app) => installed.includes(app)).map((app) => ({ app, path: WELCOME_PATH }));
 
 /** Whether `path` is an app's welcome page: not a place the dock opens that app at again afterwards. */
 export const isWelcomeRoute = (path: string | undefined): boolean => path === WELCOME_PATH || !!path?.startsWith(`${WELCOME_PATH}?`);
 
 /**
- * HOW A WELCOME IS ASKED FOR: the dock's address. `/?welcome` alone: one that names nobody. `/?welcome=<inviter>&invite=<id>`
- * (where the invite's accept page sends the account it made): one that names who invited the account, WHICH IS A
- * CLAIM UNTIL THE INVITE'S RECORD ON THE CHAIN BEARS IT OUT (invited.ts; an address can name anybody). The itinerary
- * asked for, or undefined: the address asks for none, names what is not an account, names the account itself, or
- * names an inviter and no invite to check it by (nothing is said of an inviter on an address's word alone).
+ * HOW A WELCOME IS ASKED FOR: the dock's address, `/?welcome`. ANY `welcome` in the query of the dock's first page
+ * asks for the one welcome, and NOTHING AFTER IT IS READ: an address is anybody's to write, and what one says of an
+ * inviter or an invitation (`/?welcome=<account>&invite=<id>`, as a sign-up by invitation writes it) names nobody
+ * to the dock and is handed to no page. The itinerary asked for, or undefined: the address asks for none.
  */
-export const welcomeAsked = (pathname: string, search: string, who: string): Welcome | undefined => {
-    if (pathname !== "/") return undefined;
-    const params = new URLSearchParams(search);
-    const asked = params.get("welcome");
-    if (asked === null) return undefined;
-    if (asked === "") return { inviter: "", at: 0 };
-    const invite = params.get("invite");
-    if (!isApp(asked) || asked === who || !isInviteId(invite)) return undefined;
-    return { inviter: asked, at: 0, invite };
-};
+export const welcomeAsked = (pathname: string, search: string): Welcome | undefined => (pathname === "/" && new URLSearchParams(search).has("welcome") ? { at: 0 } : undefined);
 
 /**
  * WHETHER A WELCOME APPLIES IS NOT KNOWN AT ONCE. An arrival that asks for one (`welcomeAsked`: a new account, sent
- * here by the invitation that made it) is decided only after the store has said which apps are the account's and,
- * where an inviter is named, after the invite's record was read: until then the dock does not know whether its own
- * page or a step's page comes next. "undecided": that time. "decided": it is known (a step was shown, or there is
- * none), and also: nothing asked for a welcome in the first place.
+ * here by what made it) is decided only after the store has said which apps are the account's: until then the dock
+ * does not know whether its own page or a step's page comes next. "undecided": that time. "decided": it is known (a
+ * step was shown, or there is none), and also: nothing asked for a welcome in the first place.
  */
 export type WelcomeKnown = "undecided" | "decided";
 /**
@@ -278,8 +231,8 @@ export type WelcomeKnown = "undecided" | "decided";
  * welcome or one is kept for the account (`kept`: the itinerary it was in the middle of, or one that waited for the
  * dock's own page). Any other arrival has nothing to decide.
  */
-export const welcomeOnStart = (pathname: string, search: string, who: string, kept: Welcome | undefined): WelcomeKnown =>
-    pathname === "/" && (welcomeAsked(pathname, search, who) !== undefined || kept !== undefined) ? "undecided" : "decided";
+export const welcomeOnStart = (pathname: string, search: string, kept: Welcome | undefined): WelcomeKnown =>
+    pathname === "/" && (welcomeAsked(pathname, search) !== undefined || kept !== undefined) ? "undecided" : "decided";
 /**
  * WHAT THE DOCK'S OWN PAGE MAY PAINT while somebody is signed in and no app is in front. THE FIRST THING PAINTED IS
  * THE RIGHT ONE: while the welcome is undecided, the PLAIN GROUND (the bar, and an empty stage: no greeting, no
@@ -624,18 +577,21 @@ export const keysLine = (view: { inFront: boolean; going: boolean; cover: "wait"
  * THE HOSTS OF THIS NETWORK THAT KEEP AN ADDRESS OF THEIR OWN (the owner, 2026-12-17: "all apps need to be done within
  * home, not own address"). The node answers a whole-page visit to any other app's host by sending the tab to that
  * app's place in the dock (`home.<network>/@<app>/<path>`), so these are THE ONLY HOSTS OF THE NETWORK the dock ever
- * hands the tab or a new tab to: the dock itself, the sign-in page's host, the vault, the network's front page, an
- * invitation's page, and the services a node answers by itself (their names begin `x-`: `x-admin`, `x-signup`).
- * ONE LIST, the node's own, said here once: every way out of the dock asks `keepsOwnAddress`.
+ * hands the tab or a new tab to: the dock itself, the sign-in page's host, the vault, and the services a node
+ * answers by itself (their names begin `x-`, which the chain keeps for them: `x-admin`, `x-signup`).
+ * ONE LIST, said here once: every way out of the dock asks `keepsOwnAddress`. EACH NAME IN IT IS MADE BY A PACKAGE
+ * OF THE BASE. An app of a network built on this one is not in it, whatever it is called (`www`, `invite`): no
+ * package of the base makes an account of such a name, and whoever comes to hold one has an app like any other,
+ * whose page is shown in the dock's frame, under the dock's bar.
  */
-export const OWN_ADDRESS: readonly string[] = ["home", "supervisor", "vault", "www", "invite"];
+export const OWN_ADDRESS: readonly string[] = ["home", "supervisor", "vault"];
 export const keepsOwnAddress = (app: string): boolean => OWN_ADDRESS.includes(app) || /^x-[a-z0-9-]+$/.test(app);
 
 /**
  * WHERE THE APP IN FRONT MAY ASK THE DOCK TO TAKE THE TAB (`leave`; its frame may not navigate it): a page of that
- * app's OWN host, and only where that host keeps an address of its own (`keepsOwnAddress`: an invite's accept page,
- * which is shown at the top and never in a frame). Never another host. For every other app a page of its own is a
- * place in the dock (`leaveInDock`), and the tab stays.
+ * app's OWN host, and only where that host keeps an address of its own (`keepsOwnAddress`: a page that is shown at
+ * the top and never in a frame). Never another host. For every other app a page of its own is a place in the dock
+ * (`leaveInDock`), and the tab stays.
  */
 export const appMayLeave = (app: string, href: unknown, where: { protocol: string; host: string }): href is string => {
     if (!keepsOwnAddress(app) || typeof href !== "string" || href.length > 4096) return false;
@@ -773,18 +729,12 @@ export const makeFront = <Id>() => {
 };
 
 /**
- * THE ACCOUNT'S PANEL, ITS TWO WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn. They are two
- * different things and are worded and set apart so that neither is read as the other: LOGGING IN to an account that
- * exists (the sign-in page, in its own words for it) ends the list of accounts to switch to; MAKING a new account
- * (the Invite app's first page) stands under a rule of its own, and is the only one of the two with a "＋". A
- * network without the Invite app has no way to make one here: no rule and no row.
- *
- * BEFORE BOTH, right under the accounts to switch to: the rows that make an account under an auth service (`make`:
- * roles-hooks.ts `makeAccountWays`, handed in), each the service's own page shown in the dock.
+ * THE ACCOUNT'S PANEL, ITS WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn. They are two
+ * different things and are worded so that neither is read as the other: MAKING a new account, right under the
+ * accounts to switch to, is the rows that make one under an auth service (`make`: roles-hooks.ts `makeAccountWays`,
+ * handed in), each the service's own page shown in the dock, and the only rows with a "＋"; LOGGING IN to an
+ * account that exists (the sign-in page, in its own words for it) ends the list.
+ * The dock has no row of its own that makes an account: the ways to one are the auth services'.
  */
-export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
-export const accountWays = (inviteListed: boolean, make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [
-    ...make,
-    { way: "log-in", label: "Log in to another account" },
-    ...(inviteListed ? ([{ way: "rule" }, { way: "create", label: "＋ Create a new account" }] satisfies AccountWay[]) : []),
-];
+export type AccountWay = { way: "log-in"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
+export const accountWays = (make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [...make, { way: "log-in", label: "Log in to another account" }];

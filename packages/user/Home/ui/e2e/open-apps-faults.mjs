@@ -96,7 +96,6 @@ const FAULTS = [
     { name: "with no app open a sentence is drawn", file: PANEL, find: NONE, put: `const apps = !panel.open.length\n        ? [el("p", { class: "said" }, "No apps are open."), homeRow()]` },
     { name: "with no app open the empty list's rule is drawn", file: PANEL, find: NONE, put: "const apps = false\n        ? [homeRow()]" },
     { name: "with no app open Home is not there either", file: PANEL, find: NONE, put: "const apps = !panel.open.length\n        ? []" },
-    { name: "the website is not the panel's last row", file: PANEL, find: "        ...panel.first,\n        ...apps,", put: `        ...panel.first,\n        el("a", { class: "item dim", href: panel.website.href, target: "_top" }, panel.website.label),\n        ...apps,` },
     { name: "drawing an open app's row reads what an app does not have (the page throws)", file: PANEL, find: `"data-open": app.app, title: app.about`, put: `"data-open": app.app, title: (app as unknown as { line: { text: string } }).line.text` },
 
     // ---- where the panel is, and how it looks ----

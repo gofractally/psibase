@@ -29,7 +29,7 @@
 // host/erase-dock.ts). Nothing here runs on a clock.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
+import { CONTACTS_APP, FUEL_APP, HOSTS_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
@@ -597,8 +597,6 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         // (Read at the moment the app asks about a host: no live query is needed.)
         claimants: (domain) => ask(HOSTS_APP, "claimants", { domain }).then(claimantsOf),
         myHosts: () => ask(HOSTS_APP, "hosts_of", { account: "" }).then(claimantsOf),
-        // (Nothing changes it once the account exists: no live query is needed.)
-        madeMe: (invite) => ask(INVITE_APP, "made_me", { id: invite }).then((said) => said === true),
 
         addApp: (of) => intent(STORE_APP, "add", { account: of }),
         removeApp: (of) => intent(STORE_APP, "remove", { account: of }),
