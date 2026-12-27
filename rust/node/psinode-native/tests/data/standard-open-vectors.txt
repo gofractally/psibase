@@ -5,7 +5,8 @@
 # THE FILE STAYS for the test of the node program written in C++
 # (libraries/psibase/native/tests/IndexBytesTests.cpp), which answers that call until it
 # follows; the file goes with that program's second writing of the rule.
-# Run the same lines against Db::open(DbId::service, prefix, mode) with the caller as sender.
+# No test runs these lines against Db::open(DbId::service, prefix, mode) itself, with the
+# caller as sender: they hold that program's second writing of the rule and nothing else.
 #
 # Tab-separated: caller (the account's number), prefix (hex; "-" is the empty prefix),
 # mode (1 read, 2 write, 3 both; anything else is no mode), allowed or refused.
