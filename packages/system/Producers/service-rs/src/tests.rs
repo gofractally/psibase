@@ -4154,6 +4154,15 @@ fn the_largest_upgrade_is_made_at_the_floors(chain: psibase::Chain) -> Result<()
         of_kind(1),
         row.maxHistoryEvents
     );
+    let mut said_by: Vec<(AccountNumber, usize)> = Vec::new();
+    for event in events.iter().filter(|e| e.blockNum == block && e.kind == 0) {
+        match said_by.iter_mut().find(|(by, _)| *by == event.service) {
+            Some((_, count)) => *count += 1,
+            None => said_by.push((event.service, 1)),
+        }
+    }
+    let said_by: Vec<String> = said_by.iter().map(|(by, n)| format!("{by} {n}")).collect();
+    println!("MEASURE UI events by who said them: {}", said_by.join(", "));
     assert!(
         2 * of_kind(0) <= MIN_UI_EVENTS as usize,
         "the floor of the UI events has not twice what the largest upgrade emits"
