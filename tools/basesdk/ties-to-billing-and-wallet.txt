@@ -75,6 +75,6 @@ makes them. Only tests name `nft` or `terms`. `appstore` (8): anybody may take i
 without the store; nothing of the smallest set asks it (the dock does, where the store is).
 
 THE BROWSER SIDE'S (files that are no test, walk or document, naming `vserver` / `tokens`)
-browser  Supervisor ui/src: 6 / 6. Among them supervisor.ts:913, which switches the legacy
-         refill off by the plugin's name: dead once the transact plugin's import is cut
+browser  Supervisor ui/src: 5 / 6. supervisor.ts named the billing plugin to switch the legacy
+         refill off: cut, since nothing calls it once the transact plugin's import is cut
 browser  Home: 7 / 6, and 2 name `appstore`. Vault: 0 / 1. The Host plugins: 0 / 1
