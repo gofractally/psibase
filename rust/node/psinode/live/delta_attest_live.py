@@ -236,15 +236,16 @@ class Live(delta_join_live.Live):
         self.check(status == 200, 'keys: b proves its own: %s' % status)
 
     def set_keyed(self, node, producers, signed_by, algorithm='BftConsensus'):
-        """setConsensus (BFT) signed with the keys of the claims `signed_by`.
-        First each producer registers its key as a candidate, with the
-        proof of the node that holds it (psinode.py, register_candidates):
-        the Producers service takes no key into a set without one."""
-        node.api().register_candidates(producers, provers=[n.api() for n in self.nodes if n.running()],
-                                       keys=[self.signers[c['rawData']] for c in signed_by])
-        return node.api().push_action('producers', 'producers', 'setConsensus',
-                                      {'consensus': {algorithm: {'producers': producers}}},
-                                      keys=[self.signers[c['rawData']] for c in signed_by])
+        """The producers `producers`, each with its key, by the producers'
+        own acts (psinode.py, set_producers), signed with the keys of the
+        claims `signed_by`. Each producer registers its key as a
+        candidate, with the proof of the node that holds it; a producer
+        in force takes a new key itself, alone (takeKey: one producer at
+        a time, and each at most once a day); the set is the decision of
+        the producers in force."""
+        return node.api().set_producers(producers, 'bft' if algorithm == 'BftConsensus' else 'cft',
+                                        provers=[n.api() for n in self.nodes if n.running()],
+                                        keys=[self.signers[c['rawData']] for c in signed_by])
 
     def phase_rotate(self):
         algorithm = self.args.rotate_algorithm
@@ -267,19 +268,24 @@ class Live(delta_join_live.Live):
         keyed_at = a.head()[0]
         wait('attested under the first keys',
              lambda: min((attested_of(q) or (0,))[0] for q in producers) >= keyed_at + 5 * SPAN, limit=400)
-        # every key changed in one change
+        # every key changed. NOT IN ONE CHANGE ANY MORE: the service has
+        # no action that sets every producer's key at once. Each producer
+        # takes its own (takeKey), one after the other, and one that took
+        # a key less than a day ago is refused (here: a, whose first key
+        # was taken above). The checks below still expect the one change
+        # of gofractally/psibase#2496 and are not changed: this phase
+        # needs a ruling before it can pass.
         new = {q.name: self.new_key(q) for q in producers}
         asked = a.head()[0]
         producers_new = [{'name': n, 'auth': new[n]} for n in names]
         signed = [self.signers[keys[n]['rawData']] for n in names]
-        a.api().register_candidates(producers_new, provers=[q.api() for q in producers], keys=signed)
         if self.args.rotate_push_at is not None:
             # (to place the change against the checkpoints: the block
             # that announces it is the next one or the one after)
             wait('the head to push at', lambda: a.head()[0] % SPAN == self.args.rotate_push_at % SPAN, limit=30)
         pushed_at = a.head()[0]
-        a.api().push_action('producers', 'producers', 'setConsensus',
-                            {'consensus': {algorithm: {'producers': producers_new}}}, keys=signed)
+        a.api().set_producers(producers_new, 'bft' if algorithm == 'BftConsensus' else 'cft',
+                              provers=[q.api() for q in producers], keys=signed)
         pushed = a.head()[0]
         wait('blocks after the change', lambda: a.head()[0] >= pushed + 12 * SPAN, limit=400)
         first = (asked - 3 * SPAN) // SPAN * SPAN + SPAN - 1
