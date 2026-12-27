@@ -12996,3 +12996,383 @@ fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// AN INQUIRY, AND NO RULE: CODE THAT ADMISSION ADMITS AND WHAT THE NODE THEN
+// DOES WITH IT (the engine's side of each case is
+// `rust/node/psizam/tests/sections_the_engine_reads.rs`). Each test states
+// what is seen in the node as it is. Nothing here mends anything.
+// ---------------------------------------------------------------------------
+
+/// A module with a custom section after everything it holds.
+fn with_custom_section(wasm: &[u8], name: &str, content: &[u8]) -> Vec<u8> {
+    fn leb(mut number: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (number & 0x7f) as u8;
+            number >>= 7;
+            if number == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let mut body = Vec::new();
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(content);
+    let mut out = wasm.to_vec();
+    out.push(0);
+    leb(body.len(), &mut out);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The smallest code that can check a claim or be a service: a memory,
+/// `psibase_alloc`, and `called`, which runs `body`. Two functions.
+fn small_code(memory: &str, items: &str, body: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") {memory})
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  {items}
+  (func (export "called") (param i64 i64 i64 i32 i32) {body}))"#
+    ))
+    .unwrap()
+}
+
+/// `called` returns the one byte 01: a claim's code accepts so.
+const RETURNS_ONE: &str = "(call $setRetval (i32.const 0) (i32.const 1))";
+
+/// What the check of a transaction's one claim, which names the code of
+/// `row`, answers on the chain's head: what its run left, or the failure
+/// as the node holds it (its kind, its cause and its words).
+fn claim_checked(
+    chain: &Chain,
+    row: &psibase::CodeByHashRow,
+) -> Result<psibase::claim_gas::Run, psinode_native::Error> {
+    let trx = claims_trx(
+        chain.head_slot(),
+        one_claim_budget(),
+        &[(id_number(row), b"a proof".to_vec())],
+        None,
+    );
+    let (_, checked) =
+        chain
+            .proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    checked.map(|checked| {
+        assert_eq!(checked.runs.len(), 1);
+        checked.runs[0]
+    })
+}
+
+/// What a call of the account `name`, which is given the code of `row`,
+/// ends with where the conformance service makes it in a transaction: the
+/// words and the cause's number, or `None` where it returned.
+fn service_called(
+    chain: &mut Chain,
+    name: &str,
+    row: &psibase::CodeByHashRow,
+) -> Option<(String, Option<u32>)> {
+    let account: AccountNumber = name.parse().unwrap();
+    give_code(chain, &[account], row);
+    let script = Ops::new()
+        .call(conf().value, account.value, 0, &[], 0, 8)
+        .done();
+    let trace = chain.run(script);
+    trace
+        .error_text()
+        .map(|text| (text.to_string(), chain.last_cause))
+}
+
+/// The first line of what the compiler says of a section of interface
+/// types. Its words, and more lines of them, with two addresses.
+const NO_INTERFACE_TYPES: &str = "failed to parse WebAssembly module: Support for interface \
+    types has temporarily been removed from `wasmtime`.\n";
+const NOT_ONE_COST: &str = "failed to parse WebAssembly module: psizam.stack-costs does not \
+    have one cost per defined function";
+
+/// CODE THAT ADMISSION ADMITS AND THE COMPILER REFUSES: a custom section
+/// named `webidl-bindings` or `wasm-interface-types`, or an author's own
+/// `psizam.stack-costs` that does not hold one cost for each function.
+///
+/// THE CHAIN STORES IT: the rule a chain holds stored code to admits it.
+///
+/// AS A CLAIM'S CODE: the check of the transaction's proofs refuses the
+/// claim in the COMPILER'S words, as a failure of the code (`Other`, cause
+/// `Code`) and not as one of the node's own. So a producer takes no such
+/// transaction, and a node that checks a block which holds one refuses the
+/// BLOCK ITSELF (the door marks a block invalid for a failure of this
+/// kind): the answer is the compiler's, made after admission, and it
+/// stands as a rule.
+///
+/// AS A SERVICE'S CODE: a call of the service ends the caller's
+/// transaction with the same words and the cause `Code` (10).
+#[test]
+fn code_the_compiler_refuses_is_stored_and_fails_in_the_compilers_words_where_it_is_loaded() {
+    use psinode_native::error::Cause;
+    let plain = small_code("1", "", RETURNS_ONE);
+    let cases = [
+        (
+            "webidl-bindings",
+            with_custom_section(&plain, "webidl-bindings", b""),
+            NO_INTERFACE_TYPES,
+        ),
+        (
+            "wasm-interface-types",
+            with_custom_section(&plain, "wasm-interface-types", b""),
+            NO_INTERFACE_TYPES,
+        ),
+        (
+            "psizam.stack-costs of no cost",
+            with_custom_section(&plain, "psizam.stack-costs", b""),
+            NOT_ONE_COST,
+        ),
+        (
+            "psizam.stack-costs of one cost for two functions",
+            with_custom_section(&plain, "psizam.stack-costs", &[0; 4]),
+            NOT_ONE_COST,
+        ),
+    ];
+    let mut chain = Chain::running("inquiry-compiler-refuses");
+    // (the same code with no section more is taken, both ways)
+    let row = store_code(&mut chain, &plain, 0);
+    assert!(claim_checked(&chain, &row).is_ok());
+    assert_eq!(service_called(&mut chain, "plain", &row), None);
+    for (at, (name, module, words)) in cases.iter().enumerate() {
+        // Stored: `store_code` holds the put to no error
+        let row = store_code(&mut chain, module, 0);
+        // As a claim's code
+        let refused = claim_checked(&chain, &row).expect_err(name);
+        assert!(
+            matches!(refused, psinode_native::Error::Other(_)),
+            "{name}: {refused:?}"
+        );
+        assert_eq!(refused.cause(), Some(Cause::Code), "{name}");
+        assert!(refused.what().starts_with(words), "{name}: {refused:?}");
+        if *words == NOT_ONE_COST {
+            assert_eq!(refused.what(), *words, "{name}");
+        }
+        // A producer does not take the transaction
+        let trx = claims_trx(
+            chain.head_slot(),
+            one_claim_budget(),
+            &[(id_number(&row), b"a proof".to_vec())],
+            None,
+        );
+        assert_eq!(chain.take(trx).err(), Some(refused.what()), "{name}");
+        // As a service's code
+        let (text, cause) = service_called(&mut chain, &format!("refused{at}"), &row).expect(name);
+        assert_eq!(text, refused.what(), "{name}");
+        assert_eq!(cause, Some(Cause::Code as u32), "{name}");
+    }
+
+    // A BLOCK THAT HOLDS SUCH A CLAIM, made by a producer that checks
+    // nothing and says it checked, on a chain built like this one: the
+    // node that checks refuses the block as the block's own fault.
+    let (_, module, words) = &cases[0];
+    let twin = |name: &str| -> (Chain, u64) {
+        let mut chain = Chain::running(name);
+        let id = id_number(&store_code(&mut chain, module, 0));
+        (chain, id)
+    };
+    let (mut producer, id) = twin("inquiry-compiler-refuses-made");
+    let trx = claims_trx(
+        producer.head_slot(),
+        one_claim_budget(),
+        &[(id, b"a proof".to_vec())],
+        None,
+    );
+    assert_eq!(producer.take_block_unchecked(vec![trx]), Ok(()));
+    let block = producer.last.clone().expect("the block");
+    let (mut follower, _) = twin("inquiry-compiler-refuses-applied");
+    let head = follower.head_slot();
+    let refused = follower
+        .apply_as_the_door_sees_it(&block, true)
+        .expect_err("a block with a claim whose code no engine compiles");
+    assert!(
+        matches!(refused, psinode_native::Error::Other(_)),
+        "{refused:?}"
+    );
+    assert_eq!(refused.cause(), Some(Cause::Code));
+    assert!(refused.what().starts_with(words), "{refused:?}");
+    assert_eq!(follower.head_slot(), head, "the block is not applied");
+}
+
+/// AN AUTHOR'S OWN `psizam.stack-costs` OF THE RIGHT LENGTH AND AN AUTHOR'S
+/// OWN `psizam.defer-start` CHANGE NOTHING OF A RUN IN THE NODE: the code
+/// is run with the NODE's stack costs, and its start function under the
+/// node's budget. As a claim's code each is accepted and its run leaves
+/// what the run of the same code without the section leaves, to the unit;
+/// as a service's code each returns. Costs of 2^30 bytes a function, were
+/// they the author's to state, would end every run at its first frame.
+#[test]
+fn an_authors_stack_costs_and_defer_start_change_nothing_of_a_run_in_the_node() {
+    let mut chain = Chain::new("inquiry-authors-sections");
+    chain.set_privileged(true);
+    for (code, name, plain) in [
+        ("a", "no start function", small_code("1", "", RETURNS_ONE)),
+        (
+            "b",
+            "a start function",
+            small_code(
+                "1",
+                &format!("(func $init {RETURNS_ONE}) (start $init)"),
+                "(nop)",
+            ),
+        ),
+    ] {
+        // (two functions, or three with the start function)
+        let functions = if code == "a" { 2 } else { 3 };
+        let row = store_code(&mut chain, &plain, 0);
+        let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!((run.called, run.pages), (0, 1), "{name}");
+        assert_eq!(
+            service_called(&mut chain, &format!("plain{code}"), &row),
+            None,
+            "{name}"
+        );
+        for (at, (section, content)) in [
+            ("psizam.stack-costs", vec![0; 4 * functions]),
+            (
+                "psizam.stack-costs",
+                [0x00, 0x00, 0x00, 0x40].repeat(functions),
+            ),
+            ("psizam.defer-start", vec![]),
+            ("psizam.defer-start", b"x".to_vec()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let module = with_custom_section(&plain, section, content);
+            let row = store_code(&mut chain, &module, 0);
+            assert_eq!(
+                claim_checked(&chain, &row).map_err(|e| e.what()),
+                Ok(run),
+                "{name}, {section} {at}"
+            );
+            assert_eq!(
+                service_called(&mut chain, &format!("sect{code}{at}"), &row),
+                None,
+                "{name}, {section} {at}"
+            );
+        }
+    }
+}
+
+/// `psizam.execution` DECLARED BY THE AUTHOR OF A CLAIM'S CODE: THE CODE IS
+/// STORED, ACCEPTED AS A CLAIM'S CODE, AND RUN BY OTHER RULES THAN THE SAME
+/// CODE WITHOUT THE SECTION. Code that reads the byte one past its one
+/// page and then accepts: without the section the read ends the run (out
+/// of bounds), the claim is refused and a call of it as a service fails;
+/// with the section the read is of address 0 (the profile takes every
+/// address in 16 bits), the claim is ACCEPTED and the call returns. Code
+/// that stays in its page is taken both ways and counts the same.
+#[test]
+fn code_that_declares_memory16_is_run_by_other_rules_as_a_claims_code_and_as_a_services() {
+    use psinode_native::error::Cause;
+    const OUT_OF_BOUNDS: &str = "memory fault at wasm address 0x10000 in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    let profile = [0x01u8, 0x10, 0x10, 0x00];
+    let mut chain = Chain::new("inquiry-memory16");
+    chain.set_privileged(true);
+    // Code that stays in its page
+    let stays = small_code("1 1", "", RETURNS_ONE);
+    let row = store_code(&mut chain, &stays, 0);
+    let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(service_called(&mut chain, "stays", &row), None);
+    let declared = with_custom_section(&stays, "psizam.execution", &profile);
+    let row = store_code(&mut chain, &declared, 0);
+    assert_eq!(claim_checked(&chain, &row).map_err(|e| e.what()), Ok(run));
+    assert_eq!(service_called(&mut chain, "stays16", &row), None);
+    // Code that reads one past its page
+    let past = small_code(
+        "1 1",
+        "",
+        &format!("(drop (i32.load8_u (i32.const 65536))) {RETURNS_ONE}"),
+    );
+    let row = store_code(&mut chain, &past, 0);
+    let refused = claim_checked(&chain, &row).expect_err("out of bounds");
+    assert_eq!(
+        (refused.what().as_str(), refused.cause()),
+        (OUT_OF_BOUNDS, Some(Cause::Trap))
+    );
+    assert_eq!(
+        service_called(&mut chain, "past", &row),
+        Some((OUT_OF_BOUNDS.to_string(), Some(Cause::Trap as u32)))
+    );
+    let declared = with_custom_section(&past, "psizam.execution", &profile);
+    let row = store_code(&mut chain, &declared, 0);
+    let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!((run.called, run.pages), (0, 1));
+    assert_eq!(service_called(&mut chain, "past16", &row), None);
+}
+
+/// CODE THAT HOLDS AND USES REFERENCE VALUES IS STORED AND RUN, as a
+/// claim's code and as a service's: an `externref` global that is read,
+/// one that is not, an `externref` local, `ref.null extern`, `table.get`
+/// of a funcref. The engine's pool has no heap for references and makes
+/// no instance of a module with an `externref` global
+/// (`sections_the_engine_reads.rs`): the node's cache then has the
+/// instance from the engine without a pool, and what the node answers is
+/// the code's own outcome, the same check after check. A global that is
+/// not read costs the run nothing: it counts what the code without the
+/// global counts.
+#[test]
+fn code_that_holds_reference_values_is_run_as_a_claims_code_and_as_a_services() {
+    let accepts_if_null =
+        |reference: &str| format!("(if (ref.is_null {reference}) (then {RETURNS_ONE}))");
+    let mut chain = Chain::new("inquiry-references");
+    chain.set_privileged(true);
+    let plain = store_code(&mut chain, &small_code("1", "", RETURNS_ONE), 0);
+    let plain_run = claim_checked(&chain, &plain).unwrap_or_else(|e| panic!("{e:?}"));
+    for (at, (name, items, body)) in [
+        (
+            "an externref global that is read",
+            "(global $g externref (ref.null extern))",
+            accepts_if_null("(global.get $g)"),
+        ),
+        (
+            "an externref global that is not read",
+            "(global $g externref (ref.null extern))",
+            RETURNS_ONE.to_string(),
+        ),
+        (
+            "an externref local",
+            "",
+            format!("(local externref) {}", accepts_if_null("(local.get 5)")),
+        ),
+        ("ref.null extern", "", accepts_if_null("(ref.null extern)")),
+        (
+            "table.get of a funcref",
+            "(table 1 funcref)",
+            accepts_if_null("(table.get (i32.const 0))"),
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = store_code(&mut chain, &small_code("1", items, body), 0);
+        let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!((run.called, run.pages), (0, 1), "{name}");
+        if *name == "an externref global that is not read" {
+            assert_eq!(run, plain_run, "{name}");
+        } else {
+            assert!(run.counted > plain_run.counted, "{name}");
+        }
+        // (the same again: no check leaves the next one another answer)
+        assert_eq!(
+            claim_checked(&chain, &row).map_err(|e| e.what()),
+            Ok(run),
+            "{name}"
+        );
+        assert_eq!(
+            service_called(&mut chain, &format!("refs{at}"), &row),
+            None,
+            "{name}"
+        );
+    }
+}
