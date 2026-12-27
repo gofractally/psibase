@@ -121,6 +121,9 @@ def _held(phrase):
 PAIR = 'service, then rawData'
 ENTRY = 'verifySys beside a member service'
 WIDTH = '8 bytes or 16 hex beside code'
+# The tool's command that prints an id of code (`psibase code-id`), as it
+# is written where it is called, said or made into a longer name.
+COMMAND = 'code-id'
 
 # A member `service`, as it is written in a file no compiler reads: bare or
 # in quotes, the quotes as they are or behind backslashes, then `:` or `=`.
@@ -737,6 +740,30 @@ def self_test():
         holds('a/b.rs', '// a number of %s' % width, {}, 'a width alone')
         holds('a/b.rs', '// a claim of %s' % width, {}, 'a width beside another word')
     holds('a/b.rs', '// the code is 2048 bytes, a key 48 bytes, a name 116 hex digits', {}, 'other widths')
+
+    # The tool's command, in every kind of file: called, said, described,
+    # or made into a longer name. The vector file's name is an old name,
+    # and is found once.
+    for path, line in (
+            ('a/b.rs', 'parsed(&["psibase", "code-id", "--raw", "a.wasm"]),'),
+            ('a/b.rs', '/// `psibase code-id`: what it writes to standard output.'),
+            ('a/b.rs', 'let mut chain = Chain::new("code-id-twice");'),
+            ('a/b.sh', 'id=$(psibase code-id --raw "$module")'),
+            ('a/b.py', "subprocess.run([tool, 'code-id', module], check=True)"),
+            ('a/CMakeLists.txt', '    COMMAND psibase code-id ${module}'),
+            ('a/b.md', '`psibase` `code-id` [`--raw`] *files*'),
+            ('a/b.md', '### code-id'),
+            ('a/b.md', 'code-id'),
+    ):
+        holds(path, line, {COMMAND: 1}, "the tool's command")
+    holds('a/b.md', 'the vectors of doc/consensus/vectors/code-id.json', {'code-id.json': 1},
+          "the vector file's name, found once")
+    holds('a/b.md', 'code-id.json is made by the maker; `psibase code-id` prints one',
+          {'code-id.json': 1, COMMAND: 1}, "the vector file's name and the tool's command")
+    holds('a/Cargo.lock', ' "unicode-ident",', {}, "a longer word that holds the command's letters")
+    holds('a/b.md', 'the code-identity of a page', {}, 'a longer word after the command')
+    holds('a/b.md', 'a barcode-id', {}, 'a longer word before the command')
+    holds('a/b.rs', 'parsed(&["psibase", "code-hash", "a.wasm"]),', {}, "the command's new name")
 
     # What only a file no compiler reads is asked.
     verify, pair = '"service": "verify-', PAIR
