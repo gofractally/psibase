@@ -1,0 +1,38 @@
+[package]
+name = "tally-plugin"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.3"
+tally = { path = "../service/", version = "0.29.0" }
+psibase.workspace = true
+psibase_plugin.workspace = true
+psio.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wit-bindgen-rt.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.component]
+package = "tally:plugin"
+
+[package.metadata.component.target]
+world = "impl"
+
+[package.metadata.component.bindings.with]
+"host:types/types" = "psibase_plugin::types"
+
+[package.metadata.component.target.dependencies]
+"aes:plugin" = { path = "../../Aes/plugin/wit/world.wit" }
+"base64:plugin" = { path = "../../Base64/plugin/wit/world.wit" }
+"host:types" = { path = "../../Host/plugin/types/wit/world.wit" }
+"transact:plugin" = { path = "../../../system/Transact/plugin/transact/wit/world.wit" }
+"invite:plugin" = { path = "../../Invite/plugin/wit/world.wit" }
+"tokens:plugin" = { path = "../../Tokens/plugin/wit/world.wit" }

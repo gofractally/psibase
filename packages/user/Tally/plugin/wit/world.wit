@@ -1,0 +1,577 @@
+package tally:plugin;
+
+interface types {
+    enum claim-side { buy, sell }
+    enum fx-side { buy, sell }
+    /// Unsigned human decimal in the destination asset. A zero limit never allows net debt.
+    variant fx-bound { min-receive(string), max-debt(string) }
+    enum cash-direction { in, out }
+    enum request-kind { invoice, please-book }
+
+    /// Only this part goes into the signed transaction.
+    record invite-data {
+        id: u32,
+        payload: string,
+    }
+
+    record prepared-invite {
+        token: string,
+        data: invite-data,
+    }
+
+    /// One leg of `token-sell-split`. `owner` is the relay owner's account.
+    /// `tokens` is a raw integer string in the token's smallest units.
+    record token-sell-leg {
+        owner: string,
+        tokens: string,
+    }
+}
+
+interface helpers {
+    use host:types/types.{error};
+
+    /// Convert a human decimal string (e.g. `"1.45"`) to raw quantity units for `asset-id`.
+    /// Looks up asset precision via Tally GraphQL.
+    /// Fractions may not exceed the asset's precision; shorter fractions are padded.
+    decimal-to-quantity: func(asset-id: u16, amount: string) -> result<u64, error>;
+
+    /// Convert raw quantity units to a decimal string for `asset-id` (e.g. `14500` → `"1.4500"` at 4 dp).
+    quantity-to-decimal: func(asset-id: u16, amount: u64) -> result<string, error>;
+
+    /// Constant-product output. Amounts are raw integer units. Returns none
+    /// when the curve cannot fill. The output is always less than `reserve-out`.
+    quote-curve-out: func(reserve-in: string, reserve-out: string, amount-in: string, fee-ppm: u32) -> result<option<string>, error>;
+
+    /// Smallest raw input such that `quote-curve-out` is at least `amount-out`.
+    quote-curve-in: func(reserve-in: string, reserve-out: string, amount-out: string, fee-ppm: u32) -> result<option<string>, error>;
+}
+
+interface api {
+    use host:types/types.{error};
+    use types.{prepared-invite, invite-data, token-sell-leg, claim-side, fx-side, fx-bound, cash-direction, request-kind};
+
+    /// Generate links once, outside the transaction Supervisor replays for signing.
+    /// Keep tokens private and share them only after the transaction succeeds.
+    prepare-invites: func(count: u8) -> result<list<prepared-invite>, error>;
+
+    /// Creditor posts/updates a credit line to `debtor` in `asset-id`.
+    /// `limit` is a human decimal string (e.g. `"100.00"`).
+    set-credit-line: func(
+        debtor: string,
+        asset-id: u16,
+        limit: string,
+        deplete-on-debit: bool,
+    ) -> result<_, error>;
+
+    /// Remove the sender's credit line to `debtor`. Limit 0 is still a line
+    /// (known counterparty); this deletes the row.
+    remove-credit-line: func(debtor: string, asset-id: u16) -> result<_, error>;
+
+    /// Debtor (sender) lets `creditor` book deposits onto them, up to
+    /// `remaining` (human decimal). Omit `expires-at-seconds` for no expiry.
+    set-book-auth: func(
+        creditor: string,
+        asset-id: u16,
+        remaining: string,
+        expires-at-seconds: option<u32>,
+    ) -> result<_, error>;
+
+    /// Revoke the sender's book-auth to `creditor`.
+    remove-book-auth: func(creditor: string, asset-id: u16) -> result<_, error>;
+
+    /// Creditor (sender) books `amount` onto `debtor` under their live
+    /// book-auth. `memo` max 80 bytes.
+    book: func(
+        debtor: string,
+        asset-id: u16,
+        amount: string,
+        memo: string,
+    ) -> result<_, error>;
+
+    /// Omit `next-hop` to post a global path-forward offer.
+    /// `fee-fixed` is a human decimal in `asset-id` units. 10,000 ppm = 1%.
+    /// `allow-unknown`: closed (false) requires the poster already know the
+    /// next hop; open (true) lets anyone who lined the poster become their
+    /// creditor. Applied on insert and update.
+    set-forward-offer: func(
+        next-hop: option<string>,
+        asset-id: u16,
+        fee-fixed: string,
+        fee-ppm: u32,
+        expires-at-seconds: option<u32>,
+        allow-unknown: bool,
+    ) -> result<_, error>;
+
+    /// Omit `next-hop` to remove the global offer.
+    remove-forward-offer: func(next-hop: option<string>, asset-id: u16) -> result<_, error>;
+
+    /// Allow or deny circular settlement. Omitting the counterparty sets the currency
+    /// default (off unless enabled); no value restores the default for a person.
+    /// Independent of forwarding. Any participant may clear a permitted circle.
+    set-netting: func(counterparty: option<string>, asset-id: u16, allowed: option<bool>) -> result<_, error>;
+
+    /// Clear the exact human decimal `amount` from every debt in a sealed
+    /// settlementOpportunities proposal. Never opens new credit or moves tokens.
+    settle: func(asset-id: u16, amount: string, settlement: string) -> result<_, error>;
+
+    /// Omit `debtor` for a global offer. `remaining` is the face budget.
+    /// Positive `fee-ppm` discounts a buy or marks up a sell; negative reverses it.
+    set-claim-offer: func(
+        debtor: option<string>,
+        asset-id: u16,
+        side: claim-side,
+        fee-fixed: string,
+        fee-ppm: s32,
+        remaining: string,
+        expires-at-seconds: option<u32>,
+    ) -> result<_, error>;
+
+    /// Omit `debtor` to remove the global offer for this side.
+    remove-claim-offer: func(debtor: option<string>, asset-id: u16, side: claim-side) -> result<_, error>;
+
+    /// Sell claims on `debtor` to `buyer` under buyer's **buy** offer.
+    /// `amount` is face (human decimal); seller receives face after fees as a
+    /// claim on the buyer. `min-proceeds` is the floor you sign for that
+    /// claim. A positive bound rejects a replaced offer that pays less.
+    /// Zero does not floor. New exposure needs the buyer's credit line to
+    /// `debtor` and is capped by that line.
+    sell-claim: func(
+        buyer: string,
+        debtor: string,
+        asset-id: u16,
+        amount: string,
+        min-proceeds: string,
+    ) -> result<_, error>;
+
+    /// Buy claims on `debtor` from `seller` under seller's **sell** offer.
+    /// `max-cost` is the cap you sign on the claim you will owe the seller.
+    /// It rejects a replaced offer that costs more, and zero is refused.
+    /// New exposure needs your credit line to `debtor` and is
+    /// capped by that line. The cost is a 0% draw on the seller's credit
+    /// line to you, capped by what they already owe you plus that line's
+    /// headroom. A cost that only pays down what they owe you needs no line.
+    buy-claim: func(
+        seller: string,
+        debtor: string,
+        asset-id: u16,
+        amount: string,
+        max-cost: string,
+    ) -> result<_, error>;
+
+    /// Post one side of a from→to quote. Use rebook-fx or take-fx to fill it.
+    /// `buy`: the quote applies when they owe you
+    /// `from-asset`. The fee is added. `sell`: it applies when you owe them.
+    /// The fee comes off. The other direction is a second post.
+    /// Path pay uses only the buy side, and subtracts the fee onward.
+    /// Fee and `remaining` are human decimals in **from-asset** units.
+    /// `remaining` is how much from-asset this side still accepts; saving
+    /// again replaces what is left. `to-rate` is how many **to-asset** units
+    /// for 1 full **from-asset** unit (e.g. `"0.45"`). The plugin converts
+    /// this to the chain `fx_rate` (RATE_SCALE fixed-point), including precisions.
+    /// `rebook-only` (buy side only): the offer settles debt the taker already
+    /// owes you. It cannot open a new trade, and path pay does not use it.
+    set-fx-offer: func(
+        from-asset: u16,
+        to-asset: u16,
+        side: fx-side,
+        fee-fixed: string,
+        to-rate: string,
+        remaining: string,
+        expires-at-seconds: option<u32>,
+        rebook-only: bool,
+    ) -> result<_, error>;
+
+    /// Post a two-way market quote. `market-rate` is how many units of
+    /// `asset-b` equal 1 unit of `asset-a`. `spread-ppm` comes off that rate
+    /// and off the fair inverse, so each direction is worse for the taker.
+    /// 5% of 1.20 is 1.14 one way. Fee is zero. Each direction is posted for
+    /// both debt sides (they owe you, and you owe them). `remaining-a` and
+    /// `remaining-b` are the budgets, in that asset, copied onto both sides.
+    set-exchange-quotes: func(
+        asset-a: u16,
+        asset-b: u16,
+        market-rate: string,
+        spread-ppm: u32,
+        remaining-a: string,
+        remaining-b: string,
+        expires-at-seconds: option<u32>,
+    ) -> result<_, error>;
+
+    /// Remove one side of a from→to quote.
+    remove-fx-offer: func(
+        from-asset: u16,
+        to-asset: u16,
+        side: fx-side,
+    ) -> result<_, error>;
+
+    /// Invoice: you are the payee. Omit `counterparty` to let anyone with a path pay.
+    /// Please-book: ask `counterparty` (creditor) to deposit you.
+    /// `amount` is a human decimal. `memo` max 80 bytes.
+    create-request: func(
+        kind: request-kind,
+        counterparty: option<string>,
+        asset-id: u16,
+        amount: string,
+        memo: string,
+        expires-at-seconds: option<u32>,
+    ) -> result<_, error>;
+
+    /// Cancel an open request. Poster only.
+    cancel-request: func(id: u32) -> result<_, error>;
+
+    /// `members` must include the caller. `name` is limited to 80 bytes.
+    create-group: func(name: string, members: list<string>) -> result<_, error>;
+
+    /// Up to 16 members and invites combined. Supply one invite per label, in order.
+    /// Each trimmed label must be 1–40 bytes.
+    create-invited-group: func(
+        name: string,
+        members: list<string>,
+        labels: list<string>,
+        invites: list<invite-data>,
+    ) -> result<_, error>;
+
+    /// The trimmed label must be 1–40 bytes.
+    add-group-invite: func(id: u32, revision: u32, label: string, invite: invite-data) -> result<_, error>;
+    renew-group-invite: func(id: u32, revision: u32, index: u32, invite: invite-data) -> result<_, error>;
+    revoke-group-invite: func(id: u32, revision: u32, index: u32) -> result<_, error>;
+    add-group-member: func(id: u32, revision: u32, member: string) -> result<_, error>;
+
+    /// `shares` are raw integer strings in member order, including zero shares.
+    /// `memo` is limited to 80 bytes.
+    add-expense: func(
+        id: u32,
+        revision: u32,
+        payer: string,
+        memo: string,
+        asset-id: u16,
+        shares: list<string>,
+    ) -> result<_, error>;
+
+    /// `shares` and `memo` follow the same rules as `add-expense`.
+    edit-expense: func(
+        id: u32,
+        revision: u32,
+        index: u32,
+        payer: string,
+        memo: string,
+        asset-id: u16,
+        shares: list<string>,
+    ) -> result<_, error>;
+
+    remove-expense: func(id: u32, revision: u32, index: u32) -> result<_, error>;
+
+    settle-group: func(id: u32, revision: u32, index: u32) -> result<_, error>;
+
+    cancel-group: func(id: u32, revision: u32) -> result<_, error>;
+
+    /// Book a deposit: sender receives value and credits `depositor`, then auto-nets.
+    /// `amount` is a human decimal string.
+    /// If supplied, `request-id` identifies the please-book being fulfilled.
+    deposit: func(
+        depositor: string,
+        asset-id: u16,
+        amount: string,
+        request-id: option<u32>,
+    ) -> result<_, error>;
+
+    /// Write off claims the sender holds on `debtor` (one-sided; debtor does
+    /// not sign). `amount` is a human decimal, capped on chain at live
+    /// exposure.
+    forgive: func(debtor: string, asset-id: u16, amount: string) -> result<_, error>;
+
+    /// Reduce what the sender owes `creditor` (one-sided; the creditor does
+    /// not sign). For when something went wrong and a debt should not stand.
+    /// Direct pair and one asset only. It can take the debt to zero and no
+    /// further, and never books a claim the other way. `amount` is a human
+    /// decimal, capped on chain at what is owed. `memo` (max 80 bytes) says
+    /// why and is shown in both parties' history. Cannot be undone.
+    disown: func(
+        creditor: string,
+        asset-id: u16,
+        amount: string,
+        memo: string,
+    ) -> result<_, error>;
+
+    /// Rebook only the existing claim at the poster's rate. Use max-debt when
+    /// you owe the poster and min-receive when the poster owes you.
+    rebook-fx: func(
+        poster: string,
+        from-asset: u16,
+        to-asset: u16,
+        amount-from: string,
+        bound: fx-bound,
+    ) -> result<_, error>;
+
+    /// Take one posted side. A buy rebooks what you owe, then opens the rest
+    /// unless the poster allows only rebooking. A sell only rebooks what the
+    /// poster owes you. The bound applies to the net of both slices.
+    take-fx: func(
+        poster: string,
+        from-asset: u16,
+        to-asset: u16,
+        side: fx-side,
+        amount-from: string,
+        bound: fx-bound,
+    ) -> result<_, error>;
+
+    /// Multi-hop path payment along a sealed `route` from `quotePath`.
+    /// The hop list is not an argument. `amount` and `min-return` are raw
+    /// integers from the quote. If supplied, `request-id` identifies the invoice
+    /// being paid. The last hop must pay the payee no more than the balance
+    /// due. The chain fails the payment if any hop differs from its quote.
+    path-pay: func(
+        route: string,
+        amount: string,
+        min-return: string,
+        request-id: option<u32>,
+    ) -> result<_, error>;
+
+    /// Submit two to four payment routes atomically. Both totals are raw integer
+    /// strings from quotePayment. A linked invoice must be paid in full.
+    pay-split: func(
+        routes: list<string>,
+        amount-in: string,
+        amount-out: string,
+        request-id: option<u32>,
+    ) -> result<_, error>;
+
+    /// Submit all sealed routes from `quoteSwap` in one transaction. The
+    /// aggregate input and minimum return are raw integer strings.
+    iou-swap: func(
+        from-asset: u16,
+        to-asset: u16,
+        amount-in: string,
+        min-return: string,
+        routes: list<string>,
+    ) -> result<_, error>;
+
+    /// Pay exactly the outstanding invoice amount with a sealed route.
+    /// `max-spend` is a raw integer in the first hop's asset.
+    pay-inv: func(
+        route: string,
+        max-spend: string,
+        request-id: u32,
+    ) -> result<_, error>;
+
+    /// Repeating path payment. Sender is the payer. Amounts are human
+    /// decimals in `asset-id`. Times are unix seconds. `ends-at-seconds`
+    /// 0 means no scheduled end. The id is allocated on chain; refetch
+    /// `payAuths` after the transaction.
+    set-pay-auth: func(
+        payee: string,
+        asset-id: u16,
+        amount: string,
+        max-spend: string,
+        period-seconds: u32,
+        next-due-seconds: u32,
+        ends-at-seconds: u32,
+    ) -> result<_, error>;
+
+    /// Pay the oldest due period. `route` is a fresh sealed quote from the
+    /// stored payer to the stored payee, starting and ending in the series
+    /// asset. Hops between may convert. Caller is the payer or the payee.
+    /// The payer quotes exact-out: she pays the fees, up to max-spend. The
+    /// payee quotes exact-in for the amount: the payer sends exactly that and
+    /// the payee receives it less fees. The payee's route must start at the
+    /// payee, an account the payer has a line to, or an account that owes the
+    /// payer.
+    run-pay-auth: func(id: u32, route: string) -> result<_, error>;
+
+    /// Delete a repeating payment. Payer or payee. `force-cancel` false
+    /// throws when a period is payable. True deletes anyway and does not pay.
+    cancel-pay-auth: func(id: u32, force-cancel: bool) -> result<_, error>;
+
+    /// Post a cash quote: Tally `asset-id` ↔ Tokens `token-id`.
+    /// `out`: taker draws Tally and receives tokens. `in`: taker sends
+    /// tokens and books Tally onto the poster.
+    /// `fee-fixed` is a human decimal in Tally units (out) or token units (in).
+    /// `to-rate` is how many **to** units per 1 **from** unit (same as
+    /// `set-fx-offer`).
+    /// `fund-tokens` is a human decimal of tokens to add to the sender's cash
+    /// vault, which an out quote pays from. The plugin funds it atomically. Only an out quote may fund. `"0"` adds none, so posting again
+    /// with an amount tops the vault up. There is no standalone deposit.
+    set-cash-quote: func(
+        asset-id: u16,
+        token-id: u32,
+        direction: cash-direction,
+        fee-fixed: string,
+        to-rate: string,
+        remaining: string,
+        expires-at-seconds: option<u32>,
+        fund-tokens: string,
+    ) -> result<_, error>;
+
+    /// Remove a cash quote.
+    remove-cash-quote: func(asset-id: u16, token-id: u32, direction: cash-direction) -> result<_, error>;
+
+    /// Withdraw tokens from the sender's cash vault.
+    cash-withdraw: func(token-id: u32, amount: string) -> result<_, error>;
+
+    /// Draw Tally on `cashier`'s line; receive tokens from their vault.
+    /// `amount-tally` / `min-tokens` are human decimals.
+    cash-out: func(
+        cashier: string,
+        asset-id: u16,
+        token-id: u32,
+        amount-tally: string,
+        min-tokens: string,
+    ) -> result<_, error>;
+
+    /// Sell tokens at `cashier`'s in quote. The plugin funds the sale
+    /// from the sender's wallet in the same transaction.
+    /// `amount-tokens` / `min-tally` are human decimals.
+    cash-in: func(
+        cashier: string,
+        asset-id: u16,
+        token-id: u32,
+        amount-tokens: string,
+        min-tally: string,
+    ) -> result<_, error>;
+
+    /// Post a constant-product relay between two Tally assets. Reserves are
+    /// virtual reserves, one row for both directions. Saving again replaces
+    /// them. `reserve-a` and `reserve-b` are human decimals. `fee-ppm` is
+    /// taken off either input (0–999999). Forwarding fees are separate.
+    set-relay: func(
+        asset-a: u16,
+        asset-b: u16,
+        reserve-a: string,
+        reserve-b: string,
+        fee-ppm: u32,
+    ) -> result<_, error>;
+
+    /// Change the sender's swap fee without resetting the current reserves.
+    set-relay-fee: func(asset-a: u16, asset-b: u16, fee-ppm: u32) -> result<_, error>;
+
+    /// Delete the sender's relay for this pair. Claims already drawn stay.
+    remove-relay: func(asset-a: u16, asset-b: u16) -> result<_, error>;
+
+    /// Post a Tally↔token relay. `reserve-tally` is the virtual Tally reserve.
+    /// The plugin funds `reserve-tokens` from the wallet in the same
+    /// transaction. Each owner can post one pool per
+    /// pair. To resize it, close it and post it again.
+    /// `fee-ppm` comes off either input (0–999999). A direct swap also
+    /// pays the owner's live global forward.
+    set-token-relay: func(
+        asset-id: u16,
+        token-id: u32,
+        reserve-tally: string,
+        reserve-tokens: string,
+        fee-ppm: u32,
+    ) -> result<_, error>;
+
+    /// Change the sender's swap fee without closing or funding the pool.
+    set-token-relay-fee: func(asset-id: u16, token-id: u32, fee-ppm: u32) -> result<_, error>;
+
+    /// Only the owner can close the token relay. The full remaining token
+    /// reserve returns to the owner. Existing claims are unchanged.
+    remove-token-relay: func(asset-id: u16, token-id: u32) -> result<_, error>;
+
+    /// Draw Tally on `owner`'s relay and receive tokens from their pair.
+    /// `amount-tally` includes the pool fee. A live global forward on that IOU
+    /// grosses it into the Tally the sender owes. `max-owed` is the most
+    /// this call may book, before netting, as a human decimal of that IOU.
+    /// Unwinding a claim counts. A replaced forward above it fails.
+    /// Zero is a cap of zero.
+    token-relay-out: func(
+        owner: string,
+        asset-id: u16,
+        token-id: u32,
+        amount-tally: string,
+        min-tokens: string,
+        max-owed: string,
+    ) -> result<_, error>;
+
+    /// Sell tokens into `owner`'s pair. The owner gets the token fee and the
+    /// curve prices the rest. A live global forward reduces the Tally payout.
+    /// The plugin sets aside the tokens atomically, bypassing the cash vault.
+    token-relay-in: func(
+        owner: string,
+        asset-id: u16,
+        token-id: u32,
+        amount-tokens: string,
+        min-tally: string,
+    ) -> result<_, error>;
+
+    /// Path-pay that ends by selling the last hop's Tally for that account's
+    /// tokens. The last hop must have posted a token relay for that asset.
+    /// They pay `recipient` the tokens and do not also owe them the Tally
+    /// asset. A one-hop path books the last hop's global forward on top of
+    /// `amount`. `max-owed` caps that Tally before netting, as a human decimal
+    /// of that hop's asset, and zero is a cap of zero. A longer path draws
+    /// exactly `amount` on the first hop and does not use `max-owed`.
+    /// `min-tokens` floors the token output.
+    path-cash: func(
+        route: string,
+        amount: string,
+        token-id: u32,
+        recipient: string,
+        min-tokens: string,
+        max-owed: string,
+    ) -> result<_, error>;
+
+    /// Sell tokens into a pool, then route the proceeds: the reverse of
+    /// `path-cash`. `route` comes from `quoteTokenSell`; its first hop is the
+    /// pool owner. `amount-tokens` is a human decimal of the token, and the
+    /// plugin funds it atomically. `min-return` (raw, from the quote)
+    /// floors what the last hop receives.
+    token-sell-path: func(
+        route: string,
+        token-id: u32,
+        amount-tokens: string,
+        min-return: string,
+    ) -> result<_, error>;
+
+    /// Sell tokens across 2–4 distinct relay owners with one wallet set-aside.
+    /// `amount-tokens` is the nonzero human decimal total. The legs must
+    /// sum to that total in raw token units (e.g. `"1.50"` = 150 at 2 dp).
+    /// The chain checks each relay's live capacity. `min-return` floors the
+    /// combined Tally return and is a raw integer string in `asset-id` units.
+    token-sell-split: func(
+        asset-id: u16,
+        token-id: u32,
+        amount-tokens: string,
+        legs: list<token-sell-leg>,
+        min-return: string,
+    ) -> result<_, error>;
+
+    /// Create a single-use network+Tally invite for whoever claims it first.
+    /// `limit` is a human decimal credit line the claimee gets (`"0"` for none).
+    /// `deposit` is a human decimal you will owe the claimee, booked at the claim
+    /// (`"0"` for none). One of the two must be positive. Both are in `asset-id`.
+
+    create-invite: func(
+        asset-id: u16,
+        limit: string,
+        deplete-on-debit: bool,
+        deposit: string,
+        invite: invite-data,
+    ) -> result<_, error>;
+
+    /// Revoke a Tally invite. Inviter only.
+    delete-invite: func(invite-id: u32) -> result<_, error>;
+
+    /// Register a new Tally asset. Anyone may call. `symbol` is a chain name
+    /// (1–10 chars). `precision` is 0–8 decimal places. `description` max 80 bytes.
+    add-asset: func(
+        symbol: string,
+        precision: u8,
+        description: string,
+    ) -> result<_, error>;
+}
+
+/// Authorized queries to this app's http server. The host attaches the
+/// signed-in user's query token, so `quotePath` can tell who is asking.
+interface authorized {
+    use host:types/types.{error};
+
+    /// Run a GraphQL query against Tally. Returns the raw JSON response.
+    graphql: func(query: string) -> result<string, error>;
+}
+
+world imports {
+    import api;
+    import helpers;
+    import authorized;
+}

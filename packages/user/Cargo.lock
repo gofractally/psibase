@@ -5194,6 +5194,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-tally"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "r-tokens",
+ "serde",
+ "serde-aux",
+ "serde_json",
+ "tally",
+]
+
+[[package]]
 name = "r-ti-hold"
 version = "0.29.0"
 dependencies = [
@@ -6278,6 +6294,49 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.106",
+]
+
+[[package]]
+name = "tally"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "chacha20poly1305",
+ "hmac",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tally-pkg",
+]
+
+[[package]]
+name = "tally-pkg"
+version = "0.29.0"
+dependencies = [
+ "r-tally",
+ "tally",
+ "tally-plugin",
+]
+
+[[package]]
+name = "tally-plugin"
+version = "0.29.0"
+dependencies = [
+ "getrandom 0.3.3",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "tally",
+ "thiserror 2.0.18",
+ "wit-bindgen-rt",
 ]
 
 [[package]]

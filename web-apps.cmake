@@ -110,6 +110,7 @@ set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
     user/Evaluations/ui:Evaluations_js
     user/Tokens/ui:Tokens_js
+    user/Tally/ui:Tally_js
     user/Escrow/ui:Escrow_js
     user/Ipfs/ui:Ipfs_js
     user/AppStore/ui:AppStore_js

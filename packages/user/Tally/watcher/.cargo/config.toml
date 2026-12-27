@@ -1,0 +1,5 @@
+[build]
+# packages/.cargo/config.toml sets wasm32-wasip1 for everything under packages/.
+# The watcher is a normal program, so build it for this machine.
+# On macOS use aarch64-apple-darwin or x86_64-apple-darwin.
+target = "x86_64-unknown-linux-gnu"

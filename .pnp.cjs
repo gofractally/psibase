@@ -163,6 +163,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Supervisor/ui"\
     },\
     {\
+      "name": "@psibase/tally-ui",\
+      "reference": "workspace:packages/user/Tally/ui"\
+    },\
+    {\
       "name": "@psibase/tokens-ui",\
       "reference": "workspace:packages/user/Tokens/ui"\
     },\
@@ -220,6 +224,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/psi-ui", ["workspace:packages/user/Psi/ui"]],\
     ["@psibase/relay-ui", ["workspace:packages/user/Relay/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:packages/user/Supervisor/ui"]],\
+    ["@psibase/tally-ui", ["workspace:packages/user/Tally/ui"]],\
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
     ["@psibase/vault-ui", ["workspace:packages/user/Vault/ui"]],\
     ["@psibase/vserver-ui", ["workspace:packages/system/VirtualServer/ui"]],\
@@ -2746,6 +2751,34 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@number-flow/react", [\
+      ["npm:0.5.14", {\
+        "packageLocation": "./.caches/yarn/@number-flow-react-npm-0.5.14-c9a1d472d7-5109d7c97f.zip/node_modules/@number-flow/react/",\
+        "packageDependencies": [\
+          ["@number-flow/react", "npm:0.5.14"]\
+        ],\
+        "linkType": "SOFT"\
+      }],\
+      ["virtual:a8329469c2d5c23b420bb953d012e7db039be5eea65a8c2c6a958cdf491c226a632fb8ac0f23480614d88a780db8420a273efd73d5fdf034cedcfd47b5a1983d#npm:0.5.14", {\
+        "packageLocation": "./.yarn/__virtual__/@number-flow-react-virtual-069d7ac9b2/1/.caches/yarn/@number-flow-react-npm-0.5.14-c9a1d472d7-5109d7c97f.zip/node_modules/@number-flow/react/",\
+        "packageDependencies": [\
+          ["@number-flow/react", "virtual:a8329469c2d5c23b420bb953d012e7db039be5eea65a8c2c6a958cdf491c226a632fb8ac0f23480614d88a780db8420a273efd73d5fdf034cedcfd47b5a1983d#npm:0.5.14"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["esm-env", "npm:1.2.2"],\
+          ["number-flow", "npm:0.5.12"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"]\
+        ],\
+        "packagePeers": [\
+          "@types/react-dom",\
+          "@types/react",\
+          "react-dom",\
+          "react"\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@oxc-minify/binding-android-arm-eabi", [\
       ["npm:0.136.0", {\
         "packageLocation": "./.yarn/unplugged/@oxc-minify-binding-android-arm-eabi-npm-0.136.0-747a1fe316/node_modules/@oxc-minify/binding-android-arm-eabi/",\
@@ -3756,6 +3789,32 @@ const RAW_RUNTIME_STATE =
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vite-tsconfig-paths", "virtual:3f05eb928422e65502b0c619a71f065c5488980f7c3b90dac6e24b304749b85ca60b478b74d213de3027b7e0fded69afe751e7926df0e25bc3d31a84efb2fa80#npm:6.1.1"],\
           ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
+          ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/tally-ui", [\
+      ["workspace:packages/user/Tally/ui", {\
+        "packageLocation": "./packages/user/Tally/ui/",\
+        "packageDependencies": [\
+          ["@number-flow/react", "virtual:a8329469c2d5c23b420bb953d012e7db039be5eea65a8c2c6a958cdf491c226a632fb8ac0f23480614d88a780db8420a273efd73d5fdf034cedcfd47b5a1983d#npm:0.5.14"],\
+          ["@psibase/common-lib", "workspace:packages/user/CommonApi/common/packages/common-lib"],\
+          ["@psibase/tally-ui", "workspace:packages/user/Tally/ui"],\
+          ["@tanstack/react-form", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.33.0"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["qrcode.react", "virtual:a8329469c2d5c23b420bb953d012e7db039be5eea65a8c2c6a958cdf491c226a632fb8ac0f23480614d88a780db8420a273efd73d5fdf034cedcfd47b5a1983d#npm:4.2.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["usehooks-ts", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:3.1.1"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
@@ -11665,6 +11724,15 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["esm-env", [\
+      ["npm:1.2.2", {\
+        "packageLocation": "./.caches/yarn/esm-env-npm-1.2.2-c6981cc52f-3d25c973f2.zip/node_modules/esm-env/",\
+        "packageDependencies": [\
+          ["esm-env", "npm:1.2.2"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["espree", [\
       ["npm:10.4.0", {\
         "packageLocation": "./.caches/yarn/espree-npm-10.4.0-9633b00e55-c63fe06131.zip/node_modules/espree/",\
@@ -14116,6 +14184,16 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["number-flow", [\
+      ["npm:0.5.12", {\
+        "packageLocation": "./.caches/yarn/number-flow-npm-0.5.12-099dcb705b-da38cc3579.zip/node_modules/number-flow/",\
+        "packageDependencies": [\
+          ["esm-env", "npm:1.2.2"],\
+          ["number-flow", "npm:0.5.12"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["object-assign", [\
       ["npm:4.1.1", {\
         "packageLocation": "./.caches/yarn/object-assign-npm-4.1.1-1004ad6dec-1f4df99451.zip/node_modules/object-assign/",\
@@ -14866,6 +14944,28 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/qrcode-generator-npm-1.5.2-092a2b28bc-4e0a43ba1c.zip/node_modules/qrcode-generator/",\
         "packageDependencies": [\
           ["qrcode-generator", "npm:1.5.2"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["qrcode.react", [\
+      ["npm:4.2.0", {\
+        "packageLocation": "./.caches/yarn/qrcode.react-npm-4.2.0-2136f2a571-68c691d130.zip/node_modules/qrcode.react/",\
+        "packageDependencies": [\
+          ["qrcode.react", "npm:4.2.0"]\
+        ],\
+        "linkType": "SOFT"\
+      }],\
+      ["virtual:a8329469c2d5c23b420bb953d012e7db039be5eea65a8c2c6a958cdf491c226a632fb8ac0f23480614d88a780db8420a273efd73d5fdf034cedcfd47b5a1983d#npm:4.2.0", {\
+        "packageLocation": "./.yarn/__virtual__/qrcode.react-virtual-be7b68b939/1/.caches/yarn/qrcode.react-npm-4.2.0-2136f2a571-68c691d130.zip/node_modules/qrcode.react/",\
+        "packageDependencies": [\
+          ["@types/react", "npm:19.2.17"],\
+          ["qrcode.react", "virtual:a8329469c2d5c23b420bb953d012e7db039be5eea65a8c2c6a958cdf491c226a632fb8ac0f23480614d88a780db8420a273efd73d5fdf034cedcfd47b5a1983d#npm:4.2.0"],\
+          ["react", "npm:19.2.7"]\
+        ],\
+        "packagePeers": [\
+          "@types/react",\
+          "react"\
         ],\
         "linkType": "HARD"\
       }]\
