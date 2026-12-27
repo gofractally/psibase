@@ -2436,7 +2436,9 @@ head's pair (`key_signature_budget(pair, keys)` of `rust/psibase/src/verifier.rs
 need of a type is the need of its default verifier (`KeyType::check_need_parts`), never of
 the id a claim names (4.1, "By the type of the key, never by the id").
 
-WHAT HOLDS UNDER A HEAD'S PAIR. A need has two parts (`CheckNeed`): counted units, which
+WHAT HOLDS UNDER A HEAD'S PAIR. A need of a checker that calls no code has two parts
+(`CheckNeed`; its third part, the codes a check calls, came with step 5i and is 0 for each
+checker of this table: 5.7): counted units, which
 are the same on every chain and carry the room of the rule the needs are made by, and the
 pages of the checker's instance, as a count. A node charges a page the chain's own `setup`
 divided by the divisor of a page (4 today: 4.1, "Memory"), so the need under a pair is the
@@ -4260,7 +4262,9 @@ before: 4.9). Each can change as is said with it.
    5,000,000 and the check 18,214,847, which 18,000,000 does not cover (the first such
    `setup` for each type of key: 3.4, "The library's own signer states under the pair it
    is given"). SO THE LIBRARY'S TABLE HOLDS A NEED IN TWO PARTS (`CheckNeed`): the units,
-   which hang on no pair, and the pages, as a count. Under a pair the need is the units
+   which hang on no pair, and the pages, as a count. (Since step 5i a need has a third
+   part, the codes a check calls, each at the pair's `setup`: 5.7. It is 0 for every
+   checker of the table, and no number here moved.) Under a pair the need is the units
    and each page at that pair's price, and the functions that take a pair, a head's among
    them, state that (3.4, "What holds under a head's pair", with the numbers). The
    functions that take no pair state the need under the default pair: they are for a
@@ -4270,9 +4274,9 @@ before: 4.9). Each can change as is said with it.
    state its needs itself (`sign_transaction_stating`).
 
    `check_need(verifier)` is the number under the default pair, and
-   `check_need_parts(verifier)` its two parts; `key_check_need(key)`, the number of the
+   `check_need_parts(verifier)` its parts; `key_check_need(key)`, the number of the
    default verifier of a key's type under the default pair, and
-   `key_check_need_parts(key)` its two parts, which the library's signer takes under its
+   `key_check_need_parts(key)` its parts, which the library's signer takes under its
    pair for each key it signs with; `check_needs`, those of several verifiers in their
    order;
    `signature_budget(pair, verifiers)`, the budget that covers them under that pair. One
@@ -8023,17 +8027,19 @@ decoding the proof, the merkle paths, hashing headers, and more than one called 
 where a set's keys are of more than one type. `verify-rly` has never been run under the
 meter.
 
-**What the signing library states.** A need has two parts today (`CheckNeed`: units and
-pages), and the rule that makes a need from a measured run stops at a run that called
+**What the signing library states.** A need had two parts (`CheckNeed`: units and
+pages), and the rule that makes a need from a measured run stopped at a run that called
 code (`by_the_rule`, `rust/psibase/src/verifier.rs`, in the words "a checker that calls
-code needs a setup for each: a third part"). With this step:
+code needs a setup for each: a third part"). The first two points below are BUILT (5i;
+the test `a_need_has_a_third_part_for_the_codes_a_check_calls`, beside the rule). The
+other two are not:
 
 - `CheckNeed` has a third part, `called`: the number of codes the check calls, each
   priced at the pair's `setup` in `under(pair)`, as the node prices it;
 - `by_the_rule` takes a run that called code. The whole is the rule's (13/10 of what the
   run uses under the default pair, up to the next multiple of 500,000); `called` and
   `pages` are the run's; `units` is the rest. For a run that called nothing this is
-  today's arithmetic, and the four standard needs do not move by a unit;
+  the arithmetic it was, and the four standard needs did not move by a unit;
 - THE NEED OF A RELAY PROOF IS NO CONSTANT. It is a function of the proof's shape, which
   whoever sends the proof knows, since it holds the proof:
 
@@ -8376,7 +8382,7 @@ reading, with no line written.
 | 5f | The relay's places 1 to 3; `verify-rly` returns `true`; the carrier and the test library read the id | 25 | about 500 lines | nothing in the node. The relay has a Rust build only |
 | 5g | Place 4 and the tie: `checkers` as whole hashes, every checker named, T1 and T2, a change by hash. `rs-test-Relay` and `rs-test-Bridge` GREEN | 26 to 35, 40 | about 1,400 lines | nothing in the node beyond what 3.1, 3.2 and 5c owe: table 31, a call by id, records by id |
 | 5h | What a checker calls in its turn: `listed` in the relay's claims and in the channel's row; T2 where bound, wherever T1 and T2 are asked | 36a, 36b | about 500 lines | nothing in the node |
-| 5i | The library: a need of three parts; the rule for a run that called code | (L) the four standard needs unmoved; a need of a run that called one code | about 250 lines | the third part in its signing library |
+| 5i | The library: a need of three parts; the rule for a run that called code. BUILT (`rust/psibase/src/verifier.rs`, with its test beside it) | (L) the four standard needs unmoved; a need of a run that called one code | about 250 lines | the third part in its signing library |
 | 5j | The measurements; the need by shape; the carrier and the test library state by it | 37 to 39 | about 600 lines | nothing in the node |
 | 5k | The relay holds the code of its channels' checkers | one test: the checker's last other holder lets go and a message is still taken | about 250 lines | nothing in the node |
 | 5l | A channel follows a new checker | 36 | about 650 lines | nothing in the node |
