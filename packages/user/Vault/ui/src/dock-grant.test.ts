@@ -15,6 +15,7 @@ import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
 import { type PrivateKey, publicPem } from "./keystore-codec";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -69,7 +70,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => session.openWith(account, k.key, k.credentialId, false, false, false, legacy ? undefined : k.p);
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p });
 /** The clock, in seconds since 1970. */
 const at = (seconds: number) => vi.spyOn(Date, "now").mockReturnValue(seconds * 1000);
 const T0 = 1_800_000_000;

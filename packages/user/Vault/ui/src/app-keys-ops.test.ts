@@ -13,6 +13,7 @@ import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { type AppScope, appNumber, boxOpen, encodeXpub, publicOf, sealTo } from "./key-roots";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -49,7 +50,7 @@ const load = async (own: boolean) => {
 };
 beforeEach(() => load(true));
 
-const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => session.openWith(account, k.key, k.credentialId, false, false, false, legacy ? undefined : k.p);
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p });
 const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => answer(as, account, request as never) as Promise<T>;
 const scope = (account: string, app: string): AppScope => ({ chainId: CHAIN, account: accountNumber(account), app: appNumber(app) });
 const whose = (account: string) => ({ chainId: CHAIN, account: accountNumber(account) });

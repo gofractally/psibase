@@ -39,6 +39,7 @@ import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
 import { activeSecret, exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
 import type { VaultRecord } from "./store";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 /** Another chain's id: the host was moved to a new chain, and what the browser kept for the old one is still in it. */
@@ -216,7 +217,7 @@ const vaultOfOtherChain = async (own: Place): Promise<Place> => {
     const moved = await open("own", own.kept);
     const n = accountNumber(ACCOUNT);
     const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
-    await moved.session.openWith(ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), false, false, false, vaultSecretOf(OTHER_CHAIN, root, n));
+    await openVault(moved.session, moved.store, ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(OTHER_CHAIN, root, n) });
     node = CHAIN;
     return moved;
 };
@@ -580,12 +581,24 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         });
     });
 
+    /**
+     * THE STAMP IS TAKEN OUT OF THE ACCOUNT'S OPENING AS THE STORAGE KEEPS IT, BY HAND. No door of the vault writes an
+     * opening with no stamp, and a vault that is open since before an opening was stamped has one: so the row of such
+     * a vault is made here, from an opening the tests' door wrote, with nothing else of it changed.
+     */
+    const stampTakenOut = (place: Place) => {
+        const { cache, ...rest } = record(place);
+        if (!cache) throw new Error("the vault is not open");
+        rows(place).set(`${bytesToHex(CHAIN)}:${ACCOUNT}`, { ...rest, cache: { key: cache.key, iv: cache.iv, data: cache.data } });
+    };
+
     it("A VAULT THAT IS OPEN SINCE BEFORE AN OPENING WAS STAMPED (its record has no stamp) does not stand, though nobody signed out: the first page of the vault that starts locks it, ONCE. The passkey opens it again, and it then stays open", async () => {
         const own = await open("own");
         const n = accountNumber(ACCOUNT);
         const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
-        // (Opened with no stamp, as every vault was. The account's epoch reads 1, as its first reader makes it.)
-        await own.session.openWith(ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), false, false, false, vaultSecretOf(CHAIN, root, n));
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n) });
+        stampTakenOut(own);
+        // (The account's epoch reads 1, as its first reader makes it.)
         own.epoch.presentEpoch(ACCOUNT);
         expect(await vault(own)).toBe("unlocked");
         expect(await pageStarts(own)).toEqual([ACCOUNT]);
@@ -611,7 +624,8 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         const own = await open("own");
         const n = accountNumber(ACCOUNT);
         const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
-        await own.session.openWith(ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), true, false, false, vaultSecretOf(CHAIN, root, n));
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { fresh: true, derived: vaultSecretOf(CHAIN, root, n) });
+        stampTakenOut(own);
         /** The opening as the record keeps it: its nonce and its sealed bytes (a new sealing has a new nonce), and its stamp. */
         const opening = () => {
             const { cache } = record(own);

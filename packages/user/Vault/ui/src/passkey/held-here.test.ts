@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
+import { openVault } from "../vault.testkit";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -80,10 +81,13 @@ afterEach(() => {
 
 /** In this browser's own storage of the vault: `alice`'s vault, as her passkey opened it; `forNew`: as a sign-up that made no account left it. */
 const vaultHere = async (forNew: boolean) => {
-    const session = await import("../session");
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(0x2a));
     const n = accountNumber("alice");
-    await session.openWith("alice", vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(0x2a), false, forNew, false, vaultSecretOf(CHAIN, root, n));
+    await openVault(await import("../session"), await import("../store"), "alice", vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(0x2a), {
+        forNewAccount: forNew,
+        startAgain: false,
+        derived: vaultSecretOf(CHAIN, root, n),
+    });
 };
 /** And `alice`'s signing key, kept at her present epoch, with no vault of hers beside it. */
 const keyHere = async () => {

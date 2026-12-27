@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { type PrivateKey, idOfPrivate, signedBy } from "../keystore-codec";
+import { openVault } from "../vault.testkit";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -108,9 +109,11 @@ const signedIn = async (own: Place, account: string, secret: number): Promise<Pr
     at(own);
     const root = rootFrom(own.chain, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
-    await own.session.openWith(account, vaultWrapKey(own.chain, root, n), new Uint8Array(16).fill(secret), false, false, false, vaultSecretOf(own.chain, root, n));
+    // (Both at the account's present epoch, as the unlock that signs an account in stamps both.)
+    const epoch = own.epoch.presentEpoch(account);
+    await openVault(own.session, own.store, account, vaultWrapKey(own.chain, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(own.chain, root, n), stamp: epoch });
     const key = signing();
-    await own.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, own.epoch.presentEpoch(account));
+    await own.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, epoch);
     return key;
 };
 

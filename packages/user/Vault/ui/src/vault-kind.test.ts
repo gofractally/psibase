@@ -13,6 +13,7 @@ import { accountNumber } from "./derive";
 import { fakeDatabase } from "./fake-database";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { inPlaceOfPasskey } from "./passkey/secret-key";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
@@ -40,7 +41,7 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 const id = (account: string) => `${bytesToHex(CHAIN)}:${account}`;
-const open = (o: ReturnType<typeof opener>, account: string, byKey: boolean) => session.openWith(account, o.key, o.credentialId, false, false, false, o.p, byKey);
+const open = (o: ReturnType<typeof opener>, account: string, byKey: boolean) => openVault(session, store, account, o.key, o.credentialId, { derived: o.p, byKey });
 const marked = async (account: string) => store.opensByKey(await store.load(id(account)));
 
 describe("the vault's record of what opens it, written where the vault is made and at every unlock (session.ts `openWith`)", () => {

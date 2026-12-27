@@ -10,6 +10,7 @@ import { fakeIndexedDBOver } from "./browser.testkit";
 import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { accountNumber } from "./derive";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
@@ -45,7 +46,7 @@ const settingsOf = async (account: string, app: string) => {
     return key && bytesToHex(key);
 };
 const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAccount?: boolean; startAgain?: boolean; legacy?: boolean } = {}) =>
-    session.openWith(account, k.key, k.credentialId, false, more.forNewAccount ?? false, more.startAgain ?? more.forNewAccount ?? false, more.legacy ? undefined : k.p);
+    openVault(session, store, account, k.key, k.credentialId, { forNewAccount: more.forNewAccount, startAgain: more.startAgain, derived: more.legacy ? undefined : k.p });
 
 describe("the vault secret from the passkey", () => {
     it("has this value (passkey secret = 2a x64, chain = 07 x32, account alice): 32 bytes, worked out apart from this code", () => {

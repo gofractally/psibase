@@ -240,7 +240,7 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
  * THE COOKIE IS WRITTEN HERE, where a key is kept or an opening is written, and not where the unlock began: made 1
  * where the account has none, and read back (`presentEpoch`). Only once a passkey opened or made the account's vault
  * or made its key: a page's address alone leaves no cookie for the name in it, nor does a passkey that opened
- * nothing (store.ts `Begun.stamp`).
+ * nothing (store.ts `Opens.stamp`).
  *
  * A BROWSER THAT DOES NOT KEEP THE COOKIE HAS NO EPOCH TO STAMP WITH: the answer is none. NO OPENING OF A VAULT IS
  * WRITTEN THEN (`openVaultWith` refuses, in words: `notKept`). A key is still kept with no stamp, and does not stand
