@@ -465,7 +465,7 @@ enum FilesCommand {
     /// List a folder of an account's files (default: the top one, where
     /// its releases are)
     ///
-    /// A folder that holds an psibase.json is marked as an app folder, and
+    /// A folder that holds a psibase.json is marked as an app folder, and
     /// such a folder whose id is the id of the folder kept at /site as
     /// kept at /site. The mark is of the path: what the account's
     /// address serves is not read here.
