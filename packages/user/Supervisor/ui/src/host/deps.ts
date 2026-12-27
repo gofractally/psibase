@@ -12,7 +12,7 @@ import { failure } from "./events";
 import { SIGN_IN_REFUSED } from "./failure";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
-import { PASSED_OVER_HEADER, passedOver } from "./passed-over";
+import { notTaken as answerNotTaken } from "./not-taken";
 import { OWN_NAMES, createPql } from "./pql";
 import { QUERY_WORDS_SHOWN, refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
@@ -100,18 +100,15 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         const token = env.token();
         return token ? { Authorization: `Bearer ${token}` } : {};
     };
-    // WHETHER AN ANSWER SAYS THAT THE SIGN-IN IS NOT TAKEN. ONLY THE NODE'S SIGN SAYS IT (./passed-over.ts), on
-    // whatever answer the request got: a 401 where nobody else pays, a 200 at a door that answers everybody. THE
-    // STATUS DOES NOT: a service may answer 401 or 403 in words of its own, which is its word about that one
-    // request, and it cannot send the sign. (Read by the status, an app's service that refused one read of its own
-    // plugin with a 403 had the token asked for again; where the key store had no other, the session ended on every
-    // page of every app, under a token the node took.)
+    // WHETHER AN ANSWER SAYS THAT THE SIGN-IN IS NOT TAKEN: the one rule (./not-taken.ts). ONLY THE NODE'S SIGN SAYS
+    // IT, on whatever answer the request got; the status does not. (Read by the status, an app's service that
+    // refuses one read of its own plugin with a 403 would have the token asked for again; where the key store has no
+    // other, the session would end on every page of every app, under a token the node took.)
     // A REQUEST THAT CARRIED NO TOKEN (`under`, the headers it left with, has no `Authorization`) can get no sign:
-    // there the node's 401 says "sign in", as before, and a 403 is the answerer's own word there too.
+    // there the node's 401 says "sign in", and a 403 is the answerer's own word there too.
     // Every answer read here is of a host of this network (`env.sibling`). An outside host's never comes this way:
     // the host is handed its status, content type and body, and no header (host.ts `outside`).
-    const notTaken = (res: Response, under: Record<string, string>): boolean =>
-        passedOver(res.headers.get(PASSED_OVER_HEADER)) || (res.status === 401 && !("Authorization" in under));
+    const notTaken = (res: Response, under: Record<string, string>): boolean => answerNotTaken(res, "Authorization" in under);
     // THE FLOOR (floor.ts): "answer at this block or later if you can". A node that knows the header waits
     // for the block, for a bounded time; one that does not answers at once, as it always did. No new
     // preflight comes of it: these requests are preflighted already (their content type, the token), and

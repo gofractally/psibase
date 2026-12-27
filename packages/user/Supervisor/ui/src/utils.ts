@@ -8,6 +8,7 @@ import {
     requestSignIn,
 } from "./guest-session";
 import { DownloadFailed } from "./errors";
+import { notTaken } from "./host/not-taken";
 import { keepFile } from "./plugin/file-cache";
 
 export const wasmFromUrl = async (url: string, keep = false) => {
@@ -19,8 +20,14 @@ export const wasmFromUrl = async (url: string, keep = false) => {
         headers = [["Authorization", `Bearer ${token}`]];
     }
     const res = await fetch(url, { headers });
-    if (res.status === 401) requestSignIn();
-    if (!res.ok) throw new DownloadFailed(url);
+    if (!res.ok) {
+        // THE PAGE ABOVE IS ASKED FOR A SIGN-IN ONLY ON THE NODE'S WORD (host/not-taken.ts): its sign on this
+        // answer, whatever the status, or a 401 to a request that carried no token. The file's host is whatever
+        // service the plugin is of: a 401 or a 403 with no sign, to a request that carried a token, is that
+        // answerer's own word about its file, and takes nobody's tab to the sign-in page.
+        if (notTaken(res, !!token)) requestSignIn();
+        throw new DownloadFailed(url);
+    }
     const bytes = new Uint8Array(await res.arrayBuffer());
     // Kept for the next page load, under the version this answer named.
     if (keep) void keepFile(url, res.headers.get("ETag"), bytes);
