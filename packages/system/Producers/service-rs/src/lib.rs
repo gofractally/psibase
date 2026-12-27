@@ -337,7 +337,7 @@ pub mod service {
     };
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
-    use psibase::services::transact::ServiceMethod;
+    use psibase::services::transact::{self, ServiceMethod};
     use psibase::services::{verify_bls, verify_k1};
     use psibase::*;
     use psio::pssz::BoundedString;
@@ -353,7 +353,6 @@ pub mod service {
     const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
-    const NOT_DECIDED_HERE_YET: &str = "the snapshot interval is not decided here yet";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
 
     // The joint account of the producers in force.
@@ -1019,8 +1018,25 @@ pub mod service {
                 }
                 Ok(())
             }
-            Change::SnapshotInterval(_) => Err(NOT_DECIDED_HERE_YET.into()),
+            // (Transact takes any number of seconds; 0 is no snapshots.)
+            Change::SnapshotInterval(_) => Ok(()),
         }
+    }
+
+    // THE ROAD TO WHAT `root` OWNS. `action` is run as its own sender, an
+    // account `root` owns: this service asks Transact to run, as the
+    // producers' joint account, a second `runAs` that runs `action`. The
+    // first is not asked about (this service is the joint account's base
+    // and its auth service); the second holds because the joint account
+    // stands behind the sender through `root`. Where it does not,
+    // Transact refuses, and with it the vote that would have decided the
+    // change. A decided change acts outside this service's own tables by
+    // this and by nothing else.
+    fn as_owned(action: Action) -> Vec<u8> {
+        transact::Wrapper::call().runAs(
+            transact::Wrapper::pack_from(STRONG).runAs(action, vec![]),
+            vec![],
+        )
     }
 
     // MAKES a decided change. Where it cannot be made now (a decided set
@@ -1069,7 +1085,9 @@ pub mod service {
             Change::MaxProducers(most) => ProdsConfigTable::read_write()
                 .put(&ProdsConfig { maxProds: *most })
                 .unwrap(),
-            Change::SnapshotInterval(_) => abort_message(NOT_DECIDED_HERE_YET),
+            Change::SnapshotInterval(seconds) => {
+                as_owned(transact::Wrapper::pack_from(transact::SERVICE).setSnapTime(*seconds));
+            }
         }
     }
 
