@@ -1,0 +1,29 @@
+# THE CLIENT PLUGIN OF THE APP OF HOME'S NODE WALK OF "AN APP ASKS ABOUT AN OUTSIDE HOST" (../../outside-hosts-node.mjs),
+# and of nothing else: ONE method, which makes one request to a host outside the network (`host::outside`) and says
+# what the host answered or, where it would not make it, the failure's kind and words. It is the `outside` of clpsi's
+# test plugin (rust/clpsi/tests/echo-plugin) by itself, with the failure's kind beside its words.
+#
+# Built by hand from this manifest for wasm32-unknown-unknown (the walk's head says how) and copied to
+# ../dist/client/client-plugin.wasm, where the walk takes it from for the package it makes. It is in no build.
+[package]
+name = "outside-walk-plugin"
+description = "outside-hosts-node.mjs: a client plugin that makes one request to an outside host"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+psibase_client_plugin = { path = "../../../../../../../rust/psibase_client_plugin" }
+psio = { path = "../../../../../../../external/psio/rust/psio" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

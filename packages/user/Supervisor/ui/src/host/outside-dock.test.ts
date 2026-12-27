@@ -1,8 +1,8 @@
 // @vitest-environment node
-// The dock's three actions on the user's list of outside hosts (gofractally/psibase#2456; outside-dock.ts):
+// The dock's four actions on the user's list of outside hosts (gofractally/psibase#2456; outside-dock.ts):
 // who may send them, what the supervisor checks of a line, and that a line the dock added is what the
 // EXISTING check (`outsideIfAllowed`, what `/outside.html` runs) goes by.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
@@ -39,15 +39,18 @@ const made = (over: Partial<DockOutsideDeps> = {}) => {
         );
     const line = (host = "x-files.provider.example", app = "chat", via = "chat") => ({ app, via, host });
     const add = (l = line(), shown_ms = 1500, from?: Parameters<typeof send>[2]) => send("outside-add", { ...l, asked: { ...l, shown_ms } }, from);
-    return { top, store, deps, send, line, add, last: () => last };
+    const refuse = (l = line(), shown_ms = 1500, from?: Parameters<typeof send>[2]) => send("outside-refuse", { ...l, asked: { ...l, shown_ms } }, from);
+    /** The channel's app's lines as the dock is told them: [via, host, "allowed" | "refused"]. */
+    const listed = async () => ((await send("outside-list")) as { lines: { via: string; host: string; refused?: true }[] }).lines.map((l) => [l.via, l.host, l.refused ? "refused" : "allowed"]);
+    return { top, store, deps, send, line, add, refuse, listed, last: () => last };
 };
 
 const get: OutsideRequest = { host: "x-files.provider.example", method: "GET", path: "/block/1", contentType: "", body: new Uint8Array() };
 const env = { fetch: (async () => new Response("bytes", { status: 200 })) as typeof fetch, setTimeout: () => 0, clearTimeout: () => undefined };
 
 describe("the dock's outside list: the messages", () => {
-    it("are these three actions with a numbered id, and nothing the page library's requests are", () => {
-        for (const action of ["outside-list", "outside-add", "outside-remove"]) {
+    it("are these four actions with a numbered id, and nothing the page library's requests are", () => {
+        for (const action of ["outside-list", "outside-add", "outside-refuse", "outside-remove"]) {
             const m = { type: CLIENT_PLUGIN_REQUEST, channel: "dock/chat", action, id: 1 };
             expect(isDockOutsideRequest(m)).toBe(true);
             expect(isClientPluginRequest(m)).toBe(false);
@@ -73,7 +76,7 @@ describe("the dock's outside list: the messages", () => {
     });
 });
 
-describe("the dock's outside list: the three actions", () => {
+describe("the dock's outside list: add, list, remove", () => {
     it("adds a line, lists it with its time, removes it", async () => {
         const t = made();
         expect(await t.send("outside-list")).toEqual({ id: 1, ok: true, lines: [] });
@@ -231,7 +234,6 @@ describe("the dock's outside list: what a line must be", () => {
         const bad = [
             t.line("X-Files.provider.example"),
             t.line("https://x-files.provider.example"),
-            t.line("x-files.provider.example:8443"),
             t.line("x-files.provider.example/path"),
             t.line("x-files.provider.example."),
             t.line("localhost"),
@@ -239,6 +241,10 @@ describe("the dock's outside list: what a line must be", () => {
             t.line("*.provider.example"),
             t.line("user@provider.example"),
             t.line(""),
+            // A PORT IS TAKEN ONLY WHERE THE WHOLE HOST IS ONE (outside.ts `hostFault`, which has the rule and its own
+            // tests): not a port that is none after a name, and not a port after what is no name.
+            t.line("a.example:0"),
+            t.line("10.0.0.1:8443"),
             t.line("x-files.provider.example", "chat", "Relay"),
             t.line("x-files.provider.example", "chat", "a".repeat(25)),
             t.line("x-files.provider.example", "chat", ""),
@@ -252,6 +258,43 @@ describe("the dock's outside list: what a line must be", () => {
             expect(await t.send("outside-remove", l), JSON.stringify(l)).toMatchObject({ ok: false, why: "not-a-line" });
         }
         expect(await t.store.list(CHAIN, "alice")).toEqual([]);
+    });
+
+    // THE DOCK WRITES A PORT TOO (a server a person named is seldom at the scheme's own port). The host is kept
+    // exactly as it was written: a port is part of it, never dropped and never added.
+    const hostsOf = async (t: ReturnType<typeof made>) => ((await t.send("outside-list")) as { lines: { host: string }[] }).lines.map((l) => l.host);
+
+    it("a host with a port is a line: added, listed and removed exactly as written", async () => {
+        const t = made();
+        const ported = t.line("x-files.provider.example:8443");
+        expect(await t.add(ported)).toEqual({ id: 1, ok: true });
+        expect(await t.send("outside-list")).toEqual({ id: 2, ok: true, lines: [{ ...ported, at: expect.any(Number) }] });
+        expect(await t.send("outside-remove", ported)).toEqual({ id: 3, ok: true });
+        expect(await hostsOf(t)).toEqual([]);
+    });
+
+    it("after an add of a host with a port the existing check lets a request to THAT port through, and none to the name alone", async () => {
+        const t = made();
+        await t.add(t.line("x-files.provider.example:8443"));
+        const reach = (host: string) =>
+            outsideIfAllowed({ chain: CHAIN, user: "alice", app: "chat", via: "chat" }, { ...get, host }, t.store.has, env).then(
+                (answer) => answer.status,
+                (refused) => (/not-allowed/.test(String(refused)) ? "not-allowed" : String(refused)),
+            );
+        expect([await reach("x-files.provider.example:8443"), await reach("x-files.provider.example")]).toEqual([200, "not-allowed"]);
+    });
+
+    it("`a.example` and `a.example:8443` are two lines: neither is added, nor taken back, by the other", async () => {
+        const t = made();
+        const [plain, ported] = [t.line("a.example"), t.line("a.example:8443")];
+        await t.add(plain);
+        await t.add(ported);
+        expect(await hostsOf(t)).toEqual(["a.example", "a.example:8443"]);
+        await t.send("outside-remove", plain);
+        expect(await hostsOf(t)).toEqual(["a.example:8443"]);
+        await t.add(plain);
+        await t.send("outside-remove", ported);
+        expect(await hostsOf(t)).toEqual(["a.example"]);
     });
 
     it("not an add whose `asked` is not the same line", async () => {
@@ -307,10 +350,141 @@ describe("the dock's outside list: what a line must be", () => {
     });
 
     it("a list that cannot be read or written is `unavailable`, not ok", async () => {
-        const broken = { has: async () => false, list: async () => Promise.reject(new Error("no storage")), set: async () => Promise.reject(new Error("no storage")) };
+        const broken = { has: async () => false, list: async () => Promise.reject(new Error("no storage")), set: async () => Promise.reject(new Error("no storage")), refuse: async () => Promise.reject(new Error("no storage")) };
         const t = made({ store: broken });
         expect(await t.send("outside-list")).toMatchObject({ ok: false, why: "unavailable" });
         expect(await t.add()).toMatchObject({ ok: false, why: "unavailable" });
+        expect(await t.refuse()).toMatchObject({ ok: false, why: "unavailable" });
         expect(await t.send("outside-remove", t.line())).toMatchObject({ ok: false, why: "unavailable" });
+        // (And one that can be read and not written: neither answer is said to be kept.)
+        const unwritable = { ...memoryOutside(), set: async () => Promise.reject(new Error("no storage")), refuse: async () => Promise.reject(new Error("no storage")) };
+        const u = made({ store: unwritable });
+        expect(await u.add()).toMatchObject({ ok: false, why: "unavailable" });
+        expect(await u.refuse()).toMatchObject({ ok: false, why: "unavailable" });
+        expect(await u.send("outside-list")).toMatchObject({ ok: true, lines: [] });
+    });
+});
+
+describe("the dock's outside list: a refusal is a line of the same list", () => {
+    const who = { chain: CHAIN, user: "alice", app: "chat", via: "chat" };
+    const words = (store: { has: Parameters<typeof outsideIfAllowed>[2] }, over: object = {}) => outsideIfAllowed({ ...who, ...over }, get, store.has, env).then((a) => String(a.status), (e: Error) => e.message); // prettier-ignore
+
+    it("`outside-refuse` writes the line refused: listed so, with its time, and the request is refused in the words of a host with no line", async () => {
+        const t = made();
+        const none = await words(t.store);
+        expect(none).toMatch(/^not-allowed: /);
+        const before = Date.now();
+        expect(await t.refuse()).toEqual({ id: 1, ok: true });
+        const said = (await t.send("outside-list")) as { lines: { at: number }[] };
+        expect(said).toEqual({ id: 2, ok: true, lines: [{ app: "chat", via: "chat", host: "x-files.provider.example", at: expect.any(Number), refused: true }] });
+        expect(said.lines[0].at).toBeGreaterThanOrEqual(before);
+        expect(await words(t.store)).toBe(none);
+    });
+
+    it("`outside-remove` takes a refused line back as it takes an allowed one, and exactly that line", async () => {
+        const t = made();
+        await t.refuse();
+        await t.refuse(t.line("b.example"));
+        await t.add(t.line("c.example"));
+        expect(await t.send("outside-remove", t.line())).toMatchObject({ ok: true });
+        expect(await t.listed()).toEqual([["chat", "b.example", "refused"], ["chat", "c.example", "allowed"]]); // prettier-ignore
+    });
+
+    it("a refusal said again changes nothing", async () => {
+        const t = made();
+        await t.refuse();
+        const first = await t.store.list(CHAIN, "alice");
+        await new Promise((r) => setTimeout(r, 3));
+        expect(await t.refuse()).toMatchObject({ ok: true });
+        expect(await t.store.list(CHAIN, "alice")).toEqual(first);
+    });
+
+    it("the line is what the person last answered: refused after allowed lets nothing through, allowed after refused does, and it is one line", async () => {
+        const t = made();
+        await t.add();
+        expect(await words(t.store)).toBe("200");
+        expect(await t.refuse()).toMatchObject({ ok: true });
+        expect(await t.listed()).toEqual([["chat", "x-files.provider.example", "refused"]]);
+        expect(await words(t.store)).toMatch(/^not-allowed: /);
+        expect(await t.add()).toMatchObject({ ok: true });
+        expect(await t.listed()).toEqual([["chat", "x-files.provider.example", "allowed"]]);
+        expect(await words(t.store)).toBe("200");
+    });
+
+    it("ONE ACCOUNT'S REFUSAL IS NOT ANOTHER'S: who is signed in at the message is whose line it is, and whose list is said", async () => {
+        let user = "alice";
+        const t = made({ user: async () => user });
+        await t.refuse();
+        user = "bob";
+        expect(await t.listed()).toEqual([]);
+        await t.add();
+        expect(await words(t.store, { user: "bob" })).toBe("200");
+        user = "alice";
+        expect(await t.listed()).toEqual([["chat", "x-files.provider.example", "refused"]]);
+        expect(await words(t.store)).toMatch(/^not-allowed: /);
+    });
+
+    it("lists only the channel's app's refusals", async () => {
+        const t = made();
+        await t.store.refuse(CHAIN, "alice", "chat", "chat", "a.example");
+        await t.store.refuse(CHAIN, "alice", "bridge", "chat", "b.example");
+        expect(await t.listed()).toEqual([["chat", "a.example", "refused"]]);
+    });
+
+    it("is taken under what an add is taken under: the dock's top page, somebody signed in, the channel's app with a page of it open, a line, its question, up long enough", async () => {
+        const t = made();
+        const l = t.line();
+        expect(await t.refuse(l, 1500, { origin: "https://chat.net.example" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await t.refuse(l, 1500, { source: { name: "another window" } })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await t.refuse(l, 1500, { channel: "chat:1:page" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await t.refuse(t.line("a.example", "bridge", "bridge"))).toMatchObject({ ok: false, why: "not-this-app" });
+        expect(await t.refuse(t.line("a.example", "mail", "mail"), 1500, { channel: "dock/mail" })).toMatchObject({ ok: false, why: "not-this-app" });
+        expect(await t.refuse(t.line("https://a.example"))).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await t.send("outside-refuse", { ...l })).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await t.send("outside-refuse", { ...l, asked: { ...l, host: "other.example", shown_ms: 1500 } })).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await t.send("outside-refuse", { ...l, asked: { ...l } })).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await t.refuse(l, SHOWN_AT_LEAST_MS - 1)).toMatchObject({ ok: false, why: "too-soon" });
+        expect(await made({ user: async () => "" }).refuse()).toMatchObject({ ok: false, why: "not-signed-in" });
+        expect(await t.store.list(CHAIN, "alice")).toEqual([]);
+        expect(await t.refuse(l, SHOWN_AT_LEAST_MS)).toMatchObject({ ok: true });
+    });
+
+    it("a refused host has no place among the sixteen allowed", async () => {
+        const t = made();
+        for (let n = 0; n < 5; n++) await t.refuse(t.line(`no${n}.provider.example`));
+        for (let n = 0; n < 16; n++) expect(await t.add(t.line(`h${n}.provider.example`)), `h${n}`).toMatchObject({ ok: true });
+        expect(await t.add(t.line("h16.provider.example"))).toMatchObject({ ok: false, why: "full" });
+        // (A refused line that is now allowed is one of the sixteen like any other.)
+        expect(await t.add(t.line("no0.provider.example"))).toMatchObject({ ok: false, why: "full" });
+        expect((await t.listed()).filter((l) => l[2] === "allowed").length).toBe(16);
+    });
+
+    it("of refused hosts one (app, via) keeps the sixteen last written: a seventeenth takes the oldest away, and nothing allowed", async () => {
+        const t = made();
+        const now = vi.spyOn(Date, "now");
+        try {
+            await t.add(t.line("allowed.provider.example"));
+            for (let n = 0; n < 16; n++) {
+                // (Written in an order that is not the hosts' own: the oldest is by its time.)
+                now.mockReturnValue(1000 + ((n + 5) % 16));
+                expect(await t.refuse(t.line(`no${String(n).padStart(2, "0")}.provider.example`))).toMatchObject({ ok: true });
+            }
+            now.mockReturnValue(5000);
+            // One that is there again: nothing goes.
+            expect(await t.refuse(t.line("no03.provider.example"))).toMatchObject({ ok: true });
+            expect((await t.listed()).filter((l) => l[2] === "refused").length).toBe(16);
+            expect(await t.refuse(t.line("no16.provider.example"))).toMatchObject({ ok: true });
+            const refused = (await t.listed()).filter((l) => l[2] === "refused").map((l) => l[1]);
+            expect(refused.length).toBe(16);
+            // (no11 was written at the earliest time, 1000.)
+            expect(refused).not.toContain("no11.provider.example");
+            expect(refused).toContain("no16.provider.example");
+            expect(await t.listed()).toContainEqual(["chat", "allowed.provider.example", "allowed"]);
+            // Another plugin's refusals are counted by themselves.
+            expect(await t.refuse(t.line("no00.provider.example", "chat", "files"))).toMatchObject({ ok: true });
+            expect((await t.listed()).filter((l) => l[0] === "chat" && l[2] === "refused").length).toBe(16);
+        } finally {
+            now.mockRestore();
+        }
     });
 });

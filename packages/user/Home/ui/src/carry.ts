@@ -265,11 +265,12 @@ export interface Carrier {
     seal(action: "seal" | "unseal", name: string, data: string, as: string): Promise<string>;
     /**
      * THE SUPERVISOR'S LIST OF OUTSIDE HOSTS, for `app`, read or changed by the dock (Supervisor OUTSIDE-HOSTS.md,
-     * "The dock's three actions"): on the dock's own channel `dock/<app>`, which no page's channel can be named.
-     * `outside-add` carries the question the person answered (`asked`: the same line, and how long it was up).
+     * "The dock's four actions"): on the dock's own channel `dock/<app>`, which no page's channel can be named.
+     * `outside-add` ("Allow") and `outside-refuse` ("Don't allow") carry the question the person answered (`asked`:
+     * the same line, and how long it was up).
      * Never rejects: no answer, or one that is not one, is `{ ok: false, why }`.
      */
-    outside(app: string, action: "outside-list" | "outside-add" | "outside-remove", line?: { via: string; host: string; shown_ms?: number }): Promise<OutsideAnswer>;
+    outside(app: string, action: "outside-list" | "outside-add" | "outside-refuse" | "outside-remove", line?: { via: string; host: string; shown_ms?: number }): Promise<OutsideAnswer>;
     /**
      * A TICKET FOR THE ACCOUNT'S CONNECTION TO A PROVIDER'S INTRODUCER (Supervisor host/intro-ticket.ts), on the
      * dock's own channel: the supervisor's frame asks the node for it with `as`'s token, which stays there, and
@@ -962,7 +963,7 @@ export const carrier = (deps: {
                 }, ASK_WAIT_MS);
                 outsideWaits.set(id, { channel, resolve, timer });
                 const named = line ? { app, via: line.via, host: line.host } : {};
-                deps.post({ type: REQUEST, channel, action, id, ...named, ...(action === "outside-add" && line ? { asked: { ...named, shown_ms: line.shown_ms ?? 0 } } : {}) });
+                deps.post({ type: REQUEST, channel, action, id, ...named, ...((action === "outside-add" || action === "outside-refuse") && line ? { asked: { ...named, shown_ms: line.shown_ms ?? 0 } } : {}) });
             });
         },
         ask(app, method, args) {

@@ -85,8 +85,8 @@ describe("the stars of before, in the page", () => {
     });
     it("the settings are written nowhere else but for the one key those writes name", () => {
         const writes = [...main.matchAll(/\b(?:settings|mine|made)\??\.set\(([^\n]*)/g)].map((found) => found[1]);
-        expect(writes.length).toBeGreaterThan(1);
-        expect(writes.filter((write) => !write.startsWith("withoutStars(") && !write.startsWith("{ hostsRefused: "))).toEqual([]);
+        expect(writes.length).toBeGreaterThan(0);
+        expect(writes.filter((write) => !write.startsWith("withoutStars("))).toEqual([]);
     });
     it("the home screen is handed the person's apps through the seeding, with the settings as they are", () => {
         expect(body("drawLauncher")).toMatch(/apps: seeded\(\[\.\.\.apps, [^\n]*\]\.map\(pictured\), settings\?\.get\(\)\),\s*kept: settings\?\.get\(\)\.launcher,/);

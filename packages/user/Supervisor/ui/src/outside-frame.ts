@@ -16,35 +16,10 @@
 // this page reaches only what the user allowed, for the app and plugin the
 // user allowed it for.
 //
-// It answers only its own parent, only a parent of its own origin.
-import { type OutsideRequest, outsideIfAllowed } from "./host/outside";
+// IT ANSWERS ONLY ITS OWN PARENT, ONLY A PARENT OF ITS OWN ORIGIN: the port it is asked on is handed to that
+// window and no other (host/outside.ts `serveOutside`, which also says why it is a port).
+import { serveOutside } from "./host/outside";
 import { idbOutside } from "./host/outside-store";
 
-/** What the parent posts (`n`: its own number for the request). */
-export type OutsideAsk = { psibaseOutside: 1; n: number; chain: string; user: string; app: string; via: string; request: OutsideRequest };
-
-const store = idbOutside(indexedDB);
-const text = (v: unknown) => (typeof v === "string" ? v : "");
-
-window.addEventListener("message", (event: MessageEvent) => {
-    if (event.source !== window.parent || event.origin !== window.location.origin || window.parent === window) return;
-    const ask = event.data as Partial<OutsideAsk> | null;
-    if (!ask || ask.psibaseOutside !== 1 || !Number.isSafeInteger(ask.n) || !ask.request) return;
-    const answer = (message: object) => window.parent.postMessage({ psibaseOutside: 1, n: ask.n, ...message }, window.location.origin);
-    const r = ask.request as Partial<OutsideRequest>;
-    const request: OutsideRequest = {
-        host: text(r.host),
-        method: text(r.method),
-        path: text(r.path),
-        contentType: text(r.contentType),
-        body: r.body instanceof Uint8Array ? r.body : new Uint8Array(),
-    };
-    const [chain, user, app, via] = [text(ask.chain), text(ask.user), text(ask.app), text(ask.via)];
-    outsideIfAllowed({ chain, user, app, via }, request, store.has).then(
-        (response) => answer({ ok: true, answer: response }),
-        (e) => answer({ ok: false, error: String((e as Error)?.message ?? e) }),
-    );
-});
-
-// (The parent posts nothing before this: a message to a frame that has no listener yet is lost.)
-if (window.parent !== window) window.parent.postMessage({ psibaseOutside: 1, ready: true }, window.location.origin);
+// (A statement of the script's first run, on purpose: host/outside.ts says what an engine does with a later one.)
+serveOutside(window, idbOutside(indexedDB).has);

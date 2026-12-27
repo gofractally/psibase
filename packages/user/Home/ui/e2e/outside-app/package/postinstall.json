@@ -1,0 +1,21 @@
+[
+    {
+        "sender": "outwalk1",
+        "service": "http",
+        "method": "setPublic",
+        "data": {
+            "isPublic": true
+        }
+    },
+    {
+        "sender": "outwalk1",
+        "service": "appstore",
+        "method": "listIfReady",
+        "data": {
+            "folder": "/site",
+            "name": "Outside Walk",
+            "line": "A test app: it contacts a server outside this network.",
+            "category": "tools"
+        }
+    }
+]

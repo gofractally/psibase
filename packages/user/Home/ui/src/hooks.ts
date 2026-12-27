@@ -227,9 +227,9 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks {
     provider(account: string): Watch<string>;
 
     // ---- read at the moment of the action, once ----
-    /** The accounts that registered `domain` as a host of theirs. */
+    /** The accounts that registered `domain` as a host of theirs; none: nobody did. It rejects where the registry could not be read. */
     claimants(domain: string): Promise<string[]>;
-    /** The hosts the signed-in account lists as its own. */
+    /** The hosts the signed-in account lists as its own. It rejects where the registry could not be read. */
     myHosts(): Promise<string[]>;
     /** Whether the invitation with this number made the signed-in account. */
     madeMe(invite: number): Promise<boolean>;

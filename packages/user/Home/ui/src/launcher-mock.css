@@ -24,3 +24,11 @@ body[data-width="narrow"] #mock-foot b { display: none; }
 .mock-frame { display: none; justify-items: center; gap: 12px; }
 .mock-frame.on { display: grid; }
 .mock-page { margin: 0; color: var(--dim); }
+/* THE APP'S OWN PAGE, in the mock, of the made-up app that asks about a list of servers (src/hosts-list-mock.ts): its
+   press, and what it was last answered for each. */
+#mock-hosts { display: grid; justify-items: center; gap: 12px; margin-top: 4px; }
+#mock-hosts-said { list-style: none; display: grid; gap: 4px; margin: 0; padding: 0; color: var(--dim); font-size: 13px; }
+#mock-hosts-said li { display: flex; justify-content: space-between; gap: 16px; overflow-wrap: anywhere; }
+/* THE SAME STATE AS ON A PHONE (`-390` at the end of the fragment): this page again in a frame 390 wide, over all of it. */
+#mock-phone { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; overflow: auto; background: var(--bg); }
+#mock-phone iframe { box-sizing: content-box; width: 390px; height: 844px; max-height: 100%; border: 1px solid var(--line); border-radius: 18px; background: var(--bar); }

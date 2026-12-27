@@ -353,6 +353,11 @@ describe("the account's settings", () => {
         expect(HOME_SETTINGS).toEqual({ appearance: "auto" });
         expect(cleanSettings({})).toEqual({});
     });
+    it("hold NO REFUSED HOSTS: what a file written before holds under that name is not read", () => {
+        // ("Don't allow" for a host is a line of the supervisor's list, on this device: hosts-core.ts. An older file's
+        // `hostsRefused` is not a second place for it.)
+        expect(cleanSettings({ appearance: "dark", hostsRefused: { chat: ["a.example", "b.example:8443"] } })).toEqual({ appearance: "dark" });
+    });
     it("take only what is well made", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });

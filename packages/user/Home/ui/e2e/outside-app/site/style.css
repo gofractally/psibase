@@ -1,0 +1,113 @@
+/* Outside Walk. Both palettes: the person's choice of appearance answers `prefers-color-scheme` (the network's
+   /common/preferences.js), so the page is written for the device, the ordinary way. No header of its own: in Home
+   the dock's bar is the only bar. Everything a person presses here is in a phone's window without scrolling. */
+:root {
+    --bg: #ffffff;
+    --fg: #0a0a0a;
+    --muted: #6b6b6b;
+    --border: #e5e5e5;
+    --soft: #f5f5f5;
+    --primary: #171717;
+    --pfg: #fafafa;
+    color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0a0a0a;
+        --fg: #fafafa;
+        --muted: #a1a1a1;
+        --border: rgba(255, 255, 255, 0.12);
+        --soft: #262626;
+        --primary: #e5e5e5;
+        --pfg: #171717;
+    }
+}
+* {
+    box-sizing: border-box;
+}
+html,
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-text-size-adjust: 100%;
+}
+#app {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+h1 {
+    font-size: 18px;
+    line-height: 1.25;
+    margin: 0;
+    font-weight: 650;
+}
+h2 {
+    font-size: 14px;
+    margin: 0;
+    font-weight: 600;
+}
+p {
+    margin: 0;
+}
+.sub {
+    color: var(--muted);
+    font-size: 13px;
+}
+input {
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+}
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+button {
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--soft);
+    color: var(--fg);
+    font: inherit;
+    cursor: pointer;
+}
+button.primary {
+    background: var(--primary);
+    color: var(--pfg);
+    border-color: var(--primary);
+}
+button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+.said {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--soft);
+    font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    max-height: 120px;
+    overflow: auto;
+}
