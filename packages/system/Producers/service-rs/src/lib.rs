@@ -111,11 +111,32 @@ pub fn key_id(claim: &psibase::Claim) -> psibase::Checksum256 {
     psibase::sha256(&psio::to_pssz(claim))
 }
 
+/// WHAT AN ACCOUNT RAN BEFORE AN UPGRADE (a part of
+/// [`tables::Upgraded`]): what the upgrade made before it said of the
+/// account, whole, or none where no decision had made anything for it.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Before {
+    pub account: AccountNumber,
+    pub was: Option<producers_core::AccountRelease>,
+}
+
 #[psibase::service_tables]
 #[allow(non_snake_case)]
 pub mod tables {
-    use producers_core::{Card, Change, Release};
+    use crate::Before;
+    use producers_core::{Card, Change, CodeOf, Release, MAX_CODE_FILES, MAX_LABEL};
     use psibase::*;
+    use psio::pssz::{BoundedList, BoundedString};
 
     #[table(name = "CandidateInfoTable", index = 0)]
     #[derive(
@@ -408,6 +429,62 @@ pub mod tables {
             (self.until, self.id)
         }
     }
+
+    /// WHAT AN ACCOUNT RUNS BY A DECISION: what the upgrade last made
+    /// for it said of it, whole (the account, its folder and its code:
+    /// the members of an `AccountRelease`), and the folder it ran before
+    /// that (`before`). A release folder is kept in the account's own
+    /// files, at the place its id gives it. One for an account at most,
+    /// and it stays.
+    #[table(name = "RunningTable", index = 10)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Running {
+        pub account: AccountNumber,
+        pub folder: Checksum256,
+        pub code: BoundedList<CodeOf, MAX_CODE_FILES>,
+        pub before: Option<Checksum256>,
+    }
+    impl Running {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
+
+    /// AN UPGRADE THAT WAS MADE, under the number of its decision
+    /// (`Change::Upgrade`): the release with its label, and for each
+    /// account it moved, in their order, what the account ran before.
+    /// Erased with the result of its number (`retire`).
+    #[table(name = "UpgradeTable", index = 11)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Upgraded {
+        pub result: u32,
+        pub release: Option<Checksum256>,
+        pub label: BoundedString<MAX_LABEL>,
+        pub before: Vec<Before>,
+    }
+    impl Upgraded {
+        #[primary_key]
+        fn pk(&self) -> u32 {
+            self.result
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -418,17 +495,17 @@ pub mod tables {
 )]
 pub mod service {
     use crate::tables::*;
-    use crate::{key_id, tally};
+    use crate::{key_id, tally, Before};
     use producers_core::{
-        change_bytes, AccountRelease, Card, Change, ProducersUi, Release, APPLIED, BLOCK_SIZE,
-        CALL_DEPTH, EXPIRED, MAX_ENDPOINT, MAX_EVENTS, MAX_SET, MIN_UI_EVENTS, NO, NONE,
-        OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN, YES,
+        change_bytes, fingerprint, AccountRelease, Card, Change, ProducersUi, Release, APPLIED,
+        BLOCK_SIZE, CALL_DEPTH, EXPIRED, MAX_ENDPOINT, MAX_EVENTS, MAX_LABEL, MAX_SET,
+        MIN_UI_EVENTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN, YES,
     };
     use psibase::files_format::Cid;
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::{self, ServiceMethod};
-    use psibase::services::{auth_delegate, ipfs, verify_bls, verify_k1};
+    use psibase::services::{auth_delegate, ipfs, setcode, verify_bls, verify_k1};
     use psibase::*;
     use psio::pssz::BoundedString;
 
@@ -1256,7 +1333,7 @@ pub mod service {
     // key is not what was registered) it aborts with the reason, and with
     // it the vote that would have decided it: nothing is recorded, and
     // the same vote decides it when it can be made.
-    fn make(change: &Change) {
+    fn make(change: &Change, id: u32) {
         match change {
             Change::Admit(name) => {
                 let status = status_to_change();
@@ -1340,7 +1417,18 @@ pub mod service {
                 }
                 FrozenTable::read_write().remove(&record);
             }
-            Change::Upgrade { .. } | Change::GoBack(_) => abort_message(NOT_DECIDED_HERE_YET),
+            Change::Upgrade { release } => {
+                let Some(named) = ReleaseTable::read().get_index_pk().get(release) else {
+                    abort_message(NOT_NAMED)
+                };
+                upgrade(
+                    id,
+                    Some(*release),
+                    named.release.label,
+                    &named.release.accounts.0,
+                );
+            }
+            Change::GoBack(_) => abort_message(NOT_DECIDED_HERE_YET),
         }
     }
 
@@ -1385,6 +1473,8 @@ pub mod service {
             .collect();
         if kept.len() > MAX_RESULTS {
             results.erase(&kept[0]);
+            // (and, of an upgrade, what it kept of the way back)
+            UpgradeTable::read_write().erase(&kept[0]);
         }
         ProducersUi::Decided {
             id: result.id,
@@ -1444,7 +1534,7 @@ pub mod service {
         }
         let votes = tally(&now.names, now.bft, &decision.yes, &decision.no);
         if votes.carried() {
-            make(&decision.change);
+            make(&decision.change, decision.id);
             retire(&decision, stored, APPLIED, now);
         } else if votes.cannot_carry() {
             retire(&decision, stored, REFUSED, now);
@@ -1780,6 +1870,127 @@ pub mod service {
     fn forget(named: &NamedRelease) {
         ReleaseTable::read_write().remove(named);
         ProducersUi::ReleaseGone { id: named.id }.emit_public();
+    }
+
+    // THE PLACE OF A RELEASE FOLDER IN ITS ACCOUNT'S FILES: `/r-` and
+    // twelve signs of the folder's own id (the signs a key is shown in).
+    // The same folder has the same place whichever release names it.
+    fn place(folder: &Checksum256) -> String {
+        let signs = fingerprint(folder);
+        format!("/r-{}", core::str::from_utf8(&signs).unwrap())
+    }
+
+    // Whether `account` runs the code of this hash.
+    fn runs(account: AccountNumber, hash: &Checksum256) -> bool {
+        code_row(account).is_some_and(|row| row.codeHash == *hash)
+    }
+
+    // MAKES AN UPGRADE: every account of `accounts` runs what is said of
+    // it, in their order, or (where any call is refused) none does.
+    // `result` is the number of the decision; `release` and `label` are
+    // of the release that is made. What each account ran before is kept
+    // under `result`.
+    //
+    // Asked again before any call, since things may have changed since
+    // the release was named: that a decision reaches each account
+    // (`takes`).
+    fn upgrade(
+        result: u32,
+        release: Option<Checksum256>,
+        label: BoundedString<MAX_LABEL>,
+        accounts: &[AccountRelease],
+    ) {
+        for of in accounts {
+            if let Err(why) = takes(of) {
+                abort_message(&why)
+            }
+        }
+        let table = RunningTable::read_write();
+        let mut before = Vec::new();
+        for of in accounts {
+            let running = table.get_index_pk().get(&of.account);
+            let kept = run(of, running.as_ref());
+            table
+                .put(&Running {
+                    account: of.account,
+                    folder: of.folder,
+                    code: of.code.clone(),
+                    before: kept,
+                })
+                .unwrap();
+            before.push(Before {
+                account: of.account,
+                was: running.map(|running| AccountRelease {
+                    account: running.account,
+                    folder: running.folder,
+                    code: running.code,
+                }),
+            });
+        }
+        UpgradeTable::read_write()
+            .put(&Upgraded {
+                result,
+                release,
+                label,
+                before,
+            })
+            .unwrap();
+    }
+
+    // MAKES WHAT A RELEASE SAYS OF ONE ACCOUNT, each call as that account
+    // (`as_owned`), as the account's own deploy of a folder does it:
+    // the folder is given its place in the account's files; the account
+    // consents to exactly the code named, for itself or its sub-account,
+    // where that is not the code it runs (the store sets none then, and
+    // a consent would be left over); the store deploys the folder (it
+    // sets the code, which SetCode takes only under that consent); the
+    // folder is published as the account's pages. Then the code each
+    // account runs is held to the hash named: where the folder's file is
+    // other code that the account runs already, nothing was set and
+    // nothing was refused.
+    //
+    // `running`: what the account runs by an earlier decision. Returns
+    // the folder the account ran before this one.
+    fn run(of: &AccountRelease, running: Option<&Running>) -> Option<Checksum256> {
+        let account = of.account;
+        let path = place(&of.folder);
+        as_owned(
+            ipfs::Wrapper::pack_from(account)
+                .setPath(path.clone(), Cid::node(of.folder).to_string()),
+        );
+        let mut files = Vec::new();
+        for file in &of.code.0 {
+            let target = app_folder::code_account(account, file.sub);
+            if !runs(target, &file.hash) {
+                as_owned(setcode::Wrapper::pack_from(account).authCode(target, file.hash, 0, 0));
+            }
+            files.push(ipfs::CodeFile {
+                sub: file.sub,
+                name: file.name.0.clone(),
+            });
+        }
+        as_owned(ipfs::Wrapper::pack_from(account).deploy(path, files, true));
+        for file in &of.code.0 {
+            let target = app_folder::code_account(account, file.sub);
+            if !runs(target, &file.hash) {
+                abort_message(&format!(
+                    "the folder named for {account} does not hold the code named for {target}"
+                ));
+            }
+        }
+        as_owned(setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, of.folder));
+        // (anyone's to send: it takes the account's name and no more)
+        ipfs::Wrapper::call().followEntry(account);
+
+        let Some(running) = running else {
+            return None;
+        };
+        // The same folder again: the two the account keeps are as they
+        // were.
+        if running.folder == of.folder {
+            return running.before;
+        }
+        Some(running.folder)
     }
 
     /// Names a release, so that it can be decided (`Change::Upgrade`),
