@@ -15,3 +15,10 @@ doctest = false
 [dependencies]
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
+
+# A workspace of its own, as the crates that take it by path are. The
+# top build asks cargo about each crate a module is built from, apart
+# (`cargo metadata` of this manifest), and this directory lies under
+# packages/system, whose workspace it is no member of: without this
+# cargo refuses to answer, and the build cannot be configured.
+[workspace]
