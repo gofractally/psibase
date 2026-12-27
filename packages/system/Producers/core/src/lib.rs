@@ -96,6 +96,28 @@ const _: () = assert!(MAX_CANDIDATE_DATA <= MAX_EVENT_DATA);
 pub const MAX_CARD_DATA: usize = 48 + MAX_ENDPOINT + MAX_OPERATOR + MAX_SITE + MAX_CONTACT;
 const _: () = assert!(MAX_CARD_DATA <= MAX_EVENT_DATA);
 
+/// The 32 signs a key is shown in: the digits, and the capital letters
+/// without I, L, O and U, which read as another sign.
+const SIGNS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// HOW A KEY IS SHOWN to a person: twelve signs, never hex. `id` is the
+/// key's id (the SHA-256 of its packed claim, as the events and the
+/// queries give it); its first 60 bits are written five bits a sign,
+/// the most significant first. Enough to tell two keys apart by eye
+/// and to read one to another operator; it is no key and no id, and
+/// nothing is looked up by it.
+pub fn fingerprint(id: &[u8; 32]) -> [u8; 12] {
+    let first = u64::from_be_bytes(id[..8].try_into().unwrap());
+    core::array::from_fn(|at| SIGNS[(first >> (59 - 5 * at) & 31) as usize])
+}
+
+/// [`fingerprint`] as it is written: three groups of four.
+pub fn fingerprint_text(id: &[u8; 32]) -> String {
+    let signs = fingerprint(id);
+    let group = |at: usize| core::str::from_utf8(&signs[at..at + 4]).unwrap();
+    format!("{}-{}-{}", group(0), group(4), group(8))
+}
+
 /// THE SERVICE'S UI EVENTS. Each is an operation a reader applies to
 /// what it holds; none is sent for an action that changed nothing.
 ///
