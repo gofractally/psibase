@@ -33,6 +33,11 @@
 //     name taken while its owner was choosing costs no passkey, and one
 //     taken in the instant after is said to be, with what became of the
 //     passkey made for it;
+//   - no passkey is made for a name whose account this browser already
+//     holds: the vault's window, opened for a name the invitation's page
+//     found free before the account was made here, makes none and goes,
+//     and the invitation's page says so and asks for another name (NOT YET
+//     TAKEN: see the step);
 //   - a passkey is thrown away only when the chain says it opens nothing: a
 //     name that is "taken" may be the visitor's own account, made from a
 //     page that was cut off, and then the passkey signs them in to it;
@@ -43,8 +48,8 @@
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
 import {
-    NAME_FORM, PROVIDER, S, SIGN_IN, T, acctNotice, app, browser, buttonSays, carryOn, chainId, check, nameHint, notice, openVault, passkeys, people, person, promptedAt, prompts,
-    rand, record, remembered, results, root, sessionSub, shots, signUp, signUpKept, snap, step, toFirstScreen, toFirstScreenOrStep, toNameScreen, visible, wallet, welcome,
+    NAME_FORM, PROVIDER, S, SIGN_IN, T, acctNotice, app, browser, buttonSays, carryOn, chainId, check, equip, nameHint, notice, openVault, passkeys, people, person, promptedAt, prompts,
+    rand, record, remembered, results, root, sessionSub, shots, signUp, signUpKept, snap, step, toFirstScreen, toFirstScreenOrStep, toNameScreen, vaultKeys, visible, wallet, welcome,
 } from "./signin-lib.mjs";
 
 // (The first argument, the port of the chain under test, is the library's; so are the visitor, the steps, and the
@@ -77,6 +82,37 @@ const until = async (what, fn, ms = T) => {
 };
 /** What the invite's page says went wrong, beside its name field. */
 const inviteAlert = async (page) => ((await page.locator(`${NAME_FORM} [role="alert"]`).innerText().catch(() => "")) ?? "").trim();
+// THE WRONG-EXPECTATION LINES (PLANTS=1), in the form manage-keys.mjs has them (its `hold`). The step "a name this
+// browser already holds an account of", below, makes its holds by `hold`: each with what was READ, what is held, and a
+// wrong expectation of its own. PLANTS=1 holds the wrong one too, in the same comparison at the same line, which must
+// then turn red; the walk says so of each and goes on, and ends well only if every one of them turned its line red.
+// WHAT THAT SHOWS, AND WHAT NOT. With the one comparison (`same`) a line that held what is right is red for every
+// other expectation BY CONSTRUCTION. So such a run shows which hold lines the run REACHED and what was read at each. It
+// does NOT show that a fault of the pages would be seen at these lines: that is with the pages' own unit tests.
+const PLANTS = process.env.PLANTS === "1";
+/** Each wrong expectation that was held: its line, in words, and whether it turned red. */
+const wrong = [];
+/**
+ * THE HOLD LINES A WHOLE WALK MAKES, with PLANTS and without: another number at the walk's end is a line that holds
+ * something and was NOT REACHED, or one made twice, and the walk fails there, saying both numbers.
+ * THE NUMBER: the nine `hold` lines of that step, SET BY COUNTING, NOT YET TAKEN.
+ */
+const HOLDS_WHOLE = 9;
+let holdsMade = 0;
+/** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
+const same = (found, expected) => JSON.stringify(found) === JSON.stringify(expected);
+/**
+ * HELD: `found`, what was read, is what is `wanted`, or the step fails here, saying both (`what`: of what, in words).
+ * `fault` is the wrong expectation of this line (above).
+ */
+const hold = (what, found, wanted, fault) => {
+    if (!same(found, wanted)) throw new Error(`${what}: found ${JSON.stringify(found)}, where ${JSON.stringify(wanted)} is held`);
+    holdsMade += 1;
+    if (!PLANTS) return;
+    const red = !same(found, fault);
+    wrong.push({ what, red });
+    console.log(`     WRONG EXPECTATION, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${red ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
+};
 /** The sign-up service's provider on this chain: the development one has no page, and gives every sign-up an identity of its own. */
 const DEV_PROVIDER = await (async () => {
     const reply = await fetch(`${S}://x-signup.${root}/status`).catch(() => undefined);
@@ -687,6 +723,127 @@ await step(h, `a passkey made for ${H}, which went to somebody else: in a browse
     return `first: "${first}"; then: "${said}"`;
 });
 
+// ======================== a name this browser already holds an account of
+//
+// THE VAULT'S WINDOW MAKES NO PASSKEY FOR A NAME WHOSE ACCOUNT THIS BROWSER HOLDS (Vault ui src/passkey/page.ts
+// `heldHere`, read before the invitation's page is asked where the sign-up stands): a passkey made for a name takes
+// the place of the one a passkey manager keeps for that name. The invitation's page is told `held-here` and says what
+// can be done (Invite ui src/create.ts `FAILED` and `AFTER`: another name), and the window goes, as after every refusal.
+//
+// HOW A PERSON ARRIVES: WITH TWO INVITATIONS OPEN IN ONE BROWSER. The invitation's page checks a name as it is typed
+// and never on the press, and for a name that is an account already it offers no press at all. So the name is typed
+// in the first invitation's tab and found free; the second invitation, in a second tab, makes the account under that
+// name, in this browser; the first tab's button is still live, and it is pressed.
+//
+// NOT YET TAKEN. THE STEP HOLDS THE VAULT'S PAGE AS MENDED: `held-here` ends as every other refusal does, by
+// `endInvite`, and the window closes itself. On pages that have `heldHere` without that mend the window rests on a
+// screen of its own ("You already have this account"), and the step's first hold is red and says so; on pages without
+// `heldHere` the window asks the invitation's page, which says the name was taken, and the hold of what it says is red.
+// (A browser that does not close the window: what the window then says, "You can close this window", is waited for in
+// ${H}'s step, above, where the walk keeps the window from closing. Here the browser closes it, and that is held.)
+// WHAT THE DEVICE'S HOLD CAN SEE: a virtual passkey device is one window's, so a passkey made in the window that was
+// refused would be on that window's device, which goes with it. Of that the walk holds how often a passkey was made
+// and asked for; the device read afterwards is the one ${J}'s passkey was made on.
+// NOT WALKED: the same invitation's link opened twice (that invitation is used by then, and its page still offers another name).
+// NOT WALKED: `heldHere`'s second branch, a signing key of the account in this browser and no vault of it.
+// NOT WALKED ON: the sign-up under the other name; the step ends at the button that can be pressed for it.
+
+const j = await person("J", true);
+const J = readableName("fj1");
+const J2 = readableName("fk1");
+j.handle = `person-${rand()}`;
+
+await step(j, `${J} is typed and found free in one invitation's tab, and is then made an account by a second invitation in another tab of this browser: "Create passkey" in the first tab opens the vault's window, which makes no passkey and goes; the invitation's page says this browser already holds the name, and offers the press again once another name is typed; nothing of ${J} is changed`, async (page) => {
+    const HANDLE = `${NAME_FORM} #handle`;
+    const PRESS = `${NAME_FORM} button[type="submit"]`;
+    const foundFree = (where, name) => where.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+    // THE FIRST INVITATION, in the tab the visitor came in: the name is typed and found free, and the tab is left so.
+    await toFirstScreen(page);
+    await toNameScreen(j, j.handle);
+    await page.fill(HANDLE, J);
+    await foundFree(page, J);
+    // THE SECOND INVITATION, in a second tab of the same browser, by the same road and as another of the provider's
+    // identities (it gives each one account). The tab has a device of its own: a virtual passkey device is one page's.
+    const tab = await j.context.newPage();
+    Object.assign(j, { page: tab }, await equip(j, tab, j.hasPrf));
+    await toFirstScreen(tab);
+    await toNameScreen(j, `person-${rand()}`);
+    // (Two invitations, and not one opened twice: each tab's address without its fragment, which is the invitation's secret.)
+    const invitations = [page, tab].map((at) => new URL(at.url())).map((at) => `${at.host}${at.pathname}`);
+    check(invitations.every((at) => at.startsWith(`invite.${root}/i/`)) && invitations[0] !== invitations[1], `the two tabs are not at two invitations: ${invitations.join(" and ")}`);
+    // It makes ${J}, in this browser: the sign-up ends in Home, in the vault's window, which is the visitor's from here.
+    const did = await carryOn(j, J, { host: `home.${root}` });
+    check(did.join() === "name", `in the second tab the visitor had to: ${did.join(", ")}`);
+    await j.invitePage.close().catch(() => {});
+    // WHAT THIS BROWSER HOLDS OF ${J} NOW, before the press. (The window ${J}'s passkey was made in is kept: `kept`.)
+    const kept = { page: j.page, cdp: j.cdp, authenticatorId: j.authenticatorId };
+    check(prompts(j).create === 1, `the sign-up as ${J} made ${prompts(j).create} passkeys`);
+    const had = await passkeys(j);
+    check(had.length === 1 && had[0].says === says(J), `the device's passkeys say ${had.map((key) => key.says)}`);
+    check((await sessionSub(j, "home")) === J, `Home's session is ${await sessionSub(j, "home")}`);
+    // (Read as somebody who is signed in to the app: a stranger's request for a record is not answered.)
+    const recordBefore = await record(d, J);
+    check(!!recordBefore, `${J} was not made`);
+    const keysBefore = (await vaultKeys(j)).filter((key) => key.account === J);
+    check(keysBefore.length === 1, `the vault keeps ${keysBefore.length} keys of ${J} after its sign-up`);
+    // BACK IN THE FIRST TAB, AS IT WAS LEFT: the name, the page's word that it is free, and a button that can be pressed.
+    j.page = page;
+    await page.bringToFront();
+    const left = { name: await page.inputValue(HANDLE), says: await nameHint(page), press: await page.locator(PRESS).isEnabled() };
+    check(left.name === J && left.says.includes(`${J} is free`) && left.press, `the first invitation's tab does not offer the press for the name it found free before the account was made (${JSON.stringify(left)}): this step's arrival is gone`);
+    j.log.length = 0;
+    const { vault, release } = await openVault(j, page);
+    // THE VAULT'S WINDOW: gone by itself; or, on pages without the mend, resting on a screen of its own, which is read.
+    const BARE = { closed: false, title: "You already have this account", lede: `${J} is in this browser. Log in with its passkey; a new one is not made for it here.` };
+    const shown = async (id) => ((await vault.locator(id).innerText({ timeout: 1000 }).catch(() => "")) ?? "").trim();
+    let rest;
+    for (const end = Date.now() + T; !rest; ) {
+        if (vault.isClosed()) rest = { closed: true };
+        else {
+            const at = { closed: false, title: await shown("#title"), lede: await shown("#lede") };
+            if (vault.isClosed()) rest = { closed: true };
+            else if (at.title === BARE.title || Date.now() > end) rest = at;
+            else await new Promise((looked) => setTimeout(looked, 300));
+        }
+    }
+    // (The device the visitor had before that window: the one ${J}'s passkey was made on.)
+    release();
+    hold(`the vault's window that "Create passkey" opened for ${J} in the first invitation's tab, this browser holding ${J} by then`, rest, { closed: true }, BARE);
+    await page.waitForSelector(`${NAME_FORM} [role="alert"]:not([hidden])`, { timeout: T });
+    const asked = prompts(j);
+    hold(`the passkey at that press: how many were made, and how often one was asked for`, { made: asked.create, askedFor: asked.get }, { made: 0, askedFor: 0 }, { made: 1, askedFor: 0 });
+    const now = await passkeys(j);
+    hold(
+        `the passkeys on the device ${J}'s was made on, after that press: what each says, and whether ${J}'s is the one made at its sign-up`,
+        { say: now.map((key) => key.says), theOneMadeAtItsSignUp: now.some((key) => key.credentialId === had[0].credentialId) },
+        { say: [says(J)], theOneMadeAtItsSignUp: true },
+        { say: [says(J)], theOneMadeAtItsSignUp: false },
+    );
+    const said = await inviteAlert(page);
+    hold(`what the first invitation's page says beside the name after that press`, said, "This browser already holds an account of that name. Choose another name.", "That name was taken a moment ago. Choose another.");
+    const form = async () => ({ name: await page.inputValue(HANDLE), field: (await page.locator(HANDLE).isEnabled()) ? "open" : "closed", button: (await page.locator(PRESS).isEnabled()) ? "live" : "dead" });
+    hold(`the first invitation's form with ${J} still in it, after that press`, await form(), { name: J, field: "open", button: "dead" }, { name: J, field: "open", button: "live" });
+    await page.fill(HANDLE, J2);
+    await foundFree(page, J2);
+    hold(`the same form once another name, ${J2}, is typed and found free`, await form(), { name: J2, field: "open", button: "live" }, { name: J2, field: "open", button: "dead" });
+    // NOTHING OF ${J} IS CHANGED: its record on the chain, the vault's one key of it, Home's session.
+    const one = (seq) => (typeof seq === "number" ? seq + 1 : String(Number(seq) + 1));
+    hold(`the chain's record of ${J} after that press`, await record(d, J), recordBefore, { ...recordBefore, active: { seq: one(recordBefore.active.seq) } });
+    const keysAfter = (await vaultKeys(j)).filter((key) => key.account === J);
+    hold(
+        `the keys of ${J} the vault keeps after that press: how many, and whether the one it kept before is among them`,
+        { keys: keysAfter.length, theOneKeptBefore: keysAfter.some((key) => key.id === keysBefore[0].id) },
+        { keys: 1, theOneKeptBefore: true },
+        { keys: 1, theOneKeptBefore: false },
+    );
+    hold(`whose session Home's host has in this browser after that press`, (await sessionSub(j, "home")) ?? null, J, null);
+    // The sign-up under the other name is not walked on: the tab is left, and the visitor's window is again the one
+    // ${J}'s passkey was made in.
+    await page.close();
+    Object.assign(j, kept);
+    return `the window went by itself, with no passkey made or asked for; the invitation's page: "${said}"; its button dead for ${J} and live for ${J2}; ${J}'s record, its key in the vault and Home's session as they were`;
+});
+
 // =================================== a passkey that gives no secret (no PRF)
 
 const c = await person("C", false);
@@ -790,4 +947,11 @@ await step(a, "in the whole run a passkey was asked for on the vault's host only
 
 console.log(`\n${results.length} passed, 0 failed`);
 console.log(`accounts: ${A}, ${B}, ${C}; screenshots in ${shots}`);
+// THE HOLD LINES, and with PLANTS=1 THE WRONG-EXPECTATION LINES (`hold`, at the top): the walk fails here where a hold
+// line was not reached or was made twice, or where a wrong expectation was not red or none was held.
+const holdsWell = holdsMade === HOLDS_WHOLE;
+console.log(`THE HOLD LINES: ${holdsMade} were made: ${holdsWell ? "as many as a whole walk makes." : `A WHOLE WALK MAKES ${HOLDS_WHOLE}. A LINE THAT HOLDS SOMETHING WAS NOT REACHED, OR ONE WAS MADE TWICE.`}`);
+const wrongWell = !PLANTS || (wrong.length > 0 && wrong.every((line) => line.red));
+if (PLANTS) console.log(`THE WRONG-EXPECTATION LINES (PLANTS=1): ${wrong.length} were held, each in place of what is right, at its own line:${wrong.map((line) => `\n   ${line.red ? "RED    " : "NOT RED"} ${line.what}`).join("")}\n${wrongWell ? "EVERY WRONG EXPECTATION TURNED ITS LINE RED." : "NOT EVERY WRONG EXPECTATION WAS REACHED AND RED: see above."}`);
 await browser.close();
+if (!holdsWell || !wrongWell) process.exit(1);
