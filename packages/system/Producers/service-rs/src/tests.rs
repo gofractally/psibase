@@ -2193,7 +2193,7 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
 // ---------------------------------------------------------------------
 // What an account says of its node (plan 18.6).
 
-/// Table 9: what an account says of its node.
+/// Table 7: what an account says of its node.
 #[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
 struct CardRow {
     account: AccountNumber,
@@ -2202,7 +2202,7 @@ struct CardRow {
 
 fn card_of(chain: &Chain, account: AccountNumber) -> Option<Card> {
     chain
-        .kv_get::<CardRow, _>(DbId::Service, &(PRODUCERS, 9u16, 0u8, account))
+        .kv_get::<CardRow, _>(DbId::Service, &(PRODUCERS, 7u16, 0u8, account))
         .unwrap()
         .map(|row| {
             assert_eq!(row.account, account);
