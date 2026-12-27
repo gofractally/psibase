@@ -30,6 +30,7 @@ if(DEFINED IS_NATIVE)
         push_refusal.cpp
         tx_proof_vectors.cpp
         claims_vectors.cpp
+        code_entries_vectors.cpp
         zip.cpp
     )
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
@@ -44,6 +45,7 @@ if(DEFINED IS_NATIVE)
         PSIBASE_INCLUSION_PROOF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/inclusion-proof.json"
         PSIBASE_TX_PROOF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Transact/test/tx-proof-vectors.json"
         PSIBASE_CLAIMS_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors"
+        PSIBASE_CODE_ENTRIES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/code-entries.json"
         PSIBASE_STATE_CHECKSUM_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-checksum.json"
         PSIBASE_FILES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/user/Ipfs/vectors"
         PSIBASE_HOST_API_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/host-api.json")
