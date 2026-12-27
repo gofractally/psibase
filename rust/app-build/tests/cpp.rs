@@ -197,8 +197,6 @@ const LINK_GOES_ON: &str = "
 const LINKED_WITH: &str = "
     /psibase/lib/libpsibase-service-base.a
     /psibase/lib/libpsibase.a
-    /psibase/lib/libcrypto.a
-    /psibase/lib/libz.a
     /psibase/lib/libpsibase-service-verbose-abort.a
     -lc++
     /psibase/lib/libc++abi-replacements.a
@@ -346,7 +344,10 @@ fn the_flags_are_a_copy_of_the_trees_own() {
         "target_link_libraries(${name}${suffix} PUBLIC services_system${suffix} services_local \
          psibase-service-simple-malloc${suffix})"
     ));
-    // (psibase-service-base brings psibase, and psibase OpenSSL's crypto and z)
+    // (psibase-service-base brings psibase. In the tree psibase brings
+    // OpenSSL's crypto and z besides, which are compiled outside the
+    // build: here nothing compiled outside is linked, so neither is on
+    // the line, and tests/kit.rs holds which sources leave the library.)
     assert!(library
         .contains("target_link_libraries(psibase-service-base${suffix} PUBLIC psibase${suffix})"));
     assert!(library.contains(
@@ -368,8 +369,6 @@ fn the_flags_are_a_copy_of_the_trees_own() {
             "psibase-service-base" => linked.extend([
                 Linked::Library("psibase-service-base"),
                 Linked::Library("psibase"),
-                Linked::Library("crypto"),
-                Linked::Library("z"),
             ]),
             name => linked.push(Linked::Library(
                 match cpp::LINKED
