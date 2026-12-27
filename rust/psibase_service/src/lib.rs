@@ -240,16 +240,25 @@ mod tests {
     /// An account's 8 bytes as a key.
     const OWN: [u8; 8] = [0x09, 0x17, 0x8f, 0, 0, 0, 0, 0x40];
 
+    /// An account of eight different bytes. `OWN` has four bytes of zero:
+    /// a rule that took those in another order would not be seen with it.
+    const DIFFERENT: [u8; 8] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+
     /// The number of the starting handle that answers the open and the
-    /// bytes of the prefix it holds, for the service `OWN`.
-    fn answer(db: DbId, mode: u8, prefix: &[u8]) -> Option<(u32, usize)> {
-        starting_handle(&OWN, db as u32, mode, prefix).map(|(handle, held)| {
+    /// bytes of the prefix it holds, for the service `own`.
+    fn answer_of(own: &[u8; 8], db: DbId, mode: u8, prefix: &[u8]) -> Option<(u32, usize)> {
+        starting_handle(own, db as u32, mode, prefix).map(|(handle, held)| {
             // (the raw handle is its number and nothing else)
             (
                 unsafe { *(&handle as *const native_raw::KvHandle as *const u32) },
                 held,
             )
         })
+    }
+
+    /// The same for the service `OWN`.
+    fn answer(db: DbId, mode: u8, prefix: &[u8]) -> Option<(u32, usize)> {
+        answer_of(&OWN, db, mode, prefix)
     }
 
     // Rules 16 to 18 of gofractally/psibase#3406: which opens the library
@@ -313,6 +322,81 @@ mod tests {
             for mode in 1..=3 {
                 assert_eq!(answer(db, mode, &table), None, "{db:?}, mode {mode}");
                 assert_eq!(answer(db, mode, &beside), None, "{db:?}, mode {mode}");
+            }
+        }
+    }
+
+    // Three inputs the test above does not have. Each is a test of its
+    // own, so that a rule which is wrong in that one way fails that one.
+
+    // A prefix that leaves the account only at its 7th byte is under
+    // neither handle. (A rule that asked for 7 bytes and compared 6 of
+    // them for handle 1 passes the test above: there the prefix of the
+    // account beside it differs at the 8th byte, another account's at the
+    // 1st, and the short one is not 7 bytes long.)
+    #[test]
+    fn a_prefix_that_leaves_the_account_at_its_seventh_byte_is_under_neither() {
+        let mut seventh = [&OWN[..], &[0, 1]].concat();
+        seventh[6] ^= 1;
+        for mode in 1..=3 {
+            assert_eq!(answer(DbId::Service, mode, &seventh), None, "mode {mode}");
+            assert_eq!(
+                answer(DbId::Service, mode, &seventh[..8]),
+                None,
+                "mode {mode}"
+            );
+            assert_eq!(
+                answer(DbId::Service, mode, &seventh[..7]),
+                None,
+                "mode {mode}"
+            );
+        }
+    }
+
+    // A number above 4 is no mode to open in. (A rule that looked at the
+    // two low bits of the number would take 5 for 1, and 7 and 255 for 3.)
+    #[test]
+    fn a_number_above_four_is_no_mode_to_open_in() {
+        let table = [&OWN[..], &[0, 1]].concat();
+        let beside = [&OWN[..7], &[0x41, 0, 1]].concat();
+        for mode in [5, 7, 255] {
+            assert_eq!(answer(DbId::Service, mode, &table), None, "mode {mode}");
+            assert_eq!(answer(DbId::Service, mode, &beside), None, "mode {mode}");
+        }
+    }
+
+    // Each byte of the account is compared at its own place: an account
+    // of eight different bytes, a prefix with one of them changed, and a
+    // prefix with two of them in each other's place.
+    #[test]
+    fn each_byte_of_the_account_is_compared_at_its_place() {
+        let answer = |mode: u8, prefix: &[u8]| answer_of(&DIFFERENT, DbId::Service, mode, prefix);
+        let table = [&DIFFERENT[..], &[0, 1]].concat();
+        for mode in 1..=3 {
+            assert_eq!(answer(mode, &table), Some((0, 8)), "mode {mode}");
+        }
+        assert_eq!(answer(1, &DIFFERENT[..7]), Some((1, 7)));
+        for byte in 0..8 {
+            let mut changed = table.clone();
+            changed[byte] ^= 1;
+            // (the 8th byte changed is the account beside it: read by
+            // handle 1; any of the first 7 is under neither)
+            let read = if byte == 7 { Some((1, 7)) } else { None };
+            assert_eq!(answer(1, &changed), read, "byte {byte}");
+            for mode in [2, 3] {
+                assert_eq!(answer(mode, &changed), None, "byte {byte}, mode {mode}");
+            }
+        }
+        for first in 0..7 {
+            let mut swapped = table.clone();
+            swapped.swap(first, first + 1);
+            for mode in 1..=3 {
+                assert_eq!(
+                    answer(mode, &swapped),
+                    None,
+                    "bytes {first} and {}, mode {mode}",
+                    first + 1
+                );
             }
         }
     }

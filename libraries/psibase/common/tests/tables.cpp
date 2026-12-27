@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace tables_test
@@ -619,6 +620,81 @@ TEST_CASE("tables: which opens the two starting handles answer", "[tables]")
          INFO("database " << static_cast<std::uint32_t>(db) << ", mode " << mode);
          CHECK(answer(db, mode, table) == neither);
          CHECK(answer(db, mode, beside) == neither);
+      }
+   }
+
+   // Three inputs the cases above do not have (the Rust library's tests
+   // a_prefix_that_leaves_the_account_at_its_seventh_byte_is_under_neither,
+   // a_number_above_four_is_no_mode_to_open_in and
+   // each_byte_of_the_account_is_compared_at_its_place).
+
+   // A prefix that leaves the account only at its 7th byte is under
+   // neither handle. (A rule that asked for 7 bytes and compared 6 of
+   // them for handle 1 passes every case above: `beside` differs at the
+   // 8th byte, `other` at the 1st, and `six` is not 7 bytes long.)
+   {
+      auto seventh = table;
+      seventh[6] ^= 1;
+      const std::vector<char> seventh8(seventh.begin(), seventh.begin() + 8);
+      const std::vector<char> seventh7(seventh.begin(), seventh.begin() + 7);
+      for (int mode : {1, 2, 3})
+      {
+         INFO("mode " << mode);
+         CHECK(answer(DbId::service, mode, seventh) == neither);
+         CHECK(answer(DbId::service, mode, seventh8) == neither);
+         CHECK(answer(DbId::service, mode, seventh7) == neither);
+      }
+   }
+
+   // A number above 4 is no mode to open in. (A rule that looked at the
+   // two low bits of the number would take 5 for 1, and 7 and 255 for 3.)
+   for (int mode : {5, 7, 255})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, table) == neither);
+      CHECK(answer(DbId::service, mode, beside) == neither);
+   }
+
+   // Each byte of the account is compared at its own place: an account of
+   // eight different bytes (`own` has four bytes of zero, and a rule that
+   // took those in another order would not be seen with it), a prefix
+   // with one of them changed, and a prefix with two of them in each
+   // other's place.
+   {
+      const psibase::AccountNumber different{0x0123456789abcdefull};
+      const auto                   differentTable = psibase::tablePrefix(different, 1);
+      REQUIRE(psio::to_hex(std::span<const char>{differentTable}) == "0123456789ABCDEF0001");
+      auto answerOf = [&](int mode, std::span<const char> prefix) -> Answer
+      {
+         return psibase::startingHandle(different, DbId::service,
+                                        static_cast<KvMode>(static_cast<std::uint8_t>(mode)),
+                                        prefix);
+      };
+      for (int mode : {1, 2, 3})
+      {
+         INFO("mode " << mode);
+         CHECK(answerOf(mode, differentTable) == handle0);
+      }
+      const std::vector<char> differentFamily(differentTable.begin(), differentTable.begin() + 7);
+      CHECK(answerOf(1, differentFamily) == handle1);
+      for (std::size_t byte = 0; byte < 8; ++byte)
+      {
+         INFO("byte " << byte);
+         auto changed = differentTable;
+         changed[byte] ^= 1;
+         // (the 8th byte changed is the account beside it: read by handle
+         // 1; any of the first 7 is under neither)
+         CHECK(answerOf(1, changed) == (byte == 7 ? handle1 : neither));
+         CHECK(answerOf(2, changed) == neither);
+         CHECK(answerOf(3, changed) == neither);
+      }
+      for (std::size_t first = 0; first < 7; ++first)
+      {
+         INFO("bytes " << first << " and " << first + 1);
+         auto swapped = differentTable;
+         std::swap(swapped[first], swapped[first + 1]);
+         for (int mode : {1, 2, 3})
+            CHECK(answerOf(mode, swapped) == neither);
       }
    }
 }
