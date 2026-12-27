@@ -23,6 +23,7 @@
 #include <services/system/Transact.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
+#include <services/system/VirtualServer.hpp>
 #include <services/test/AuthTest.hpp>
 #include <services/test/CheckerStub.hpp>
 #include <services/test/RemoveCode.hpp>
@@ -6820,4 +6821,58 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
    REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
    t.startBlock();
    CHECK(takeApplied(t).size() == 2);
+}
+
+// TRANSACT IS TOLD WHICH SERVICE BILLS (gofractally/psibase#3467). Its row
+// names the billing service's account, and no row means that nothing
+// bills. One action writes the row, `setBillingService`, with an account
+// or with none, and only the account `transact` sends it; `getBillingService`
+// reads it. The one action Transact takes from a billing service,
+// `systemWrite`, it takes from the account of the row alone. No name is in
+// the service's code: before this it called the account `vserver` and took
+// `resMonitoring` and `systemWrite` from that name, whoever held it.
+//
+// The chain is the default one, whose billing package names its own
+// service in its postinstall, as `transact`. The same rule is held for the
+// Rust build of the service, with which account is called read from the
+// traces, by four tests of rust/node/psinode-native/tests/system_services.rs:
+// `a_chain_that_set_no_billing_service_calls_none`,
+// `only_the_account_transact_sets_the_billing_service`,
+// `the_calls_of_billing_go_to_the_service_that_is_set` and
+// `only_the_billing_service_that_is_set_marks_a_system_write`.
+TEST_CASE("Transact is told which service bills, by the account transact alone")
+{
+   DefaultTestChain t;
+   auto             alice   = t.addAccount("alice");
+   const auto       billing = std::optional<AccountNumber>{VirtualServer::service};
+   const auto       nobody  = std::optional<AccountNumber>{};
+   auto             set     = [&](AccountNumber sender, std::optional<AccountNumber> service)
+   { return t.from(sender).to<Transact>().setBillingService(service); };
+   auto told  = [&] { return t.from(alice).to<Transact>().getBillingService().returnVal(); };
+   auto marks = [&](AccountNumber sender)
+   { return t.from(sender).to<Transact>().systemWrite(true); };
+
+   // The billing package named its service when it was installed
+   CHECK(told() == billing);
+   CHECK(marks(*billing).succeeded());
+   CHECK(marks(alice).failed("Wrong sender"));
+
+   // Nobody but `transact` says who bills: not the billing service itself
+   CHECK(set(alice, alice).failed("Wrong sender"));
+   CHECK(set(*billing, nobody).failed("Wrong sender"));
+   CHECK(set(*billing, billing).failed("Wrong sender"));
+   CHECK(told() == billing);
+
+   // None: no row, transactions run, and no name is trusted any more
+   REQUIRE(set(Transact::service, nobody).succeeded());
+   CHECK(told() == nobody);
+   CHECK(marks(*billing).failed("Wrong sender"));
+   CHECK(marks(Transact::service).failed("Wrong sender"));
+   CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
+
+   // And set again, in a transaction of a running chain
+   REQUIRE(set(Transact::service, billing).succeeded());
+   CHECK(told() == billing);
+   CHECK(marks(*billing).succeeded());
+   CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 }
