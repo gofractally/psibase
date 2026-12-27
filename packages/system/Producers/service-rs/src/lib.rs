@@ -111,6 +111,10 @@ pub fn key_id(claim: &psibase::Claim) -> psibase::Checksum256 {
     psibase::sha256(&psio::to_pssz(claim))
 }
 
+/// The time a named release is past ([`tables::NamedRelease::until`])
+/// while a decision for it is open: never.
+pub const NEVER: u32 = u32::MAX;
+
 /// WHAT AN ACCOUNT RAN BEFORE AN UPGRADE (a part of
 /// [`tables::Upgraded`]): what the upgrade made before it said of the
 /// account, whole, or none where no decision had made anything for it.
@@ -498,11 +502,11 @@ pub mod tables {
 )]
 pub mod service {
     use crate::tables::*;
-    use crate::{key_id, tally, Before};
+    use crate::{key_id, tally, Before, NEVER};
     use producers_core::{
-        change_bytes, fingerprint, AccountRelease, Card, Change, ProducersUi, Release, APPLIED,
-        BLOCK_SIZE, CALL_DEPTH, EXPIRED, MAX_ENDPOINT, MAX_EVENTS, MAX_LABEL, MAX_SET,
-        MIN_UI_EVENTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN, YES,
+        change_bytes, fingerprint, max_producers_bounds, ui_event_bounds, AccountRelease, Card,
+        Change, ProducersUi, Release, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED, MAX_ENDPOINT,
+        MAX_LABEL, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN, YES,
     };
     use psibase::files_format::Cid;
     use psibase::services::accounts::{self, NewAccountMode};
@@ -523,9 +527,6 @@ pub mod service {
     const MAX_RETIRED_PER_ACTION: usize = 2;
     /// The most releases named at a time.
     const MAX_NAMED: usize = 8;
-    /// Of a named release: it is not past its time while a decision for
-    /// it is open.
-    const NEVER: u32 = u32::MAX;
     const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
@@ -1203,11 +1204,12 @@ pub mod service {
                 Ok(())
             }
             Change::MaxProducers(most) => {
-                if (*most as usize) < now.names.len() {
+                let (least, ceiling) = max_producers_bounds(now.names.len());
+                if u32::from(*most) < least {
                     return Err("the maximum is below the number of producers in force".into());
                 }
-                if *most as usize > MAX_SET {
-                    return Err(format!("the maximum is at most {}", MAX_SET));
+                if u32::from(*most) > ceiling {
+                    return Err(format!("the maximum is at most {}", ceiling));
                 }
                 Ok(())
             }
@@ -1229,7 +1231,7 @@ pub mod service {
                 within(
                     "the most UI events of a block",
                     *count,
-                    (MIN_UI_EVENTS, MAX_EVENTS.saturating_sub(history)),
+                    ui_event_bounds(history),
                 )
             }
             Change::Freeze(account) => freezable(*account, now),

@@ -65,6 +65,21 @@ pub const MIN_UI_EVENTS: u32 = 1_024;
 /// history events the chain allows when the decision is counted.
 pub const MAX_EVENTS: u32 = 1 << 20;
 
+/// The least and the most UI events a decision may set
+/// ([`Change::MaxUiEvents`]) while the chain allows `history` history
+/// events: what the service holds a proposal to, and what a reader
+/// shows.
+pub fn ui_event_bounds(history: u32) -> (u32, u32) {
+    (MIN_UI_EVENTS, MAX_EVENTS.saturating_sub(history))
+}
+
+/// The least and the most of the most producers a set may name
+/// ([`Change::MaxProducers`]) while `in_force` producers are in force:
+/// what the service holds a proposal to, and what a reader shows.
+pub fn max_producers_bounds(in_force: usize) -> (u32, u32) {
+    (in_force as u32, MAX_SET as u32)
+}
+
 /// How a decision ended: the change was made.
 pub const APPLIED: u8 = 1;
 /// How a decision ended: too many voted no for it ever to carry.

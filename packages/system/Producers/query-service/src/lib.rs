@@ -1,7 +1,10 @@
 //! `producers+1`: what a page or a script reads of the producers
 //! (gofractally/psibase#2484): the set in force and the one that is
 //! decided and has not taken over, the candidates, the producers' open
-//! decisions and how the last ones ended.
+//! decisions and how the last ones ended; the releases that are named,
+//! the upgrades that were made and what each account runs by them; the
+//! settings a decision changes, with their bounds; what an account says
+//! of its node; the accounts a decision froze.
 //!
 //! One GraphQL schema, served as pql and nothing else
 //! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`).
@@ -10,8 +13,9 @@
 //!
 //! - Nobody is answered nothing: a request with no signed-in account,
 //!   and a request another app's page passes on, are refused every field.
-//! - `network`, `candidate`, `candidates`, `results`: any account that is
-//!   signed in.
+//! - `network`, `candidate`, `candidates`, `results`, `release`,
+//!   `releases`, `upgrade`, `running`, `settings`, `card`, `frozen`: any
+//!   account that is signed in.
 //! - `decisions`: a producer IN FORCE. `decision(id)`: a producer in
 //!   force, and the candidate the decision would admit. Anybody else is
 //!   refused in the same words whether or not the number is open: the
@@ -40,12 +44,15 @@
 
 #[psibase::service(name = "producers+1", query = "Query")]
 mod service {
-    use producers_core::{Change, OWN_KEY_INTERVAL};
-    use producers_service::tables::{
-        CandidateInfo, CandidateInfoTable, DecisionTable, OwnKeyTable, ProdsConfigTable,
-        ResultTable,
+    use producers_core::{
+        max_producers_bounds, ui_event_bounds, AccountRelease, Card, Change, CodeOf, BLOCK_SIZE,
+        CALL_DEPTH, OWN_KEY_INTERVAL, SERVICES,
     };
-    use producers_service::{key_id, most_producers, needed, tally};
+    use producers_service::tables::{
+        CandidateInfo, CandidateInfoTable, CardTable, DecisionTable, FrozenTable, OwnKeyTable,
+        ProdsConfigTable, ReleaseTable, ResultTable, RunningTable, UpgradeTable,
+    };
+    use producers_service::{key_id, most_producers, needed, tally, NEVER};
     use psibase::services::http_server;
     use psibase::*;
 
@@ -58,6 +65,26 @@ mod service {
     const MAX_ROWS: usize = 32;
 
     type Answer<T> = Result<T, String>;
+
+    /// What an account says of the node it offers or runs. It is what
+    /// the account says: nothing of it is checked against anything.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    #[graphql(name = "Card")]
+    struct CardView {
+        /// The address other nodes connect to.
+        peer: String,
+        /// Who runs the node.
+        operator: String,
+        /// The country it runs in: two capital letters. Empty: not said.
+        country: String,
+        /// Its operator's own web site.
+        site: String,
+        /// How its operator is reached.
+        contact: String,
+        /// The node software it runs: the three numbers of its version.
+        /// Three zeros: not said.
+        software: Vec<u32>,
+    }
 
     /// A producer's seat: the account, and the key its node signs its
     /// blocks with.
@@ -75,6 +102,8 @@ mod service {
         /// The key, as the service that checks it takes it. Empty for a
         /// seat with no key.
         key: Vec<u8>,
+        /// What the account says of its node, if it has said anything.
+        card: Option<CardView>,
     }
 
     /// A set of producers that is decided and has not taken over. It
@@ -130,6 +159,8 @@ mod service {
         finality: bool,
         /// It is a producer in force.
         producer: bool,
+        /// What the account says of its node, if it has said anything.
+        card: Option<CardView>,
     }
 
     /// One page of the candidates.
@@ -335,6 +366,124 @@ mod service {
         at: u32,
     }
 
+    /// One code file a release sets: the file `name` of the account's
+    /// folder is the code of the account (`sub` 0) or of its numbered
+    /// sub-account, and `hash` is what that account then runs.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct CodeFile {
+        sub: u32,
+        name: String,
+        hash: Vec<u8>,
+    }
+
+    /// What a release says of one account: the folder it runs (its
+    /// pages and its code), and each code file of it with its hash.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    #[graphql(name = "AccountRelease")]
+    struct AccountView {
+        account: AccountNumber,
+        /// The digest of the folder's content id.
+        folder: Vec<u8>,
+        code: Vec<CodeFile>,
+    }
+
+    /// A release that is named: what a decision to upgrade is for.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    #[graphql(name = "Release")]
+    struct ReleaseView {
+        /// Its id: the SHA-256 of what it says. A vote for it is for
+        /// exactly this.
+        id: Vec<u8>,
+        /// The folder it was published as (the digest of its content
+        /// id): where anybody reads all of it.
+        folder: Vec<u8>,
+        /// What its publisher calls it.
+        label: String,
+        /// The node software it says it needs: the three numbers of a
+        /// version.
+        node: Option<Vec<u32>>,
+        /// Its accounts, in the order of their numbers.
+        accounts: Vec<AccountView>,
+        /// The producer that named it.
+        by: AccountNumber,
+        /// When it was named: the block's time, in seconds.
+        named: u32,
+        /// It is past, and named again before it is decided, once the
+        /// block's time reaches this, in seconds. None: a decision for
+        /// it is open, and it stays while that is.
+        until: Option<u32>,
+    }
+
+    /// What one account ran before an upgrade.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Before {
+        account: AccountNumber,
+        /// What the upgrade made before it said of the account. None:
+        /// no decision had made anything for it, and there is nothing
+        /// to go back to.
+        was: Option<AccountView>,
+    }
+
+    /// An upgrade that was made, by the number of its decision.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct UpgradeMade {
+        /// The number of its decision.
+        result: u32,
+        /// The id of the release it made. None: it was a going back.
+        release: Option<Vec<u8>>,
+        /// That release's label. Empty for a going back.
+        label: String,
+        /// For each account it moved, in their order, what the account
+        /// ran before: what a going back from it returns to.
+        before: Vec<Before>,
+    }
+
+    /// What an account runs by a decision.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Running {
+        account: AccountNumber,
+        /// The folder it runs (the digest of its content id).
+        folder: Vec<u8>,
+        code: Vec<CodeFile>,
+        /// The folder it ran before that, which its files still keep.
+        before: Option<Vec<u8>>,
+    }
+
+    /// A value a decision sets: what is in force, and the least and the
+    /// most a decision may set (both allowed), as the service holds a
+    /// proposal to them now.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Limit {
+        value: u32,
+        least: u32,
+        most: u32,
+    }
+
+    /// What the producers set by a decision, each with its bounds.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Settings {
+        /// The most producers a set may name. Its least is the number
+        /// in force.
+        maxProducers: Limit,
+        /// The most bytes of a block.
+        maxBlockSize: Limit,
+        /// How deep one service may call into another.
+        maxCallDepth: Limit,
+        /// The most services one transaction may call.
+        maxServices: Limit,
+        /// The most UI events one block may emit. Its most is what the
+        /// history events the chain allows leave.
+        maxUiEvents: Limit,
+    }
+
+    /// An account a decision of the producers froze.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Frozen {
+        account: AccountNumber,
+        /// The auth service the freeze took from it.
+        was: AccountNumber,
+    }
+
     /// What the account that asks is.
     #[derive(Debug, Clone, psio::GraphqlObject)]
     struct Me {
@@ -370,6 +519,70 @@ mod service {
         )
     }
 
+    fn card_view(card: Card) -> CardView {
+        let said = |letters: [u8; 2]| letters != [0, 0];
+        CardView {
+            peer: card.peer.0,
+            operator: card.operator.0,
+            country: if said(card.country) {
+                String::from_utf8_lossy(&card.country).into_owned()
+            } else {
+                String::new()
+            },
+            site: card.site.0,
+            contact: card.contact.0,
+            software: card.software.iter().map(|n| u32::from(*n)).collect(),
+        }
+    }
+
+    /// What `account` says of its node, by its account.
+    fn card_of(account: AccountNumber) -> Option<CardView> {
+        CardTable::with_service(PRODUCERS)
+            .get_index_pk()
+            .get(&account)
+            .map(|row| card_view(row.card))
+    }
+
+    fn code_view(code: Vec<CodeOf>) -> Vec<CodeFile> {
+        code.into_iter()
+            .map(|file| CodeFile {
+                sub: file.sub.into(),
+                name: file.name.0,
+                hash: file.hash.to_vec(),
+            })
+            .collect()
+    }
+
+    fn account_view(of: AccountRelease) -> AccountView {
+        AccountView {
+            account: of.account,
+            folder: of.folder.to_vec(),
+            code: code_view(of.code.0),
+        }
+    }
+
+    fn release_view(row: producers_service::tables::NamedRelease) -> ReleaseView {
+        ReleaseView {
+            id: row.id.to_vec(),
+            folder: row.release.folder.to_vec(),
+            label: row.release.label.0,
+            node: row
+                .release
+                .node
+                .map(|version| version.iter().map(|n| u32::from(*n)).collect()),
+            accounts: row
+                .release
+                .accounts
+                .0
+                .into_iter()
+                .map(account_view)
+                .collect(),
+            by: row.by,
+            named: row.named,
+            until: (row.until != NEVER).then_some(row.until),
+        }
+    }
+
     fn seats(consensus: &Consensus) -> Vec<Seat> {
         consensus
             .data
@@ -380,6 +593,7 @@ mod service {
                 keyService: producer.auth.service,
                 keyId: key_id(&producer.auth).to_vec(),
                 key: producer.auth.rawData.to_vec(),
+                card: card_of(producer.name),
             })
             .collect()
     }
@@ -394,6 +608,7 @@ mod service {
             proven: row.proven,
             finality: row.finality.is_some(),
             producer: producers.contains(&row.account),
+            card: card_of(row.account),
         }
     }
 
@@ -567,6 +782,128 @@ mod service {
                     at: row.at,
                 })
                 .collect())
+        }
+
+        /// One release that is named, whole. None: no release of this
+        /// id is named (it was decided, or its time passed, or it never
+        /// was). Answered to any account that is signed in.
+        ///
+        /// - `id`: the release's id, 32 bytes.
+        fn release(&self, id: Vec<u8>) -> Answer<Option<ReleaseView>> {
+            self.asker()?;
+            let id: Checksum256 = id
+                .try_into()
+                .map_err(|_| "the id of a release is 32 bytes".to_string())?;
+            Ok(ReleaseTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .get(&id)
+                .map(release_view))
+        }
+
+        /// The releases that are named (8 at most), each whole, in the
+        /// order of their ids. Answered to any account that is signed
+        /// in.
+        fn releases(&self) -> Answer<Vec<ReleaseView>> {
+            self.asker()?;
+            Ok(ReleaseTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .iter()
+                .take(MAX_ROWS)
+                .map(release_view)
+                .collect())
+        }
+
+        /// An upgrade that was made, or a going back: what each of its
+        /// accounts ran before. None: no upgrade of this number is kept
+        /// (the number is no upgrade's, or its result has left the last
+        /// 32). Answered to any account that is signed in.
+        ///
+        /// - `result`: the number of the upgrade's decision.
+        fn upgrade(&self, result: u32) -> Answer<Option<UpgradeMade>> {
+            self.asker()?;
+            Ok(UpgradeTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .get(&result)
+                .map(|row| UpgradeMade {
+                    result: row.result,
+                    release: row.release.map(|id| id.to_vec()),
+                    label: row.label.0,
+                    before: row
+                        .before
+                        .into_iter()
+                        .map(|before| Before {
+                            account: before.account,
+                            was: before.was.map(account_view),
+                        })
+                        .collect(),
+                }))
+        }
+
+        /// What an account runs by a decision of the producers, and the
+        /// folder it ran before that. None: no decision has made
+        /// anything for the account. Answered to any account that is
+        /// signed in.
+        ///
+        /// - `account`: the account asked about.
+        fn running(&self, account: AccountNumber) -> Answer<Option<Running>> {
+            self.asker()?;
+            Ok(RunningTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .get(&account)
+                .map(|row| Running {
+                    account: row.account,
+                    folder: row.folder.to_vec(),
+                    code: code_view(row.code.0),
+                    before: row.before.map(|folder| folder.to_vec()),
+                }))
+        }
+
+        /// What the producers set by a decision, each with the value in
+        /// force and the least and the most a decision may set now.
+        /// Answered to any account that is signed in.
+        fn settings(&self) -> Answer<Settings> {
+            self.asker()?;
+            let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+            let config = kv_get::<ConfigRow, _>(&native, &config_key())
+                .unwrap()
+                .unwrap_or_default();
+            let limit = |value: u32, (least, most): (u32, u32)| Limit { value, least, most };
+            let (producers, _) = in_force();
+            let most = most_producers(&ProdsConfigTable::with_service(PRODUCERS));
+            Ok(Settings {
+                maxProducers: limit(most.into(), max_producers_bounds(producers.len())),
+                maxBlockSize: limit(config.maxBlockSize, BLOCK_SIZE),
+                maxCallDepth: limit(config.call_depth_limit(), CALL_DEPTH),
+                maxServices: limit(config.services_limit(), SERVICES),
+                maxUiEvents: limit(config.maxUiEvents, ui_event_bounds(config.maxHistoryEvents)),
+            })
+        }
+
+        /// What an account says of the node it offers or runs. None: it
+        /// has said nothing. Answered to any account that is signed in.
+        ///
+        /// - `account`: the account asked about.
+        fn card(&self, account: AccountNumber) -> Answer<Option<CardView>> {
+            self.asker()?;
+            Ok(card_of(account))
+        }
+
+        /// An account a decision of the producers froze, with the auth
+        /// service that was taken from it. None: no decision froze it
+        /// (that nobody can act as an account is not this: an account
+        /// may have been made so, and no decision unfreezes it).
+        /// Answered to any account that is signed in.
+        ///
+        /// - `account`: the account asked about.
+        fn frozen(&self, account: AccountNumber) -> Answer<Option<Frozen>> {
+            self.asker()?;
+            Ok(FrozenTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .get(&account)
+                .map(|row| Frozen {
+                    account: row.account,
+                    was: row.was,
+                }))
         }
 
         /// What the account that asks is: a producer in force, a
