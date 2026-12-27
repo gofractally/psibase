@@ -628,15 +628,23 @@ LISTED = together(
         rust/clpsi/tests/checkers_on_node.mjs
         rust/clpsi/tests/new_form_walk.py
     '''),
-    listed(BROWSER, '5m', SHOWS, '''
+    # Listed at first for step 5m, as files that only show a claim or say
+    # an id in a text. Each holds the width of a checker IN CODE: it refuses
+    # or throws at a checker that is not 8 bytes, or not 16 hex digits. From
+    # the width on it stops where it seemed only to show, so the landing
+    # waits for these three as for a file that forms a claim.
+    listed(BROWSER, 'Hc', FORMS, '''
         packages/system/AuthSig/ui/site/security-data.js
+        packages/user/Home/ui/src/roles-core.ts
+        packages/user/Supervisor/ui/src/host/roles-wire.ts
+    '''),
+    listed(BROWSER, '5m', SHOWS, '''
         packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
         packages/system/MultiAuth/ui/new/account-page/security.test.ts
         packages/user/Home/ui/e2e/roles.mjs
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
         packages/user/Supervisor/ui/src/host/roles-wire.test.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.ts
     '''),
     listed(BROWSER, '5m', TEXT, '''
         packages/shared-ui/lib/fingerprint.ts
@@ -645,7 +653,6 @@ LISTED = together(
         packages/system/AuthSig/ui/site/hooks.js
         packages/system/MultiAuth/ui/e2e/shared-account.mjs
         packages/system/MultiAuth/ui/new/src/account-hooks.js
-        packages/user/Home/ui/src/roles-core.ts
         packages/user/Home/ui/src/roles-hooks.ts
     '''),
     listed(BROWSER, 'Hc', TEXT, '''

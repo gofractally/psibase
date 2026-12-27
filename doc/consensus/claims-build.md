@@ -9069,6 +9069,16 @@ The check holds that, and no promise does: its second mode fails while any file 
 forms or signs a claim is still on its list, whoever keeps the file (H.10). A page that
 only SHOWS a claim reads a member `service` that is gone and shows nothing for it, from
 Hc until 5m. Which pages those are was not read: the check lists each of their files.
+THREE FILES LISTED SO DID MORE THAN SHOW (second reading of the build): they hold the
+width of a checker IN CODE. `packages/user/Supervisor/ui/src/host/roles-wire.ts` takes a
+record's key only with a checker of exactly 8 bytes, `packages/user/Home/ui/src/roles-core.ts`
+only with one of 16 hex digits, and `packages/system/AuthSig/ui/site/security-data.js`
+throws at a key whose checker is not 8 bytes. From Hc on these do not fall silent: the
+roles of an account and the keys page of `AuthSig` would stop, and the check's second mode
+would have let them by. The list has the three as files that form a claim, their
+keeper's, for Hc: the landing waits for them. Whether a page that SIGNS goes through
+`roles-wire.ts` was not followed. Their tests (`roles-wire.test.ts`, `roles-core.test.ts`)
+are still listed for 5m and move with them.
 
 OWED AFTER IT BY THE NODE PROGRAM WRITTEN IN C++: the lookup of H.3 for a transaction's
 claim and for a block's; the action by hash, with the value 3 of `flags`; the entry,
