@@ -77,6 +77,8 @@ enum Put {
     Status(StatusRow),
     Code(CodeRow),
     CodeByHash(CodeByHashRow),
+    /// The chain's row of limits.
+    Config(psibase::ConfigRow),
     /// The removal of an account's code row.
     RemoveCode(AccountNumber),
     /// The removal of a row of stored code.
@@ -234,6 +236,7 @@ impl Producing {
                 Put::Status(row) => (psio::to_key(&psibase::status_key()), psio::to_pssz(row)),
                 Put::Code(row) => (psio::to_key(&row.key()), psio::to_pssz(row)),
                 Put::CodeByHash(row) => (psio::to_key(&row.key()), psio::to_pssz(row)),
+                Put::Config(row) => (psio::to_key(&row.key()), psio::to_pssz(row)),
                 Put::RemoveCode(account) => {
                     data.extend_from_slice(&u32le(17));
                     data.extend_from_slice(&u32le(self.handle));
@@ -2338,4 +2341,433 @@ fn a_record_with_unlisted_aggregate_finality_is_refused() {
             .map(|announced| announced.aggregateFinality),
         Some(Some(listed))
     );
+}
+
+/// The data of a call by verify code of the code whose 32-byte hash is at
+/// 2048 in the caller's memory, in `size` bytes from there; what the
+/// callee answered is left at 512. The expression is the size of that.
+fn calls_the_hash_at_2048(size: u32) -> String {
+    format!(
+        "(i32.wrap_i64 (call $call (i64.const 0) (i64.const 0) (local.get $method) \
+         (i32.const 2048) (i32.const {size}) (i64.const 0) (i32.const 512) (i32.const 16)))"
+    )
+}
+
+/// Verify code that calls the code of the hash `callee`, with no
+/// arguments, and answers what that answered.
+fn calling(callee: &psibase::Checksum256) -> Vec<u8> {
+    let hash: String = callee.iter().map(|byte| format!("\\{byte:02x}")).collect();
+    checker(
+        &format!(r#"(data (i32.const 2048) "{hash}")"#),
+        &format!(
+            "(call $setRetval (i32.const 512) {})",
+            calls_the_hash_at_2048(32)
+        ),
+    )
+}
+
+/// Where the hash of a claim's code lies in what that code is handed: the
+/// claim is among the arguments (`psibase::make_verify`), so code that is
+/// entered as a claim's can read its own hash there, which no code can
+/// have in its own bytes.
+fn own_hash_at() -> usize {
+    let mark = [0xA7; 32];
+    let claim = Claim {
+        verifier: mark,
+        rawData: Vec::new(),
+    };
+    let action = psibase::make_verify(&[0; 32], &claim, &[]);
+    // (the action's data begins with the same 32 bytes: they name the
+    // code and are not handed to it)
+    let handed = &action.rawData[32..];
+    handed
+        .windows(32)
+        .position(|bytes| bytes == mark)
+        .expect("the claim is among the arguments")
+}
+
+/// Verify code that, entered as a claim's, calls itself by its hash
+/// `calls` times, one call inside the other, and accepts in the
+/// innermost: `calls` calls are open there below its entry. A call of its
+/// own is handed one byte, how many more to make.
+fn calling_itself(calls: u8) -> Vec<u8> {
+    let own = own_hash_at();
+    let copies: String = (0..4)
+        .map(|word| {
+            let at = word * 8;
+            format!(
+                "(i64.store (i32.const {}) (i64.load (i32.add (local.get $data) \
+                 (i32.const {})))) ",
+                2048 + at,
+                own + at
+            )
+        })
+        .collect();
+    checker(
+        "",
+        &format!(
+            "(if (i32.eq (local.get $size) (i32.const 1)) \
+               (then \
+                 (if (i32.eqz (i32.load8_u (local.get $data))) \
+                   (then {ACCEPTS} (return))) \
+                 (i32.store8 (i32.const 2080) \
+                   (i32.sub (i32.load8_u (local.get $data)) (i32.const 1)))) \
+               (else {copies} (i32.store8 (i32.const 2080) (i32.const {})))) \
+             (call $setRetval (i32.const 512) {})",
+            calls - 1,
+            calls_the_hash_at_2048(33)
+        ),
+    )
+}
+
+/// A producer's signature of a state arrives from a peer
+/// (`ForkDb::on_state_signature`), for the state of the block `head` with
+/// the checksum `checksum`, by `name` under `claim`. What the node makes
+/// of it: taken, or the words it is refused with.
+fn state_signature_arrives(
+    chain: &mut ForkDb,
+    head: &psibase::Checksum256,
+    checksum: &psibase::StateChecksum,
+    name: &str,
+    claim: Claim,
+) -> Result<(), String> {
+    let signature = psibase::StateSignature {
+        account: account(name),
+        claim,
+        rawData: b"a signature".to_vec(),
+    };
+    match chain.on_state_signature(head, checksum, &signature) {
+        Ok(_) => Ok(()),
+        Err(psinode_native::fork_db::ForkError::Other(error)) => Err(error.to_string()),
+        Err(other) => panic!("{name}: {other:?}"),
+    }
+}
+
+/// A new node that takes the state of `source`'s head as a node takes a
+/// snapshot from a peer: the headers of the source's blocks through its
+/// light check, the parts of the state through the loader, and the
+/// snapshot applied with the checksum the source computes of that state
+/// and a signature of it by each of `signers`. The node, and the
+/// checksum.
+fn loaded_from(
+    name: &str,
+    source: &Producing,
+    signers: &[(&str, Claim)],
+) -> (Producing, psibase::StateChecksum) {
+    use psinode_native::fork_db::{build_state_checksum, SnapshotSender};
+    let head = *source.chain.get_head_state().block_id();
+    let revision = source.chain.get_head_revision();
+    let checksum = build_state_checksum(&source.system_context, &revision).unwrap();
+    let scratch = Scratch::new(name);
+    let shared = SharedDatabase::open(
+        &scratch.join("node"),
+        &DatabaseConfig::with_sizes(1 << 27),
+        OpenMode::CreateNew,
+    )
+    .unwrap();
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
+    let chain = ForkDb::new(system_context.clone()).unwrap();
+    let mut node = Producing {
+        _scratch: scratch,
+        system_context,
+        shared,
+        chain,
+        handle: 0,
+        time: 1,
+    };
+    let mut validator = Box::new(node.chain.light_validate().unwrap());
+    for number in 2..=source.chain.get_head_state().block_num() {
+        let stored = source.block(number);
+        let header = SignedBlock {
+            block: psibase::Block::header_only(stored.block.header.clone()),
+            signature: stored.signature.clone(),
+            auxConsensusData: stored.auxConsensusData.clone(),
+        };
+        node.chain
+            .push_light_header(
+                &mut validator,
+                &header,
+                &psio::to_pssz(&header),
+                &mut |_, _, info, _| Ok(info.header.commitNum),
+            )
+            .unwrap_or_else(|e| panic!("the header of block {number}: {e}"));
+    }
+    let mut loader = node.chain.start_snapshot(validator, &head);
+    let mut sender = SnapshotSender::new(&source.system_context, revision);
+    while let Some(part) = sender.next().unwrap() {
+        let rows = part
+            .rows
+            .iter()
+            .map(|(key, value)| (key.as_slice(), value.as_slice()));
+        node.chain
+            .add_to_snapshot(
+                &mut loader,
+                part.db as u32,
+                part.low.clone(),
+                part.high.clone(),
+                rows,
+            )
+            .unwrap();
+    }
+    let signatures: Vec<psibase::StateSignature> = signers
+        .iter()
+        .map(|(name, claim)| psibase::StateSignature {
+            account: account(name),
+            claim: claim.clone(),
+            rawData: b"a signature".to_vec(),
+        })
+        .collect();
+    let taken = node.chain.apply_snapshot(loader, &checksum, &signatures);
+    assert!(
+        matches!(taken, Ok(Some(id)) if id == head),
+        "the snapshot of the head: {taken:?}"
+    );
+    (node, checksum)
+}
+
+/// Test 11b of H.8 (doc/consensus/claims-build.md, 5.3, "Where P1's list
+/// comes from"). A STATE SIGNATURE IS CHECKED ON THE LIST AND NOT ON THE
+/// WHOLE STATE, as a block's signature is: on the state that holds the
+/// listed code and nothing else, with the list of the record in office.
+///
+/// The producers a, b and c each have a claim under listed code of their
+/// own. b's code calls code the chain holds, under an account without
+/// the flag, and the list lacks. c's code calls itself 14 times, one call
+/// inside the other: 14 calls open below its entry. The chain's own limit
+/// of open calls is 8.
+///
+/// - b's signature is refused in the words of a listed call of unlisted
+///   code, of a block and of a state alike. (So it is on the chain's
+///   whole state, which holds the code called, where the check is handed
+///   that state with the list: the list is asked before the store.)
+/// - c's signature is taken, of a block and of a state alike: the state
+///   the check is handed has no limit of the chain's. Handed the chain's
+///   whole state, the same check ends at 8 open calls: so the check of a
+///   state signature is not handed that.
+/// - a's, whose code accepts and calls nothing, is taken.
+///
+/// AND FOR THE HEAD OF A STATE THAT CAME BY A SNAPSHOT. A node that took
+/// the state of the chain's head from a peer checks a signature of that
+/// state as above, b's refused and c's taken, where the state keeps the
+/// listed code of its producers in office: it does where no change is
+/// pending. Where one is pending the loaded state keeps none for the
+/// producers in office until a block of the node's own ends, and every
+/// signature of it is refused as the node's own lack, in the words
+/// `Missing auth services for state signature`: a's too, which the whole
+/// state, with a's code in it, would take.
+#[test]
+fn a_state_signature_is_checked_on_the_list_and_not_on_the_whole_state() {
+    use psibase::{ConfigRow, StateChecksum};
+    use psinode_native::execution_context::LISTED_CALLS_NOT_LISTED;
+    use psinode_native::fork_db::validate_block_signature;
+    use psinode_native::verify_prover::ListedState;
+    const AT_THE_CHAINS_LIMIT: &str = "call depth exceeded: at most 8 nested calls";
+    const MISSING: &str = "Missing auth services for state signature";
+    let plain = accepting(1);
+    let held = CodeByHashRow::of_module(&accepting(2), 0, 1);
+    let calls_unlisted = calling(&held.codeHash);
+    let deep = calling_itself(14);
+    let mut node = Producing::new("state-signature-list");
+    node.chain.set_prover(Rc::new(KeysUnder {
+        codes: vec![stored_hash(&plain)],
+        signature: b"signed".to_vec(),
+    }));
+    // Block 3: the three verify services, the code no entry has, and the
+    // chain's own limit of open calls. Block 4 ends the change.
+    let bc = node.start();
+    let services = [
+        ("verify-a", &plain),
+        ("verify-b", &calls_unlisted),
+        ("verify-c", &deep),
+    ];
+    for (name, code) in services {
+        node.put(&bc, &Producing::verify_service(name, code));
+    }
+    node.put(
+        &bc,
+        &[
+            Put::Code(CodeRow {
+                codeNum: account("plain"),
+                flags: 0,
+                codeHash: held.codeHash,
+                vmType: 0,
+                vmVersion: 1,
+            }),
+            Put::CodeByHash(held),
+            Put::Config(ConfigRow {
+                maxCallDepth: Some(8),
+                ..ConfigRow::default()
+            }),
+        ],
+    );
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    assert!(node.finish(bc).1.is_some());
+    // Block 5 asks for the three producers, each under the code of its
+    // own; block 6 ends that change; block 7 has them in office.
+    let set = ConsensusData::CftConsensus(CftConsensus {
+        producers: ["a", "b", "c"]
+            .iter()
+            .zip(services)
+            .map(|(name, (_, code))| Producer {
+                name: account(name),
+                auth: Claim {
+                    verifier: stored_hash(code),
+                    rawData: name.as_bytes().to_vec(),
+                },
+                finality: None,
+            })
+            .collect(),
+    });
+    let bc = node.start_with(4);
+    assert_eq!(asks_for(&mut node, &bc, set.clone()), Ok(()));
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(5);
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(6);
+    let state = node
+        .finish(bc)
+        .1
+        .expect("block 7, which a signs under its claim");
+    let head = *state.block_id();
+    let whole = state.revision.clone().expect("the state of the head");
+    let status: StatusRow = {
+        let db = Database::new(node.shared.clone(), whole.clone());
+        let _session = db.start_read().unwrap();
+        db.kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        status.consensus.current.data, set,
+        "the three are in office"
+    );
+    assert!(status.consensus.next.is_none());
+    let claim_of = |name: &str| {
+        state
+            .producers
+            .get_claim(account(name))
+            .expect("a producer in office")
+    };
+
+    // A block's signature, as it is checked where a block arrives
+    let of_a_block = |name: &str| -> Result<(), String> {
+        let header = BlockHeader {
+            producer: account(name),
+            ..Default::default()
+        };
+        validate_block_signature(
+            &node.system_context,
+            &state,
+            &BlockInfo::new(header),
+            b"a signature",
+        )
+        .map(|claim| assert_eq!(claim, claim_of(name)))
+        .map_err(|e| e.to_string())
+    };
+    // The same check handed the chain's whole state with the list
+    let on_the_whole_state = |name: &str| -> Result<(), String> {
+        node.chain
+            .verify_revision(
+                ListedState::new(whole.clone(), &status.consensus.current.services),
+                b"what the producer signed",
+                &claim_of(name),
+                b"a signature",
+            )
+            .map_err(|e| e.to_string())
+    };
+    let block = ["a", "b", "c"].map(of_a_block);
+    let on_whole = ["a", "b", "c"].map(on_the_whole_state);
+    // A state signature, as one arrives from a peer: whether it was new
+    let checksum = StateChecksum {
+        serviceRoot: [0x51; 32],
+        nativeRoot: [0x52; 32],
+        eventsRoots: None,
+        headDelta: None,
+    };
+    let checked = node.chain.state_signatures;
+    let of_the_state = ["a", "b", "c"].map(|name| {
+        state_signature_arrives(&mut node.chain, &head, &checksum, name, claim_of(name))
+    });
+    fn unlisted_call<T>() -> Result<T, String> {
+        Err(LISTED_CALLS_NOT_LISTED.to_string())
+    }
+    assert_eq!(block, [Ok(()), unlisted_call(), Ok(())], "of a block");
+    assert_eq!(
+        of_the_state,
+        [Ok(()), unlisted_call(), Ok(())],
+        "of a state"
+    );
+    assert_eq!(node.chain.state_signatures, checked + 2);
+    assert_eq!(
+        on_whole,
+        [
+            Ok(()),
+            unlisted_call(),
+            Err(AT_THE_CHAINS_LIMIT.to_string())
+        ],
+        "handed the chain's whole state"
+    );
+
+    // THE HEAD OF A STATE THAT CAME BY A SNAPSHOT. A new node takes the
+    // state of block 7 from this one, with the signatures of a and c.
+    let signers = [("a", claim_of("a")), ("c", claim_of("c"))];
+    let (mut loaded, checksum) = loaded_from("state-signature-list-loaded", &node, &signers);
+    let checked = loaded.chain.state_signatures;
+    let of_the_loaded_state = ["a", "b", "c"].map(|name| {
+        state_signature_arrives(&mut loaded.chain, &head, &checksum, name, claim_of(name))
+    });
+    assert_eq!(
+        of_the_loaded_state,
+        [Ok(()), unlisted_call(), Ok(())],
+        "of a state that came by a snapshot"
+    );
+    assert_eq!(loaded.chain.state_signatures, checked + 2);
+
+    // The same of a head with a change pending: block 8 asks for the
+    // producers a and c.
+    let bc = node.start_with(7);
+    let fewer = ConsensusData::CftConsensus(CftConsensus {
+        producers: ["a", "c"]
+            .iter()
+            .map(|name| Producer {
+                name: account(name),
+                auth: claim_of(name),
+                finality: None,
+            })
+            .collect(),
+    });
+    assert_eq!(asks_for(&mut node, &bc, fewer), Ok(()));
+    let state8 = node.finish(bc).1.expect("block 8");
+    assert!(state8.next_producers.is_some(), "a change is pending");
+    let head8 = *state8.block_id();
+    // (the node that made the block keeps the listed code of the
+    // producers in office beside the pending ones')
+    let of_its_own_state = ["a", "b", "c"].map(|name| {
+        state_signature_arrives(&mut node.chain, &head8, &checksum, name, claim_of(name))
+    });
+    assert_eq!(
+        of_its_own_state,
+        [Ok(()), unlisted_call(), Ok(())],
+        "of a state the node made, with a change pending"
+    );
+    // A node that took that state by a snapshot keeps none of it for the
+    // producers in office, until a block of its own ends: no signature of
+    // that state is checked, a's too, which any state with the code
+    // would take.
+    let (mut loaded, checksum) = loaded_from("state-signature-list-pending", &node, &signers);
+    let checked = loaded.chain.state_signatures;
+    let of_the_loaded_state = ["a", "b", "c"].map(|name| {
+        state_signature_arrives(&mut loaded.chain, &head8, &checksum, name, claim_of(name))
+    });
+    let missing = || Err(MISSING.to_string());
+    assert_eq!(
+        of_the_loaded_state,
+        [missing(), missing(), missing()],
+        "of a state that came by a snapshot, with a change pending"
+    );
+    assert_eq!(loaded.chain.state_signatures, checked);
 }
