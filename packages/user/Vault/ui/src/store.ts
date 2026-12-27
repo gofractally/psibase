@@ -128,6 +128,18 @@ export interface VaultRecord {
      * this was kept, which is asked for a passkey as ever. One writer (`noteOpenedBy`), one reader (`opensByKey`).
      */
     byKey?: true;
+    /**
+     * THE CHECK VALUE OF THIS VAULT'S SECRET (gofractally/psibase#3461): AES-256-GCM over nothing under the state key
+     * (which comes from V), with the vault's id and the word "check" as additional data: `tag`, 16 bytes, is all such
+     * a sealing gives. IT TELLS WHETHER A SECRET HANDED IN FROM OUTSIDE IS THIS VAULT'S V WHILE THE VAULT IS LOCKED
+     * (`opensCheck`): the wrappers open only under a passkey's key, and a state is kept only once there is something
+     * to keep.
+     *
+     * Written by the opening that has V at hand (`keepCheck`): once, and never replaced. A lock leaves it. IT STAYS
+     * IN THIS RECORD: what is made of a record to be kept elsewhere (a backup file, `WrapperUnit`) reads nothing of
+     * it. Absent: no opening has written one for this vault yet, and no secret can be checked against it.
+     */
+    check?: { nonce: Uint8Array; tag: Uint8Array };
 }
 
 /** The mark of a vault that is opened with its account's secret key: read here and nowhere else. */
@@ -484,6 +496,33 @@ export const portableOf = async (id: string, v: Uint8Array, key: Uint8Array): Pr
     return new Uint8Array(
         await crypto.subtle.decrypt({ name: "AES-GCM", iv: record.portable.nonce as BufferSource, additionalData: aad(id) }, await aes(key, ["decrypt"]), record.portable.data as BufferSource),
     );
+};
+
+const checkAad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}\ncheck`);
+
+/**
+ * Keeps the check value of the vault `id` (`VaultRecord.check`) under `key`, the state key of its V (derive.ts
+ * `stateKey`). ONCE: what is kept is never replaced. SEALED BEFORE THE WRITE (`update` waits for nothing), and written
+ * only where the record has none by then. It looks at no count of locks: what it keeps opens nothing.
+ */
+export const keepCheck = async (id: string, key: Uint8Array) => {
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const tag = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: checkAad(id) }, await aes(key, ["encrypt"]), new Uint8Array(0)));
+    await update(id, (record) => (record && !record.check ? { ...record, check: { nonce, tag } } : undefined));
+};
+
+/**
+ * WHETHER `key` IS THE STATE KEY OF THE V THAT `check` WAS KEPT FOR IN THE VAULT `id`: the secret it was made from is
+ * then that vault's own. No check tells nothing: false, whatever the key.
+ */
+export const opensCheck = async (id: string, key: Uint8Array, check: VaultRecord["check"]): Promise<boolean> => {
+    if (!check) return false;
+    try {
+        await crypto.subtle.decrypt({ name: "AES-GCM", iv: check.nonce as BufferSource, additionalData: checkAad(id) }, await aes(key, ["decrypt"]), check.tag as BufferSource);
+        return true;
+    } catch {
+        return false;
+    }
 };
 
 /** The account exists and its passkey opened this vault: it is the account's from now on. */

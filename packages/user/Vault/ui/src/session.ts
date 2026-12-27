@@ -234,6 +234,20 @@ export const openWith = async (
                 // Not kept this time.
             }
         }
+        // THE CHECK VALUE OF V (gofractally/psibase#3461; store.ts `VaultRecord.check`) is kept while V is at hand: at
+        // the making, and at the next opening of a record that has none. Once, and never replaced: the write looks at
+        // the record as it is then, and what this opening read of it is looked at here only to spare the sealing. (As
+        // with P: keeping it never stops a vault from opening.)
+        if (!record?.check) {
+            const checkKey = stateKey(v, { chainId: await chainId(), account });
+            try {
+                await store.keepCheck(id, checkKey);
+            } catch {
+                // Not kept this time.
+            } finally {
+                checkKey.fill(0);
+            }
+        }
         if (!forNewAccount) await store.confirm(id);
         // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
         await store.noteOpenedBy(id, byKey);
