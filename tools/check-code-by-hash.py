@@ -460,7 +460,6 @@ MODULE_OF = ('the name is the verify service a signer module is for, the type of
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
         doc/consensus/vectors/candidate-key.json
-        doc/consensus/vectors/claim-without-service.json
         doc/consensus/vectors/claim_code_vectors.py
         doc/consensus/vectors/code-id.json
         doc/consensus/vectors/consensus-change.json
