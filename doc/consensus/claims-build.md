@@ -5458,11 +5458,32 @@ node asks them is below ("What a check costs a node").
       those tests has an event indexer, so the stored `Transact` wrote no root
       there; and no service of those tests, the stored system services among them,
       writes any member of the row but the change (`Producers`).
+      A SERVICE THAT WRITES THE ROW IS BUILT WITH THE ROW'S PRESENT FORM. A service
+      built before the row, or a header in it, gained a member reads every member it
+      knows and packs the row back without the new one: its put is the row before
+      less a member that is the node's, and it is refused, every time, in the words
+      of (1). Before the rule such a put was taken, and the state's row silently lost
+      the member. SEEN BY RUNS (x86-64 Linux): the bare `transact` the consensus
+      simulation boots its chains with (`MockTransact.wasm`, stored beside
+      `rust/node/psinode/tests/consensus_sim`) had been stored when the header had
+      no deployment root. At every change it asked for it put the row back without
+      `head.header.deploymentRoot`, the one difference between its put and the row
+      before; with the rule, 33 of the simulation's tests failed, at that put or
+      later for want of the change, and with the module built again from the same
+      source the simulation passes (128 passed, 0 failed, 2 ignored). SO WHEN THE
+      ROW GAINS A MEMBER, THE SERVICES THAT WRITE IT ARE REPLACED BEFORE THE NODE
+      THAT KNOWS THE MEMBER. A service of the new form writes the same bytes as one
+      of the old while the member is absent, so it can be in place first; one of
+      the old form, on a node that writes the member, has its every put of the row
+      refused, which for `Transact` on a chain with an event indexer is every
+      transaction. The writers are `Producers`, `Transact` and that test service.
       Tests (`tests/replaced_change.rs`):
       `a_service_writes_only_the_change_and_the_event_root_of_the_status_row` (one
       put for each member of the node's, alone and with the two a service writes
-      changed too, in a first block and in a later one; the two taken, and the
-      block's header with the root);
+      changed too, in a first block and in a later one; the row as a service built
+      before the header's last member packs it, the head's header without its
+      deployment root and nothing else changed; the two taken, and the block's
+      header with the root);
       `a_change_is_numbered_for_the_block_it_is_asked_in` (numbers of the past and of
       the future, in a first block and in a later one; block for block the producers
       in office in the state are those of a node that followed the headers);
@@ -5472,8 +5493,10 @@ node asks them is below ("What a check costs a node").
       to differ by the test's own hand, since no service can: the put is asked with
       the node's number all the same). The native node program written in C++ has
       none of the three (4.9).
-    - No service of the repository makes such a put, in any block, and none removes
-      the row. `Producers` writes
+    - No service of the repository, built from the tree as it is, makes such a put,
+      in any block, and none removes the row (a stored module of an older form did:
+      above, "A service that writes the row is built with the row's present form").
+      `Producers` writes
       the change (`consensus.next`), `Transact` the root of events of the header being
       built (`current.eventMerkleRoot`, which is the row's block header and not its
       consensus), and both hand `consensus.current` back as they read it; so does the
