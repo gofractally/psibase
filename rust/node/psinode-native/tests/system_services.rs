@@ -3207,7 +3207,7 @@ struct DecisionRow {
 }
 
 /// How a decision ended: the service's record of it (its table 5), and
-/// the data of the event that says it (`Decided`). `outcome`: 1 applied,
+/// what the event that says it (`Decided`) tells. `outcome`: 1 applied,
 /// 2 refused, 3 expired, 4 withdrawn, 5 void.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 struct DecisionEnd {
@@ -3236,7 +3236,9 @@ enum ProducersSaid {
     ),
     /// bit 1
     CandidateGone(AccountNumber),
-    /// bit 2: the number, the change, the proposer, when, open until
+    /// bit 2: the number, the change, the proposer, when, open until.
+    /// (On the wire the change is the number of its kind and its packed
+    /// bytes: `said_change`.)
     Proposed(u32, Change, AccountNumber, u32, u32),
     /// bit 3: the number, the voter, the vote
     Voted(u32, AccountNumber, u8),
@@ -3323,6 +3325,16 @@ fn producers_act(
     }
 }
 
+/// The change an event carries (`Proposed`, `Decided`): beside the
+/// number of its kind, the bytes of the packed change, which a reader of
+/// the event does not have to understand. Here they are a change this
+/// test knows, and the number is that change's.
+fn said_change(kind: u8, bytes: &[u8]) -> Change {
+    let change: Change = psio::from_pssz(bytes).expect("the bytes of a change");
+    assert_eq!(kind, change.kind(), "the number of the kind of {change:?}");
+    change
+}
+
 /// The UI events of `producers` in the block so far
 fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, ProducersSaid)> {
     bc.events
@@ -3344,14 +3356,42 @@ fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, Produce
                     ProducersSaid::CandidateGone(account)
                 }
                 4 => {
-                    let (id, change, proposer, proposed, expires) = psio::from_pssz(data).unwrap();
+                    let (id, kind, change, proposer, proposed, expires): (
+                        u32,
+                        u8,
+                        Vec<u8>,
+                        AccountNumber,
+                        u32,
+                        u32,
+                    ) = psio::from_pssz(data).unwrap();
+                    let change = said_change(kind, &change);
                     ProducersSaid::Proposed(id, change, proposer, proposed, expires)
                 }
                 8 => {
                     let (id, voter, vote) = psio::from_pssz(data).unwrap();
                     ProducersSaid::Voted(id, voter, vote)
                 }
-                16 => ProducersSaid::Decided(psio::from_pssz(data).unwrap()),
+                16 => {
+                    let (id, kind, change, outcome, yes, no, block, at): (
+                        u32,
+                        u8,
+                        Vec<u8>,
+                        u8,
+                        u8,
+                        u8,
+                        u32,
+                        u32,
+                    ) = psio::from_pssz(data).unwrap();
+                    ProducersSaid::Decided(DecisionEnd {
+                        id,
+                        change: said_change(kind, &change),
+                        outcome,
+                        yes,
+                        no,
+                        block,
+                        at,
+                    })
+                }
                 other => panic!("producers has no event of bit {other:#x}"),
             };
             (event.readers, said)
