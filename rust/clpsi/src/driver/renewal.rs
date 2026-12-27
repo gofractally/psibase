@@ -8487,8 +8487,9 @@ mod tests {
     const SHOPS_403: &str = "refused: the node refused the query (403): not yours";
     const SHOPS_401: &str = "refused: the node refused the query (401): members only";
     /// What a plugin is told of a read its service answered with a
-    /// redirect, after the address that was asked: the node client's own
-    /// words, which name the host that answered and not where it leads.
+    /// redirect, after the kind `host` and the address that was asked: the
+    /// node client's own words, which name the host that answered and not
+    /// where it leads.
     const NOT_FOLLOWED: &str = "shop.psibase.localhost redirected: a redirect is not followed";
 
     /// A SERVICE'S OWN 403 AND 401 ARE ITS WORD ABOUT THAT READ, AND
@@ -8691,13 +8692,16 @@ mod tests {
     /// 307, to a host outside the network that answers whatever reaches
     /// it 401 and writes the sign's words itself. This client follows no
     /// redirect (gofractally/psibase#3457): THE HOST OUTSIDE IS NOT
-    /// ASKED. The plugin is told that the read ended at the redirect:
-    /// the address that was asked and the host that answered, and not
-    /// where it leads. Nothing is signed; nobody is led; the read went
-    /// out once; the token held is the one it was. THE FAULT: the client
-    /// made with no word on redirects: the read is posted again where
-    /// shop's `Location` says, and what the host outside answers there
-    /// is told to the plugin as its own service's refusal.
+    /// ASKED. The plugin is told that the read ended at the redirect, AS
+    /// A FAILURE OF THE KIND `host` (the request itself came to nothing:
+    /// no answer of its service was read): the address that was asked
+    /// and the host that answered, and not where it leads. Nothing is
+    /// signed; nobody is led; the read went out once; the token held is
+    /// the one it was. THE FAULT: the client made with no word on
+    /// redirects: the read is posted again where shop's `Location` says,
+    /// and what the host outside answers there is told to the plugin as
+    /// its own service's refusal. AND: the node client's sentence handed
+    /// on with no kind, which a plugin takes for its own module's failure.
     #[tokio::test]
     async fn a_read_sent_on_to_a_host_outside_ends_at_the_redirect_and_nothing_is_signed() {
         let takes = Takes::of(&[OLD, GIVEN]);
@@ -8718,7 +8722,7 @@ mod tests {
             ),
             (
                 Err(format!(
-                    "error following redirect for url (http://shop.psibase.localhost:{port}/graphql): {NOT_FOLLOWED}"
+                    "host: error following redirect for url (http://shop.psibase.localhost:{port}/graphql): {NOT_FOLLOWED}"
                 )),
                 0,
                 0,
