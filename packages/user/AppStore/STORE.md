@@ -233,8 +233,11 @@ approves (a staged transaction the producers accept).
   says "On every dock".
 - `remove` of a pre-added app writes one row that hides it for that
   account; `add` deletes that row. Nothing else is written.
-- The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`,
-  `contacts`, `favor`, `invite`. Installing the package sends `appstore.initPreAdded(apps)`,
+- The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`.
+  The base system pre-adds no app it does not have: each of the five is
+  the account of a package the store needs, so it is on every chain that
+  has the store. A network with more apps sets its own list
+  (`setPreAdded`). Installing the package sends `appstore.initPreAdded(apps)`,
   which keeps that list ONLY where no list was ever set: installing the
   package again (an upgrade) leaves the network's own list as it is.
 

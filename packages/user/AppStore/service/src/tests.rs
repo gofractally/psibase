@@ -1579,12 +1579,10 @@ fn installing_the_store_again_keeps_the_networks_list_the_listings_what_was_adde
     assert_eq!(names(&chain, ""), ["pkgapp", "todo"]);
 
     // WHAT INSTALLING THE PACKAGE AGAIN SENDS: its postinstall, as the store's account.
-    let package_list: Vec<AccountNumber> = [
-        "tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite",
-    ]
-    .iter()
-    .map(|name| AccountNumber::from_exact(name).unwrap())
-    .collect();
+    let package_list: Vec<AccountNumber> = ["tokens", "ipfs", "appstore", "profiles", "vserver"]
+        .iter()
+        .map(|name| AccountNumber::from_exact(name).unwrap())
+        .collect();
     Wrapper::push_from(&chain, STORE)
         .initPreAdded(package_list.clone())
         .get()?;
@@ -1653,10 +1651,7 @@ fn the_first_install_sets_the_packages_own_pre_added_list(
         .iter()
         .map(|app| app.to_string())
         .collect();
-    assert_eq!(
-        names,
-        ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite"]
-    );
+    assert_eq!(names, ["tokens", "ipfs", "appstore", "profiles", "vserver"]);
     Ok(())
 }
 
@@ -1780,9 +1775,7 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
     );
     assert_eq!(
         ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
-        serde_json::json!([
-            "tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite"
-        ])
+        serde_json::json!(["tokens", "ipfs", "appstore", "profiles", "vserver"])
     );
 
     // THE APPS EVERYBODY HAS CHANGE: every account's list did, with no act
