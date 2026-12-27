@@ -135,7 +135,9 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 - So `kvPut` returns: a size >= 0 (a row was there), -1 (no row was there), -2 (not known).
 
 ### Unchanged
-`kvRemove`, `kvOpen`, `kvOpenAt`, `kvClose`, `exportHandles`; a stated maximum of open handles.
+`kvRemove`, `kvOpen`, `kvOpenAt`, `kvClose`, `exportHandles`.
+An instance's table holds at most `MAX_OPEN_HANDLES = 64` entries: the open or the import
+that would make a 65th is refused `Too many database handles` (cause `limit`).
 
 ## 3. Calls between services
 
@@ -447,7 +449,7 @@ wasm resources; an engine-level range removal; signature checks as host function
 ## 15. Not yet pinned
 
 Numbers (`status: proposed` in the table): `SCAN_ROW`, `REMOVE_ROW`,
-`MAX_REMOVE_ROWS`, `MAX_ARGS_BYTES`, the handle limit.
+`MAX_REMOVE_ROWS`, `MAX_ARGS_BYTES`.
 
 Forms the table states, agreed between the two nodes' lines (2026-12-12):
 1. `getResult(dest, destSize, offset)` returns i64 (it follows section 1).

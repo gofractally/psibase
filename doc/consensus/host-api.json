@@ -58,8 +58,8 @@
    "status": "proposed"
   },
   "MAX_OPEN_HANDLES": {
-   "value": null,
-   "status": "proposed"
+   "value": 64,
+   "status": "set"
   },
   "MAX_FILE_READ": {
    "value": 8388608,
