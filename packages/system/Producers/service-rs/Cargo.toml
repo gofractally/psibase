@@ -8,6 +8,14 @@ version = "0.29.0"
 edition = "2021"
 publish = false
 
+[package.metadata.psibase]
+# The stack, in bytes: what the linker of the module is told (cargo-psibase
+# reads this key), so the module is the same from whatever directory it is
+# built. One page of memory to start with, as the C++ system services have:
+# the stack is 16 KiB and lies first in memory, below the data, so running
+# out of it traps.
+stack-size = 16384
+
 [dependencies]
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase = { path = "../../../../rust/psibase", version = "0.29.0" }

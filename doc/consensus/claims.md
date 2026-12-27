@@ -756,8 +756,12 @@ these, reachable or not:
 
 - the value type f32 (the byte 0x7D), f64 (0x7C) or v128 (0x7B), wherever a value type is
   written: a parameter or a result of a function type, whether or not a function has the
-  type; a global; a local; the type of a block, a loop or an `if`; the type of a `select`
-  that states one;
+  type; a global; the type of a group of locals; the type of a block, a loop or an `if`;
+  the type of a `select` that states one. (A function's body writes its locals as groups,
+  each a count and a type, and a group writes its type WHATEVER ITS COUNT, the count 0
+  among them: a body with a group of no locals of f32, the bytes `01 00 7D` where it
+  states its locals, gives its function no local and is refused all the same. The rule
+  goes by the type that is written, not by the locals a function has);
 - an operator of floats, which is every operator that takes or gives an f32 or an f64: the
   one-byte operators 0x2A and 0x2B (the loads), 0x38 and 0x39 (the stores), 0x43 and 0x44
   (the constants), 0x5B to 0x66 (the comparisons), 0x8B to 0xA6 (the arithmetic), 0xA8 to
@@ -769,7 +773,18 @@ these, reachable or not:
 THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS, AND TAKES NOTHING FROM A
 CUSTOM SECTION. Of the value types that admission admits it refuses those three and no
 other: i32, i64 and the two reference types, funcref (the byte 0x70) and externref
-(0x6F), are written wherever a value type is. And no name of a feature is read anywhere,
+(0x6F), are written wherever a value type is. A reference type is written in places that
+take no other type too (the type of a table's elements, the type an element segment
+states, the type `ref.null` is the null of), and there, as in the operators of
+references and of tables that admission admits (none of those is one of the 76, none has
+the prefix 0xFD or 0xFE), the rule finds nothing. (The four atomic operators of tables
+that the engine knows, above, do take or give a reference under the prefix 0xFE. A module
+that holds one is refused by admission, before this rule is asked of it, and the rule's
+own words are of every operator of that prefix.) The bound on references is ADMISSION's,
+which asks it of every code by
+rules of its own that are not this rule: a table is of funcref alone, so is an
+element segment that is put into a table, and a `select` that states no type
+takes no reference. And no name of a feature is read anywhere,
 by this rule or by admission: of the custom section `target_features`, in which a
 toolchain lists the features a module was built to use, admission reads the section's
 name and passes over the rest. So a module whose list names `simd128` and that holds no
@@ -785,11 +800,14 @@ alone. And it reads ONE section in which a module says of itself what it is buil
 `psizam.execution`, the profile the module is to be run under. A module with a section
 of that name is refused unless the content of every such section is one or more copies
 of one profile that the node knows, and it is then held to more than a module without
-one: exactly one memory, of one page and stated never to be more, and no load or store
-at an offset above 65,535. These are admission's rules for every code, a service's and a
-claim's alike, and this document does not state them:
-`rust/node/psizam/NOTES-admission.md`, 3.3 and 4.2, does, and `NOTES-engine.md` beside
-it, 8.2, says how the engine runs such a module.
+one: exactly one memory, of one page and stated never to be more, and no offset above
+65,535 in any operator that is written with an offset into memory (every load and every
+store, the vector operators that read or write memory, and every atomic operator but the
+fence, which is written with none). These are admission's rules for every code, a
+service's and a claim's alike, and this document does not state them:
+`rust/node/psizam/NOTES-admission.md` does, in 3.2 (the limit of a custom section's
+name), 3.3 and 4.2, and `NOTES-engine.md` beside it, 8.2, says how the engine runs such
+a module.
 
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
@@ -799,14 +817,21 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 89 modules by their bytes, each
+between nodes, the refusal is. (`vectors/claim-code.json`: 110 modules by their bytes, each
 admitted as code, and what the rule says of each: the three types in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
-function has), the operators at the ends of each range above and those just outside them,
+function has), each of the three as the type of a group of no locals, refused,
+the operators at the ends of each range above and those just outside them,
 two of each prefix, a module of integers alone (an integer type as a parameter, a result,
 a local, a global and the result of a block), each of i32 and i64 in each of the other
-four places, admitted, each of funcref and externref in each of the nine, admitted, and a
+four places, admitted, each of funcref and externref in each of the nine, admitted,
+funcref where no value type is written (a table of funcref; an element segment that
+writes that type, with the flags 5, 6 and 7) and the operators of references (`ref.null`
+of funcref, `ref.is_null`, `ref.func`, `table.get`, `table.set`, each alone and all
+reached in one module), admitted, the other operators of tables (`table.init`,
+`elem.drop`, `table.copy`, `table.grow`, `table.size`, `table.fill` and `call_indirect`,
+each alone and all reached in one module), admitted, and a
 module whose feature list names `simd128` and that holds no vector operator and no
 vector type, which is admitted.) With this rule nothing that code
 named by its id may hold can tell the engine's float profiles apart (section 6). A shared
@@ -1109,7 +1134,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 89 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 110 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

@@ -6,8 +6,9 @@
 //! ([`admit_for_a_claim`]), what admission admits is refused if it holds
 //!
 //! * the value type f32, f64 or v128, wherever a value type is written: in
-//!   a function type, a global, a local, the type of a block, a loop or an
-//!   if, a `select` with a type;
+//!   a function type, a global, a group of locals (whatever its count, the
+//!   count 0 among them), the type of a block, a loop or an if, a `select`
+//!   with a type;
 //! * an operator of floats: the one-byte operators 0x2A, 0x2B, 0x38, 0x39,
 //!   0x43, 0x44, 0x5B to 0x66, 0x8B to 0xA6, 0xA8 to 0xAB and 0xAE to 0xBF,
 //!   and 0xFC 0 to 7;
@@ -413,6 +414,60 @@ fn a_shared_memory_and_an_imported_global_are_in_no_code_at_all() {
     }
 }
 
+/// WHERE A REFERENCE TYPE AND NO OTHER IS WRITTEN, ADMISSION IS NARROWER
+/// THAN THE RULE, FOR EVERY CODE. The rule finds nothing in funcref or in
+/// externref wherever a VALUE type is written. Admission, by rules of its
+/// own that are asked of a service's code too, refuses a table of externref
+/// (a table is of funcref), an element segment of externref that is put
+/// into a table, and a `select` that states no type and is given
+/// references. Each is refused in admission's words under each of its four
+/// rules, as code and for a claim alike. The document says so
+/// (`claims.md`, section 7), and none of the three is a case of the vector
+/// file, whose every module admission admits: this test is where they are
+/// held.
+#[test]
+fn a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code_at_all() {
+    let cases: [(&str, Stage, &str); 3] = [
+        (
+            "(module (table 1 externref))",
+            Stage::Declarations,
+            "native WASM requires a funcref table",
+        ),
+        (
+            "(module (table 1 funcref) (elem (table 0) (i32.const 0) externref (ref.null extern)))",
+            Stage::Parser,
+            "type mismatch: type mismatch",
+        ),
+        (
+            "(module (func (drop (select (ref.null func) (ref.null func) (i32.const 0)))))",
+            Stage::Parser,
+            "type mismatch: type mismatch",
+        ),
+    ];
+    let options = VmOptions::default();
+    for (text, stage, words) in cases {
+        let wasm = assemble(text);
+        for scope in [Scope::Chain, Scope::DebugChain, Scope::Local, Scope::Module] {
+            for refusal in [
+                admit_with(&wasm, &options, 0, scope).unwrap_err(),
+                admit_for_a_claim(&wasm, &options, 0, scope).unwrap_err(),
+            ] {
+                assert_eq!((refusal.stage, &*refusal.reason), (stage, words), "{text}");
+            }
+        }
+    }
+    // (and what each is beside: the table of funcref, the same segment of
+    // funcref, the same `select` with its type stated, each admitted as
+    // code and for a claim)
+    for text in [
+        "(module (table 1 funcref))",
+        "(module (table 1 funcref) (elem (table 0) (i32.const 0) funcref (ref.null func)))",
+        "(module (func (drop (select (result funcref) (ref.null func) (ref.null func) (i32.const 0)))))",
+    ] {
+        assert_eq!(found_in(text, &assemble(text)), None, "{text}");
+    }
+}
+
 /// ADMISSION'S OWN REFUSAL COMES FIRST: the rule is asked of what admission
 /// admitted, so code that admission refuses is refused in admission's
 /// words for a claim too, whatever else it holds.
@@ -566,7 +621,9 @@ fn vector_cases() -> Vec<Case> {
 /// words where the file says that: each of the three types as a parameter,
 /// a result, a local, a global, the result of a block, of a loop and of an
 /// `if`, the type of a `select` that states one, and a parameter of a
-/// function type that no function has; the operators at each end of each
+/// function type that no function has; each of the three as the type of a
+/// group of NO locals, refused, so the rule goes by the type a body writes
+/// and not by the locals a function has; the operators at each end of each
 /// range of the rule's numbers, and the operator just outside each end
 /// (0xA7 among them); two operators of the prefix 0xFD and two of the
 /// prefix 0xFE; a module of integers alone, with an integer type as a
@@ -574,7 +631,15 @@ fn vector_cases() -> Vec<Case> {
 /// of i32 and i64 in each of the other four places, accepted, so what is
 /// refused there is the type and not the place; each of funcref and
 /// externref in each of the nine places, accepted, so the types that code
-/// named by its id may write are not the two integer types alone; and a
+/// named by its id may write are not the two integer types alone; funcref
+/// where no value type is written (a table of funcref, an element segment
+/// that writes that type, with the flags 5, 6 and 7) and the operators of
+/// references (`ref.null` of funcref, `ref.is_null`, `ref.func`,
+/// `table.get`, `table.set`, each alone and all reached in one module),
+/// accepted; the other operators of tables (`table.init`, `elem.drop`,
+/// `table.copy`, `table.grow`, `table.size`, `table.fill` and
+/// `call_indirect`, each alone and all reached in one module), accepted;
+/// and a
 /// module whose custom section `target_features` names `simd128` and that
 /// holds no vector operator and no vector type, which is accepted: the rule
 /// goes by what a module holds and takes nothing from a custom section,
