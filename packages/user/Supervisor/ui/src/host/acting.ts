@@ -144,13 +144,19 @@ export const stackVerdict = (own: Read<string | undefined>, rungs: readonly Read
 /**
  * WHERE A CLIENT PLUGIN'S TRANSACTION GOES. `told`: the plugin that made it was told a role account (so what it
  * packed names that account). `dock`: what the dock answered when asked whether a role is in use (undefined: it did
- * not answer).
+ * not answer, or nobody was asked). `under`: the frame that would sign is that of AN APP'S PAGE UNDER THE DOCK
+ * (./origin.ts `underDock`: the page came to a frame of its own while the dock shows it).
  *   "sign"     no role anywhere: signed with the person's key, as ever
  *   "dock"     the dock unwinds it through the role's auth service (`wrap`); nothing is signed here
  *   "nothing"  the two disagree, or the dock did not answer for a plugin that was told a role: NOTHING is sent.
  *              What a plugin made as a role never reaches the vault with the person's key as if it were the role's.
+ *              AND UNDER THE DOCK, WHERE THE DOCK DID NOT ANSWER (gofractally/psibase#2935): there the person's key
+ *              signs for a page's plugin ONLY ON THE DOCK'S WORD THAT NO ROLE IS IN USE. A check that guards whose key
+ *              signs fails closed: a dock that says nothing may be showing a role, and the page chose this frame.
+ * (A page at its own address has no dock above it: `under` false, nobody is asked, and it signs as ever.)
  */
-export const whereItGoes = (told: boolean, dock: boolean | undefined): "sign" | "dock" | "nothing" => (told ? (dock === true ? "dock" : "nothing") : dock === true ? "nothing" : "sign");
+export const whereItGoes = (told: boolean, dock: boolean | undefined, under: boolean): "sign" | "dock" | "nothing" =>
+    told ? (dock === true ? "dock" : "nothing") : dock === true || (under && dock === undefined) ? "nothing" : "sign";
 
 /** How a host is named among the frame's hosts and among the shared workers: one for each (user, told). */
 export const hostKey = (user: string, told: string | undefined): string => (told ? `${user}>${told}` : user);

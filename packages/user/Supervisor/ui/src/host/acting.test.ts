@@ -68,14 +68,22 @@ describe("who an app's plugin is told it runs as, while a role is in use", () =>
         expect(mayBeTold([])).toBe(false);
     });
     it("what a plugin made as a role goes to the dock's unwinding or nowhere: never to the person's key", () => {
-        expect(whereItGoes(false, false)).toBe("sign");
-        expect(whereItGoes(false, undefined)).toBe("sign");
-        expect(whereItGoes(true, true)).toBe("dock");
-        // THE FAULT THIS HOLDS: a transaction a plugin made as the role, signed with the person's key.
-        expect(whereItGoes(true, false)).toBe("nothing");
-        expect(whereItGoes(true, undefined)).toBe("nothing");
-        // (A page from before the role was entered: its plugin named the person; the dock would send it as the role.)
-        expect(whereItGoes(false, true)).toBe("nothing");
+        // (Wherever the frame is: under the dock, or not.)
+        for (const under of [false, true]) {
+            expect(whereItGoes(false, false, under)).toBe("sign");
+            expect(whereItGoes(true, true, under)).toBe("dock");
+            // THE FAULT THIS HOLDS: a transaction a plugin made as the role, signed with the person's key.
+            expect(whereItGoes(true, false, under)).toBe("nothing");
+            expect(whereItGoes(true, undefined, under)).toBe("nothing");
+            // (A page from before the role was entered: its plugin named the person; the dock would send it as the role.)
+            expect(whereItGoes(false, true, under)).toBe("nothing");
+        }
+    });
+    it("no answer from the dock, UNDER THE DOCK: nothing is sent (the person's key signs there only on the dock's word that no role is in use); with no dock above nobody was asked, and it is signed as ever", () => {
+        // THE FAULT THIS HOLDS (#2935): a page the dock shows in a role goes to a frame of its own, the dock's answer
+        // does not come in time, and the page's transaction is signed with the person's key.
+        expect(whereItGoes(false, undefined, true)).toBe("nothing");
+        expect(whereItGoes(false, undefined, false)).toBe("sign");
     });
 });
 
