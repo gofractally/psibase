@@ -273,13 +273,26 @@ export const signedOutHere = async (account: string): Promise<void> => {
  * a key kept with NO epoch (the cookie could not be written when it was kept: nothing says it was kept since the
  * account last left), and an epoch that CANNOT BE READ NOW (no cookie: "missing counts as behind", epoch.ts). Either
  * costs one use of the passkey and gives nothing away.
+ *
+ * THE SAME IS ASKED OF A VAULT THAT IS OPEN, by the epoch its opening was stamped with (store.ts `Cache.epoch`;
+ * `forgetStaleKeys`): there is no second rule.
  */
 export const keptStands = (keptAt: number | undefined, now: number | undefined): boolean => keptAt !== undefined && now !== undefined && now <= keptAt;
 
 /**
- * FORGETS EVERY ACCOUNT'S SIGNING KEY KEPT HERE THAT NO LONGER STANDS (`keptStands`, by `epochs`: each account's
- * present epoch as the caller read it), AND LOCKS THAT ACCOUNT'S VAULT HERE: the passkey is what brings both back.
- * The accounts whose key went.
+ * LOCKS EVERY VAULT THAT IS OPEN HERE AND WAS OPENED AT AN EPOCH THAT NO LONGER STANDS, FORGETS EVERY ACCOUNT'S SIGNING
+ * KEY KEPT HERE THAT NO LONGER STANDS, AND LOCKS THAT ACCOUNT'S VAULT HERE: the passkey is what brings each back. ONE
+ * QUESTION FOR BOTH (`keptStands`, by `epochs`: each account's present epoch as the caller read it). The accounts
+ * whose vault was locked or whose key went, each named once.
+ *
+ * THE VAULTS FIRST, BY THEIR STAMPS ALONE (store.ts `lockOpenedBefore`; gofractally/psibase#3475), whatever chain each
+ * was made for and WHETHER OR NOT A KEY IS KEPT BESIDE IT: an account whose vault was opened by the vault's own unlock
+ * has no key here, and its vault stayed open after a sign-out that did not reach this storage. That part asks nothing
+ * of the network, and it is done whatever becomes of the keys' part after it: a sign-out's lock does not wait for the
+ * network. A vault with no stamp (open since before one was kept) does not stand, as a key with none does not; nor
+ * does one whose account's epoch is not read now (its cookie is gone). THEN THE KEYS: a key that fell locks its
+ * account's vault as before, whatever that vault's stamp says; where the vault was locked a moment ago for its stamp,
+ * that lock finds it locked and only its count goes up once more (store.ts `lock`).
  *
  * FOR EVERY PAGE OF THE VAULT, AS IT STARTS (own-page.ts), and for the page that hands an account's keys on, at the
  * moment it does (enter/page.ts). Why every page (gofractally/psibase#3190): where a browser keeps the vault's frames
@@ -287,8 +300,9 @@ export const keptStands = (keptAt: number | undefined, now: number | undefined):
  * epoch, which is all that crosses, and the key lay here, sealed and of use to no page, until the one page that
  * looked at the epoch was next opened FOR THAT ACCOUNT. Now it goes when any page of the vault is next opened.
  *
- * Only the keys of accounts on this chain: a key a caller handed in (it names no account) and what is kept for
- * another chain are not looked at. Where nothing is kept the chain is not asked which it is.
+ * Only the keys of accounts on this chain: a key a caller handed in (it names no account) and a key kept for another
+ * chain are not looked at. Where no key is kept the chain is not asked which it is; where one is and the chain does
+ * not answer, the keys' part ends there with that failure, the vaults' part done.
  *
  * A KEY THAT WAS BROUGHT IN FOR AN ACCOUNT at the sign-in page (`broughtFor`) is asked the same of each account it
  * names, by the epoch it was brought in at: where ONE of them no longer stands the record goes, and that account is
@@ -296,10 +310,10 @@ export const keptStands = (keptAt: number | undefined, now: number | undefined):
  * account's own key too goes without that account having left.
  */
 export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
+    const gone = [...new Set(await store.lockOpenedBefore((account, openedAt) => keptStands(openedAt, epochs[account])))];
     const ids = await store.idsWith("key:");
-    if (!ids.length) return [];
+    if (!ids.length) return gone;
     const chain = bytesToHex(await chainId());
-    const gone: string[] = [];
     for (const id of ids) {
         const kept = await store.getRecord<Kept>(id);
         const fallen = broughtOf(kept).filter((b) => !keptStands(b.epoch, epochs[b.account]));

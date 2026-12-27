@@ -60,10 +60,14 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-/** `account`'s vault here, opened with its passkey, and its signing key kept at `epoch` (none: kept with no epoch). */
+/**
+ * `account`'s vault here, opened with its passkey, and its signing key kept, BOTH AT `epoch`, as the unlock that signs
+ * an account in stamps both by one rule (passkey/ops.ts `stampOf`). None: each with no epoch, an opening and a key
+ * from before either was stamped.
+ */
 const signedIn = async (account: string, secret: number, epoch?: number) => {
     const k = passkey(secret, account);
-    await session.openWith(account, k.key, k.credentialId, false, false, false, k.p);
+    await session.openWith(account, k.key, k.credentialId, false, false, false, k.p, false, { locks: 0, ...(epoch === undefined ? {} : { stamp: () => epoch }) });
     await keystore.keepAccountKey(account, signing(), epoch);
 };
 /** The names of the signing-key records in the storage, by the account each is kept for ("": none named). */
@@ -152,6 +156,15 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(await session.stateOf("carol")).toBe("unlocked");
     });
 
+    it("A KEY THAT FELL LOCKS ITS ACCOUNT'S VAULT WHATEVER THE VAULT'S OWN STAMP SAYS: the vault was opened again at the account's present epoch (its opening stands), and the key beside it was kept before", async () => {
+        await signedIn("bob", 0x2a, 3);
+        const k = passkey(0x2a, "bob");
+        await session.openWith("bob", k.key, k.credentialId, false, false, false, k.p, false, { locks: 0, stamp: () => 4 });
+        expect(await keystore.forgetStaleKeys({ bob: 4 })).toEqual(["bob"]);
+        expect(keysKept()).toEqual([]);
+        expect(await session.stateOf("bob")).toBe("locked");
+    });
+
     it("ONLY ACCOUNTS' KEYS ON THIS CHAIN: a key a caller handed in (it names no account) and a key kept for another chain are not touched", async () => {
         await signedIn("bob", 0x2a, 3);
         const given = { id: "key:given", iv: new Uint8Array(12), data: new Uint8Array(4) };
@@ -197,7 +210,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
 
     it("THE RECORD IS ANOTHER ACCOUNT'S OWN KEY TOO (derived from that account's passkey): it goes with the account it was brought in for, and NO VAULT IS LOCKED FOR THAT: the owner's vault is as it was", async () => {
         const k = passkey(0x2a, "alice");
-        await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p);
+        await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p, false, { locks: 0, stamp: () => 3 });
         const key = signing();
         await keystore.keepAccountKey("alice", { curve: key.curve, secret: key.secret.slice() }, 3);
         await brought("bob", 5, key);

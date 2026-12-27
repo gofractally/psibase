@@ -500,3 +500,58 @@ describe("A STATE THAT ANOTHER WRITER KEEPS REPLACING (store.ts `editContents`):
         });
     });
 });
+
+// The account's epoch an open vault is held to (store.ts `Cache.epoch`) is never carried across a wait, to be written
+// back or to lock by.
+describe("AN OPENING'S STAMP IS READ INSIDE THE RECORD'S OWN TRANSACTION, where it is judged and where it is written again (gofractally/psibase#3475)", () => {
+    /** Alice's vault in storage that is emptied first: made by her passkey and open, its opening stamped with the epoch `at`. `fresh`: the passkey was just used for the vault's page. */
+    const openedAt = async (at: number, fresh = false) => {
+        reads = undefined;
+        rows.clear();
+        const k = passkey(OWN);
+        await session.openWith("alice", k.key, k.credentialId, fresh, false, false, k.p, false, { locks: 0, stamp: () => at });
+    };
+    /** The stamp of the opening as the storage keeps it; none for a vault that is locked. */
+    const stamp = () => {
+        const { cache } = record()!;
+        return cache?.epoch;
+    };
+    /** ANOTHER TAB OPENED THE VAULT ANEW AT THE EPOCH `at` by the time alice's record is read for the `nth` time from now: the record is stamped so as that read is about to be made. How often it was read, asked afterwards. */
+    const openedAnewBy = (nth: number, at: number) => {
+        let seen = 0;
+        reads = (id) => {
+            if (id !== ID || ++seen !== nth) return;
+            const { cache, ...rest } = record()!;
+            rows.set(ID, { ...rest, cache: Object.assign({}, cache, { epoch: at }) });
+        };
+        return () => {
+            reads = undefined;
+            return seen;
+        };
+    };
+    /** A page's sweep, alice's epoch being `now` (store.ts `lockOpenedBefore`, with the rule its caller hands it: keystore.ts `keptStands`). */
+    const sweep = (now: number) => store.lockOpenedBefore((_account, at) => keystore.keptStands(at, now));
+
+    it("A PAGE'S SWEEP (`lockOpenedBefore`) looks at the record with no write, then again inside the write that locks. THE VAULT WAS OPENED ANEW IN ANOTHER TAB BETWEEN THE TWO, at the present epoch: it is judged by that opening, not locked for the one read before it, and nobody is named. With no other tab the opening that fell is locked", async () => {
+        await openedAt(3);
+        const read = openedAnewBy(2, 4);
+        const named = await sweep(4);
+        expect({ named, read: read(), open: await isOpen(), stamp: stamp() }).toEqual({ named: [], read: 2, open: true, stamp: 4 });
+        await openedAt(3);
+        expect({ named: await sweep(4), open: await isOpen() }).toEqual({ named: ["alice"], open: false });
+    });
+
+    it("A PHRASE IS BROUGHT IN, which keeps the same opening again (`importPhrase`, `rememberAgain`). THE VAULT WAS OPENED ANEW IN ANOTHER TAB, at a later epoch, BY THE TIME THAT KEEPING WRITES: the opening keeps the stamp it has then, and none that was read before the sealing is written back over it. With no other tab it keeps its own", async () => {
+        const bring = () => session.importPhrase("alice", "notes", `${IMPORTED}one`, PHRASE);
+        // (The keeping's write is the last reading the import makes of the record.)
+        const last = await readsOf(() => openedAt(3, true), bring);
+        expect(last).toBeGreaterThan(2);
+        await openedAt(3, true);
+        const read = openedAnewBy(last, 4);
+        await bring();
+        expect({ read: read(), open: await isOpen(), stamp: stamp() }).toEqual({ read: last, open: true, stamp: 4 });
+        await openedAt(3, true);
+        await bring();
+        expect({ open: await isOpen(), stamp: stamp() }).toEqual({ open: true, stamp: 3 });
+    });
+});
