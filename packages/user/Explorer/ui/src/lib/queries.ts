@@ -3,11 +3,9 @@ import type {
     BlockRecord,
     Connection,
     ConsensusChanges,
-    ConsensusData,
     EventRootBlocks,
     BlockMerkleEvents,
     MerkleEventsUnavailable,
-    Producer,
     TimeGaps,
 } from "./types";
 
@@ -135,76 +133,99 @@ export const fetchBlockMerkleEvents = async (
 
 // ---------------------------------------------------------------------------
 // Producers
+//
+// The Producers app's query side answers these to an account that is signed
+// in and refuses anybody else, in words ("not authorized: sign in to read the
+// producers"): the pages ask only when somebody is signed in
+// (hooks/use-producers-info.ts) and say so where the list would be.
+//
+// Each question is one line of text, held to its answer by that service's own
+// test (packages/system/Producers/query-service/src/tests.rs, Q18): when one
+// changes here it changes there.
 // ---------------------------------------------------------------------------
 
 export interface CandidateInfo {
     account: string;
     endpoint: string;
-    claim: { service: string; rawData: string };
+}
+
+/** A producer of a set: its account, and the service that checks its block key ("": it has no key). */
+export interface Seat {
+    name: string;
+    keyService: string;
 }
 
 export interface ProducersInfo {
-    producers: Producer[];
-    nextProducers: Producer[];
-    consensus: ConsensusData;
-    nextConsensus: ConsensusData | null;
+    producers: Seat[];
+    /** The set that waits to come into force; none when no change is in progress. */
+    nextProducers: Seat[];
+    /** The block the change in progress was announced in. */
     jointStart: number | null;
-    mode: "CFT" | "BFT" | "unknown";
+    mode: "CFT" | "BFT";
     nextMode: "CFT" | "BFT" | null;
 }
 
-const consensusMode = (c: ConsensusData | null | undefined) =>
-    c?.cft ? "CFT" : c?.bft ? "BFT" : null;
+interface SetAnswer {
+    bft: boolean;
+    producers: { account: string; keyService: string }[];
+}
+
+const seatsOf = (set: SetAnswer): Seat[] =>
+    set.producers.map((seat) => ({ name: seat.account, keyService: seat.keyService }));
+const modeOf = (set: SetAnswer) => (set.bft ? "BFT" : "CFT");
 
 export const fetchProducersInfo = async (): Promise<ProducersInfo> => {
-    const data = await graphqlAuth<{
-        producers: Producer[];
-        nextProducers: Producer[];
-        consensus: ConsensusData;
-        nextConsensus: ConsensusData | null;
-        jointStart: number | null;
+    const { network } = await graphqlAuth<{
+        network: SetAnswer & { pending: (SetAnswer & { sinceBlock: number }) | null };
     }>(
         explorer.producers.graphql,
-        `{
-            producers { name auth { service rawData } }
-            nextProducers { name auth { service rawData } }
-            consensus {
-                ... on CftConsensus { cft: producers { name } }
-                ... on BftConsensus { bft: producers { name } }
-            }
-            nextConsensus {
-                ... on CftConsensus { cft: producers { name } }
-                ... on BftConsensus { bft: producers { name } }
-            }
-            jointStart
-        }`,
+        `{ network { bft producers { account keyService } pending { sinceBlock bft producers { account keyService } } } }`,
     );
+    const { pending } = network;
     return {
-        ...data,
-        mode: consensusMode(data.consensus) ?? "unknown",
-        nextMode: consensusMode(data.nextConsensus),
+        producers: seatsOf(network),
+        nextProducers: pending ? seatsOf(pending) : [],
+        jointStart: pending ? pending.sinceBlock : null,
+        mode: modeOf(network),
+        nextMode: pending ? modeOf(pending) : null,
     };
 };
 
+/** Those of `names` that are candidates, in the order asked: one question a name, each when the one before it has come. */
 export const fetchCandidates = async (
     names: string[],
 ): Promise<CandidateInfo[]> => {
-    if (names.length === 0) return [];
-    const data = await graphqlAuth<{ candidatesInfo: CandidateInfo[] }>(
-        explorer.producers.graphql,
-        `{ candidatesInfo(names: [${names.map(gqlString).join(",")}]) {
-            account endpoint claim { service rawData }
-        } }`,
-    );
-    return data.candidatesInfo;
+    const found: CandidateInfo[] = [];
+    for (const name of names) {
+        const data = await graphqlAuth<{ candidate: CandidateInfo | null }>(
+            explorer.producers.graphql,
+            `{ candidate(account: "${name}") { account endpoint } }`,
+        );
+        if (data.candidate) found.push(data.candidate);
+    }
+    return found;
 };
 
+/**
+ * Every candidate. The service gives 100 at most and the account to ask the
+ * next page after: each page is asked when the one before it has come, until
+ * it says none is after it.
+ */
 export const fetchAllCandidates = async (): Promise<CandidateInfo[]> => {
-    const data = await graphqlAuth<{ allCandidates: Connection<CandidateInfo> }>(
-        explorer.producers.graphql,
-        `{ allCandidates(first: 200) { edges { node { account endpoint claim { service rawData } } } } }`,
-    );
-    return data.allCandidates.edges.map((e) => e.node);
+    type Page = { candidates: { candidates: CandidateInfo[]; next: string | null } };
+    const all: CandidateInfo[] = [];
+    let after: string | null = null;
+    for (;;) {
+        const page: Page = await graphqlAuth<Page>(
+            explorer.producers.graphql,
+            after === null
+                ? `{ candidates(first: 100) { candidates { account endpoint } next } }`
+                : `{ candidates(first: 100, after: "${after}") { candidates { account endpoint } next } }`,
+        );
+        all.push(...page.candidates.candidates);
+        after = page.candidates.next;
+        if (after === null) return all;
+    }
 };
 
 // ---------------------------------------------------------------------------

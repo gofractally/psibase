@@ -16,7 +16,8 @@ import {
     formatNumber,
     formatSeconds,
 } from "@/lib/format";
-import { fetchNetworkName, fetchProducersInfo } from "@/lib/queries";
+import { useProducersInfo } from "@/hooks/use-producers-info";
+import { fetchNetworkName } from "@/lib/queries";
 import { useLiveChain } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
@@ -36,11 +37,10 @@ export const DashboardPage = () => {
     const state = useLiveChain();
     const { blocks, head, stats, status } = state;
 
-    const { data: producersInfo } = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
-        refetchInterval: 15_000,
-    });
+    const {
+        query: { data: producersInfo },
+        nobody,
+    } = useProducersInfo({ refetchInterval: 15_000 });
     const { data: networkName } = useQuery({
         queryKey: ["branding", "name"],
         queryFn: fetchNetworkName,
@@ -154,7 +154,9 @@ export const DashboardPage = () => {
                         sub={
                             producersInfo
                                 ? `${producersInfo.mode} consensus · ${activeProducers} active in window`
-                                : "loading consensus…"
+                                : nobody
+                                  ? `${activeProducers} active in window · sign in to see the set`
+                                  : "loading consensus…"
                         }
                     />
                     <StatCard

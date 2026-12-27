@@ -5,13 +5,15 @@ import { Link } from "react-router-dom";
 import type { ConsensusChange } from "@/lib/types";
 
 import { formatClock, formatNumber } from "@/lib/format";
-import { fetchConsensusChanges, fetchProducersInfo } from "@/lib/queries";
+import { useProducersInfo } from "@/hooks/use-producers-info";
+import { fetchConsensusChanges } from "@/lib/queries";
 import { useHead } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
 import { DocLabel } from "@/components/doc-link";
 import { EmptyState } from "@/components/empty-state";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
+import { ProducersSignIn } from "@/components/producers-sign-in";
 import { ScanRange } from "@/components/scan-range";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
@@ -41,9 +43,7 @@ export const ConsensusPage = () => {
     const [before, setBefore] = useState<number | undefined>(undefined);
     const [showTerms, setShowTerms] = useState(true);
 
-    const producers = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
+    const { query: producers, nobody } = useProducersInfo({
         refetchInterval: 15_000,
     });
     const found = useQuery({
@@ -84,7 +84,9 @@ export const ConsensusPage = () => {
                     sub={
                         info
                             ? `${info.producers.length} producer${info.producers.length === 1 ? "" : "s"}`
-                            : "loading…"
+                            : nobody
+                              ? "sign in to see"
+                              : "loading…"
                     }
                 />
                 <StatCard
@@ -127,55 +129,63 @@ export const ConsensusPage = () => {
                         </DocLabel>
                     }
                     accent="var(--chart-5)"
-                    value={info ? (info.nextConsensus ? "Yes" : "No") : "—"}
+                    value={info ? (info.nextMode ? "Yes" : "No") : "—"}
                     sub={
-                        info?.nextConsensus
+                        info?.nextMode
                             ? `announced in #${formatNumber(info.jointStart ?? 0)}; old and new producers both have to agree until it takes effect`
-                            : "no change of producers or mode is waiting"
+                            : nobody
+                              ? "sign in to see"
+                              : "no change of producers or mode is waiting"
                     }
                 />
             </div>
 
-            <div className="grid gap-4 xl:grid-cols-2">
-                <Panel title="Producers now">
-                    <KeyValue label="Mode">{info?.mode ?? "—"}</KeyValue>
-                    <KeyValue label="Producers">
-                        <div className="flex flex-wrap gap-2">
-                            {(info?.producers ?? []).map((p) => (
-                                <AccountLink key={p.name} name={p.name} />
-                            ))}
-                        </div>
-                    </KeyValue>
+            {nobody ? (
+                <Panel title="Producers">
+                    <ProducersSignIn />
                 </Panel>
-                <Panel title="Producers after the change in progress">
-                    {info?.nextConsensus ? (
-                        <>
-                            <KeyValue label="Mode">{info.nextMode ?? "—"}</KeyValue>
-                            <KeyValue label="Producers">
-                                <div className="flex flex-wrap gap-2">
-                                    {info.nextProducers.map((p) => (
-                                        <AccountLink key={p.name} name={p.name} />
-                                    ))}
-                                </div>
-                            </KeyValue>
-                            <KeyValue label="Announced in">
-                                {info.jointStart ? (
-                                    <Link
-                                        to={`/blocks/${info.jointStart}`}
-                                        className="text-primary font-mono hover:underline"
-                                    >
-                                        #{formatNumber(info.jointStart)}
-                                    </Link>
-                                ) : (
-                                    "—"
-                                )}
-                            </KeyValue>
-                        </>
-                    ) : (
-                        <EmptyState>No change is in progress</EmptyState>
-                    )}
-                </Panel>
-            </div>
+            ) : (
+                <div className="grid gap-4 xl:grid-cols-2">
+                    <Panel title="Producers now">
+                        <KeyValue label="Mode">{info?.mode ?? "—"}</KeyValue>
+                        <KeyValue label="Producers">
+                            <div className="flex flex-wrap gap-2">
+                                {(info?.producers ?? []).map((p) => (
+                                    <AccountLink key={p.name} name={p.name} />
+                                ))}
+                            </div>
+                        </KeyValue>
+                    </Panel>
+                    <Panel title="Producers after the change in progress">
+                        {info?.nextMode ? (
+                            <>
+                                <KeyValue label="Mode">{info.nextMode}</KeyValue>
+                                <KeyValue label="Producers">
+                                    <div className="flex flex-wrap gap-2">
+                                        {info.nextProducers.map((p) => (
+                                            <AccountLink key={p.name} name={p.name} />
+                                        ))}
+                                    </div>
+                                </KeyValue>
+                                <KeyValue label="Announced in">
+                                    {info.jointStart ? (
+                                        <Link
+                                            to={`/blocks/${info.jointStart}`}
+                                            className="text-primary font-mono hover:underline"
+                                        >
+                                            #{formatNumber(info.jointStart)}
+                                        </Link>
+                                    ) : (
+                                        "—"
+                                    )}
+                                </KeyValue>
+                            </>
+                        ) : (
+                            <EmptyState>No change is in progress</EmptyState>
+                        )}
+                    </Panel>
+                </div>
+            )}
 
             <Panel
                 title={`Changes (${changes.length})`}

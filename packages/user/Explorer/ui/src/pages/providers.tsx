@@ -4,11 +4,8 @@ import { Link } from "react-router-dom";
 
 import { colorFor } from "@/lib/colors";
 import { formatNumber, pct } from "@/lib/format";
-import {
-    fetchAllCandidates,
-    fetchCandidates,
-    fetchProducersInfo,
-} from "@/lib/queries";
+import { useProducersInfo } from "@/hooks/use-producers-info";
+import { fetchAllCandidates, fetchCandidates } from "@/lib/queries";
 import { useLiveChain, useNow } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
@@ -18,6 +15,7 @@ import { Avatar } from "@shared/components/avatar";
 import { BlockStrip } from "@/components/block-strip";
 import { PageHeader, Panel } from "@/components/page-header";
 import { ProducerRing } from "@/components/producer-ring";
+import { ProducersSignIn } from "@/components/producers-sign-in";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
 import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
@@ -38,11 +36,11 @@ export const ProvidersPage = () => {
     const { head, stats } = useLiveChain();
     const now = useNow();
 
-    const info = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
-        refetchInterval: 10_000,
-    });
+    const {
+        query: info,
+        signedIn,
+        nobody,
+    } = useProducersInfo({ refetchInterval: 10_000 });
 
     const names = info.data?.producers.map((p) => p.name) ?? [];
     const nextNames = info.data?.nextProducers.map((p) => p.name) ?? [];
@@ -51,12 +49,13 @@ export const ProvidersPage = () => {
     const candidates = useQuery({
         queryKey: ["producers", "candidates", allNames.join(",")],
         queryFn: () => fetchCandidates(allNames),
-        enabled: allNames.length > 0,
+        enabled: signedIn && allNames.length > 0,
         staleTime: 60_000,
     });
     const allCandidates = useQuery({
         queryKey: ["producers", "all-candidates"],
         queryFn: fetchAllCandidates,
+        enabled: signedIn,
         staleTime: 60_000,
     });
 
@@ -64,7 +63,7 @@ export const ProvidersPage = () => {
         candidates.data?.find((c) => c.account === name)?.endpoint ?? "";
     const statFor = (name: string) => stats.producers.find((p) => p.name === name);
     const authFor = (name: string) =>
-        info.data?.producers.find((p) => p.name === name)?.auth?.service ?? "";
+        info.data?.producers.find((p) => p.name === name)?.keyService ?? "";
 
     const mode = info.data?.mode ?? "…";
     const quorum =
@@ -87,6 +86,23 @@ export const ProvidersPage = () => {
                 : "idle";
         return { name, s, inSet, status };
     });
+
+    // Nobody is signed in: the set and the candidates are not asked, and
+    // nothing here is said of a set that is not known (what was produced is
+    // on the other pages, from the blocks).
+    if (nobody) {
+        return (
+            <div className="flex flex-col gap-4">
+                <PageHeader
+                    title="Infrastructure providers"
+                    description="Who runs this network"
+                />
+                <Panel title="Provider set">
+                    <ProducersSignIn />
+                </Panel>
+            </div>
+        );
+    }
 
     return (
         <div className="flex flex-col gap-4">
@@ -291,7 +307,7 @@ export const ProvidersPage = () => {
                 </Panel>
             </div>
 
-            {info.data?.nextConsensus && (
+            {info.data?.nextMode && (
                 <Panel
                     title={
                         <DocLabel path={DOC_PATHS.jointConsensus} topic="joint consensus">

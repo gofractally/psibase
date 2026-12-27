@@ -15,9 +15,9 @@ import {
     fetchAuthRecord,
     fetchCode,
     fetchInstalledPackages,
-    fetchProducersInfo,
     fetchSiteConfig,
 } from "@/lib/queries";
+import { useProducersInfo } from "@/hooks/use-producers-info";
 
 import { useLiveChain } from "@/store/use-live-chain";
 
@@ -85,11 +85,9 @@ export const AccountPage = () => {
         queryFn: fetchInstalledPackages,
         staleTime: 5 * 60_000,
     });
-    const producers = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
-        staleTime: 30_000,
-    });
+    // (Asked only when somebody is signed in; a visitor still sees what
+    // the account produced, which is read from the blocks.)
+    const { query: producers } = useProducersInfo({ staleTime: 30_000 });
     const profile = useProfile(name || null);
 
     const stats = useLiveChain((s) => s.stats);

@@ -15,9 +15,9 @@ import {
     fetchChainId,
     fetchInstalledPackages,
     fetchNetworkName,
-    fetchProducersInfo,
     fetchSnapshotInfo,
 } from "@/lib/queries";
+import { useProducersInfo } from "@/hooks/use-producers-info";
 import { GENESIS_BLOCK } from "@/lib/types";
 import { useLiveChain, useNow } from "@/store/use-live-chain";
 
@@ -26,6 +26,7 @@ import { DocLabel } from "@/components/doc-link";
 import { Hash } from "@/components/hash";
 import { StatusDot } from "@/components/live-indicator";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
+import { ProducersSignIn } from "@/components/producers-sign-in";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
 import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
@@ -38,7 +39,7 @@ export const NetworkPage = () => {
 
     const networkName = useQuery({ queryKey: ["branding", "name"], queryFn: fetchNetworkName, staleTime: Infinity });
     const chainId = useQuery({ queryKey: ["chain", "id"], queryFn: fetchChainId, staleTime: Infinity });
-    const producers = useQuery({ queryKey: ["producers", "info"], queryFn: fetchProducersInfo, refetchInterval: 15_000 });
+    const { query: producers, nobody } = useProducersInfo({ refetchInterval: 15_000 });
     const snapshot = useQuery({ queryKey: ["transact", "snapshot"], queryFn: fetchSnapshotInfo, staleTime: 60_000 });
     const packages = useQuery({ queryKey: ["packages", "installed"], queryFn: fetchInstalledPackages, staleTime: 5 * 60_000 });
     const genesis = useQuery({
@@ -177,11 +178,15 @@ export const NetworkPage = () => {
                         ) : "—"}
                     </KeyValue>
                     <KeyValue label="Providers">
-                        <div className="flex flex-wrap gap-2">
-                            {producers.data?.producers.map((p) => <AccountLink key={p.name} name={p.name} />)}
-                        </div>
+                        {nobody ? (
+                            <ProducersSignIn className="min-h-0 items-start px-0 py-0 text-left" />
+                        ) : (
+                            <div className="flex flex-wrap gap-2">
+                                {producers.data?.producers.map((p) => <AccountLink key={p.name} name={p.name} />)}
+                            </div>
+                        )}
                     </KeyValue>
-                    {producers.data?.nextConsensus && (
+                    {producers.data?.nextMode && (
                         <KeyValue
                             label={
                                 <DocLabel path={DOC_PATHS.jointConsensus} topic="joint consensus">
