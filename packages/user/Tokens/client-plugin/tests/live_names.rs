@@ -270,6 +270,10 @@ fn groups_read(page: u64, groups: &Prepared, lists: &str) -> (Value, usize, usiz
                     OK,
                     token_answer(&format!(r#"{lists},"headBlock":40"#)),
                 );
+            } else if text.contains("kindNames(") {
+                // (What the rows' trustees call their kinds of account:
+                // here they named none. `tests/display.rs` counts it.)
+                reply(request, OK, token_answer(r#""kindNames":[]"#));
             } else {
                 other += 1;
                 reply(

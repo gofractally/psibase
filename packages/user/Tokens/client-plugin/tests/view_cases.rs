@@ -1977,10 +1977,13 @@ fn forms() -> Vec<Value> {
                 if !drawn.insert((action.label.clone(), action.draft.option.clone())) {
                     continue;
                 }
-                let name = format!(
-                    "a row's action: {} ({}, {})",
-                    action.label, row.name, case.name
-                );
+                // (A holding nobody named is told apart by its address.)
+                let of = if row.name.is_empty() {
+                    &row.key
+                } else {
+                    &row.name
+                };
+                let name = format!("a row's action: {} ({}, {})", action.label, of, case.name);
                 add(&name, action.draft.clone(), &network);
             }
         }

@@ -37,10 +37,12 @@ import { figuresQuery } from "../generated/figures.pql";
 import { groupsQuery } from "../generated/groups.pql";
 import { ownNamesQuery } from "../generated/ownNames.pql";
 import { tokenListQuery } from "../generated/tokenList.pql";
+import { tokenWordsQuery } from "../generated/tokenWords.pql";
 import { tokensQuery } from "../generated/tokens.pql";
 import { walletQuery } from "../generated/wallet.pql";
 import { figuresOfAnswer } from "../hooks/use-groups";
 import { tokenOfAnswer, walletOfAnswer } from "../hooks/use-live-wallet";
+import { zTokenWords } from "../hooks/use-token-words";
 import { rowsOf, zGroups } from "./groups";
 import { LINGER_MS, watchLive, written } from "./live";
 import { firstShown, tokensOf, zTokenList } from "./token-list";
@@ -284,6 +286,38 @@ describe("the person's own list of their tokens, of an answer", () => {
             ["Roof fund", "psi.b2612201530"],
         ]);
         expect(firstShown(list)?.token.id).toBe(7);
+    });
+
+    // The fault this catches: a row's words read from a member the
+    // plugin does not write (no issuer's words on any row), or words on a
+    // row the plugin shows none for (the bond psi keeps for the person,
+    // which they did not accept: client-plugin/tests/display.rs keeps the
+    // file).
+    it("has in each row what its issuer says of the token, where the plugin shows it", () => {
+        const list = listOf("tokenList.said.answer");
+        expect(tokensOf(list).map((row) => [row.token.id, row.token_name, row.display_name, row.description])).toEqual([
+            [1, "psi", "Psi", "The network's token"],
+            [2, "carol.tin", "", ""],
+            [4, "carol.pool", "Tin and psi", "A share of the pool"],
+            [5, "psi.b2612201550", "", ""],
+            [6, "carol.gone", "", ""],
+            [9, "bob.pts", "", ""],
+        ]);
+    });
+
+    // The fault this catches: the page's query asking otherwise than the
+    // plugin's own test did for the same file, or the answer's records
+    // not read as the plugin's.
+    it("has what the issuers say of the tokens asked about, in the order asked", () => {
+        expect(hex(tokenWordsQuery.request({ tokens: [1, 4, 3, 9] }))).toBe(hex(fixture("tokenWords.request")));
+        const read = tokenWordsQuery.read(fixture("tokenWords.answer"));
+        if (read.kind !== "data" || !read.data?.tokenWords) throw new Error("not data");
+        expect(read.data.tokenWords.map((words) => zTokenWords.parse(words))).toEqual([
+            { token: 1, displayName: "Psi", description: "The network's token" },
+            { token: 4, displayName: "Tin and psi", description: "A share of the pool" },
+            { token: 3, displayName: "Alice's own", description: "" },
+            { token: 9, displayName: "", description: "" },
+        ]);
     });
 
     it("has the person's own names for the tokens asked about, in the order asked", () => {

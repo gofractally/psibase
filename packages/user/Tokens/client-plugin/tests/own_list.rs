@@ -146,6 +146,9 @@ impl Open {
             request,
             last: Value::Null,
         };
+        // (What the issuers of the listed tokens say of them is asked of
+        // the node, once: here they say nothing. `tests/display.rs`.)
+        nothing_registered();
         list.again();
         list
     }

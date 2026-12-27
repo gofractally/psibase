@@ -117,7 +117,6 @@ export const Home = () => {
             <Banner wallet={wallet} user={user} />
             <Panel data-testid="your-tokens">
                 <YourTokens
-                    wallet={wallet}
                     user={user}
                     list={list.data}
                     failed={list.isError}

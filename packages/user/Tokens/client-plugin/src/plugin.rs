@@ -258,7 +258,7 @@ fn held(h: HeldRow, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Held {
 /// the node said none). For what is shown or kept WITH its block. A read
 /// that fails is the caller's failure, in the host's words: nothing is
 /// asked in another form instead (every host has `read`).
-async fn read_stamped(
+pub(crate) async fn read_stamped(
     query: String,
 ) -> Result<(String, Option<psibase_client_plugin::stamp::Stamp>)> {
     let read = host::read(query).await?;
@@ -651,7 +651,7 @@ fn icon_path(token: u32) -> String {
 }
 
 /// The Files app's plugin, for the wallet's folder of the user's files.
-fn files() -> ipfs_client_api::apps::api::Proxy<Remote> {
+pub(crate) fn files() -> ipfs_client_api::apps::api::Proxy<Remote> {
     ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE))
 }
 
@@ -3073,6 +3073,27 @@ impl ApiHandler for Tokens {
                 }
                 false => None,
             };
+            // WHAT EACH TRUSTEE OF THESE ROWS REGISTERED AS ITS NAME OF A
+            // KIND OF ACCOUNT (`display`): asked of the node once, for
+            // all of them together, before the rows are worded. (Not of
+            // the user's own sub-accounts, which the user named; fuel is
+            // of a kind below the first a trustee names.)
+            let trustees: Vec<u64> = group_lines
+                .iter()
+                .map(|line| &line.address)
+                .filter(|at| {
+                    at.kind >= kind::FIRST_FREE
+                        && !(api::same_account(&at.trustee, &user)
+                            && api::same_account(&at.beneficiary, &user))
+                })
+                .filter_map(|at| kept::number_of(&at.trustee))
+                .collect::<std::collections::BTreeSet<u64>>()
+                .into_iter()
+                .collect();
+            crate::display::name_kinds(&trustees).await;
+            let kind_name = |trustee: &str, kind: u8| {
+                kept::number_of(trustee).and_then(|number| crate::display::kind_name(number, kind))
+            };
             // (Its accounts by their spellings.)
             let mut groups = kept::worded_now(|| {
                 show::groups(show::GroupFacts {
@@ -3085,6 +3106,7 @@ impl ApiHandler for Tokens {
                     kept: kept.clone(),
                     more_mine: after_mine.is_some(),
                     more_held: after_held.is_some(),
+                    kind_name: &kind_name,
                 })
             })
             .await?;
@@ -4777,8 +4799,18 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         // The wallet's own rule for what a person uploads (the token
         // service holds the file's size too, by what the store says of it;
-        // what kind of image it is only the wallet knows).
-        logic::check_icon(&image, &mime)?;
+        // what kind of image it is only the wallet knows). A DRAWING is
+        // held to the allow list here, so that its issuer is told the
+        // rule it breaks; what guards a person who looks at the token is
+        // the same check when it is shown (`coins`).
+        if api::drawing::is_type(&mime) {
+            crate::coins::check_drawing(&image)?;
+        } else {
+            if logic::check_icon_type(&mime).is_err() {
+                return Err(Error::new(crate::coins::not_an_icon_type(&mime)));
+            }
+            logic::check_icon(&image, &mime)?;
+        }
         // WHAT THE CHAIN WOULD REFUSE AND THE WALLET CAN KNOW IS REFUSED
         // HERE, BEFORE ANYTHING IS STORED: the Files app's plugin stores a
         // file in a transaction of its own (`app_write`; it has no way to

@@ -18,6 +18,14 @@ export const zListedToken = z.object({
     token_name: z.string(),
     /** The person's own name for it; empty: none. */
     own_name: z.string(),
+    /**
+     * What its issuer calls it, and what its issuer says it is: the
+     * issuer's words, shown beside the unique name and never in its
+     * place (components/issuer-words.tsx). Empty: none, or the person
+     * neither accepted the token nor issues it.
+     */
+    display_name: z.string(),
+    description: z.string(),
     route: z.string(),
     /** Only what is not zero: the plugin leaves the rest out. */
     figures: z.array(zFigure),
