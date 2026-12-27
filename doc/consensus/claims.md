@@ -693,8 +693,8 @@ budget does not depend on a machine's speed. A run of a checker counts:
   | Operator | Weight |
   |---|---|
   | `else`, `end` (they mark where a block, a loop, an `if` or a function ends) | 0 |
-  | a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
-  | a store of any width and kind, the same | 16 |
+  | a load of any width and kind: of an integer, a float or a vector, and the 7 atomic loads (`i32.atomic.load` to `i64.atomic.load32_u`) | 16 |
+  | a store of any width and kind: the same, and the 7 atomic stores (`i32.atomic.store` to `i64.atomic.store32`) | 16 |
   | an integer `div` or `rem`, of 32 or 64 bits, signed or not | 4 |
   | an integer `popcnt`, of 32 or 64 bits (the vector operator `i8x16.popcnt` is 1) | 4 |
   | `call` (and `return_call`) | 64 |
@@ -712,7 +712,17 @@ budget does not depend on a machine's speed. A run of a checker counts:
   | `memory.fill` | 128 |
 
   `nop`, `drop`, `block`, `loop`, `return`, `unreachable` and `br` are operators like any
-  other, at 1; `loop` is one each time it is entered from above and not each turn. A
+  other, at 1; `loop` is one each time it is entered from above and not each turn. AT 1
+  AS WELL, named here because a checker's code may hold each of them and a reader could
+  look for it in the table: `select`, with a type and without; `table.get`, `table.set`,
+  `table.size` and `table.fill` (its elements are counted besides, below); `ref.null`,
+  `ref.is_null` and `ref.func`; `data.drop` (where `elem.drop` is 8); and the wide
+  arithmetic, `i64.add128`, `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19
+  to 22). OF THE ATOMIC OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16: the 49
+  that read, change and write (those with `rmw` in their names, the 7 `cmpxchg` among
+  them), `memory.atomic.wait32`, `memory.atomic.wait64`, `memory.atomic.notify` and
+  `atomic.fence` are at 1. No checker's code holds any atomic operator, weighed or not:
+  every operator of the prefix 0xFE is refused in code named by its id (below). A
   weight is not what its operator usually costs a node: it is set so that no code found
   takes more than a nanosecond for a counted unit on either of two reference hosts, and
   so follows the costliest use of the operator (`claims-build.md`, 4.1, "The weights",
@@ -760,23 +770,45 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 50 modules by their bytes, each
-admitted as code, and what the rule says of each: the three types in each of five places,
-the operators at the ends of each range above and those just outside them, two of each
-prefix, and a module of integers alone.) With this rule nothing that code named by its id
-may hold can tell the engine's float profiles apart (section 6). A shared memory needs no
-word here: it is in no code at all, a claim's or another's, and nor is a global or a
-memory that a module imports; admission refuses them wherever code is stored or loaded.
+between nodes, the refusal is. (`vectors/claim-code.json`: 62 modules by their bytes, each
+admitted as code, and what the rule says of each: the three types in each of nine places
+(a parameter, a result, a local, a global, the result of a block, of a loop and of an
+`if`, the type of a `select` that states one, a parameter of a function type that no
+function has), the operators at the ends of each range above and those just outside them,
+two of each prefix, and a module of integers alone.) With this rule nothing that code
+named by its id may hold can tell the engine's float profiles apart (section 6). A shared
+memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
+global or a memory that a module imports; admission refuses them wherever code is stored
+or loaded.
 The table is of every operator the engine knows, so it has entries that no counted run
-reaches: the loads and the stores of floats and of vectors and the atomic ones at 16,
-the tail calls and the calls through a reference at 64 (code named by its id has neither),
-like `i8x16.popcnt` at 1, are there for the table to be whole.
+reaches: the loads and the stores of floats and of vectors and the 7 atomic loads and
+the 7 atomic stores at 16, the tail calls and the calls through a reference at 64 (code
+named by its id has neither), like `i8x16.popcnt` and every other atomic operator at 1,
+are there for the table to be whole.
 
 Of this chain's own checkers, the four whose modules are stored with the node's tests
 (`VerifyK1`, `VerifyR1`, `VerifyBls`, `VerifyP384`) are run under the rule by those
-tests. The modules of the other three, as their packages build them (`VerifyBr1`,
-`VerifyFalcon`, `VerifyMlDsa`), were read for it by their disassembly, every operator and
-every type: they hold none of it, and were not run under the rule here.
+tests. Of the other three, the modules of `VerifyFalcon` and `VerifyMlDsa`, as their
+packages build them, hold none of it (read by their disassembly, every operator and every
+type) and were run under the rule by hand, by the node's measuring test of the checkers
+given their modules: admitted, and their checks answered as their cases say.
+
+`VerifyBr1` IS REFUSED UNDER THE RULE AS IT IS BUILT TODAY. Its module as the packages of
+a Linux build hold it (`verify-br1`, 46,173 bytes) names the vector feature (`simd128`)
+and holds 78 vector operators, and three locals of the type v128 in one function. None is
+written in its source: the C++ build of services asks the compiler for vector
+instructions, and the compiler made these, most of them for copies
+(`v128.store` 24, `v128.load` 16, `v128.const` 10, `i32x4.extract_lane` 9,
+`i32x4.replace_lane` 6, `i32x4.add` 4, `i32x4.splat` and `i8x16.shuffle` 2 each, and one
+each of `v128.load32_zero`, `v128.and`, `i32x4.shr_u`, `i16x8.extend_low_i8x16_u` and
+`i32x4.extend_low_i16x8_u`). It holds no float and no atomic operator. A node with the
+rule refuses it where its code is admitted for a claim, before anything of it runs (`the
+type v128: a claim's code may hold none`). THE RULE IS UNCHANGED, and no vector operator
+is admitted: the C++ build of services stops asking for vector instructions
+(gofractally/psibase#3410), and until a set of packages is built so, `verify-br1` cannot
+check a claim on a node with the rule. (CORRECTED: this paragraph said before that the
+modules of all three had been read and held none of it. Of `VerifyBr1` that was wrong:
+another file had been read for it.)
 
 The count begins with the first operator the checker's code executes for the claim, and
 holds everything it executes: the function its start section names, its `start` export,
@@ -884,10 +916,11 @@ each point with its exact refusal texts and says what of it is built):
 - A run is over where it used more than `gas - n * setup`: exactly, although the engine does
   not stop a run at the operator that passes a limit. It looks at the gas left where a
   function begins, at the head of each turn of a loop and after a bulk operator (a fill, a
-  copy or an init, of memory or of a table; not a grow), and stops a run that has by then
-  used as much as it was given, or more. So the node gives a run its limit and 1 more, and
-  the run is over exactly where the engine stopped it for gas, or a charge of the node was
-  more than it had left, or it ended with nothing left.
+  copy or an init, of memory or of a table, whose size is not a constant of at most 128;
+  not a grow), and stops a run that has by then used as much as it was given, or more. So
+  the node gives a run its limit and 1 more, and the run is over exactly where the engine
+  stopped it for gas, or a charge of the node was more than it had left, or it ended with
+  nothing left.
 - A run that goes over its limit and then fails by a trap, before the engine has looked
   again, is refused with the trap's text and not with the budget's. It is refused either
   way, and the text of a refusal is no rule between nodes.

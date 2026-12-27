@@ -564,11 +564,13 @@ fn vector_cases() -> Vec<Case> {
 /// `doc/consensus/vectors/claim-code.json` is admitted as code, and for a
 /// claim it is accepted where the file says so and refused in the file's
 /// words where the file says that: each of the three types as a parameter,
-/// a result, a local, a global and the result of a block; the operators at
-/// each end of each range of the rule's numbers, and the operator just
-/// outside each end (0xA7 among them); two operators of the prefix 0xFD
-/// and two of the prefix 0xFE; and a module of integers alone. Every case
-/// that differs is named, not the first alone.
+/// a result, a local, a global, the result of a block, of a loop and of an
+/// `if`, the type of a `select` that states one, and a parameter of a
+/// function type that no function has; the operators at each end of each
+/// range of the rule's numbers, and the operator just outside each end
+/// (0xA7 among them); two operators of the prefix 0xFD and two of the
+/// prefix 0xFE; and a module of integers alone. Every case that differs is
+/// named, not the first alone.
 #[test]
 fn admission_for_a_claim_follows_the_vectors() {
     let cases = vector_cases();

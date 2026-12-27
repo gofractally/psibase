@@ -3254,8 +3254,8 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 |---|---|
 | any operator but those below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `br`; `loop` is one each time it is entered from above, not each turn) | 1 |
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
-| a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
-| a store of any width and kind, the same | 16 |
+| a load of any width and kind: of an integer, a float or a vector, and the 7 atomic loads (`i32.atomic.load` to `i64.atomic.load32_u`) | 16 |
+| a store of any width and kind: the same, and the 7 atomic stores (`i32.atomic.store` to `i64.atomic.store32`) | 16 |
 | an integer `div` or `rem` (32 or 64 bits, signed or not) | 4 |
 | an integer `popcnt` (32 or 64 bits; the vector operator `i8x16.popcnt` is 1) | 4 |
 | `call` (and `return_call`) | 64 |
@@ -3295,7 +3295,7 @@ THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. The count is not there to 
 a checker usually takes. With weights `w` and worst times `t`, what a budget of `B`
 units bounds is `B` times the largest `t / w`. Weights that follow the worst row make
 that factor a nanosecond; any flatter table makes it the largest `t` there is (a call
-through a table, 57 ns), and so lets a hostile checker run that much longer against the
+through a table, 58 ns), and so lets a hostile checker run that much longer against the
 count of the same honest one. So the counts of the honest checkers rising several times
 is no loss: a budget is set from their new counts, and what shrinks is the room a
 hostile checker has over an honest one.
@@ -3307,36 +3307,86 @@ host does nothing else, which the test's plain rows show.
 
 | Operator | Weight | The row | Host | ns a round | ns an operator | ns a unit |
 |---|---|---|---|---|---|---|
-| a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 986.7 | 15.4 | 0.957 |
+| a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 997.8 | 15.6 | 0.965 |
 | a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.830 |
 | `call` | 64 | a chain of 19,999 functions, each a call of another in no order | x86-64 | 1,002,489 | 50.1 | 0.771 |
-| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 471,310 | 57.5 | 0.872 |
+| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 473,417 | 57.8 | 0.876 |
 | `if` | 8 | 100,000 `if`, each over 2 stores of an `else` that never runs | x86-64 | 615,624 | 6.2 | 0.684 |
 | `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.911 |
-| `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 316,859 | 10.6 | 0.959 |
+| `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 328,692 | 11.0 | 0.995 |
 | `memory.copy` | 32 | 128 copies of 2 bytes from across the end of a 16 KiB page to across another | arm64 | 3,259.1 | 25.5 | 0.687 |
 | `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.741 |
 | `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.778 |
-| `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 876.7 | 6.8 | 0.852 |
+| `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 904.6 | 7.1 | 0.877 |
 
 (`div` and `rem` 4, `popcnt` 4, `elem.drop` 8, `table.grow` 16, `memory.grow` 32 and
 `memory.fill` 128 stand as they were, by their rows.) Two things to read the table with:
 
 - THE BOUND IS FOR THE TWO HOSTS MEASURED, BY THESE ROWS, AND IT IS MEASURED AND NOT
-  PROVEN. The two highest rows stand at 0.957 and 0.959 of a nanosecond a unit: another
-  machine of the same kinds may pass 1. The rows are the code thought of, and no proof
-  over all code. Where a weight sat near a step, the highest of the runs stands: the
-  chain of calls measured 949,805 to 1,002,489 ns a round over nine runs on the x86-64
-  server (47.5 to 50.1 ns a function), and the 50.1 is what the 64 is held to; the
-  `memory.init` row gave about 997 ns in six of its runs and 1,154 and 1,237 in two,
-  and is 8 by the two. THE ARM64 HOST: six runs, and the `br_table` rows not yet run
-  there while it did nothing else. A row found later that passes 1 is a failure of
-  that test and an issue: the table is frozen for this set of rows.
+  PROVEN. The two highest rows stand at 0.965 and 0.995 of a nanosecond a unit: another
+  machine of the same kinds may pass 1, and so may another run of these two. The rows
+  are the code thought of, and no proof over all code. Where a weight sat near a step,
+  the highest of the runs stands: the chain of calls measured 949,805 to 1,002,489 ns a
+  round over ten runs on the x86-64 server (47.5 to 50.1 ns a function), and the 50.1
+  is what the 64 is held to; the `memory.init` row gave about 997 ns in seven of its runs
+  and 1,154 and 1,237 in two, and is 8 by the two; the `br_table` row gave 310,700 to
+  316,859 ns a round in four runs on that server and 328,692 in a fifth, the first with
+  these weights compiled in, and stands at the fifth, half a percent under a nanosecond
+  a unit: a run of it over 330,404 ns makes `br_table` 16 (ONE RUN UNDER THESE WEIGHTS
+  SO FAR; five more of that row are ordered, and the highest stands). THE ARM64 HOST:
+  nine runs, the last three with these weights compiled in and of every row, the
+  `br_table` rows among them (0.691 at the highest of the three; the load of the table
+  above is of these). A row found later that passes 1 is a failure of that test and an
+  issue: the table is frozen for this set of rows.
 - `if` AT 8 AND `br_if` AT 4 ARE WHAT A JUMP COSTS THAT THE PROCESSOR COULD NOT FORESEE
   (5 to 6 ns on the x86-64 server), and honest code pays it on every jump, foreseen
   or not. The same holds of a load, which is 16 for one across the end of a page while
   an honest checker's are from memory at hand, and of a call. That is the price of a
   bound: an honest checker's count is several times what its time is.
+
+AT 1, AND NAMED HERE BECAUSE A CLAIM'S CODE MAY HOLD EACH OF THEM and no row of the
+table above is theirs: both `select`s; `table.get`, `table.set`, `table.size` and
+`table.fill` (its elements count 1 each besides); `ref.null`, `ref.is_null` and
+`ref.func`; `data.drop` (where `elem.drop` is 8); and the wide arithmetic, `i64.add128`,
+`i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19 to 22). What each is held
+to, by its row of the same test where it has one (ns a unit at 1, the other operators
+of the row counted in; the x86-64 server in one run with these weights compiled in, the
+arm64 host at the highest of its three):
+
+| Operator | The row | x86-64 | arm64 |
+|---|---|---|---|
+| `i64.mul_wide_u` | a line of 1,024 with nothing between, each multiplying the two halves the last gave: a unit a multiplication | 0.898 | 0.723 |
+| `i64.mul_wide_s` | the same | 0.898 | 0.722 |
+| either, by a number that stays | 64, the two halves made one by `i64.xor` for the next: 3 units a multiplication | 0.360 | 0.307 |
+| `table.set` | 128, each of one element in every 512 of the table, with its index and a `ref.func` | 0.610 | 0.109 |
+| `table.fill` | 128, each of one element in every 512 | 0.391 | 0.145 |
+| `table.get` and `ref.is_null` | 128 `table.get`, each of one element in every 512 and asked whether it is null | 0.147 | 0.067 |
+| `table.get` | 8 of one element, each dropped | 0.078 | 0.061 |
+| `ref.func` | 8, each dropped | 0.038 | 0.020 |
+| `data.drop` | 8 | 0.028 | 0.029 |
+
+THE WIDE MULTIPLICATION IS THE ONE THAT IS NEAR: on the x86-64 server only `br_table`,
+`memory.grow`, `memory.fill` and `br_if` have a row above it, each at its weight. It
+takes two values and gives two, so code can be a line of it and nothing else, and a unit
+is then one multiplication of 64 bits by 64 that the next waits for: 0.909 ns there, four
+cycles where the plain `i64.mul` takes three. (In such a line the halves run to nothing
+within the first round. The row "by a number that stays" is the same operator on values
+that do not, and takes the same for a multiplication and the one cycle of its `i64.xor`
+more: nothing times nothing is no quicker.) It matters for the counts: the stored
+`verify-r1` holds 307 operators of the wide arithmetic, and a weight for them would move
+its figure. NOT MEASURED, BY RECKONING FAR UNDER:
+`i64.add128` and `i64.sub128` (an addition with its carry, and four values to fetch for
+two given, so at least three units each in a line that waits); both `select`s (a move
+on a condition, with three values to fetch); `table.size` (a number the instance
+holds); `ref.null` (a constant). Rows for a `select` and for the wide additions are to
+be added to the measuring test.
+
+OF THE ATOMIC OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16, as the loads and the
+stores they are. The 49 that read, change and write (those with `rmw` in their names, the
+7 `cmpxchg` among them), `memory.atomic.wait32`, `memory.atomic.wait64`,
+`memory.atomic.notify` and `atomic.fence` are at 1, and none has a row. No claim's code
+holds any atomic operator, weighed or not: every operator of the prefix 0xFE is refused
+in code named by its id (`claims.md`, section 7; 4.3, line 18a of the list).
 
 NO CODE A CLAIM NAMES HAS A TAIL CALL OR A CALL THROUGH A REFERENCE: verify code is stored
 without tail calls, and the node admits no code with `call_ref`. The four entries
@@ -3355,8 +3405,8 @@ cost by its size or one unit would buy a fill of the whole memory. Counting the 
 alone was possible with two corrections made by the node (the call operators at 0, 1
 added for a call to the node and for each export the node enters); two implementations
 would have to make them alike, which is where they drift. (The engine's own table, which
-the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
-`unreachable`. It is NOT used for claims.)
+the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return`,
+`unreachable`, `else` and `end`. It is NOT used for claims.)
 
 **The vectors of the unit** are `vectors/claim-gas-unit.json`: 40 modules small enough to
 count by hand, each with the bytes of the module, the argument its export `run` is
@@ -6907,13 +6957,16 @@ list):
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
       both for every code, under each of its four rules. It is what the rule rests on
       where it says neither, and it fails if admission ever admits one.
-    - `admission_for_a_claim_follows_the_vectors`: the 50 modules of
+    - `admission_for_a_claim_follows_the_vectors`: the 62 modules of
       `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
       refused in the file's words as the file says of it. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
       each verdict from the numbers of `claims.md`, so it is a reading of the rule that
       is not the Rust node program's. Each of f32, f64 and v128 as a parameter, a
-      result, a local, a global and the result of a block (15); the operator at each end
+      result, a local, a global, the result of a block, of a loop and of an `if`, the
+      type of a `select` that states one, and a parameter of a function type that no
+      function has (27: in each of the last four the type is written nowhere else in the
+      module, and the module holds no operator of the rule); the operator at each end
       of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
       (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
       number is written in two bytes; 0xFE 3 and 0xFE 16; and a module of integers alone
@@ -6926,7 +6979,9 @@ list):
     shared memory: the last. The test of the vectors: with no file; and, in one run,
     with 0xA7 among the rule's numbers, with the words of one case of the file changed
     and with the verdict of another turned round: it named those cases, four of them,
-    the module of integers alone being one, which holds 0xA7.)
+    the module of integers alone being one, which holds 0xA7. And with the rule made to
+    see no type: it named all 27 cases of a type, the 12 of the four places that were
+    added later among them.)
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -6952,7 +7007,10 @@ list):
 NOT SHOWN by a test: a vector operator or an atomic one for each of their numbers (the
 rule is of the prefix, and fourteen and eight of them are run); the three checkers of
 this chain that the node's tests store no module of, under the rule (`claims.md`,
-section 7: read, not run).
+section 7: `VerifyFalcon` and `VerifyMlDsa` read, and run by hand: admitted; `VerifyBr1`
+as it is built today REFUSED, for the 78 vector operators the C++ compiler put into it,
+gofractally/psibase#3410. CORRECTED: this said "read, not run" of all three, which was
+wrong of `VerifyBr1`: another file had been read for it).
 
 BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase#3399):
 
@@ -7028,7 +7086,7 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 50 of them by their bytes, for that program's test to
+  `vectors/claim-code.json` has 62 of them by their bytes, for that program's test to
   read as the Rust one does: every module of the file is admitted as code, and is then
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
@@ -7174,6 +7232,24 @@ step, from this text and the vector files:
   (`signatureCheck`) where they are to state the need of each claim's verifier: the four
   figures of 4.1 and the one rule that makes a need of each (13/10 of the figure, up to a
   multiple of 500,000), so that both libraries state the same.
+
+- COMPILED CODE STORED BEFORE THE RULE OF WHAT CODE NAMED BY ITS ID MAY HOLD IS KEPT OUT
+  (the first bullet of this list is the rule). A module found in a store of compiled code
+  is loaded without being judged again, so a store filled before the rule can hand a node
+  the compiled code of a module the rule refuses. The Rust node program keeps it out by a
+  number in the key of everything it stores, moved where what is admitted changes
+  (`ARTIFACT_REVISION` of `rust/node/psizam/src/engine/config.rs`: 2 with the rule). NOT
+  BUILT in the native node program written in C++: where it builds the rule, it is to
+  move the part of its own key that says what it admits, or begin with an empty store, so
+  that nothing compiled before the rule is loaded after it.
+- `verify-br1` AS THE C++ SERVICES BUILD IT TODAY IS REFUSED BY THAT RULE (`claims.md`,
+  section 7): the module holds 78 vector operators, the compiler's own, because the C++
+  build of services asks for vector instructions. THE RULE IS UNCHANGED; the build stops
+  asking for them (gofractally/psibase#3410). So with the rule built, the native node
+  program written in C++ refuses every claim that names `verify-br1` from a set of
+  packages built before that change, as the Rust node program does: that is the rule and
+  no fault of it, and a check by `verify-br1` under the rule needs the module built after
+  the change.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

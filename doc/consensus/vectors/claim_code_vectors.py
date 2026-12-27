@@ -103,6 +103,7 @@ def said_of(held):
 # ---------------------------------------------------------------------------------------------
 
 UNREACHABLE = b"\x00"
+ELSE = b"\x05"
 END = b"\x0b"
 DROP = b"\x1a"
 
@@ -132,10 +133,16 @@ def module(*sections):
     return b"\x00asm" + bytes([1, 0, 0, 0]) + b"".join(sections)
 
 
+def types_section(*types):
+    """Function types, each given as its parameters and its results."""
+    return section(1, vector([b"\x60" + vector([bytes([t]) for t in parameters])
+                              + vector([bytes([t]) for t in results])
+                              for parameters, results in types]))
+
+
 def type_section(parameters, results):
     """One function type."""
-    return section(1, vector([b"\x60" + vector([bytes([t]) for t in parameters])
-                              + vector([bytes([t]) for t in results])]))
+    return types_section((parameters, results))
 
 
 # One function, of type 0.
@@ -191,6 +198,32 @@ PLACES = [
                       code_section([], UNREACHABLE + bytes([0x02, t]) + UNREACHABLE + END + DROP)),
      lambda t: [("operator", UNREACHABLE), ("operator", b"\x02"), ("operator", UNREACHABLE),
                 ("operator", END), ("operator", DROP)]),
+    # (the same with a loop in place of the block)
+    ("the result of a loop",
+     lambda t: module(type_section([], []), ONE_FUNCTION,
+                      code_section([], UNREACHABLE + bytes([0x03, t]) + UNREACHABLE + END + DROP)),
+     lambda t: [("operator", UNREACHABLE), ("operator", b"\x03"), ("operator", UNREACHABLE),
+                ("operator", END), ("operator", DROP)]),
+    # (`unreachable`, an `if` that gives the type and whose two arms each hold `unreachable`,
+    # `drop`: an `if` that gives a value has an `else`)
+    ("the result of an if",
+     lambda t: module(type_section([], []), ONE_FUNCTION,
+                      code_section([], UNREACHABLE + bytes([0x04, t]) + UNREACHABLE + ELSE
+                                   + UNREACHABLE + END + DROP)),
+     lambda t: [("operator", UNREACHABLE), ("operator", b"\x04"), ("operator", UNREACHABLE),
+                ("operator", ELSE), ("operator", UNREACHABLE), ("operator", END),
+                ("operator", DROP)]),
+    # (`unreachable`, a `select` that states its one type, `drop`: the type is written
+    # nowhere else in the module, and no operator of the module is one of the rule's)
+    ("the type of a select that states one",
+     lambda t: module(type_section([], []), ONE_FUNCTION,
+                      code_section([], UNREACHABLE + bytes([0x1C, 1, t]) + DROP)),
+     lambda t: [("operator", UNREACHABLE), ("operator", b"\x1c"), ("operator", DROP)]),
+    # (two function types: the first takes and gives nothing and is the one function's; the
+    # second takes the type, and nothing of the module names it)
+    ("a parameter of a function type that no function has",
+     lambda t: module(types_section(([], []), ([t], [])), ONE_FUNCTION, code_section([], b"")),
+     lambda t: []),
 ]
 
 # A load or a store is written with its alignment and its offset, a constant with its value.
@@ -242,7 +275,7 @@ def cases():
             entry["text"] = said
         out.append(entry)
 
-    # Each of the three types in each of five places.
+    # Each of the three types in each of nine places.
     for value_type in (F32, F64, V128):
         for place, built, besides in PLACES:
             case("the type %s as %s" % (REFUSED_TYPES[value_type], place), built(value_type),
