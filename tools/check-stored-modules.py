@@ -489,11 +489,43 @@ def self_test():
                     say('self-test: no build with SOURCE_DIR given as "%s": %s' % (given, why))
         finally:
             os.chdir(here)
+    # A CRATE OF THE TABLE WITH A SETTINGS FILE OF CARGO IN ITS OWN FOLDER IS REFUSED, and the
+    # file is named. A tree made here holds every row's build.sh and every stored file, and
+    # nothing is wrong with it; then one crate is given the file, under each name cargo reads.
+    settings_names = 0
+    with tempfile.TemporaryDirectory() as tree:
+        os.makedirs(os.path.join(tree, STORED))
+        for name in [name for name, _, _, _ in TABLE] + [name for name, _ in NOT_BUILT_HERE]:
+            with open(os.path.join(tree, STORED, name + '.wasm'), 'wb'):
+                pass
+        for name, folder, module, _ in TABLE:
+            os.makedirs(os.path.join(tree, folder))
+            with open(os.path.join(tree, folder, 'build.sh'), 'w', encoding='utf-8') as file:
+                file.write('rm -f %s\ncargo-psibase build\ncp %s tests/data/%s.wasm\n'
+                           % (module, module, name))
+        wrong = table_errors(tree)
+        if wrong:
+            failed += 1
+            say('self-test: a tree made to the table was refused: %r' % wrong)
+        folder = TABLE[0][1]
+        os.makedirs(os.path.join(tree, folder, '.cargo'))
+        for settings in ('.cargo/config.toml', '.cargo/config'):
+            settings_names += 1
+            named = '%s/%s' % (folder, settings)
+            with open(os.path.join(tree, named), 'w', encoding='utf-8') as file:
+                file.write('[target.wasm32-wasip1]\n'
+                           'rustflags = ["-C", "link-arg=-zstack-size=16384"]\n')
+            wrong = table_errors(tree)
+            os.remove(os.path.join(tree, named))
+            if len(wrong) != 1 or wrong[0].split(' ', 1)[0] != named:
+                failed += 1
+                say('self-test: %s was not refused by its name: %r' % (named, wrong))
     if failed:
         return 1
     say('check-stored-modules: self-test passed (%d differences worded, 5 build scripts judged, '
-        'a relative SOURCE_DIR made whole, a build started with SOURCE_DIR given %d ways)'
-        % (len(cases), given_ways))
+        'a relative SOURCE_DIR made whole, a build started with SOURCE_DIR given %d ways, '
+        'a settings file of cargo in a crate\'s folder refused under %d names)'
+        % (len(cases), given_ways, settings_names))
     return 0
 
 
