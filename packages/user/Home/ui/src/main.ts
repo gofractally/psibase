@@ -52,7 +52,8 @@ import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, a
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
+import { accountWayRows } from "./account-ways";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
@@ -85,7 +86,7 @@ import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, key
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, emptyDesk, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, mayAsk, asksBlocking, asksAllowing, goneApps } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, emptyDesk, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, mayAsk, asksBlocking, asksAllowing, goneApps } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -2689,6 +2690,8 @@ const openPanel = (which: Panel) => {
     drawPanels();
     // (The account's figures are watched: one that could not be read is opened again by this press.)
     if (which === "me") watchFigures();
+    // (And a row that makes an account whose service the chain has not answered about yet is asked about. `waysAsked`.)
+    if (which === "me") void waysAsked.run();
     // (And the roles of the account in use, with what waits in each.)
     if (which === "me") readRoles();
     // (And its published keys: asked when the panel is opened, never at the dock's start.)
@@ -3426,16 +3429,10 @@ const mePanel = (): (Node | string)[] => {
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
         // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
         // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
-        ...accountWays(isListed(INVITE_APP), makeAccountWays()).map((row) =>
-            row.way === "rule"
-                ? el("div", { class: "rule" })
-                : row.way === "make"
-                  ? // (An auth service's own page that makes an account, in the stage: `make-account`, below.)
-                    el("button", { class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)
-                : row.way === "log-in"
-                  ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
-                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
-        ),
+        // (Before them, an auth service's own page that makes an account, in the stage: `make-account`, below. A ROW
+        // OF THOSE IS DRAWN ONLY WHERE THE DOCK WOULD FRAME ITS PAGE, `mayShow`: account-ways.ts, where the rows are
+        // drawn; the chain is asked for them when the dock starts and when this panel is opened, `waysAsked`.)
+        ...accountWayRows(el, { inviteListed: isListed(INVITE_APP), make: makeAccountWays(), framed: mayShow }),
         el("div", { class: "rule" }),
         // THE ROLES: the accounts this one may adopt (none, and "could not be read", are each said: `rolesSection`). And why a role was left, once.
         ...(roleSaid ? [el("p", { class: "said", id: "role-said" }, roleSaid)] : []),
@@ -4793,6 +4790,26 @@ const askChainAbout = (app: string) =>
         );
     });
 /**
+ * THE ROWS OF THE ACCOUNT'S PANEL THAT MAKE AN ACCOUNT are drawn only where the dock would frame their page (`mePanel`;
+ * account-ways.ts), and for a service in nobody's list that rests on where its account stands. So the chain is asked
+ * for them (roles-hooks.ts `makeWaysAsker`, where it is tested without a page): ONCE WHEN THE DOCK HAS STARTED AS THE
+ * ACCOUNT (`start`), so that the panel opens whole and no row comes in above another a moment later; and at a panel's
+ * opening only for a row that still has no answer (`openPanel`). ONE REQUEST OF THE CHAIN each time, with no second
+ * try and no clock: the asking a page's would share (`standingFlights`), its answer kept as a page's is (`standings`).
+ * What it costs is fixed by the list: a request for each row's service and one for each owner above it.
+ */
+const waysAsked = makeWaysAsker<Standing>({
+    rows: makeAccountWays,
+    standing: (app) => standings.get(app),
+    askChain: (app) => standingFlights.ask(app, () => roles.standingOf(app).then((answer) => ({ answer }), () => undefined)),
+    keepChain: (app, answer) => void standings.set(app, answer),
+    kept: () => {
+        // (WHERE THE ACCOUNT STANDS IS KEPT NOW: what waited for it is decided, `settle`. And the row is drawn, in its place.)
+        settle();
+        drawPanels();
+    },
+});
+/**
  * A BLOCK ON AN APP OUTSIDE THE ACCOUNT'S LIST (what-goes.ts `blockAsker`, where it is tested without a page;
  * gofractally/psibase#3428). Whether the block stays rests on where the app's account stands, and nobody asks the
  * chain that unless a page of the account is opened. So once the store has said the list (`dockSaid`) the dock asks:
@@ -5352,6 +5369,8 @@ const start = (account_: string | null) => {
     asks.clear();
     // (No block of the account before is asked about any more, and each of this one's is asked about anew.)
     blocksAsked.clear();
+    // (Nor a row of the account's panel: an answer of the account before's is kept for nobody. Asked anew, below.)
+    waysAsked.clear();
     refused = undefined;
     offer = undefined;
     featured = [];
@@ -5394,6 +5413,9 @@ const start = (account_: string | null) => {
     // (The dock's channel to its own plugin is open from here on: the host's state is said on it, `onHostState`.)
     if (who) carry?.listen(DOCK_APP);
     void readSessionAuth();
+    // (And where the service of each row of the account's panel that makes an account stands: asked now, once, so
+    // that the panel opens whole. `waysAsked`.)
+    if (who) void waysAsked.run();
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.

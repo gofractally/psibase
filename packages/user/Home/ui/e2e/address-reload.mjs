@@ -100,6 +100,9 @@ try {
             // (The library's account menu is open AND DRAWN FOR GOOD: Home draws its rows again when what they say
             // changes, as a new person's fuel and roles do just after sign-up. gofractally/psibase#2758.)
             const menu = await accountMenu(one);
+            // (THE ROW IS THERE ONCE THE CHAIN HAS SAID WHERE ITS SERVICE'S ACCOUNT STANDS, which Home asks when it
+            // starts as the person: it is waited for by its words, and looked at only then. No pause.)
+            await menu.locator(ROW, { hasText: "New shared account" }).waitFor({ state: "visible", timeout: T });
             await inView(one.page, menu.locator(ROW), 'the menu\'s row "New shared account"');
             const before = counted(one);
             await press(one, one.page, one.page, `#panel-me.open ${ROW}:visible`, 'the account menu: "＋ New shared account"');
