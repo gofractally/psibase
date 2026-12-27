@@ -2048,7 +2048,7 @@ fn a_limit_is_decided_within_its_floor_and_ceiling(
         ),
         (
             Change::MaxUiEvents,
-            256,
+            1_024,
             ui_ceiling,
             "the most UI events of a block",
         ),
@@ -3921,5 +3921,263 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
     assert_eq!(code_of(&chain, verify), Some(deployed(&verify2)));
     assert_eq!(code_of(&chain, wren), Some(deployed(&wren2)));
     checks(E)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The largest upgrade, with the chain's limits at the floors (plan 18.16).
+
+/// The deepest chain of calls of a transaction, as the services called
+/// in their order (the first is the action the node itself starts, so
+/// the calls nested in it, which the chain's limit counts, are one
+/// fewer), and every service it called, each once.
+fn walked(trace: &TransactionTrace) -> (Vec<AccountNumber>, Vec<AccountNumber>) {
+    type Found = (Vec<AccountNumber>, Vec<AccountNumber>);
+    fn walk(action: &ActionTrace, open: &mut Vec<AccountNumber>, found: &mut Found) {
+        open.push(action.action.service);
+        if open.len() > found.0.len() {
+            found.0 = open.clone();
+        }
+        if !found.1.contains(&action.action.service) {
+            found.1.push(action.action.service);
+        }
+        for inner in &action.inner_traces {
+            if let InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                walk(inner, open, found);
+            }
+        }
+        open.pop();
+    }
+    let mut found = (Vec::new(), Vec::new());
+    for action in &trace.action_traces {
+        walk(action, &mut Vec::new(), &mut found);
+    }
+    found
+}
+
+fn listed(accounts: &[AccountNumber]) -> String {
+    let names: Vec<String> = accounts.iter().map(|account| account.to_string()).collect();
+    names.join(" ")
+}
+
+/// The code files of an account whose release names the most: the
+/// account's own service, its query service, an index service and its
+/// validator, each by the sub-account that runs it.
+const MOST_CODE: [(u8, &str); 4] = [
+    (0, "server/service.wasm"),
+    (1, "server/query.wasm"),
+    (2, "server/index1.wasm"),
+    (255, "server/validate.wasm"),
+];
+
+/// S35. THE LARGEST UPGRADE IS MADE WITH THE CHAIN'S LIMITS AT THE
+/// FLOORS. A release names 32 accounts at most and four code files for
+/// each. The limits a decision sets (the bytes of a block, the depth of
+/// calls, the services of a transaction, the UI events of a block) have
+/// each a floor in this service. With every one of them AT its floor,
+/// the release of the most accounts, each with the most code files and
+/// with an oldest folder to take out of its files, is named and decided,
+/// and every account runs it; so is the going back from it; and each
+/// limit is raised again by a decision made there. No value a decision
+/// may set leaves the producers unable to decide.
+///
+/// The floors are read from where the service reads them, and the test
+/// prints what the deciding transaction took of each (lines that begin
+/// MEASURE), so the floors are numbers that were measured. The other
+/// services it calls (the file store, SetCode) say their own UI events
+/// of every account they change, and may come to say more: the floor of
+/// the UI events is held to twice what the largest upgrade emits.
+///
+/// Fault it catches: a floor below what the largest upgrade takes (the
+/// producers lower a limit as far as the service lets them, and no
+/// release of the largest size is made until a limit is raised again).
+#[psibase::test_case(packages("Producers"))]
+fn the_largest_upgrade_is_made_at_the_floors(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use producers_core::{BLOCK_SIZE, CALL_DEPTH, MIN_UI_EVENTS, SERVICES};
+    settle(&chain);
+    chain.new_account(X)?;
+    // A small service's code, marked anew for each account and release:
+    // the limits are of calls, events and the bytes sent, not of code.
+    let module = module_of(&chain, AUTH_NONE);
+    println!(
+        "MEASURE bytes of one code file {}, of the 128 a release sets {}",
+        module.len(),
+        128 * module.len()
+    );
+
+    // 32 accounts `root` owns, each with its three sub-accounts.
+    let accounts: Vec<AccountNumber> = (1..=32)
+        .map(|n| format!("bird{n:02}").parse().unwrap())
+        .collect();
+    for account in &accounts {
+        chain.new_account(*account)?;
+        let mut actions = Vec::new();
+        for (sub, _) in &MOST_CODE[1..] {
+            let target = account.with_subaccount(Subaccount(*sub));
+            actions.extend(preapprove_action(*account, target));
+            actions.push(new_account_owned_action(*account, target, *account));
+        }
+        actions.push(auth_delegate::Wrapper::pack_from(*account).setOwner(ROOT));
+        actions.push(accounts::Wrapper::pack_from(*account).setAuthServ(AUTH_DELEGATE));
+        push_signed(&chain, actions, &[]).ok()?;
+    }
+
+    // Three releases of all of them, each of other code for every one of
+    // the 128 accounts whose code it sets.
+    let mut releases = Vec::new();
+    for n in 1..=3u8 {
+        let mut tree = Vec::new();
+        let mut code = Vec::new();
+        for account in &accounts {
+            let files: Vec<(u8, &str, Vec<u8>)> = MOST_CODE
+                .iter()
+                .map(|(sub, name)| {
+                    let mark = format!("{account} {sub} {n}");
+                    (*sub, *name, marked(&module, mark.as_bytes()))
+                })
+                .collect();
+            let named: Vec<(&str, &[u8])> = files
+                .iter()
+                .map(|(_, name, module)| (*name, module.as_slice()))
+                .collect();
+            tree.extend(app_folder(
+                *account,
+                &named,
+                &format!("<p>{account} {n}</p>"),
+            ));
+            code.push((*account, files));
+        }
+        let out = publish(&chain, X, &format!("/release-{n}"), &tree);
+        let says = code
+            .iter()
+            .map(|(account, files)| {
+                let files: Vec<(u8, &str, &[u8])> = files
+                    .iter()
+                    .map(|(sub, name, module)| (*sub, *name, module.as_slice()))
+                    .collect();
+                of_account(&out, *account, &files)
+            })
+            .collect();
+        releases.push(release_of(&out, &n.to_string(), says));
+    }
+    // Whether every account runs release `n`: its code, all four, and
+    // its pages.
+    let all_run = |n: usize| -> bool {
+        releases[n - 1].accounts.0.iter().all(|of| {
+            let code = of.code.0.iter().all(|file| {
+                let target = psibase::app_folder::code_account(of.account, file.sub);
+                code_of(&chain, target) == Some(file.hash)
+            });
+            code && pages_of(&chain, of.account) == Some(of.folder)
+        })
+    };
+
+    // The first two are made while the limits are as a chain has them.
+    for n in 1..=2 {
+        let id = name_release(&chain, A, &releases[n - 1]).get()?;
+        decide(&chain, Change::Upgrade { release: id })?;
+        assert!(all_run(n), "release {n}");
+    }
+
+    // EVERY LIMIT TO ITS FLOOR, by decisions.
+    decide(&chain, Change::MaxUiEvents(MIN_UI_EVENTS))?;
+    decide(&chain, Change::MaxServices(SERVICES.0))?;
+    decide(&chain, Change::MaxCallDepth(CALL_DEPTH.0))?;
+    decide(&chain, Change::MaxBlockSize(BLOCK_SIZE.0))?;
+    let row = limits(&chain);
+    assert_eq!(
+        (
+            row.maxUiEvents,
+            row.maxServicesPerTransaction,
+            row.maxCallDepth,
+            row.maxBlockSize
+        ),
+        (
+            MIN_UI_EVENTS,
+            Some(SERVICES.0),
+            Some(CALL_DEPTH.0),
+            BLOCK_SIZE.0
+        )
+    );
+
+    // THE THIRD IS NAMED AND DECIDED THERE. Each account gets a third
+    // folder, so the oldest is taken out of the files of each.
+    let third = &releases[2];
+    println!(
+        "MEASURE bytes of the release as it is named {}",
+        psio::to_pssz(&(third.clone(),)).len()
+    );
+    let id = name_release(&chain, A, third).get()?;
+    chain.take_events();
+    let (block, _) = here(&chain);
+    let trace = push_signed(
+        &chain,
+        vec![proposing(A, &Change::Upgrade { release: id })],
+        &[],
+    );
+    if let Some(why) = trace.error_text() {
+        panic!("the largest upgrade is refused at the floors: {why}");
+    }
+    let (deepest, services) = walked(&trace);
+    let events = chain.take_events();
+    let of_kind = |kind: u32| {
+        events
+            .iter()
+            .filter(|e| e.blockNum == block && e.kind == kind)
+            .count()
+    };
+    println!(
+        "MEASURE the upgrade of {} accounts and {} code files",
+        third.accounts.0.len(),
+        third
+            .accounts
+            .0
+            .iter()
+            .map(|of| of.code.0.len())
+            .sum::<usize>(),
+    );
+    println!(
+        "MEASURE nested calls {} of {}: {}",
+        deepest.len() - 1,
+        CALL_DEPTH.0,
+        listed(&deepest)
+    );
+    println!(
+        "MEASURE services called {} of {}: {}",
+        services.len(),
+        SERVICES.0,
+        listed(&services)
+    );
+    println!(
+        "MEASURE events of its block: UI {} of {MIN_UI_EVENTS}, history {} of {}",
+        of_kind(0),
+        of_kind(1),
+        row.maxHistoryEvents
+    );
+    assert!(
+        2 * of_kind(0) <= MIN_UI_EVENTS as usize,
+        "the floor of the UI events has not twice what the largest upgrade emits"
+    );
+    let result = Proposed(trace).get()?;
+    assert_eq!(ended(&chain, result), Some((APPLIED, 1, 0)));
+    assert!(all_run(3));
+    for of in &third.accounts.0 {
+        let kept = [0, 1, 2].map(|n| {
+            let mut was = releases[n].accounts.0.iter();
+            let folder = was.find(|was| was.account == of.account).unwrap();
+            keeps(&chain, of.account, &folder.folder)
+        });
+        assert_eq!(kept, [false, true, true], "{}", of.account);
+    }
+
+    // GOING BACK FROM IT is made there too.
+    decide(&chain, Change::GoBack(result))?;
+    assert!(all_run(2));
+
+    // AND EACH LIMIT IS RAISED AGAIN from the floors.
+    decide(&chain, Change::MaxBlockSize(BLOCK_SIZE.0 + 1))?;
+    decide(&chain, Change::MaxCallDepth(CALL_DEPTH.0 + 1))?;
+    decide(&chain, Change::MaxServices(SERVICES.0 + 1))?;
+    decide(&chain, Change::MaxUiEvents(MIN_UI_EVENTS + 1))?;
     Ok(())
 }
