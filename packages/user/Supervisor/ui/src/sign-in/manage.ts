@@ -20,11 +20,13 @@ import {
     noteTerminal,
     rememberOnDevice,
     removeDoors,
+    replaceKeyHere,
     sameKey,
+    wayBackHere,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
-import { CONFIRM_TITLE, accountsLede, notTheOwner, signedOutOthers } from "./manage-words";
+import { CONFIRM_TITLE, accountsLede, logInAgainLink, notTheOwner, signedOutOthers } from "./manage-words";
 import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
@@ -147,11 +149,17 @@ export const runManageStep = async (ctx: PageContext) => {
         asOwner(name, "Replacing the key your devices sign with.", async (unlocked, keys, record) => {
             const seq = record.active.seq + 1n;
             const next = await accountKeys(unlocked, name, record.owner.seq, seq);
-            await owner(name, keys, record, "setActive", { active: spec(next.active) });
-            await new Promise((r) => setTimeout(r, 1200));
-            const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
-            await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
-            rememberOnDevice(entry, false);
+            // THE ORDER IS ONE RULE, held by a test away from the page (device.ts `replaceKeyHere`;
+            // gofractally/psibase#3411): this browser's record is told as soon as the network took the new key, and
+            // only then come the wait and the vault's frame. This line hands it the page's doings.
+            await replaceKeyHere(
+                { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() },
+                {
+                    push: () => owner(name, keys, record, "setActive", { active: spec(next.active) }),
+                    settled: () => new Promise((r) => setTimeout(r, 1200)),
+                    adopt: () => adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active }),
+                },
+            );
             return signedOutOthers(name);
         }, "rotate");
 
@@ -363,7 +371,8 @@ export const runManageStep = async (ctx: PageContext) => {
                         class: "si-hint",
                         text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
                     }),
-                    linkButton(`Log in to ${name} with its passkey`, () => {
+                    // (The link names the log-in it leads to, by the account's way back in here: its key file, its secret key, or its passkey. manage-words.ts.)
+                    linkButton(logInAgainLink(name, wayBackHere(name)), () => {
                         leave(
                             `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                         );

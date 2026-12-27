@@ -36,15 +36,20 @@
 // and the address must carry a mark: only then can the note change what the
 // page does, and only then is the node asked.
 //
-// WHICH ROUNDS CARRY A MARK: the round nobody pressed for, into an app the
-// sign-in page's record has entered as the account; and the DOCK'S OWN
-// round that came with a request of the vault's frame, where that record
-// had the dock entered as the account (Supervisor ui sign-in/quiet-entry.ts,
-// rule 5; gofractally/psibase#3359). Nothing of the rule changes for
-// either: 1 and 2 are this page's own and decide, and where one of them
-// does not hold the page does as ever (its question; in a round nobody
-// pressed for, nothing at all). Any other round a person pressed for
-// carries no mark, and makes no such request.
+// WHICH ROUNDS CARRY A MARK (Supervisor ui sign-in/quiet-entry.ts): the
+// round nobody pressed for, into an app the sign-in page's record has
+// entered as the account; the DOCK'S OWN round that came with a request of
+// the vault's frame, where that record had the dock entered as the account
+// (rule 5; gofractally/psibase#3359); and the round, with such a request,
+// in which the sign-in page TOOK UP AN ARRIVAL of the account at the app
+// (rule 6; gofractally/psibase#3413): the one round a new account is sent
+// on from the app it was made for, in a browser that keeps a framed
+// page's storage apart, where the grant asked for is the one this vault
+// made at the sign-up a moment before (passkey/page.ts). Nothing of the
+// rule changes for any of them: 1 and 2 are this page's own and decide,
+// and where one of them does not hold the page does as ever (its
+// question; in a round nobody pressed for, nothing at all). Any other
+// round a person pressed for carries no mark, and makes no such request.
 //
 // A NOTE THAT IS NOT TAKEN (1 or 2 did not hold in its round, or the tab
 // never came) stays with the node until its two minutes are up. It is of no
@@ -53,7 +58,9 @@
 // note leaves it in this one's place.
 //
 // WHAT ENDS IT. The app's own "Log out": the sign-in page's record no
-// longer has the app entered as the account, and no note is sent (3).
+// longer has the app entered as the account, and no note is sent (3); a
+// note of an arrival at the app that no sign-in page has taken up yet goes
+// with the Log out too (Supervisor ui arrived-list.ts `forgetArrival`).
 // "Sign out" in the dock, which raises the account's epoch: the kept key
 // goes (1), and the record is behind (2); and what is in transit on this
 // host goes with it (passkey/ops.ts `pk/forget-account`). A raised epoch,

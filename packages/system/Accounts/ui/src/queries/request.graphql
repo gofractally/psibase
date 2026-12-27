@@ -1,0 +1,1 @@
+query ($id: String!) { request(id: $id) { id app account codeHash size question always askedAt } pageRequest(id: $id) { id app account question note always folderId askedAt } }

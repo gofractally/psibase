@@ -9,7 +9,6 @@ import {
     QualifiedPluginId,
 } from "./messaging/plugin-id";
 import { buildPreLoadPluginsRequest } from "./messaging/preload-plugins-request";
-import { type WarmReport, buildWarmRequest } from "./messaging/warm-request";
 import { isSupervisorProgress } from "./messaging/progress";
 import { type Progress, Waits, drawProgress } from "./progress-strip";
 import {
@@ -27,12 +26,6 @@ import {
     type OwnEvents,
     buildOwnEventsRequest,
     isOwnEventsMessage,
-    type LiveFeed,
-    type LiveAppsPayload,
-    type LiveAppsRequest,
-    LIVE_APPS_NOT_GRANTED,
-    buildLiveAppsRequest,
-    isLiveAppsMessage,
     SUPERVISOR_PING,
 } from "./messaging";
 import { assertTruthy } from "./utils";
@@ -426,15 +419,13 @@ export class Supervisor {
         return iframe;
     }
 
-    // `waitedFor`: the page is waiting for the answer (not so for what is
-    // only fetched ahead).
+    // The page is waiting for the answer.
     private async sendRequest(
         description: string,
         autoRedirectConfig: AutoRedirectConfig,
         request: any,
-        waitedFor = true,
     ): Promise<any> {
-        const over = waitedFor ? this.waits.begin() : () => {};
+        const over = this.waits.begin();
         try {
             return await this.sendRequestNow(description, autoRedirectConfig, request);
         } finally {
@@ -521,29 +512,6 @@ export class Supervisor {
     }
 
     /**
-     * Asks the supervisor to fetch ahead what `apps` (host names:
-     * "tokens") are made of, for someone likely to open them next: their
-     * permanent files into the browser's cache, their plugins prepared.
-     *
-     * The supervisor does it only for someone signed in to an account, only
-     * when the network's home page asks, when the browser is idle and the
-     * connection is neither metered nor slow, and once per app and version.
-     * Otherwise it does nothing and says why.
-     * Never rejects: the answer is what was done for each app.
-     */
-    public warm(apps: string[]): Promise<WarmReport[]> {
-        return this.sendRequest(
-            `Warm: ${apps.join(", ")}`,
-            { enabled: false, returnPath: "/" },
-            buildWarmRequest(apps),
-            false,
-        ).then(
-            (report) => (Array.isArray(report) ? (report as WarmReport[]) : []),
-            () => [],
-        );
-    }
-
-    /**
      * STOPGAP for gofractally/psibase#2311 phase 4 (see
      * messaging/own-events.ts): runs `query` (GraphQL text) against this
      * page's own service as the signed-in user, and keeps the page
@@ -608,181 +576,6 @@ export class Supervisor {
             finish();
             post().catch(() => {});
         };
-    }
-
-    // -----------------------------------------------------------------
-    // The apps the user installed, kept live by the supervisor
-    // (messaging/live-apps.ts). For the network's home page, and for apps
-    // the user granted it to: any other is refused with
-    // LIVE_APPS_NOT_GRANTED and may ask with `requestLiveAppsAccess`. The
-    // supervisor knows the app from this page's origin; nothing here names
-    // the page or carries a credential.
-
-    /** Sends one live-apps request; `onPayload` gets each answer to it. */
-    private liveApps(
-        action: LiveAppsRequest["action"],
-        app: string | undefined,
-        onPayload: (payload: LiveAppsPayload) => void,
-    ) {
-        const id = window.crypto.randomUUID?.() ?? Math.random().toString();
-        // The page waits for the first answer.
-        const answered = this.waits.begin();
-        const given = onPayload;
-        onPayload = (payload) => {
-            answered();
-            given(payload);
-        };
-        const listener = (event: MessageEvent) => {
-            if (
-                event.origin === this.supervisorSrc &&
-                isLiveAppsMessage(event.data) &&
-                event.data.id === id
-            )
-                onPayload(event.data.payload);
-        };
-        const strand = (error: GenericError) =>
-            onPayload({ kind: "error", message: error.message });
-        const post = async (what: LiveAppsRequest["action"]) => {
-            if (this.noChainAccount) throw this.noChainAccount;
-            await this.onLoaded();
-            this.getSupervisorIframe().contentWindow!.postMessage(
-                buildLiveAppsRequest(id, what, app),
-                this.supervisorSrc,
-            );
-        };
-        window.addEventListener("message", listener);
-        this.stranded.add(strand);
-        post(action).catch((e) =>
-            onPayload({ kind: "error", message: String(e?.message ?? e) }),
-        );
-        return {
-            post,
-            forget: () => {
-                answered();
-                window.removeEventListener("message", listener);
-                this.stranded.delete(strand);
-            },
-        };
-    }
-
-    /** The message of a refusal; none if the payload is not one. */
-    private static liveAppsRefusal(payload: LiveAppsPayload) {
-        if (payload.kind === "not-granted") return LIVE_APPS_NOT_GRANTED;
-        return payload.kind === "error" ? payload.message : undefined;
-    }
-
-    /** A request that is answered once, with a list of apps. */
-    private liveAppsOnce(
-        action: "list" | "install" | "remove" | "retry" | "granted" | "revoke",
-        app?: string,
-    ): Promise<string[]> {
-        return new Promise((resolve, reject) => {
-            const request = this.liveApps(action, app, (payload) => {
-                request.forget();
-                const refusal = Supervisor.liveAppsRefusal(payload);
-                if (refusal !== undefined) reject(new GenericError(refusal));
-                else if (payload.kind === "apps" || payload.kind === "granted")
-                    resolve(payload.apps);
-            });
-        });
-    }
-
-    /**
-     * Keeps the user's installed apps live and calls `onFeed` with what to
-     * show: at once, then at most once per block, and when something
-     * changes that has no block. Each call carries every app's state and
-     * card and the notices that are new since the call before. `onError`
-     * is called if the supervisor refuses (LIVE_APPS_NOT_GRANTED if this
-     * app has not been granted) or the feed ends; nothing comes after it.
-     * Returns the function that stops the feed.
-     */
-    public subscribeLiveApps(
-        onFeed: (feed: LiveFeed) => void,
-        onError: (message: string) => void = () => {},
-    ) {
-        let done = false;
-        const request = this.liveApps("subscribe", undefined, (payload) => {
-            if (done) return;
-            if (payload.kind === "feed") return onFeed(payload.feed);
-            const refusal = Supervisor.liveAppsRefusal(payload);
-            if (refusal === undefined) return;
-            done = true;
-            request.forget();
-            onError(refusal);
-        });
-        return () => {
-            if (done) return;
-            done = true;
-            request.forget();
-            request.post("stop").catch(() => {});
-        };
-    }
-
-    /** The apps the signed-in user has installed. */
-    public listApps() {
-        return this.liveAppsOnce("list");
-    }
-
-    /** Adds an app to them; resolves with the list after it. */
-    public installApp(app: string) {
-        return this.liveAppsOnce("install", app);
-    }
-
-    /** Removes an app from them; resolves with the list after it. */
-    public removeApp(app: string) {
-        return this.liveAppsOnce("remove", app);
-    }
-
-    /**
-     * Starts one installed app again: its plugin is asked for its query
-     * and the query is sent anew, for that app alone. For an app that
-     * failed or is stuck; the feed shows what comes of it.
-     */
-    public retryApp(app: string) {
-        return this.liveAppsOnce("retry", app);
-    }
-
-    /**
-     * Asks that this page's app be granted the user's installed apps.
-     * Resolves once it has been. If the user has to decide, the browser is
-     * sent to the supervisor's prompt page and comes back to `returnPath`:
-     * call this again then. Rejects if the user refused, the access was
-     * revoked, or nobody is signed in.
-     */
-    public requestLiveAppsAccess(
-        returnPath: string = window.location.pathname + window.location.search,
-    ): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const request = this.liveApps("access", undefined, (payload) => {
-                request.forget();
-                if (payload.kind === "access") return resolve();
-                if (payload.kind === "prompt") {
-                    // The same way a plugin's prompt is reached.
-                    const url = new URL(`${this.supervisorSrc}/prompt.html`);
-                    url.searchParams.set("returnPath", returnPath);
-                    window.location.href = url.toString();
-                    return;
-                }
-                reject(
-                    new GenericError(
-                        Supervisor.liveAppsRefusal(payload) ?? "No answer",
-                    ),
-                );
-            });
-        });
-    }
-
-    /** For the home page only: the apps that have been granted. */
-    public listLiveAppsAccess() {
-        return this.liveAppsOnce("granted");
-    }
-
-    /**
-     * For the home page only: takes an app's access away. Resolves with
-     * the apps that still have it.
-     */
-    public revokeLiveAppsAccess(app: string) {
-        return this.liveAppsOnce("revoke", app);
     }
 }
 

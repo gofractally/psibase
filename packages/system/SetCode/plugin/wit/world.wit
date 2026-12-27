@@ -33,9 +33,9 @@ interface authorized {
     ///
     /// Returns the result of the query as a string.
     ///
-    /// Callable only by the Workshop and Explorer apps (`workshop`, `explorer`):
-    /// the query is posted as the signed-in person, so any other app is refused
-    /// in words before anything is posted, and no trust level opens it.
+    /// Callable only by the Explorer app (`explorer`): the query is posted as
+    /// the signed-in person, so any other app is refused in words before
+    /// anything is posted, and no trust level opens it.
     graphql: func(query: string) -> result<string, error>;
 }
 

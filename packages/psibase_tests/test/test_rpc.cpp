@@ -202,7 +202,7 @@ TEST_CASE("at a host of the node's own services a cookie is nobody on a request 
    CHECK(at(false, "GET", {{"Origin", "null"}}) == "nobody");
 
    // An app's host is not held to the label: the link that enters an app,
-   // the frame the dock holds it in, a file fetched ahead in no-cors mode
+   // the frame the dock holds it in, a same-site fetch in no-cors mode
    auto app = [&](std::vector<HttpHeader> headers)
    {
       return name(hd::sessionUser(std::optional{alice}, false,

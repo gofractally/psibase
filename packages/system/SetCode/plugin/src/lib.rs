@@ -34,8 +34,7 @@ struct SetcodePlugin;
 
 impl Api for SetcodePlugin {
     fn set_service_code(account: String, inflated_size: u32, code: Vec<u8>) {
-        assert_authorized_with_whitelist(FunctionName::set_service_code, vec!["workshop".into()])
-            .unwrap();
+        assert_authorized(FunctionName::set_service_code).unwrap();
 
         add_action_to_transaction(
             <setCode as psio::interface::Method>::NAME,
@@ -50,11 +49,8 @@ impl Api for SetcodePlugin {
         .unwrap();
     }
     fn stage_service_code(account: String, id: u64, inflated_size: u32, code: Vec<u8>) {
-        assert_authorized_with_whitelist(
-            FunctionName::stage_service_code,
-            vec!["workshop".into(), "packages".into()],
-        )
-        .unwrap();
+        assert_authorized_with_whitelist(FunctionName::stage_service_code, vec!["packages".into()])
+            .unwrap();
 
         add_action_to_transaction(
             <stageCode as psio::interface::Method>::NAME,
@@ -77,19 +73,21 @@ psibase::plugin_error! {
     // `authorized.graphql` was asked by an app that is not one of its
     // callers (gofractally/psibase#3385). The words are for whoever builds
     // that app; nothing was posted to the service for it.
-    NotAQueryCaller => "authorized.graphql is for the Workshop and Explorer apps (the code an \
-                        account holds): no other app is answered",
+    NotAQueryCaller => "authorized.graphql is for the Explorer app (the code an account \
+                        holds): no other app is answered",
 }
 
-/// THE APPS `authorized.graphql` ANSWERS, as the host names the app that
+/// THE APP `authorized.graphql` ANSWERS, as the host names the app that
 /// calls (`host:client/api`, `get-sender`: "the account name of the caller
 /// app"), and nothing else in the tree calls it:
 ///
-/// - `workshop`: Workshop's page asks directly, for the hash of the code an
-///   account holds;
 /// - `explorer`: Explorer's plugin asks for Explorer's own page, for an
 ///   account's code record.
-const QUERY_CALLERS: [&str; 2] = ["workshop", "explorer"];
+///
+/// A name here must be an account that a package of the chain makes: a
+/// name nothing makes is anybody's to register, and the answer would go
+/// with the name (tools/basesdk/check-tree.py, caller-unmade).
+const QUERY_CALLERS: [&str; 1] = ["explorer"];
 
 /// `authorized.graphql` for the app `sender`, the query posted through
 /// `post`: the host's call, or a played host in the tests below.
@@ -134,26 +132,27 @@ mod tests {
     /// WHAT AN APP THAT IS NOT A CALLER IS ANSWERED: these words and no
     /// others. They are written out here, not taken from what is tested.
     const NOT_A_CALLER: &str =
-        "authorized.graphql is for the Workshop and Explorer apps (the code an account holds): \
-         no other app is answered";
+        "authorized.graphql is for the Explorer app (the code an account holds): no other app \
+         is answered";
 
     /// The kind of that refusal: its number among this plugin's errors.
     fn not_a_caller() -> u32 {
         Error::from(ErrorType::NotAQueryCaller).code
     }
 
-    /// The apps the query is for, as the host names the app that calls:
-    /// Workshop's page asks directly; Explorer's plugin asks for Explorer's
-    /// own page.
-    const CALLERS: [&str; 2] = ["workshop", "explorer"];
+    /// The app the query is for, as the host names the app that calls:
+    /// Explorer's plugin asks for Explorer's own page.
+    const CALLERS: [&str; 1] = ["explorer"];
 
     /// Callers the query is not for, as the host names the app that calls:
-    /// another app, the app this plugin lets in elsewhere (`packages`, for
+    /// another app, a name that no package of the chain makes an account of
+    /// (`workshop`), the app this plugin lets in elsewhere (`packages`, for
     /// staging code), this plugin's own app (it has no page), the account
     /// page and the dock's, the sign-in page, the host's own plugins,
     /// transact, nobody, and names that only look like a caller's.
-    const OTHER_APPS: [&str; 13] = [
+    const OTHER_APPS: [&str; 14] = [
         "shop",
+        "workshop",
         "packages",
         "setcode",
         "accounts",
@@ -168,8 +167,9 @@ mod tests {
         " explorer",
     ];
 
-    /// What is asked: the query Workshop's page sends, no text at all, and
-    /// text that is no query. None of it is this plugin's to read.
+    /// What is asked: a query for the hash of the code an account holds, no
+    /// text at all, and text that is no query. None of it is this plugin's
+    /// to read.
     const QUERIES: [&str; 3] = [
         r#"{ code(account: "alice") { codeHash } }"#,
         "",
@@ -208,10 +208,14 @@ mod tests {
     /// THE FAULT THIS CATCHES: the query answered to any app (it was: the
     /// call had no check of who asks), so that an app the person only has
     /// open has its own text posted to this service as that person and is
-    /// handed the answer. And the other way: a rule that refuses the two
-    /// apps the call is for, or that changes what they ask.
+    /// handed the answer. Or answered to an app by a NAME that no package of
+    /// the chain makes an account of: `workshop` was one, its package is
+    /// not in the tree, and anybody may register a name of 8 characters, so
+    /// the answer went with the name (gofractally/psibase#3442). And the
+    /// other way: a rule that refuses the app the call is for, or that
+    /// changes what it asks.
     #[test]
-    fn the_query_is_answered_to_workshop_and_explorer_and_to_no_other_app() {
+    fn the_query_is_answered_to_explorer_and_to_no_other_app() {
         // All that was wrong, and not the first: an app that was answered,
         // one refused under another kind, by another plugin's name or in
         // other words, one for whom the service was asked anything.

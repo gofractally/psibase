@@ -130,8 +130,9 @@ callHandlers.push({
                     // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
                     // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
                     signOut: async (origin) => {
-                        const [{ browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft }, { forgetLeft, noteLeft, noteSignedOut }, { forgetArrival }] = await Promise.all([import("./host/sign-out"), import("./left-list"), import("./arrived-list")]);
-                        return signOutOf(origin, browserDoors((of) => endSession(of, supervisor as Supervisor), (app, account) => endSessionAs(app, account, supervisor as Supervisor), forgetLeft, (app, account) => vaultLeft(app, (request) => vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival));
+                        // (What is noted, dropped and told the vault is the same for both frames: host/sign-out-frame.ts.)
+                        const [{ endSession, endSessionAs, signOutOf }, { frameDoors }] = await Promise.all([import("./host/sign-out"), import("./host/sign-out-frame")]);
+                        return signOutOf(origin, frameDoors((of) => endSession(of, supervisor as Supervisor), (app, account) => endSessionAs(app, account, supervisor as Supervisor), (request) => vaultRequest("host", "host", request)));
                     },
                 },
                 chainIdPromise,

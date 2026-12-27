@@ -37,8 +37,7 @@ struct RegistryPlugin;
 
 impl Developer for RegistryPlugin {
     fn set_metadata(metadata: AppMetadata) {
-        assert_authorized_with_whitelist(FunctionName::set_metadata, vec!["workshop".to_string()])
-            .unwrap();
+        assert_authorized(FunctionName::set_metadata).unwrap();
 
         Transact::add_action_to_transaction(
             <setMetadata as psio::interface::Method>::NAME,
@@ -48,8 +47,7 @@ impl Developer for RegistryPlugin {
     }
 
     fn publish() {
-        assert_authorized_with_whitelist(FunctionName::publish, vec!["workshop".to_string()])
-            .unwrap();
+        assert_authorized(FunctionName::publish).unwrap();
 
         Transact::add_action_to_transaction(
             <publish as psio::interface::Method>::NAME,
@@ -59,8 +57,7 @@ impl Developer for RegistryPlugin {
     }
 
     fn unpublish() {
-        assert_authorized_with_whitelist(FunctionName::unpublish, vec!["workshop".to_string()])
-            .unwrap();
+        assert_authorized(FunctionName::unpublish).unwrap();
 
         Transact::add_action_to_transaction(
             <unpublish as psio::interface::Method>::NAME,

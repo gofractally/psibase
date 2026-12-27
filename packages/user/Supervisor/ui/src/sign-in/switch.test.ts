@@ -27,10 +27,16 @@ const BODY = readFileSync(resolve(import.meta.dirname, "../../switch.html"), "ut
 /** THE DEVICE'S RECORD AND THE PLUGINS: shop is entered as alice; bob is held here and shop was entered as bob before. */
 /** (AND THE SAME IS RECORDED OF `x-events`, one of the node's own services, as a browser has it that entered one before that was refused.) */
 const ENTERED = vi.hoisted(() => ["shop", "x-events"]);
+/**
+ * (WHO IS IN is asked of THE REAL RULE, device.ts `inHere`: held, and not signed out by the dock, by this browser's
+ * record as the test keeps it (`keep`) and by the note of a sign-out (`notes`). The record says the keys of both are
+ * HELD throughout.)
+ */
 const device = vi.hoisted(() => ({ token: undefined as string | undefined, logins: [] as [string, string][] }));
-vi.mock("./device", () => ({
+vi.mock("./device", async (original) => ({
     accountFor: (app: string) => (ENTERED.includes(app) ? "alice" : undefined),
     heldAccounts: () => ["alice", "bob"],
+    inHere: (await original<typeof import("./device")>()).inHere,
     connectedAccounts: async (app: string) => (ENTERED.includes(app) ? ["alice", "bob"] : []),
     loginFor: async (app: string, account: string) => void device.logins.push([app, account]),
     rememberChoice: () => undefined,
@@ -88,11 +94,27 @@ afterAll(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
-beforeEach(() => {
+/** THIS BROWSER'S RECORD, where the sign-in pages keep it: alice and bob, each with its key (`more`: what else it says of bob). */
+const keep = (more: object = {}) =>
+    window.localStorage.setItem(
+        "psibase.accounts.v1",
+        JSON.stringify({ accounts: [{ name: "alice", ownerSeq: "0", activeSeq: "0", held: true }, { name: "bob", ownerSeq: "0", activeSeq: "0", held: true, ...more }], current: "alice", apps: { shop: "alice" } }),
+    );
+const kept = () => JSON.parse(window.localStorage.getItem("psibase.accounts.v1") ?? "{}") as { accounts: object[] };
+/** THE NOTES OF THIS HOST (../left-list.ts), as a script of the supervisor's origin reads and writes them: the frame under the dock's page notes a sign-out there. */
+const notes = async () => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/`);
+    vi.resetModules();
+    return import("../left-list");
+};
+
+beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     window.localStorage.clear();
     window.sessionStorage.clear();
+    (await notes()).takeSignedOut();
+    keep();
     node.seen.length = 0;
     device.logins.length = 0;
     closed.length = 0;
@@ -135,6 +157,48 @@ describe("THE SWITCH IN THE SAME WINDOW: the account's session goes to the app's
         const ends = await switchOut("same");
         for (const id of Object.keys(OUT)) expect(ends[id], id).toEqual({ kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" });
         expect(posts()).toEqual([]);
+    });
+});
+
+describe("THE ACCOUNT ASKED FOR IS ONE THE DOCK SIGNED OUT (device.ts `inHere`; gofractally/psibase#3409)", () => {
+    it("nothing is switched, though the record still says its key is held, its session has an hour left and \"Don't ask again\" is set: no log-in is made, nothing is posted to any host, and the round is the sign-in page's, which is NOT told that the visitor said yes", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        keep({ signedOut: true });
+        const end = await load("signed-out-of-the-dock");
+        const sent = (await import("./switch-sent")).takeSent("shop", "bob");
+        // FAULT (the switching page asks whether the key is held, as before): red here: bob is logged in to shop and the session posted to its host.
+        // FAULT (the switching page sends the visit on as one the visitor said yes to): red here: `sent` says confirmed, and the sign-in page would enter the app as bob.
+        expect({ end, logins: device.logins, posts: posts(), sent }).toEqual({ end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" }, logins: [], posts: [], sent: { confirmed: false } });
+    });
+
+    // THE DOCK SIGNED IT OUT IN A FRAME THAT KEEPS ITS RECORD APART FROM THIS PAGE'S, AND NO SIGN-IN PAGE HAS STARTED
+    // SINCE. This page takes no note up and enters an app by itself: its record does not know of the sign-out, and
+    // the note of it (../left-list.ts) is the dock's only word here. Where the vault still held the account's key, the
+    // log-in below would be made and the app entered as the account that signed out.
+    it("ITS RECORD HERE HAS NO MARK, AND THE NOTE OF ITS SIGN-OUT STANDS: nothing is switched either, the round is the sign-in page's, and the note and the record are left as they stood for that page to take up", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        (await notes()).noteSignedOut("bob");
+        const record = kept();
+        const end = await load("noted-and-not-marked");
+        const sent = (await import("./switch-sent")).takeSent("shop", "bob");
+        // FAULT (who is in is asked of the record alone, device.ts `inHere`): red here: bob is logged in to shop and the session posted to its host.
+        // FAULT (the rule takes the note it reads): red here: the note names nobody, and the sign-in page would not mark bob.
+        expect({ end, logins: device.logins, posts: posts(), sent, record: kept(), noted: (await notes()).takeSignedOut() }).toEqual({
+            end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" },
+            logins: [],
+            posts: [],
+            sent: { confirmed: false },
+            record,
+            noted: ["bob"],
+        });
+    });
+
+    it("THE NOTE OF ANOTHER ACCOUNT'S SIGN-OUT (alice's) stops no switch to bob, who is in: logged in to the app, and its session posted to the app's host", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        (await notes()).noteSignedOut("alice");
+        const end = await load("anothers-note");
+        // FAULT (a note of anybody's sign-out shuts the door for everybody): red here: the round is the sign-in page's and nothing is posted.
+        expect({ end, logins: device.logins }).toEqual({ end: { kind: "posted", fields: { token: device.token, path: "/common/rootdomain", maxAge: "3600", mode: "switch" } }, logins: [["shop", "bob"]] });
     });
 });
 

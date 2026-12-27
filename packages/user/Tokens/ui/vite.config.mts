@@ -6,7 +6,6 @@ import {
     createSharedViteConfig,
     getSharedUIPlugins,
     verifyViteCache,
-    warmList,
 } from "../../../vite.shared";
 
 const appDirectory = path.resolve(__dirname);
@@ -22,8 +21,6 @@ export default defineConfig((config) => ({
         }),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
-        // What a signed-in visitor's browser may fetch ahead (/warm.json).
-        warmList({ plugins: ["tokens:plugin"] }),
         {
             // The approval page has its own few styles in its document: it
             // does not load the one stylesheet the build attaches to every

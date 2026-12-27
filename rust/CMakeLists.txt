@@ -691,7 +691,8 @@ endif()
 
 # The plugins built as components (workspace packages), their own tests linked for the host, in the target
 # folder of plugin-web-crypto-tests. `aes` is named with the workspace's version: `-p aes` alone is ambiguous
-# there (a crate of the registry has the name).
+# there (a crate of the registry has the name). `setcode`: who its `authorized.graphql` answers (the tests in
+# its src/lib.rs, with a played host); no entry ran them before.
 # NOT permissions: it does not build for the host, gofractally/psibase#2733.
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml packages_workspace_version REGEX "^version *= *\"[^\"]+\"" LIMIT_COUNT 1)
 string(REGEX REPLACE "^version *= *\"([^\"]+)\".*" "\\1" packages_workspace_version "${packages_workspace_version}")
@@ -700,7 +701,7 @@ if(NOT packages_workspace_version)
 endif()
 add_test(
     NAME plugin-components-tests
-    COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p transact -p transact-admin
+    COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p setcode -p transact -p transact-admin
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
 
@@ -715,6 +716,17 @@ add_test(
         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
         -p login-prompt --test prompt
+)
+
+# host:crypto's own test (packages/user/Host/plugin/crypto/tests/unasked.rs): which callers have
+# a digest signed, and a key kept, with no question to the person. It includes `src/unasked.rs`
+# and links nothing of the component's bindings, so the one test target is named.
+add_test(
+    NAME plugin-host-crypto-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p host-crypto --test unasked
 )
 
 # host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where

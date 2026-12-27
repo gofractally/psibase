@@ -1856,11 +1856,6 @@ pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
 // ---------------------------------------------------------------------
 // For a home page (`host:home/view`): what happened, and a card
 
-/// The app whose page may read the user's wallet through this plugin
-/// without being asked about: the network's home page, the app `www`.
-/// This is the one place the name is written.
-pub const HOME_PAGE_APP: &str = "www";
-
 /// The app of the network's resource service, which sells the fuel a
 /// transaction runs on. Its plugin deposits for the user without the user
 /// being asked each time (it refills fuel as it runs low, and buys fuel
