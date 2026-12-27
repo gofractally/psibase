@@ -115,7 +115,7 @@ pub enum ProducersUi {
 mod tests {
     use super::*;
     use psibase::{account, UiEvents};
-    use psio::pssz::BoundedList;
+    use psio::pssz::{BoundedList, Nested};
 
     fn largest_set() -> Change {
         Change::Set {
@@ -175,7 +175,8 @@ mod tests {
         assert!(psio::to_pssz(&largest_set()).len() <= MAX_CHANGE_DATA);
         let proposed = ProducersUi::Proposed {
             id: u32::MAX,
-            change: largest_set(),
+            kind: u8::MAX,
+            change: Nested::new(&largest_set()).unwrap(),
             proposer: account!("alice"),
             proposed: u32::MAX,
             expires: u32::MAX,
@@ -183,7 +184,8 @@ mod tests {
         assert!(proposed.into_data().len() <= MAX_DECISION_DATA);
         let decided = ProducersUi::Decided {
             id: u32::MAX,
-            change: largest_set(),
+            kind: u8::MAX,
+            change: Nested::new(&largest_set()).unwrap(),
             outcome: VOID,
             yes: 128,
             no: 128,
@@ -218,7 +220,8 @@ mod tests {
             },
             ProducersUi::Proposed {
                 id: 7,
-                change: Change::Admit(account!("alice")),
+                kind: 0,
+                change: Nested::new(&Change::Admit(account!("alice"))).unwrap(),
                 proposer: account!("bob"),
                 proposed: 100,
                 expires: 604_900,
@@ -230,7 +233,8 @@ mod tests {
             },
             ProducersUi::Decided {
                 id: 7,
-                change: Change::Admit(account!("alice")),
+                kind: 0,
+                change: Nested::new(&Change::Admit(account!("alice"))).unwrap(),
                 outcome: APPLIED,
                 yes: 2,
                 no: 1,
@@ -244,5 +248,139 @@ mod tests {
             let data = event.clone().into_data();
             assert_eq!(ProducersUi::decode(1 << bit, &data), Some(event));
         }
+    }
+
+    /// A READER BUILT WITH FIVE KINDS READS AN EVENT OF A SIXTH. The two
+    /// events that carry a change carry the kind's number beside it and
+    /// the change as bytes of its own, which the reader of the event does
+    /// not look into: of a kind it does not have it still reads the
+    /// decision's number, the kind's number and every other member, and
+    /// finds only the change itself unreadable. Of a kind it has, the
+    /// bytes are the change, whole.
+    ///
+    /// Fault it catches: the change unpacked when the event is read (one
+    /// new kind, and every reader built before it loses the whole event:
+    /// a page drops a decision it could have shown by its number).
+    #[test]
+    fn an_event_of_a_kind_not_known_here_is_still_read() {
+        // The kinds as a later service has them: the five, and one more.
+        #[allow(dead_code)]
+        #[derive(psio::PsszPack)]
+        enum Later {
+            Admit(AccountNumber),
+            Remove(AccountNumber),
+            Set {
+                bft: bool,
+                producers: BoundedList<AccountNumber, MAX_SET>,
+            },
+            MaxProducers(u8),
+            SnapshotInterval(u32),
+            Freeze(AccountNumber),
+        }
+        // The data of the two events as a service packs them, made here
+        // alone: the members in their order, the change a list of bytes.
+        #[derive(psio::PsszPack)]
+        struct Proposed {
+            id: u32,
+            kind: u8,
+            change: Vec<u8>,
+            proposer: AccountNumber,
+            proposed: u32,
+            expires: u32,
+        }
+        #[derive(psio::PsszPack)]
+        struct Decided {
+            id: u32,
+            kind: u8,
+            change: Vec<u8>,
+            outcome: u8,
+            yes: u8,
+            no: u8,
+            block: u32,
+            at: u32,
+        }
+        let (alice, bob) = (account!("alice"), account!("bob"));
+        let sixth = psio::to_pssz(&Later::Freeze(alice));
+        assert_eq!(sixth[0], 5);
+        assert!(
+            psio::from_pssz::<Change>(&sixth).is_err(),
+            "the reader has this kind"
+        );
+
+        let data = psio::to_pssz(&Proposed {
+            id: 7,
+            kind: 5,
+            change: sixth.clone(),
+            proposer: bob,
+            proposed: 100,
+            expires: 604_900,
+        });
+        let Some(ProducersUi::Proposed {
+            id,
+            kind,
+            change,
+            proposer,
+            proposed,
+            expires,
+        }) = ProducersUi::decode(1 << 2, &data)
+        else {
+            panic!("`Proposed` of a kind not known here is not read")
+        };
+        assert_eq!(
+            (id, kind, proposer, proposed, expires),
+            (7, 5, bob, 100, 604_900)
+        );
+        assert_eq!(change.bytes(), sixth);
+        assert!(change.decode().is_err());
+
+        let data = psio::to_pssz(&Decided {
+            id: 7,
+            kind: 5,
+            change: sixth.clone(),
+            outcome: APPLIED,
+            yes: 3,
+            no: 1,
+            block: 40,
+            at: 130,
+        });
+        let Some(ProducersUi::Decided {
+            id,
+            kind,
+            change,
+            outcome,
+            yes,
+            no,
+            block,
+            at,
+        }) = ProducersUi::decode(1 << 4, &data)
+        else {
+            panic!("`Decided` of a kind not known here is not read")
+        };
+        assert_eq!(
+            (id, kind, outcome, yes, no, block, at),
+            (7, 5, APPLIED, 3, 1, 40, 130)
+        );
+        assert_eq!(change.bytes(), sixth);
+        assert!(change.decode().is_err());
+
+        // A kind the reader has: the bytes are the change.
+        let known = Change::Set {
+            bft: true,
+            producers: BoundedList(vec![alice, bob]),
+        };
+        let data = psio::to_pssz(&Proposed {
+            id: 8,
+            kind: known.kind(),
+            change: psio::to_pssz(&known),
+            proposer: bob,
+            proposed: 100,
+            expires: 604_900,
+        });
+        let Some(ProducersUi::Proposed { kind, change, .. }) = ProducersUi::decode(1 << 2, &data)
+        else {
+            panic!("`Proposed` is not read")
+        };
+        assert_eq!(kind, 2);
+        assert_eq!(change.decode().unwrap(), known);
     }
 }

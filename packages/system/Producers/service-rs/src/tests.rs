@@ -22,7 +22,7 @@ use producers_core::{
 use psibase::services::accounts::{self, NewAccountMode};
 use psibase::services::{auth_delegate, auth_sig, staged_tx, transact};
 use psibase::*;
-use psio::pssz::{BoundedList, BoundedString};
+use psio::pssz::{BoundedList, BoundedString, Nested};
 
 /// The service's own account.
 const PRODUCERS: AccountNumber = account!("producers");
@@ -386,6 +386,45 @@ fn keyless(account: AccountNumber, endpoint: &str) -> ProducersUi {
     }
 }
 
+/// `Proposed` as it is said of `change`, opened at `at`: the kind's
+/// number beside the change, and the change as bytes of its own.
+fn proposed(id: u32, change: &Change, proposer: AccountNumber, at: u32) -> ProducersUi {
+    ProducersUi::Proposed {
+        id,
+        kind: change.kind(),
+        change: Nested::new(change).unwrap(),
+        proposer,
+        proposed: at,
+        expires: at + LIFETIME,
+    }
+}
+
+/// `Decided` as it is said of `change`: how it ended and the counts of
+/// yes and no, and the block and its time.
+fn decided(id: u32, change: &Change, ended: (u8, u8, u8), block: u32, at: u32) -> ProducersUi {
+    ProducersUi::Decided {
+        id,
+        kind: change.kind(),
+        change: Nested::new(change).unwrap(),
+        outcome: ended.0,
+        yes: ended.1,
+        no: ended.2,
+        block,
+        at,
+    }
+}
+
+/// What a reader unpacks of the change an event carries: the kind's
+/// number and, from the event's bytes of it, the change.
+fn carried(said: &Said) -> (u8, Change) {
+    match &said.event {
+        ProducersUi::Proposed { kind, change, .. } | ProducersUi::Decided { kind, change, .. } => {
+            (*kind, change.decode().expect("a change"))
+        }
+        other => panic!("{other:?} carries no change"),
+    }
+}
+
 // ---------------------------------------------------------------------
 // Keys. Public, deterministic test keys; never keys of anything real.
 
@@ -540,28 +579,10 @@ fn one_producer_decides_at_once(chain: psibase::Chain) -> Result<(), psibase::Er
     assert_eq!(
         said(&chain),
         vec![
-            to(
-                block,
-                &[A, B],
-                ProducersUi::Proposed {
-                    id,
-                    change: Change::Admit(B),
-                    proposer: A,
-                    proposed: at,
-                    expires: at + LIFETIME,
-                }
-            ),
+            to(block, &[A, B], proposed(id, &Change::Admit(B), A, at)),
             to_anybody(
                 block,
-                ProducersUi::Decided {
-                    id,
-                    change: Change::Admit(B),
-                    outcome: APPLIED,
-                    yes: 1,
-                    no: 0,
-                    block,
-                    at,
-                }
+                decided(id, &Change::Admit(B), (APPLIED, 1, 0), block, at)
             ),
         ]
     );
@@ -860,18 +881,7 @@ fn a_decision_that_cannot_carry_is_closed(chain: psibase::Chain) -> Result<(), p
                     vote: NO,
                 }
             ),
-            to_anybody(
-                block,
-                ProducersUi::Decided {
-                    id,
-                    change: change.clone(),
-                    outcome: REFUSED,
-                    yes: 1,
-                    no: 2,
-                    block,
-                    at,
-                }
-            ),
+            to_anybody(block, decided(id, &change, (REFUSED, 1, 2), block, at)),
         ]
     );
 
@@ -926,15 +936,7 @@ fn an_expired_decision_is_retired_and_never_counted(
         said(&chain),
         vec![to_anybody(
             block,
-            ProducersUi::Decided {
-                id: first,
-                change: Change::MaxProducers(20),
-                outcome: EXPIRED,
-                yes: 1,
-                no: 0,
-                block,
-                at,
-            }
+            decided(first, &Change::MaxProducers(20), (EXPIRED, 1, 0), block, at)
         )]
     );
     for id in [second, third, fourth] {
@@ -1008,15 +1010,7 @@ fn leaving_voids_the_open_admission(chain: psibase::Chain) -> Result<(), psibase
             to_anybody(block, ProducersUi::CandidateGone { account: X }),
             to_anybody(
                 block,
-                ProducersUi::Decided {
-                    id,
-                    change: Change::Admit(X),
-                    outcome: VOID,
-                    yes: 1,
-                    no: 0,
-                    block,
-                    at,
-                }
+                decided(id, &Change::Admit(X), (VOID, 1, 0), block, at)
             ),
         ]
     );
@@ -1131,9 +1125,11 @@ fn a_block_key_does_not_vote(chain: psibase::Chain) -> Result<(), psibase::Error
 /// SAID OF AN ACTION THAT CHANGED NOTHING. After each action the events
 /// of its block are exactly these: a registration, whole, to anybody; a
 /// decision opened and each vote on it, to the producers in force and
-/// the candidate it admits; a decision's end, to anybody. A registration
-/// repeated, a vote repeated, a vote never cast taken back, a refused
-/// action, and the take-over of a decided set say nothing.
+/// the candidate it admits; a decision's end, to anybody. The two that
+/// carry a change carry its kind's number and the bytes of exactly the
+/// change that was proposed. A registration repeated, a vote repeated,
+/// a vote never cast taken back, a refused action, and the take-over of
+/// a decided set say nothing.
 ///
 /// Fault it catches: `Voted` emitted before the vote is found unchanged
 /// (a reader is told of votes that were not cast; in a client that moves
@@ -1165,20 +1161,14 @@ fn every_change_is_said_once(chain: psibase::Chain) -> Result<(), psibase::Error
     let (block, at) = here(&chain);
     let id = propose(&chain, A, Change::Admit(X)).get()?;
     let readers = [A, B, C, X];
+    let opened = said(&chain);
     assert_eq!(
-        said(&chain),
-        vec![to(
-            block,
-            &readers,
-            ProducersUi::Proposed {
-                id,
-                change: Change::Admit(X),
-                proposer: A,
-                proposed: at,
-                expires: at + LIFETIME,
-            }
-        )]
+        opened,
+        vec![to(block, &readers, proposed(id, &Change::Admit(X), A, at))]
     );
+    // What a reader unpacks of it: the kind's number, and from the
+    // event's bytes exactly the change that was proposed.
+    assert_eq!(carried(&opened[0]), (0, Change::Admit(X)));
 
     // Votes: one event for each vote that changed, none for the rest.
     vote(&chain, A, id, YES).get()?;
@@ -1198,24 +1188,18 @@ fn every_change_is_said_once(chain: psibase::Chain) -> Result<(), psibase::Error
     // The vote that carries it: the vote, then the end.
     let (block, at) = here(&chain);
     vote(&chain, B, id, YES).get()?;
+    let carried_it = said(&chain);
     assert_eq!(
-        said(&chain),
+        carried_it,
         vec![
             to(block, &readers, voted(YES)),
             to_anybody(
                 block,
-                ProducersUi::Decided {
-                    id,
-                    change: Change::Admit(X),
-                    outcome: APPLIED,
-                    yes: 2,
-                    no: 0,
-                    block,
-                    at,
-                }
+                decided(id, &Change::Admit(X), (APPLIED, 2, 0), block, at)
             ),
         ]
     );
+    assert_eq!(carried(&carried_it[1]), (0, Change::Admit(X)));
     // The take-over is the node's act: no action runs, nothing is said.
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B, C, X]);
@@ -1223,21 +1207,18 @@ fn every_change_is_said_once(chain: psibase::Chain) -> Result<(), psibase::Error
 
     // Taken back, by its proposer and by nobody else.
     let (block, at) = here(&chain);
-    let taken = propose(&chain, A, Change::MaxProducers(20)).get()?;
+    let most_of_20 = Change::MaxProducers(20);
+    let taken = propose(&chain, A, most_of_20.clone()).get()?;
+    let opened = said(&chain);
     assert_eq!(
-        said(&chain),
+        opened,
         vec![to(
             block,
             &[A, B, C, X],
-            ProducersUi::Proposed {
-                id: taken,
-                change: Change::MaxProducers(20),
-                proposer: A,
-                proposed: at,
-                expires: at + LIFETIME,
-            }
+            proposed(taken, &most_of_20, A, at)
         )]
     );
+    assert_eq!(carried(&opened[0]), (3, most_of_20.clone()));
     withdraw(&chain, B, taken).match_error("only its proposer")?;
     assert_eq!(said(&chain), vec![]);
     assert!(decision(&chain, taken).is_some());
@@ -1245,21 +1226,15 @@ fn every_change_is_said_once(chain: psibase::Chain) -> Result<(), psibase::Error
     withdraw(&chain, A, taken).get()?;
     assert_eq!(decision(&chain, taken), None);
     assert_eq!(ended(&chain, taken), Some((WITHDRAWN, 1, 0)));
+    let ended_it = said(&chain);
     assert_eq!(
-        said(&chain),
+        ended_it,
         vec![to_anybody(
             block,
-            ProducersUi::Decided {
-                id: taken,
-                change: Change::MaxProducers(20),
-                outcome: WITHDRAWN,
-                yes: 1,
-                no: 0,
-                block,
-                at,
-            }
+            decided(taken, &most_of_20, (WITHDRAWN, 1, 0), block, at)
         )]
     );
+    assert_eq!(carried(&ended_it[0]), (3, most_of_20));
     withdraw(&chain, A, taken).match_error("no such decision")?;
 
     // A candidate leaves: once.
