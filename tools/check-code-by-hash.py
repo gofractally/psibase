@@ -472,6 +472,7 @@ LISTED = together(
         rust/psibase/tests/sign_for_block.rs
         rust/psibase_checker_list/src/lib.rs
         rust/psibase_checker_list/tests/vector.rs
+        tools/check-vector-makers.py
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
     '''),

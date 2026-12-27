@@ -9420,8 +9420,13 @@ needs no build:
   stay; and the texts that tell of the id on purpose, as a line of history.
 
 THE VECTOR FILES AND THEIR MAKERS. Made without a node, by `claim_vectors.py`:
-`signed-transaction.json`, `code-id.json` (to be `code-hash.json`), and `checkers.json`
-(INFERRED from that program's functions; its list of files was not read). Holding a claim
+`signed-transaction.json`, `code-id.json` (to be `code-hash.json`), and `checkers.json`.
+READ: the program wrote five files (those two, `claim-gas.json`, `stored-code.json` and
+`code-window.json`), and `checkers.json` was not one. It came into the tree as a file
+alone and nothing wrote it. It is the program's sixth file since Hb: the program first
+wrote the file as it stood, byte for byte, and only then was changed. The program's own
+`--check` holds it to its six, and `tools/check-vector-makers.py` runs it with the other
+makers and names each file it writes, so that none of them is edited by hand. Holding a claim
 or a record and made by a test of a node or of a library when it is told to write (the
 `PSIBASE_WRITE_...` variables; 39 files of the tree name one): `candidate-key.json`,
 `claim-without-service.json`, `consensus-change.json`, `consensus-finality.json`,

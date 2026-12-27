@@ -1267,11 +1267,14 @@ is the same on every node; it states no budget, draws on none and is billed to n
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
-node's code: a third reading of the rules. The script is held to its five files by its own
-check, `python3 -I vectors/claim_vectors.py --check`: it writes nothing, makes the five in
-memory, compares each byte for byte with the file beside it, names every one that differs
-and ends with status 1 where there is one. It is run by hand, with the checks of a commit:
-no test and no build runs it. Both nodes' tests and the browser library read the
+node's code: a third reading of the rules. It writes `vectors/checkers.json` too
+(`claims-build.md`, 3.4), its sixth file. The script is held to its six files by
+its own check, `python3 -I vectors/claim_vectors.py --check`: it writes nothing, makes the
+six in memory, compares each byte for byte with the file beside it, names every one that
+differs and ends with status 1 where there is one. It is run by hand, with the checks of a
+commit. And the tree's check of makers runs the script itself, into a folder of its own,
+and compares what it wrote with the six (`tools/check-vector-makers.py`, the test entry
+`vector-files-are-their-makers`). Both nodes' tests and the browser library read the
 files (the last, which states no rule, is read by the tests of the tools' compressor only:
 `rust/psibase_code_c/tests/c_interface.rs`). `claim-gas-unit.json` alone is written by the
 Rust node's engine crate, from counts made by hand: it is the engine's count, which no third
