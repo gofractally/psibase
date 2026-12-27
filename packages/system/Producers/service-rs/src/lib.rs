@@ -1099,15 +1099,23 @@ pub mod service {
             }
             Change::Remove(name) => remove_producer(*name),
             Change::Set { bft, producers } => {
-                let seats = current_producers();
-                let producers: Vec<Producer> = producers
-                    .0
-                    .iter()
-                    .map(|name| match seats.iter().find(|p| p.name == *name) {
-                        Some(seat) => seat.clone(),
+                // A producer in force keeps its seat: as the set this
+                // same block already decided has it, where that set has
+                // it (a key the producer took in this block is its key),
+                // or else as it is in force. Anybody else takes the seat
+                // of its registration.
+                let status = get_status();
+                let in_force = producers_of(&status.consensus.current.data).as_slice();
+                let decided = producers_of(&pending_or_current(&status).data).as_slice();
+                let seat_of = |name: &AccountNumber| {
+                    let held =
+                        |set: &[Producer]| set.iter().find(|seat| seat.name == *name).cloned();
+                    match held(in_force) {
+                        Some(seat) => held(decided).unwrap_or(seat),
                         None => seat_or_abort(*name),
-                    })
-                    .collect();
+                    }
+                };
+                let producers: Vec<Producer> = producers.0.iter().map(seat_of).collect();
                 set_consensus(if *bft {
                     ConsensusData::BftConsensus(BftConsensus { producers })
                 } else {
