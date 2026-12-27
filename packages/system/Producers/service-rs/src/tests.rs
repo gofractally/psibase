@@ -74,7 +74,8 @@ struct Most {
 }
 
 /// Table 3: an open decision. The votes are accounts, each list in the
-/// order of the accounts' numbers.
+/// order of the accounts' numbers. `kind` and `subject` are the two
+/// parts of the change's key, by which one change is open once.
 #[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
 struct Decision {
     id: u32,
@@ -84,6 +85,8 @@ struct Decision {
     expires: u32,
     yes: Vec<AccountNumber>,
     no: Vec<AccountNumber>,
+    kind: u8,
+    subject: u64,
 }
 
 /// Table 5: how a decision ended. Counts, no names.
@@ -781,7 +784,25 @@ fn a_pending_set_changes_nothing(chain: psibase::Chain) -> Result<(), psibase::E
 fn the_same_change_is_one_decision(chain: psibase::Chain) -> Result<(), psibase::Error> {
     network(&chain, &[B, C], true)?;
     let change = Change::MaxProducers(20);
+    let (_, at) = here(&chain);
     let id = propose(&chain, A, change.clone()).get()?;
+    // The record: the change, its key in two parts (the kind's number
+    // and, for this kind, the value), who opened it, when, and until
+    // when.
+    assert_eq!(
+        decision(&chain, id),
+        Some(Decision {
+            id,
+            change: change.clone(),
+            proposer: A,
+            proposed: at,
+            expires: at + LIFETIME,
+            yes: vec![A],
+            no: vec![],
+            kind: 3,
+            subject: 20,
+        })
+    );
 
     assert_eq!(propose(&chain, B, change.clone()).get()?, id);
     assert_eq!(decision(&chain, id).expect("open").yes, sorted(&[A, B]));
