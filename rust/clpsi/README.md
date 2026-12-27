@@ -10,7 +10,7 @@ network, the user's keys and the terminal.
 ```sh
 clpsi -a https://psibase.example key import alice.pem --name alice   # into the vault, under a passphrase
 clpsi -a https://psibase.example login alice                         # the node gives a token; remembered
-clpsi                                                                # the landing page (the app www): sign in, your apps as cards; Enter opens one, F1 comes back
+clpsi                                                                # clpsi's own home screen: sign in, your apps that have a terminal view; Enter opens one, F1 comes back (the landing page's app, home, has no terminal view in this tree)
 clpsi apps                                                           # which apps have a client plugin, a terminal view
 clpsi tokens                                                        # the wallet, full screen
 clpsi describe tokens                                               # methods, events, tables (from the module's schema)
@@ -173,13 +173,15 @@ tool, the packages), makes and funds two accounts, and checks the runtime
 (echo plugin), the wallet's reads live, its commands, and the terminal
 wallet through the headless mode. It is not wired into ctest.
 
-`landing_many_apps.py` is the landing page (www's view) with more than nine
+`landing_many_apps.py` is a landing page's view (that of an app `www`, given
+with `--dev www=`: no package of this tree makes that app, and the landing
+page's app here, `home`, has no terminal view) with more than nine
 apps, through the headless mode, against a node that is already running and
 a scratch `$CLPSI_HOME` with a signed-in user: the apps' order (the same in
 every run, the one list's), every app opened by its number, a press on a row
 past the ninth, and at 80x24 the list scrolling with the selection while
-"o signs out" stays on the screen; and clpsi's own home screen (www without
-a view) by the same rules. See its header. Not wired into ctest.
+"o signs out" stays on the screen; and clpsi's own home screen (no view of
+the landing page's app) by the same rules. See its header. Not wired into ctest.
 
 `pty_test.py` is the only test of what a person uses: `clpsi open` on a tty. It
 runs each clpsi in a pseudo-terminal of its own (Python's `os.openpty`, `termios`,

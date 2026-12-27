@@ -186,8 +186,10 @@ pub struct App {
     size: (u16, u16),
     selected: usize,
     typed: String,
-    /// The landing page: the app whose view is "home" (the network's
-    /// `www`), if this client can show it. Without one, clpsi's own list.
+    /// The landing page's app (`psibase_client_plugin::card::LANDING`:
+    /// `home`), where it is among the apps this client found a terminal
+    /// view of: that view is then the terminal's home. It has no terminal
+    /// view in this tree, so the terminal's home is clpsi's own list.
     home: Option<String>,
     /// The client's own sign-in screen, while it is shown.
     signin: Option<crate::signin::SignIn>,
@@ -1881,6 +1883,39 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// WITH NO TERMINAL VIEW OF THE LANDING PAGE'S APP, THE TERMINAL'S HOME
+    /// IS CLPSI'S OWN LIST. The apps found with a terminal view are `shop`
+    /// and an app called `www` (the name the landing page's app had
+    /// before); the landing page's app, `home`, is not among them. No app
+    /// is the terminal's home: clpsi's own list is in front, and both are
+    /// in it as apps among the others (compared as a set: the list's
+    /// order is another matter). THE FAULT: the name `www` taken for the
+    /// landing page's app: it is the terminal's home, and not in the list.
+    #[test]
+    fn with_no_view_of_the_landing_pages_app_the_terminals_home_is_clpsis_own_list() {
+        let (mut driver, _plugin, _home) = a_driver("tui-own-list", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let found = vec!["www".to_string(), "shop".to_string()];
+        let app = App::new(&mut driver, 1, false, found, "psibase.test", (100, 20));
+        let shown = app.grid(&driver).to_text();
+        let mut listed = app.available.clone();
+        listed.sort();
+        assert_eq!(
+            (
+                app.home.clone(),
+                listed,
+                app.front.clone(),
+                shown.contains("Your apps")
+            ),
+            (
+                None,
+                vec!["shop".to_string(), "www".to_string()],
+                None,
+                true
+            )
+        );
     }
 
     /// What clpsi tells of a transaction an app sent in the background is
