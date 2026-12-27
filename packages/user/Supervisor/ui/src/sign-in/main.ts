@@ -429,8 +429,8 @@ const startSignup = async (_provider: SignupProvider, _beside: boolean) => {
 };
 
 /**
- * Under "New here?" (new-here.ts): the way to make an account, where this node's sign-up service is making them; its
- * own sentence where it is not; that it could not be asked, with a way to ask again; and nothing until it answered.
+ * Under "New here?" (new-here.ts): the way to make an account, where this node's sign-up service is making them; one
+ * sentence where it is not; that it could not be asked, with a way to ask again; and nothing until it answered.
  */
 const renderProviders = () => {
     const section = $("start-new");
