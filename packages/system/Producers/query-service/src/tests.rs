@@ -10,9 +10,9 @@
 //! schema the service publishes (`GET /pql-schema`), compiles the text
 //! against it, posts the compiled query (`POST /pql`) and writes the
 //! answer out as a GraphQL response. In that text an account is its name
-//! and bytes are hex digits; in the answer itself they are a number and
-//! bytes. Each test names in its comment the fault of the service it is
-//! there to catch.
+//! and bytes are a list of numbers, one a byte; in the answer itself they
+//! are a number and bytes. Each test names in its comment the fault of
+//! the service it is there to catch.
 #![allow(non_snake_case)]
 
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
@@ -174,22 +174,40 @@ fn network(chain: &Chain, others: &[AccountNumber], bft: bool) {
 // ---------------------------------------------------------------------
 // What is asked.
 
+/// How a question reaches the query service.
+#[derive(Clone, Copy)]
+enum Way {
+    /// Asked of the service's own host.
+    Own,
+    /// Asked of the service's own host by a client that writes itself the
+    /// header by which the node marks a request another app's page made
+    /// through it. The node takes the header off whatever a client sent.
+    ForgedMark,
+    /// Asked through another app's host (`/proxy/producers/...` there),
+    /// which is all a page of that app can do with its user's sign-in.
+    /// The node hands it on as a request from nobody, and marks it.
+    Through(AccountNumber),
+}
+
 /// One request of the query service's doors with `login` (empty: as
-/// nobody): the reply's bytes. `via`: the request says another app's
-/// page passed it on.
+/// nobody): the reply's bytes.
 fn door(
     chain: &Chain,
     login: &str,
-    via: bool,
+    way: Way,
     post: psio::graphql::Post,
 ) -> Result<Vec<u8>, String> {
     let mut headers = Vec::new();
     if !login.is_empty() {
         headers.push(HttpHeader::new("Authorization", &format!("Bearer {login}")));
     }
-    if via {
+    if matches!(way, Way::ForgedMark) {
         headers.push(HttpHeader::new("X-Psibase-Via", "another-app"));
     }
+    let (host, prefix) = match way {
+        Way::Through(app) => (app, format!("/proxy/{PRODUCERS}")),
+        Way::Own | Way::ForgedMark => (PRODUCERS, String::new()),
+    };
     let (method, target, content_type, body) = match post {
         psio::graphql::Post::Schema => ("GET", "/pql-schema", "", Vec::new()),
         psio::graphql::Post::Query(body) => {
@@ -198,9 +216,9 @@ fn door(
     };
     let reply = chain
         .http(&HttpRequest {
-            host: format!("{PRODUCERS}.psibase.io"),
+            host: format!("{host}.psibase.io"),
             method: method.into(),
-            target: target.into(),
+            target: format!("{prefix}{target}").into(),
             contentType: content_type.into(),
             body: body.into(),
             headers,
@@ -216,11 +234,16 @@ fn door(
     Ok(reply.body.to_vec())
 }
 
-/// A query as `user` (nobody, for `None`): the whole reply, `data` and,
-/// for the fields that were refused, `errors`.
-fn ask_via(chain: &Chain, user: Option<AccountNumber>, via: bool, query: &str) -> Value {
+/// A query as `user` (nobody, for `None`), signed in at the host the
+/// question is asked of: the whole reply, `data` and, for the fields
+/// that were refused, `errors`.
+fn ask_by(chain: &Chain, user: Option<AccountNumber>, way: Way, query: &str) -> Value {
+    let host = match way {
+        Way::Through(app) => app,
+        Way::Own | Way::ForgedMark => PRODUCERS,
+    };
     let login = user
-        .map(|user| chain.login(user, PRODUCERS).unwrap())
+        .map(|user| chain.login(user, host).unwrap())
         .unwrap_or_default();
     let handlers = psibase::schema_handlers();
     let answer = psio::graphql::Client::plain_json()
@@ -228,14 +251,14 @@ fn ask_via(chain: &Chain, user: Option<AccountNumber>, via: bool, query: &str) -
             query,
             &psio::graphql::Variables::new(),
             Some(&handlers),
-            |post| door(chain, &login, via, post),
+            |post| door(chain, &login, way, post),
         )
         .unwrap_or_else(|error| panic!("{query}: {error}"));
     serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"))
 }
 
 fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> Value {
-    ask_via(chain, user, false, query)
+    ask_by(chain, user, Way::Own, query)
 }
 
 /// The reply's data, which must have come without an error.
@@ -258,14 +281,15 @@ fn refused(reply: Value, words: &str) {
     assert!(!answered, "{reply}");
 }
 
-fn hex(bytes: &[u8]) -> String {
-    psio::hex::to_hex_lower(bytes)
+/// Bytes as an answer in text shows them: a list of numbers, one a byte.
+fn bytes(bytes: &[u8]) -> Value {
+    json!(bytes)
 }
 
 /// The id of a key, as an answer in text shows it: the SHA-256 of its
 /// packed claim.
-fn key_id(claim: &Claim) -> String {
-    hex(&sha256(&psio::to_pssz(claim)))
+fn key_id(claim: &Claim) -> Value {
+    bytes(&sha256(&psio::to_pssz(claim))[..])
 }
 
 /// A producer's seat that has no key, as an answer in text shows it.
@@ -274,11 +298,11 @@ fn keyless_seat(account: AccountNumber) -> Value {
         "account": account.to_string(),
         "keyService": "",
         "keyId": key_id(&Claim::default()),
-        "key": hex(&[]),
+        "key": bytes(&[]),
     })
 }
 
-const DECISION: &str = "id proposer proposed expires yes no needed change { __typename \
+const DECISION: &str = "id kind proposer proposed expires yes no needed change { __typename \
     ... on Admit { account } ... on Remove { account } ... on Set { bft producers } \
     ... on MaxProducers { most } ... on SnapshotInterval { seconds } }";
 
@@ -295,6 +319,14 @@ fn names(accounts: &[AccountNumber]) -> Value {
         .iter()
         .map(|account| account.to_string())
         .collect::<Vec<_>>())
+}
+
+/// `accounts` in the order of their numbers: the order the service keeps
+/// a decision's votes in.
+fn by_number(accounts: &[AccountNumber]) -> Vec<AccountNumber> {
+    let mut sorted = accounts.to_vec();
+    sorted.sort_by_key(|account| account.value);
+    sorted
 }
 
 // ---------------------------------------------------------------------
@@ -320,6 +352,7 @@ fn decisions_are_for_the_producers(chain: psibase::Chain) -> Result<(), psibase:
     let open = answer(&chain, Some(C), &decisions());
     let expected = json!({
         "id": first,
+        "kind": 3,
         "proposer": A.to_string(),
         "proposed": at,
         "expires": at + 604_800,
@@ -391,6 +424,7 @@ fn a_candidate_sees_its_own_admission(chain: psibase::Chain) -> Result<(), psiba
         answer(&chain, Some(X), &decision(own))["decision"],
         json!({
             "id": own,
+            "kind": 0,
             "proposer": B.to_string(),
             "proposed": at,
             "expires": at + 604_800,
@@ -418,9 +452,11 @@ fn a_candidate_sees_its_own_admission(chain: psibase::Chain) -> Result<(), psiba
 
 /// Q3. NOBODY IS REFUSED: a request with no signed-in account is
 /// answered no field, and neither is one that another app's page passed
-/// on, whoever is signed in there. The same questions asked by an
-/// account that is signed in are answered, so the refusals are of
-/// nobody and of nothing else.
+/// on (asked through that app's host), whoever is signed in there. The
+/// same questions asked of the service's own host by an account that is
+/// signed in are answered, so the refusals are of nobody and of nothing
+/// else; and a client that writes the node's mark of a passed-on request
+/// itself is answered as who it is, no less.
 ///
 /// Fault it catches: a field answered without asking who asks (the
 /// network pays for the reads of visitors).
@@ -440,15 +476,23 @@ fn nobody_is_refused(chain: psibase::Chain) -> Result<(), psibase::Error> {
         format!("{{ decision(id: {open}) {{ id }} }}"),
         "{ decisions { id } }".to_string(),
     ];
+    // (an app every chain has, and no page of the producers)
+    let another_app = Way::Through(account!("accounts"));
     for query in for_anybody.iter().chain(&for_producers) {
         refused(ask(&chain, None, query), SIGN_IN);
-        refused(ask_via(&chain, Some(A), true, query), SIGN_IN);
+        refused(ask_by(&chain, Some(A), another_app, query), SIGN_IN);
     }
+    let answered = |user: AccountNumber, way: Way, query: &str| {
+        let reply = ask_by(&chain, Some(user), way, query);
+        assert!(reply.get("errors").is_none(), "{query}: {reply}");
+    };
     for query in &for_anybody {
-        answer(&chain, Some(STRANGER), query);
+        answered(STRANGER, Way::Own, query);
+        answered(STRANGER, Way::ForgedMark, query);
     }
     for query in &for_producers {
-        answer(&chain, Some(A), query);
+        answered(A, Way::Own, query);
+        answered(A, Way::ForgedMark, query);
     }
     Ok(())
 }
@@ -555,7 +599,8 @@ fn counts_equal_the_services(chain: psibase::Chain) -> Result<(), psibase::Error
         let one = answer(chain, Some(A), &decision(id))["decision"].clone();
         (one["yes"].clone(), one["no"].clone(), one["needed"].clone())
     };
-    assert_eq!(counts(&chain), (names(&[A, B]), json!([]), json!(3)));
+    let both = by_number(&[A, B]);
+    assert_eq!(counts(&chain), (names(&both), json!([]), json!(3)));
 
     // B leaves: A, C and D decide it.
     let leave = propose(&chain, A, Change::Remove(B));
@@ -568,7 +613,7 @@ fn counts_equal_the_services(chain: psibase::Chain) -> Result<(), psibase::Error
         .kv_get_bytes(DbId::Service, &psio::to_key(&(PRODUCERS, 3u16, 0u8, id)))
         .expect("the open decision");
     let row: producers_service::tables::Decision = psio::from_pssz(&row).unwrap();
-    assert_eq!(row.yes, vec![A, B]);
+    assert_eq!(row.yes, both);
     // ... and the answer does not: one yes of the two that three need.
     assert_eq!(counts(&chain), (names(&[A]), json!([]), json!(2)));
 
@@ -635,7 +680,7 @@ fn the_network_is_the_set_in_force_and_the_pending_one(
         "account": B.to_string(),
         "keyService": claim.service.to_string(),
         "keyId": key_id(&claim),
-        "key": hex(&claim.rawData),
+        "key": bytes(&claim.rawData),
     });
     let (block, _) = here(&chain);
     propose(&chain, A, set_of(true, &[A, B, C]));
@@ -703,7 +748,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
             "endpoint": address(B),
             "keyService": claim.service.to_string(),
             "keyId": key_id(&claim),
-            "key": hex(&claim.rawData),
+            "key": bytes(&claim.rawData),
             "proven": true,
             "finality": false,
             "producer": producer,
@@ -717,7 +762,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
             "endpoint": address(C),
             "keyService": "",
             "keyId": key_id(&Claim::default()),
-            "key": "",
+            "key": bytes(&[]),
             "proven": false,
             "finality": false,
             "producer": false,
@@ -759,24 +804,24 @@ fn results_are_answered_newest_first(chain: psibase::Chain) -> Result<(), psibas
     let results = answer(
         &chain,
         Some(STRANGER),
-        "{ results { id outcome yes no block at change { __typename \
+        "{ results { id kind outcome yes no block at change { __typename \
          ... on Set { bft producers } ... on MaxProducers { most } } } }",
     );
     assert_eq!(
         results["results"],
         json!([
             {
-                "id": taken_back, "outcome": WITHDRAWN, "yes": 1, "no": 0,
+                "id": taken_back, "kind": 3, "outcome": WITHDRAWN, "yes": 1, "no": 0,
                 "block": back_block, "at": back_at,
                 "change": {"__typename": "MaxProducers", "most": 21},
             },
             {
-                "id": refused_one, "outcome": REFUSED, "yes": 1, "no": 1,
+                "id": refused_one, "kind": 3, "outcome": REFUSED, "yes": 1, "no": 1,
                 "block": refused_block, "at": refused_at,
                 "change": {"__typename": "MaxProducers", "most": 20},
             },
             {
-                "id": 1, "outcome": APPLIED, "yes": 1, "no": 0,
+                "id": 1, "kind": 2, "outcome": APPLIED, "yes": 1, "no": 0,
                 "block": set_block, "at": set_at,
                 "change": {"__typename": "Set", "bft": false, "producers": names(&[A, B])},
             },
