@@ -65,12 +65,7 @@ impl Sites for SitesPlugin {
     fn upload(file: File, compression_quality: u8) -> Result<(), Error> {
         assert_authorized_with_whitelist(
             FunctionName::upload,
-            vec![
-                "workshop".into(),
-                "profiles".into(),
-                "packages".into(),
-                "branding".into(),
-            ],
+            vec!["profiles".into(), "packages".into(), "branding".into()],
         )?;
 
         validate_compression_quality(compression_quality)?;
@@ -100,10 +95,7 @@ impl Sites for SitesPlugin {
     }
 
     fn upload_encoded(file: File, content_encoding: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::upload_encoded,
-            vec!["workshop".into(), "packages".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::upload_encoded, vec!["packages".into()])?;
 
         let packed = psio::to_pssz(&Actions::storeSys {
             path: file.path.clone().into(),
@@ -120,7 +112,7 @@ impl Sites for SitesPlugin {
     }
 
     fn upload_tree(files: Vec<File>, compression_quality: u8) -> Result<u16, Error> {
-        assert_authorized_with_whitelist(FunctionName::upload_tree, vec!["workshop".into()])?;
+        assert_authorized(FunctionName::upload_tree)?;
 
         validate_compression_quality(compression_quality)?;
 
@@ -159,10 +151,7 @@ impl Sites for SitesPlugin {
     }
 
     fn remove(path: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::remove,
-            vec!["workshop".into(), "branding".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::remove, vec!["branding".into()])?;
 
         Transact::add_action_to_transaction(
             "remove",
@@ -171,7 +160,7 @@ impl Sites for SitesPlugin {
     }
 
     fn enable_spa(enable: bool) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::enable_spa, vec!["workshop".into()])?;
+        assert_authorized(FunctionName::enable_spa)?;
 
         Transact::add_action_to_transaction(
             "enableSpa",
@@ -180,7 +169,7 @@ impl Sites for SitesPlugin {
     }
 
     fn set_csp(path: String, csp: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::set_csp, vec!["workshop".into()])?;
+        assert_authorized(FunctionName::set_csp)?;
 
         Transact::add_action_to_transaction(
             "setCsp",
@@ -192,7 +181,7 @@ impl Sites for SitesPlugin {
     }
 
     fn set_cache_mode(enable: bool) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::set_cache_mode, vec!["workshop".into()])?;
+        assert_authorized(FunctionName::set_cache_mode)?;
 
         Transact::add_action_to_transaction(
             "enableCache",
@@ -201,7 +190,7 @@ impl Sites for SitesPlugin {
     }
 
     fn delete_csp(path: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::delete_csp, vec!["workshop".into()])?;
+        assert_authorized(FunctionName::delete_csp)?;
 
         Transact::add_action_to_transaction(
             "deleteCsp",
@@ -210,7 +199,7 @@ impl Sites for SitesPlugin {
     }
 
     fn set_proxy(proxy: String) {
-        assert_authorized_with_whitelist(FunctionName::set_proxy, vec!["workshop".into()]).unwrap();
+        assert_authorized(FunctionName::set_proxy).unwrap();
 
         let proxy = proxy.parse().unwrap();
         Transact::add_action_to_transaction(
@@ -221,8 +210,7 @@ impl Sites for SitesPlugin {
     }
 
     fn clear_proxy() {
-        assert_authorized_with_whitelist(FunctionName::clear_proxy, vec!["workshop".into()])
-            .unwrap();
+        assert_authorized(FunctionName::clear_proxy).unwrap();
 
         Transact::add_action_to_transaction("clearProxy", &psio::to_pssz(&Actions::clearProxy {}))
             .unwrap();

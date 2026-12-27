@@ -115,10 +115,7 @@ impl Proposer for StagedTxPlugin {
 
 impl Respondent for StagedTxPlugin {
     fn accept(id: u32) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::accept,
-            vec!["config".into(), "workshop".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::accept, vec!["config".into()])?;
 
         add_action_to_transaction(
             <accept as psio::interface::Method>::NAME,
@@ -130,10 +127,7 @@ impl Respondent for StagedTxPlugin {
     }
 
     fn reject(id: u32) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::reject,
-            vec!["config".into(), "workshop".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::reject, vec!["config".into()])?;
 
         add_action_to_transaction(
             <reject as psio::interface::Method>::NAME,

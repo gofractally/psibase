@@ -17,9 +17,12 @@ pub const MAX_ACTIONS: usize = 16;
 /// host shows one line of 60: Supervisor plugin/roles-host.ts `MAX_HEADLINE`.)
 pub const MAX_RENDERED: usize = 1024;
 
-/// The apps that add `newAccount` to a transaction without the person
-/// being asked first: Workshop, and Home's dock ("New account").
-pub const NEW_ACCOUNT_CALLERS: [&str; 2] = ["workshop", "home"];
+/// The app that adds `newAccount` to a transaction without the person
+/// being asked first: Home's dock ("New account"). A name here must be an
+/// account that a package of the chain makes: a name nothing makes is
+/// anybody's to register, and the right would come with the name
+/// (tools/basesdk/check-tree.py, caller-unmade).
+pub const NEW_ACCOUNT_CALLERS: [&str; 1] = ["home"];
 
 /// One action: who sends it, the service, the method, the packed arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
