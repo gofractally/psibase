@@ -478,7 +478,10 @@ wallet says "bob sent you 5.0000 psi"), clpsi shows it on its title bar
 until that app is in front again.
 
 `u` on the home screen signs in as the next account of the vault, `o` signs
-out. One session is one user: the session ends, and another begins with a
+out, `s` brings up the client's sign-in screen (signing in where nobody is
+signed in; as another account where somebody is). The bar at the foot names
+the keys that act, in as many words as it has room for. One session is one
+user: the session ends, and another begins with a
 new broker and new instances of every plugin and view. A view asks for the
 same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and

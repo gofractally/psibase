@@ -505,6 +505,12 @@ fn fitted(hint: &str, room: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
+/// The cells the status bar has for a hint on a terminal `cols` wide,
+/// beside the client's own corner (`leave`, the way out).
+pub fn hint_room(cols: u16, leave: &str) -> usize {
+    cols.saturating_sub(leave.chars().count() as u16 + 4) as usize
+}
+
 /// The status bar: the view's hint, or who is asking; and the question.
 fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
     let last = rows - 1;
@@ -532,8 +538,7 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
             let leave = chrome.leave.chars().count() as u16 + 2;
             // A hint longer than its room ends in an ellipsis, not mid-word
             // against the client's own corner.
-            let room = cols.saturating_sub(leave + 2) as usize;
-            let shown = fitted(hint, room);
+            let shown = fitted(hint, hint_room(cols, chrome.leave));
             grid.text(
                 1,
                 last,
