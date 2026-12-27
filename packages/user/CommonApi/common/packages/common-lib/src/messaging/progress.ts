@@ -6,8 +6,7 @@
 // these it is at, so that the page can show it (common-lib draws a thin
 // strip by default: progress-strip.ts). It names a step, the service
 // concerned and how many pieces are done so far; never a total it does not
-// know, and nothing of what it fetches ahead in the background, which
-// nobody is waiting for.
+// know.
 
 export const SUPERVISOR_PROGRESS = "SUPERVISOR_PROGRESS" as const;
 
