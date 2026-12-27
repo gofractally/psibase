@@ -1115,9 +1115,11 @@ TEST_CASE("The head a signer reads names a block of the record, and what is sign
       CHECK(head.refBlockId[i] == static_cast<std::uint8_t>(finalNum >> (24 - 8 * i)));
    if (finalNum == head.headNum)
       CHECK(head.refBlockId == status.head->blockId);
-   // The provisional pair
+   // The default pair, which is the rule's (doc/consensus/claims.md,
+   // section 7; gofractally/psibase#3416 for the setup of 100,000 that
+   // was answered here)
    CHECK(head.claimGasLimit == 4'294'967'296);
-   CHECK(head.claimGasSetup == 100'000);
+   CHECK(head.claimGasSetup == 1'000'000);
 
    // A signer that has the answer and nothing else
    auto        accounts = transactor<Accounts>{alice, Accounts::service};
@@ -1125,7 +1127,7 @@ TEST_CASE("The head a signer reads names a block of the record, and what is sign
    trx.tapos.expiration    = head.headTime + Seconds{5};
    trx.tapos.refBlockIndex = head.refBlockIndex;
    // (the smallest pattern whose gas covers one setup and one check of a
-   // signature: 50,100,000 of 4,294,967,296)
+   // signature: 51,000,000 of 4,294,967,296)
    const auto budget = claim_gas::smallest(head.claimGasLimit, head.claimGasSetup + 50'000'000);
    REQUIRE(budget.has_value());
    trx.tapos.claimBudget = *budget;

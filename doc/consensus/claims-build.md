@@ -145,10 +145,12 @@ The numbers are constants of the libraries: a signer reads the pair from the hea
 takes what a proof needs from its library. They are PROVISIONAL DEFAULTS FROM MEASUREMENT
 ON TWO HOSTS (4.1, "The numbers"). In the Rust library: `claimGasLimit` 4,294,967,296 and
 `claimGasSetup` 1,000,000 for a chain that has written no pair, and what a check needs as a
-number for each verifier, which a signer asks by the type of its key. The C++, the
-TypeScript and the Python library, and the Rust signers that 4.1 lists as not moved, have
-the numbers of before step 4: a `claimGasSetup` of 100,000 (the C++ library's default) and
-50,000,000 for every check.
+number for each verifier, which a signer asks by the type of its key. The C++ library's
+default pair is the same one, held with the Rust library's to `table.default` of
+`vectors/claim-gas.json` (its `claimGasSetup` was 100,000, a tenth of the rule's, until
+gofractally/psibase#3416). The C++, the TypeScript and the Python library, and the Rust
+signers that 4.1 lists as not moved, have one number of before step 4: 50,000,000 for
+every check.
 
 ### 2.7 Tests, failing first
 
@@ -4552,7 +4554,9 @@ numbers") and `changeBlock` 0 (`claim_gas::DEFAULT_RECORD`, which is what
 `ClaimGasRow::default()` holds). The numbers stay settings: a chain changes them by writing
 the row, and nothing in the node holds them but that default. The default is a rule between
 nodes like any other: once chains run, changing it changes what every chain without a row
-is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
+is held to. (The C++ library's default pair is the same one: its `setup` was 100,000, a
+tenth of this, until gofractally/psibase#3416. Its tests hold it, as the Rust library's
+hold theirs, to `table.default` of `vectors/claim-gas.json`.)
 
 - **Who writes it.** A service with a write handle to `native`, which only a privileged
   service can open. The node holds the row to the rule below when it is put, whether or
@@ -7253,12 +7257,24 @@ step, from this text and the vector files:
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
-- the numbers (4.1, "The numbers"): the C++ library's default `setup` is 100,000 where the
-  Rust library's is 1,000,000, so THE TWO LIBRARIES HOLD A CHAIN WITH NO ROW TO DIFFERENT
-  PAIRS until the C++ library follows; and its signers state one figure for every check
-  (`signatureCheck`) where they are to state the need of each claim's verifier: the four
-  figures of 4.1 and the one rule that makes a need of each (13/10 of the figure, up to a
-  multiple of 500,000), so that both libraries state the same.
+- the numbers (4.1, "The numbers"): the C++ library's signers state one figure for every
+  check (`signatureCheck`) where they are to state the need of each claim's verifier: the
+  four figures of 4.1 and the one rule that makes a need of each (13/10 of the figure, up
+  to a multiple of 500,000), so that both libraries state the same. (MENDED,
+  gofractally/psibase#3416: the C++ library's default `setup` was 100,000 where the rule's
+  is 1,000,000, so its `Transact`, the one in the packages, told every signer a setup that
+  is a tenth of what a node holds each claim to on a chain with no row. NOTHING THAT IS
+  TAKEN NOW WAS REFUSED FOR IT, BY ARITHMETIC ON THE FIGURES OF 4.1 AND NO RUN: a signer
+  that read that head stated 900,000 too little of setup for each claim and, where it
+  states pages, 225,000 too little for the one page each of the four standard checkers
+  holds, and the room the rule gives a need (4,535,153 at the least, for a K1 check)
+  covered both, as the one figure by count did for the K1 and R1 checks it covers. THE
+  OTHER WAY, THE MOST CHECKS ONE TRANSACTION CAN STATE FELL TO THE RULE'S COUNTS: 226 of a
+  K1 signature where that head let a signer state 240, 114 of an R1 one where it let 118,
+  84 by count where it let 85 (25 of a P-384 one and 3 of a BLS one either way). The
+  default pair is the rule's in both libraries now. What stays is the bullet on
+  `Transact::signingHead` above: the C++ build does not read the row, so a chain that
+  writes a pair of its own is still answered the default one by it.)
 
 - COMPILED CODE STORED BEFORE THE RULE OF WHAT CODE NAMED BY ITS ID MAY HOLD IS KEPT OUT
   (the first bullet of this list is the rule). A module found in a store of compiled code
