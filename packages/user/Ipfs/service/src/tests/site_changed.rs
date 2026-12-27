@@ -250,6 +250,7 @@ fn a_take_down_is_proven_and_told_once_with_the_folder_of_zeros(
     }
     chain.finish_block();
     told(&chain);
+    let hers = published(&chain, alice).unwrap();
 
     // The entry removed, alone: the store has let go of nothing yet.
     set_entry(&chain, alice, None);
@@ -265,7 +266,7 @@ fn a_take_down_is_proven_and_told_once_with_the_folder_of_zeros(
         (vec![(alice, NOTHING)], 0),
         "the take-down: told once, with the folder of zeros"
     );
-    assert_eq!(site_events(&chain, alice).last(), Some(&NOTHING));
+    assert_eq!(site_events(&chain, alice), vec![hers.digest, NOTHING]);
 
     // THE WHOLE TAKE-DOWN AS A TOOL SENDS IT, in one transaction: the
     // entry removed, the folder out of the files, the follow. Once.
