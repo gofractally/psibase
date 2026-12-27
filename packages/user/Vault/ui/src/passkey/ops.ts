@@ -529,6 +529,27 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return { kept: await keepsAccountKey(String(request.account), epochs()) };
         case "pk/forget-account": {
             const account = String(request.account);
+            // THE ACCOUNT'S EPOCH IS RAISED FIRST, before anything kept here is taken away, as the dock's sign-out
+            // raises it before its worker is told (../frame.ts). An unlock of the account that began before this
+            // sign-out asks the epoch before and after each thing it writes (`signedOutSince`): with the raise
+            // first, whatever such an unlock writes here from now on it takes away again itself, and whatever it
+            // wrote before now is here for the steps below to take. RAISED LAST, AS IT WAS, an unlock whose passkey
+            // was answered between those steps and the raise found nothing moved: where the account had no vault
+            // here when it began (no count of locks tells then: ../store.ts `Begun`), it made the vault and kept
+            // the account's signing key after both had been looked for, and the key signed until a page of the
+            // vault next started (gofractally/psibase#3462).
+            //
+            // Signed out of this browser: every copy of the account's keys
+            // that a frame keeps under some app's pages stops standing
+            // (enter/epoch.ts), and the vault's own page asks for the
+            // passkey before it hands the account's keys on again.
+            // AND WHAT A PASSKEY UNLOCKED BEFORE NOW STOPS BEING HELD, in every place: the same raise removes
+            // every hold's secret first (gofractally/psibase#3451).
+            // WHETHER THE EPOCH MOVED AND THOSE SECRETS ARE GONE is read back from the browser (nothing is thrown
+            // there). Where either is not so, something from before the sign-out stands on: that is a failure as the
+            // others are, said in the one sentence the raise has, and handed on IN ITS OLD PLACE AMONG THEM, after
+            // the store's: what the person reads where more than one step failed is as it was.
+            const raised = raiseEpoch(account);
             // EACH STEP IS TRIED WHATEVER BECAME OF THOSE BEFORE IT, and the account is not answered to be
             // forgotten where one failed: the first failure is handed on once all were tried. A sign-out removes
             // keys, and the epoch is the one thing that crosses to the copies kept under other pages: a store that
@@ -547,18 +568,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             await tried(async () => {
                 if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === account) await deleteRecord(KEY_REQUEST);
             });
-            // Signed out of this browser: every copy of the account's keys
-            // that a frame keeps under some app's pages stops standing
-            // (enter/epoch.ts), and the vault's own page asks for the
-            // passkey before it hands the account's keys on again.
-            // AND WHAT A PASSKEY UNLOCKED BEFORE NOW STOPS BEING HELD, in every place: the same raise removes
-            // every hold's secret first (gofractally/psibase#3451).
-            // WHETHER THE EPOCH MOVED AND THOSE SECRETS ARE GONE is read back from the browser. Where either is
-            // not so, something from before the sign-out stands on: that is a failure as the others are, said in
-            // the one sentence the raise has.
-            await tried(async () => {
-                if (!raiseEpoch(account)) throw new Error(`This browser did not keep what the vault has to remember about ${account}: copies of its keys under other pages still stand.`);
-            });
+            // (The raise, made first above: where the browser did not keep it, that is said here.)
+            if (!raised) failures.push(new Error(`This browser did not keep what the vault has to remember about ${account}: copies of its keys under other pages still stand.`));
             // And whatever is in transit for this host (transit.ts) goes
             // now, not when its two minutes are up: the node clears a
             // host's transit values where that host's session is ended.

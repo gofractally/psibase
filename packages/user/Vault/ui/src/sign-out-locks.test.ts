@@ -21,9 +21,10 @@
 // A STORE THAT FAILS: the stand-in can be made to fail at one operation on one kind of id (`failing`), as a browser's
 // store ends a transaction with an error and leaves the row as it was. Each of the sign-out's three steps is tried
 // whatever became of the others, each vault under the name among them; and what the sign-in page's sign-out does
-// after the three (the waiting key request dropped, the account's epoch raised, the node asked to end the host's
-// session) is tried whatever became of them (the two sections before the last). For the epoch, the browser can be
-// made not to keep a cookie a script writes, or to refuse the write with an error (`jar`).
+// around the three (the account's epoch raised before them; after them the waiting key request dropped and the node
+// asked to end the host's session) is done whatever became of them (the two sections before the last). For the
+// epoch, the browser can be made not to keep a cookie a script writes, or to refuse the write with an error (`jar`).
+// (Why the epoch is raised first: unlock-apart.test.ts, its last section.)
 //
 // HELD ELSEWHERE, and not said twice here: an open vault takes a new passkey at that passkey's first use, and a locked
 // one refuses it (portable.test.ts, "more than one passkey"); the holder's own Lock (own-keys.test.ts, "use nothing of
@@ -427,7 +428,7 @@ describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (ke
     }
 });
 
-describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): after the three, the waiting key request is dropped, the account's epoch raised and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails with the first failure once all were tried", () => {
+describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): the account's epoch is raised before the three; after them the waiting key request is dropped and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails once all were tried, with the first failure as they are handed on: the three's, then the request's, then the epoch's sentence (it is handed on last, though the raise is made first)", () => {
     const KEY = { op: "delete", id: "key:" } as const;
     const REQUEST = { op: "delete", id: "signer-key" } as const;
     /** What the browser says where it did not keep the raised epoch (passkey/ops.ts). */
@@ -472,11 +473,11 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         expect(await signedOutWhile([], "throws")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
-    it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the FIRST of the three failures", async () => {
+    it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the key's failure, the first of the three as they are handed on", async () => {
         expect(await signedOutWhile([KEY, REQUEST], "writes")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
-    it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two, and not with the sentence about the epoch", async () => {
+    it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two as they are handed on, and not with the sentence about the epoch", async () => {
         expect(await signedOutWhile([REQUEST], "writes")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 

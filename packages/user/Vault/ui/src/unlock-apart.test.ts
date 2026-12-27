@@ -18,11 +18,19 @@
 // in its own document RIGHT BEFORE A STEP OF THE STORE THAT THE UNLOCK TAKES (`meanwhile`: the store's functions are
 // the real ones, and each of those named in `STEPS` waits for it first), for every such step of an opening; or right
 // after what a passkey unlocked was read from where it is held (`afterTake`).
-import { bytesToHex, randomBytes } from "@noble/hashes/utils";
+//
+// AND THE OTHER WAY ROUND, WHERE THE STORAGE IS SHARED (the last section): the sign-in page's sign-out is under way in
+// a frame that sees the vault's own storage, and the passkey's answer of an unlock that began before it arrives, and
+// that unlock runs to its end, RIGHT BEFORE A STEP OF THE STORE THAT THE SIGN-OUT TAKES, for every such step. A
+// sign-out does two things: it raises the account's epoch, and it takes away what this storage holds of the account.
+// An unlock that lands between the two must not leave a key behind that still signs.
+import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type Jar, fakeIndexedDBOver, fakeJar } from "./browser.testkit";
-import { exportedKeyPem } from "./passkey/account-keys";
+import { accountNumber } from "./derive";
+import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
+import { activeSecret, exportedKeyPem, rootFrom } from "./passkey/account-keys";
 import type { VaultRecord } from "./store";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -47,9 +55,10 @@ interface Place {
 
 /**
  * The steps of the store that wait for `meanwhile` before they are taken: every one an unlock takes to open or make a
- * vault, and the three that read a row beside the vaults, write one or take one out (a signing key is such a row).
+ * vault, the three that read a row beside the vaults, write one or take one out (a signing key is such a row), and
+ * the three more that a sign-out takes: what is kept under a kind's word, the vaults under a name, a vault's lock.
  */
-const STEPS = ["load", "takeRestore", "create", "recall", "addWrapper", "markRooted", "keepPortable", "confirm", "noteOpenedBy", "remember", "getRecord", "putRecord", "deleteRecord"] as const;
+const STEPS = ["load", "takeRestore", "create", "recall", "addWrapper", "markRooted", "keepPortable", "confirm", "noteOpenedBy", "remember", "getRecord", "putRecord", "deleteRecord", "idsWith", "vaultIdsOf", "lock"] as const;
 type Step = (typeof STEPS)[number];
 /** What is done, to its end, right before `place` takes the step `step` of its store for the row `id`. */
 let meanwhile: ((place: Place, step: Step, id: string) => Promise<unknown>) | undefined;
@@ -454,4 +463,74 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
             { where: "the vault's own page, signed out in shared storage", landed: true, ended: LOCKED_MEANWHILE, keys: 0, open: false },
         ]);
     });
+});
+
+describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VAULT'S OWN STORAGE (`pk/forget-account`), and the passkey's answer of an unlock that BEGAN BEFORE IT on the vault's own page arrives inside it", () => {
+    const DIGEST = "11".repeat(32);
+    /** Alice's signing key as her passkey makes it, her keys' numbers being an account's first. */
+    const signingKey = (): PrivateKey => ({ curve: "k1", secret: activeSecret(CHAIN, rootFrom(CHAIN, new Uint8Array(64).fill(0x2a)), accountNumber("alice"), 0n, 0n) });
+    /** Whether the key store on the vault's own page signs with her key, asked as the plugins ask it (`ks/sign`): true, or the code it refuses with. */
+    const signs = () =>
+        inPlace(own, async () => {
+            const key = signingKey();
+            return own.keystore.keyStoreOp({ op: "ks/sign", digest: DIGEST, publicKey: bytesToHex(publicSpki(key)) }, own.epoch.epochs()).then(
+                (said) => signedBy(key, hexToBytes(DIGEST), hexToBytes((said as { signature: string }).signature)),
+                (e: unknown) => String((e as { code?: unknown }).code),
+            );
+        });
+
+    /** The frame under the sign-in page: it is handed the vault's own storage and finds the page's mark in it (store.ts `seesOwnPage`). */
+    let sharing: Place;
+    /** What alice has in that storage as her unlock begins. */
+    const HAS = ["neither a key nor a vault, and no epoch (she was never in this browser)", "her vault, locked, and an epoch (she was signed in here before)"] as const;
+    const given = async (has: (typeof HAS)[number]) => {
+        fresh();
+        own.rows.set("own-page", { id: "own-page", at: 1 });
+        if (has === HAS[1]) {
+            await vaultLocked();
+            expect(own.epoch.presentEpoch("alice")).toBe(1);
+        }
+        expect(await inPlace(sharing, () => sharing.store.seesOwnPage())).toBe(true);
+    };
+    beforeEach(async () => {
+        sharing = await open("frame", own.rows);
+        at(own);
+    });
+
+    /** A step of the store as the rows below name it: the step, and what it was asked for. */
+    const named = (step: Step, id: string) => `${step} ${id === ID ? "her vault" : id}`;
+
+    for (const has of HAS) {
+        it(`she has ${has}. WHEREVER IN THE SIGN-OUT THE ANSWER ARRIVES (right before each step of the store that the sign-out takes, the last of them after all that this storage held of her was taken away), her sign-in ends with the sentence; and when the sign-out has ended NO KEY OF HERS IS KEPT HERE, THE KEY STORE SIGNS NOTHING WITH IT, and her vault is not open. With no sign-out her key is kept and signs, and her vault is open`, async () => {
+            await given(has);
+            await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"));
+            expect({ keys: keysIn(own), open: await isOpen(), signs: await signs() }).toEqual({ keys: 1, open: true, signs: true });
+
+            // (The steps of its store that the sign-out takes where she has this, in order.)
+            await given(has);
+            const steps: string[] = [];
+            meanwhile = async (who, step, id) => void (who === sharing && steps.push(named(step, id)));
+            await signOut(sharing);
+            meanwhile = undefined;
+            // (More than one: steps inside the taking away are among them. And the waiting request's read is the last:
+            // all that this storage held of her was taken away before it.)
+            expect(steps.length).toBeGreaterThan(1);
+            expect(steps.at(-1)).toBe("getRecord signer-key");
+
+            const said: unknown[] = [];
+            for (let nth = 1; nth <= steps.length; ++nth) {
+                await given(has);
+                // (She is asked for her passkey: the unlock begins. Then the sign-out starts, in the frame.)
+                const begun = await own.ops.unlockBegins("alice");
+                const kept = await used(own);
+                let ended: unknown;
+                const landed = rightBefore(sharing, nth, async () => {
+                    ended = await inPlace(own, () => ending(own.ops.adopt(kept, "alice", 0n, 0n, begun)));
+                });
+                await signOut(sharing);
+                said.push({ before: steps[nth - 1], landed: landed(), ended, keys: keysIn(own), open: await isOpen(), signs: await signs() });
+            }
+            expect(said).toEqual(steps.map((before) => ({ before, landed: true, ended: LOCKED_MEANWHILE, keys: 0, open: false, signs: "no-key" })));
+        });
+    }
 });
