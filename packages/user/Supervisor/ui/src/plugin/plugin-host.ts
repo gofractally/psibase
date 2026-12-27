@@ -1,4 +1,5 @@
 import { nodeAnswered } from "../host/acting";
+import { PASSED_OVER_HEADER, passedOver } from "../host/passed-over";
 import { noteAnswered, noteSending } from "../host/signed-log";
 import { REFUSED, ROLES_HOOK, ROLES_HOST, type Rendered, type RolesAction, type Working, headline, plainLine, refusal, sitePath, whyNotPushed, withinRate } from "./roles-host";
 import {
@@ -362,6 +363,9 @@ export class PluginHost implements HostInterface {
 
             const requestHeaders = new Headers(convert(req.headers));
             for (const [name, value] of Object.entries(more)) requestHeaders.set(name, value);
+            // THE PLUGIN'S OWN `Authorization`, read before the page's own is put on a request that has none: what the
+            // node says of THAT token is the supervisor's to hear (below, `tokenPassedOver`).
+            const own = requestHeaders.get("authorization");
             // A request with no account token is made on the guest's behalf.
             if (!requestHeaders.has("authorization")) {
                 const guestToken = guestBearerFor(req.uri);
@@ -383,6 +387,12 @@ export class PluginHost implements HostInterface {
                     : null,
             );
             status = xhr.status;
+            // THE NODE PASSED THE PLUGIN'S OWN TOKEN OVER AND REFUSED THE REQUEST (host/passed-over.ts: a 401 with the
+            // node's sign; gofractally/psibase#3440): one word to the supervisor, with the `Authorization` the plugin
+            // set. Only of a request to a host of this network, and only of a token the plugin set itself: a request
+            // the page's own session was put on is the page's. Said before anything of the answer is read that could
+            // fail; the plugin is handed the answer as ever. (`?.`: nobody listens outside the one call that does.)
+            if (own !== null && isNetworkUrl(req.uri) && passedOver(xhr.status, xhr.getResponseHeader(PASSED_OVER_HEADER))) this.supervisor.tokenPassedOver?.(own);
             const raw = xhr.responseText;
             const bytes =
                 raw == null || raw === ""
