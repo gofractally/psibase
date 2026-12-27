@@ -81,7 +81,7 @@ import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { namedPasskey } from "./named-passkey";
-import { activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys, unlockBegins } from "./ops";
+import { type UnlockBegun, activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys, unlockBegins } from "./ops";
 import { ownLoginText } from "./own-login";
 import {
     Cancelled,
@@ -500,7 +500,7 @@ const create = async () => {
         // A new account's vault is made with its passkey, before the account
         // itself: it is there, unlocked, when the account first reaches an app.
         const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain()).catch((e) => console.warn("The vault was not made:", e));
-        if (made === "created") sealedGrant = await grantForNew(unlocked);
+        if (made === "created") sealedGrant = await grantForNew(unlocked, begun);
     }
     const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
     await leaveWith(described.handle, sealedGrant);
@@ -548,8 +548,13 @@ const mayStartAgain = async (): Promise<boolean> => {
  * kept for the name before: anything else is left to the vault's own page,
  * which checks what it finds. Returns nothing where no grant is wanted or
  * one could not be made; the visitor then goes by the vault's page as ever.
+ *
+ * `begun`: what the making of the vault read before the device was asked
+ * (ops.ts `unlockBegins`). The key kept here is held to it as the vault is:
+ * where the name was signed out of this browser since, no key is kept and no
+ * grant is made.
  */
-const grantForNew = async (unlocked: Unlocked): Promise<string | undefined> => {
+const grantForNew = async (unlocked: Unlocked, begun: UnlockBegun): Promise<string | undefined> => {
     // (The app, as the one place that reads it gives it: app.ts. Nothing: no grant is wanted.)
     const app = appOnTheWay(query.get("app"));
     const request = decodeRequest(query.get("enter"));
@@ -559,7 +564,7 @@ const grantForNew = async (unlocked: Unlocked): Promise<string | undefined> => {
     try {
         v = await store.recall(await idOf(account));
         if (!v) return undefined;
-        await keepActiveKey(unlocked, account, 0n, 0n);
+        await keepActiveKey(unlocked, account, 0n, 0n, begun);
         screen("One moment", `Preparing ${account}'s keys for ${app}.${rootName}.`, true);
         return await grantFor(v, request, account, app);
     } catch (e) {
@@ -699,7 +704,8 @@ const signUp = async (via: Channel) => {
         // itself, and its signing key beside it (as `create` does).
         const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain());
         if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
-        await keepActiveKey(unlocked, account, 0n, 0n);
+        // (Held to what was read before the device was asked, as the vault is.)
+        await keepActiveKey(unlocked, account, 0n, 0n, begun);
         if (request && !request.shared) {
             const v = await store.recall(await idOf(account));
             if (v) {

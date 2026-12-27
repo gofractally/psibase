@@ -34,7 +34,7 @@ import {
     saysHeld,
     sealFor,
 } from "../enter/transport";
-import { type Begun, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, load, locksOf, putRecord, seesOwnPage, terminalNoteId } from "../store";
+import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, load, locksOf, putRecord, seesOwnPage, terminalNoteId } from "../store";
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
@@ -179,25 +179,78 @@ export const holdAndDescribe = async (
     }
 };
 
-/** The account's vault record as it is where an unlock of it begins, and what that unlock holds itself to. */
-const begins = async (account: string): Promise<{ record: VaultRecord | undefined; begun: Begun }> => {
-    const record = await load(await idOf(account));
-    // (Where there is a vault, its count of locks. Where there is none there is no count: then what else of the
-    // account a sign-out takes away here, its kept keys, which the making reads again. keystore.ts `keptKeysThen`.)
-    return { record, begun: { locks: locksOf(record), ...(record ? {} : { beside: await keptKeysThen(account) }) } };
+/**
+ * WHAT AN UNLOCK READ WHERE IT BEGAN, and holds itself to until it has ended (gofractally/psibase#3462). What the
+ * store holds every write to the vault's record to (store.ts `Begun`): a lock made IN THIS STORAGE moves it. AND THE
+ * ACCOUNT'S EPOCH THEN (enter/epoch.ts), which is what a sign-out moves that does not reach this storage: both
+ * sign-outs run in a frame of the vault, and where the browser keeps that frame's storage apart from this document's
+ * they lock no vault and take away no key here (keystore.ts `signedOutHere`). The epoch is the one thing that
+ * crosses, and it is what the vault judges a kept key by already (`keptStands`).
+ */
+export interface UnlockBegun extends Begun {
+    /** The account's epoch as this document read it where the unlock began. None: it had none then. */
+    epoch: number | undefined;
+}
+
+/**
+ * WHETHER THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER SINCE THE UNLOCK BEGAN, as far as its epoch says: the epoch is
+ * not the one read then. (One that was there and cannot be read now counts as moved: missing is behind, as for a kept
+ * key. One that was not there and is 1 now did not move: a reader made it so meanwhile, `presentEpoch`, and a raise
+ * from none makes it 2.)
+ *
+ * ASKED right before the vault is opened or made and right after (`openVaultWith`), and before the account's signing
+ * key is kept and right after (`keepActiveKey`). NOTHING IS ATOMIC ACROSS A COOKIE AND A DATABASE: the ask after a
+ * write is what closes the moment between the ask before it and the write.
+ *
+ * IT ONLY READS, and so does the reading where an unlock begins: a page's address alone leaves no cookie for the name
+ * in it, and no reading puts back a number that a sign-out is raising in that moment.
+ */
+const signedOutSince = (account: string, begun: UnlockBegun): boolean => {
+    const now = epochs()[account];
+    return now !== begun.epoch && !(begun.epoch === undefined && now === 1);
 };
 
 /**
- * WHERE AN UNLOCK OF `account`'S VAULT BEGINS: what it reads there and holds every write of its to (store.ts `Begun`;
+ * THE ACCOUNT WAS SIGNED OUT SINCE THIS UNLOCK BEGAN, AND THE UNLOCK HAS OPENED, MADE OR KEPT SOMETHING HERE: this
+ * place is left as that sign-out leaves a place it reaches (keystore.ts `signedOutHere`: the account's keys and
+ * grants here go, and its vault here is locked, by the sign-out's own lock), and the unlock gives up with the
+ * sentence a lock in this storage has (store.ts `LockedMeanwhile`).
+ *
+ * A VAULT THAT WAS JUST MADE IS NOT TAKEN BACK (nothing takes a vault's record away): it stays, locked, with the one
+ * wrapper of the passkey that made it, and that passkey opens it.
+ *
+ * THE PERSON READS WHY THE UNLOCK GAVE UP WHATEVER BECAME OF THE THREE: each is tried whatever became of the others
+ * (`signedOutHere`), and a store that fails at one of them does not put its own words in the sentence's place. A key
+ * that could not be taken away then still lies here, and does not stand: its stamp is the epoch the unlock read
+ * where it began (`keepActiveKey`), which the sign-out has moved past.
+ */
+const givesUpSignedOut = async (account: string): Promise<never> => {
+    await signedOutHere(account).catch((e: unknown) => console.warn(`vault: ${account} was signed out while its vault was being opened, and not all of it could be closed here:`, e));
+    throw new LockedMeanwhile();
+};
+
+/** The account's vault record as it is where an unlock of it begins, and what that unlock holds itself to. */
+const begins = async (account: string): Promise<{ record: VaultRecord | undefined; begun: UnlockBegun }> => {
+    // (The epoch FIRST: a sign-out that lands while the rest is read has moved it.)
+    const epoch = epochs()[account];
+    const record = await load(await idOf(account));
+    // (Where there is a vault, its count of locks. Where there is none there is no count: then what else of the
+    // account a sign-out takes away here, its kept keys, which the making reads again. keystore.ts `keptKeysThen`.)
+    return { record, begun: { locks: locksOf(record), epoch, ...(record ? {} : { beside: await keptKeysThen(account) }) } };
+};
+
+/**
+ * WHERE AN UNLOCK OF `account`'S VAULT BEGINS: what it reads there and holds itself to (`UnlockBegun`;
  * gofractally/psibase#3462). An unlock that was begun before a lock, a sign-out's too, must not land after it.
  *
  * CALLED BEFORE THE PERSON IS ASKED FOR THE PASSKEY where the question and the opening are in one document, so that a
  * sign-out made in another tab while the passkey sheet is open is seen (`beginUnlock` is this for the page that only
  * opens the vault). Where the passkey was answered on another page and what it unlocked is held: BEFORE WHAT IS HELD
  * IS READ (`passkeyOp`; enter/page.ts). A sign-out ends every hold (enter/epoch.ts, gofractally/psibase#3451): one
- * that came before this reading leaves nothing to take, and one that comes after it moves the count read here.
+ * that came before this reading leaves nothing to take, and one that comes after it moves what is read here (the
+ * count where it reaches this storage, the epoch wherever it is made).
  */
-export const unlockBegins = async (account: string): Promise<Begun> => (await begins(account)).begun;
+export const unlockBegins = async (account: string): Promise<UnlockBegun> => (await begins(account)).begun;
 
 /**
  * THE SAME, FOR A PAGE THAT ASKS FOR THE PASSKEY AND THEN OPENS THE VAULT: `record` is the vault's record as it is now
@@ -216,18 +269,27 @@ export const beginUnlock = async (account: string) => {
  * Opens (or makes) `account`'s vault with what its passkey unlocked. The
  * wrap key is made, used and wiped here. `begun`: what this unlock read
  * where it began (`unlockBegins`); every caller reads it there.
+ *
+ * NOT WHERE THE ACCOUNT WAS SIGNED OUT SINCE THEN. A lock in this storage is seen by the writes themselves (store.ts
+ * `Begun`). A sign-out that does not reach this storage is seen by the account's epoch, ASKED RIGHT BEFORE (moved:
+ * nothing is opened and nothing is made) AND RIGHT AFTER (moved: what was just opened or made is locked,
+ * `givesUpSignedOut`). Either way it fails with the one sentence (store.ts `LockedMeanwhile`).
  */
-export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, begun: Begun, forNewAccount = false, startAgain = forNewAccount) => {
+export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, begun: UnlockBegun, forNewAccount = false, startAgain = forNewAccount) => {
+    if (signedOutSince(account, begun)) throw new LockedMeanwhile();
     const key = vaultWrapKey(kept.chainId, kept.root, numberOf(account));
     // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
     const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
+    let outcome: Awaited<ReturnType<typeof openWith>>;
     try {
         // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey.)
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept), begun);
+        outcome = await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept), begun);
     } finally {
         key.fill(0);
         derived.fill(0);
     }
+    if (signedOutSince(account, begun)) return givesUpSignedOut(account);
+    return outcome;
 };
 
 /** The account's active private key under what `kept` holds: used here, and wiped by the caller. */
@@ -238,23 +300,35 @@ export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, a
 /**
  * The account's active key under what `kept` holds, put in the vault's key
  * store. `apart`: the account's vault here was not opened by this passkey.
+ *
+ * `begun`: what the unlock that keeps it read where it began (`unlockBegins`). EVERY KEY AN UNLOCK KEEPS IS HELD TO
+ * THE ACCOUNT'S EPOCH AS IT READ THEN (gofractally/psibase#3462): a sign-out removes keys, and one made in a place
+ * whose storage is kept apart from this one removes nothing here and raises the epoch.
+ *   - ASKED BEFORE THE KEY IS KEPT: the epoch moved since the unlock began, and no key is kept.
+ *   - THE KEY IS STAMPED WITH THE EPOCH READ THEN (none then: 1, what a first reader makes it), NEVER WITH ONE READ
+ *     HERE: a raise that lands between this ask and the write leaves a key that does not stand (keystore.ts
+ *     `keptStands`), whatever else becomes of it.
+ *   - ASKED AGAIN RIGHT AFTER THE WRITE: the epoch moved meanwhile, and the key just kept is taken away again.
+ * Where it moved, the unlock gives up (`givesUpSignedOut`: the vault it opened here is locked as well).
  */
-export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, apart = false): Promise<void> => {
+export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, begun: UnlockBegun, apart = false): Promise<void> => {
+    if (signedOutSince(account, begun)) return givesUpSignedOut(account);
     const active = activeKeyOf(kept, account, ownerSeq, activeSeq);
     try {
-        // (With the account's epoch as it is now, where that can be read:
-        // a key kept before the account was signed out of this browser is
-        // not one the vault's own page hands on: enter/page.ts.)
-        let epoch: number | undefined;
+        let stamp: number | undefined = begun.epoch ?? 1;
+        // (The cookie is written HERE, where a key is kept, and not where the unlock began: made 1 where the account
+        // has none, and read back. A browser that does not keep it has no epoch to stamp with: the key is kept with
+        // none, as before, and the vault's own page hands no such key on: enter/page.ts.)
         try {
-            epoch = presentEpoch(account);
+            presentEpoch(account);
         } catch {
-            epoch = undefined;
+            stamp = undefined;
         }
-        await keepAccountKey(account, { curve: "k1", secret: active }, epoch, apart);
+        await keepAccountKey(account, { curve: "k1", secret: active }, stamp, apart);
     } finally {
         active.fill(0);
     }
+    if (signedOutSince(account, begun)) return givesUpSignedOut(account);
 };
 
 /**
@@ -262,9 +336,11 @@ export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: b
  * with its passkey, and its active key, derived here, is put in the
  * vault's key store, where the plugins have it sign the account's
  * transactions. The key is never anywhere but this origin. `begun`: what
- * this unlock read where it began (`unlockBegins`).
+ * this unlock read where it began (`unlockBegins`): the opening and the
+ * keeping are both held to it, and where the account was signed out since,
+ * nothing of this is left here and it fails (`LockedMeanwhile`).
  */
-export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, begun: Begun): Promise<Adopted> => {
+export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, begun: UnlockBegun): Promise<Adopted> => {
     let vault: Adopted["vault"] = "unlocked";
     // THE VAULT IS MADE AND OPENED IN THE VAULT'S OWN STORAGE ONLY. A frame
     // that does not see it (place.ts: under Supervisor's sign-in page, in a
@@ -283,7 +359,9 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
             vault = "wrong-passkey";
         }
     }
-    await keepActiveKey(kept, account, ownerSeq, activeSeq, vault === "wrong-passkey");
+    // (Here too where no vault was opened above: a frame kept apart looks at no vault's count, and its key is held
+    // to the account's epoch alone.)
+    await keepActiveKey(kept, account, ownerSeq, activeSeq, begun, vault === "wrong-passkey");
     return { ...publicKeys(kept, account, ownerSeq, activeSeq), vault };
 };
 
@@ -339,6 +417,10 @@ export const sealKeyForSignIn = async (request: Request, account: string): Promi
 /**
  * THE FRAME'S PART (`pk/key-finish`): what the vault's own page sealed for this frame's request is opened and the
  * account's active key kept here, as `adopt` keeps one, at the epoch it was handed on at. Whether it was kept.
+ *
+ * WHERE ITS EPOCH COMES FROM: no unlock is behind this keep. The stamp is the epoch the key was KEPT at in the
+ * vault's own storage, which the vault's own page sealed in with it (`sealKeyForSignIn`), and it is kept here only
+ * while that still stands by the account's epoch as it reads now (`keptStands`, below).
  *
  * NOT KEPT, and the passkey is the way as before: no request of this frame's waits, or it was made for another
  * account, or too long ago; the node has no one-time key for it; `sealed` is not what was sealed to it for this
@@ -494,6 +576,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // by: in a frame whose storage is kept apart it would sign on, out of reach of every sign-out. So where
             // the browser does not keep the epoch, nothing is kept, and the person is told now, in words the sign-in
             // page shows as they are (a failure with no code of this door's own goes by its message).
+            // WHERE ITS EPOCH COMES FROM: the account's epoch as it reads here, now. No unlock is behind this keep
+            // (the key comes with this one request, and no question is asked between its reading and its keeping),
+            // so there is no earlier reading to hold it to.
             let epoch: number;
             try {
                 epoch = presentEpoch(account);
@@ -627,8 +712,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         }
     }
     // WHAT AN UNLOCK HOLDS ITSELF TO IS READ BEFORE WHAT THE PASSKEY UNLOCKED IS READ FROM WHERE IT IS HELD
-    // (`unlockBegins`): a sign-out that lands right after the hold was read moves the count read here, and the
-    // opening below gives up.
+    // (`unlockBegins`): a sign-out that lands right after the hold was read moves what is read here (the vault's
+    // count where it reaches this storage, the account's epoch wherever it is made), and the opening and the
+    // keeping below give up.
     const begun = request.op === "pk/adopt" || request.op === "pk/open-vault" ? await unlockBegins(String(request.account)) : undefined;
     const kept = await held(request.handle);
     try {

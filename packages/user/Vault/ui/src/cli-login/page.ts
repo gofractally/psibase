@@ -64,7 +64,7 @@ import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts
 import { accountNumber, bytesToHex, ownerSecret, publicKeyHex } from "../passkey/account-keys";
 import { accountOfUserId } from "../passkey/labels";
 import { namedPasskey } from "../passkey/named-passkey";
-import { activeKeyOf, adopt, unlockBegins } from "../passkey/ops";
+import { type UnlockBegun, activeKeyOf, adopt, unlockBegins } from "../passkey/ops";
 import { Cancelled, type PrfResult, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
 import { WORDS as KEY_WORDS, inPlaceOfPasskey, secretKeyForm } from "../passkey/secret-key";
 import { ownPageStarts } from "../own-page";
@@ -344,7 +344,7 @@ const sealFor = async (link: TerminalLink, name: string, code: string, way: Way)
  * secret key, typed, and the same tests are said of that (words.ts).
  * `begun`: what was read before either was asked for (`unlockBegins`).
  */
-const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, byKey: boolean, begun: store.Begun): Promise<{ active: string }> => {
+const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, byKey: boolean, begun: UnlockBegun): Promise<{ active: string }> => {
     const words = terminalWords(byKey);
     // Nothing is kept until both keys are known to be the chain's: the
     // public keys first (pk/account-keys does the same derivation).

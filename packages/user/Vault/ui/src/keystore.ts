@@ -228,11 +228,13 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
 };
 
 /**
- * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs and by nothing else: the dock's "Sign out"
- * (`ks/left`) and the sign-in page's (passkey/ops.ts `pk/forget-account`). Three things, and the account's passkey is
- * what brings each back: its signing key kept here goes (`forgetAccountKey`), every grant kept here for it goes
- * (enter/kept.ts), and ITS VAULT HERE IS LOCKED (gofractally/psibase#3453; #2334, section 8: signing out clears the
- * cache). Another account's are not touched.
+ * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs: the dock's "Sign out" (`ks/left`) and the
+ * sign-in page's (passkey/ops.ts `pk/forget-account`). AND BY AN UNLOCK THAT FINDS THE ACCOUNT WAS SIGNED OUT SINCE IT
+ * BEGAN, in a place whose storage that sign-out did not reach (passkey/ops.ts `givesUpSignedOut`; gofractally/
+ * psibase#3462): what the unlock opened or kept here meanwhile is closed as the sign-out would have closed it. By
+ * nothing else. Three things, and the account's passkey is what brings each back: its signing key kept here goes
+ * (`forgetAccountKey`), every grant kept here for it goes (enter/kept.ts), and ITS VAULT HERE IS LOCKED
+ * (gofractally/psibase#3453; #2334, section 8: signing out clears the cache). Another account's are not touched.
  *
  * THE LOCK: every vault kept here under the account's name, whatever chain it was made for, as its key goes whatever
  * chain that names (`forgetAccountKey`). The network is not asked which chain this is: somebody leaving a shared
