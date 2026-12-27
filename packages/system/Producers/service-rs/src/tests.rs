@@ -689,8 +689,13 @@ fn one_account_one_vote(chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// C's yes makes two (A, C), not three, the decision stays open, and B
 /// is gone from its record. D's yes is the third.
 ///
-/// Fault it catches: the stored list counted as it stands (a producer
-/// that was removed still decides).
+/// A PRODUCER THAT IS REMOVED IS STILL A CANDIDATE: its registration is
+/// what it was, so the producers can admit it again as it stands, and
+/// it leaves the candidates by its own `unregCand` and no other way.
+///
+/// Faults it catches: the stored list counted as it stands (a producer
+/// that was removed still decides); the registration erased with the
+/// seat (an account's own record, taken from it by others' votes).
 #[psibase::test_case(packages("Producers"))]
 fn a_vote_of_an_account_that_left_does_not_count(
     chain: psibase::Chain,
@@ -699,13 +704,16 @@ fn a_vote_of_an_account_that_left_does_not_count(
     let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
     vote(&chain, B, id, YES).get()?;
     assert_eq!(decision(&chain, id).expect("open").yes, sorted(&[A, B]));
+    let registration = candidate_row(&chain, B).expect("B's registration");
 
     let removal = propose(&chain, C, Change::Remove(B)).get()?;
     vote(&chain, D, removal, YES).get()?;
     vote(&chain, E, removal, YES).get()?;
     assert_eq!(ended(&chain, removal), Some((APPLIED, 3, 0)));
+    assert_eq!(candidate_row(&chain, B), Some(registration.clone()));
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, C, D, E]);
+    assert_eq!(candidate_row(&chain, B), Some(registration));
 
     vote(&chain, C, id, YES).get()?;
     assert_eq!(most(&chain), None);
@@ -750,6 +758,53 @@ fn needed_follows_the_set_in_force(chain: psibase::Chain) -> Result<(), psibase:
     vote(&chain, C, id, YES).get()?;
     assert_eq!(most(&chain), Some(20));
     assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
+    Ok(())
+}
+
+/// S21. THE VOTE AN ACCOUNT ALREADY HAS IS NOT CAST AGAIN, AND THE
+/// DECISION IS COUNTED ALL THE SAME. Of four (three needed) A and B say
+/// yes to a change. The others' decision removes D, and no action of the
+/// service runs when the set of three (two needed) takes over: the first
+/// decision is still open, with the two yes that are now enough. A's yes
+/// again, which it already has, says nothing of a vote and decides it:
+/// the change is made with two counted, and only its end is said.
+///
+/// Fault it catches: the vote an account already has returned from
+/// before the count (a decision that has the votes it needs stays open
+/// until somebody changes a vote, and nobody in force can ask).
+#[psibase::test_case(packages("Producers"))]
+fn the_same_vote_again_is_counted(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C, D], false)?;
+    let change = Change::MaxProducers(20);
+    let id = propose(&chain, A, change.clone()).get()?;
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(most(&chain), None);
+
+    let removal = propose(&chain, A, Change::Remove(D)).get()?;
+    vote(&chain, B, removal, YES).get()?;
+    vote(&chain, C, removal, YES).get()?;
+    assert_eq!(ended(&chain, removal), Some((APPLIED, 3, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C]);
+    assert_eq!(
+        decision(&chain, id).expect("still open").yes,
+        sorted(&[A, B])
+    );
+    assert_eq!(most(&chain), None);
+    said(&chain);
+
+    let (block, at) = here(&chain);
+    vote(&chain, A, id, YES).get()?;
+    assert_eq!(most(&chain), Some(20));
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    assert_eq!(
+        said(&chain),
+        vec![to_anybody(
+            block,
+            decided(id, &change, (APPLIED, 2, 0), block, at)
+        )]
+    );
     Ok(())
 }
 
