@@ -860,6 +860,51 @@ fn me_is_about_the_asker(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
+/// Q11. `me` SAYS WHEN THE ASKER MAY TAKE A KEY OF ITS OWN AGAIN. A
+/// producer takes the block key it registered alone, once in a day at
+/// most (`takeKey`). `ownKeyNotBefore` is null for an account that never
+/// took one, whatever it has registered: a first key waits for nothing.
+/// After one it is a time in seconds, the first at which the service
+/// takes the next: one second before it the service still refuses, at it
+/// the key is taken, and the answer is then a day after that. Each
+/// account is answered its own.
+///
+/// Fault it catches: the time the key was taken answered as it is stored
+/// (a page says "now", and the producer is refused for a day).
+#[psibase::test_case(packages("Producers"))]
+fn me_says_when_a_key_may_be_taken_again(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const DAY: u32 = producers_core::OWN_KEY_INTERVAL;
+    network(&chain, &[B], false);
+    let not_before = |account: AccountNumber| {
+        answer(&chain, Some(account), "{ me { ownKeyNotBefore } }")["me"]["ownKeyNotBefore"].clone()
+    };
+    let at = |seconds: u32| block_time_from_seconds(i64::from(seconds)).unwrap();
+    assert_eq!(not_before(A), Value::Null);
+    assert_eq!(not_before(B), Value::Null);
+    keyed_candidate(&chain, B, &key(5));
+    assert_eq!(not_before(B), Value::Null);
+
+    let (_, taken) = here(&chain);
+    Producers::push_from(&chain, B).takeKey().get()?;
+    assert_eq!(not_before(B), json!(taken + DAY));
+    assert_eq!(not_before(A), Value::Null);
+
+    // The service agrees with the answer, to the second.
+    settle(&chain);
+    keyed_candidate(&chain, B, &key(6));
+    chain.start_block_at(at(taken + DAY - 1));
+    Producers::push_from(&chain, B)
+        .takeKey()
+        .match_error("at most once a day")?;
+    assert_eq!(not_before(B), json!(taken + DAY));
+    chain.start_block_at(at(taken + DAY));
+    let (_, again) = here(&chain);
+    assert_eq!(again, taken + DAY);
+    Producers::push_from(&chain, B).takeKey().get()?;
+    assert_eq!(not_before(B), json!(again + DAY));
+    Ok(())
+}
+
 /// Q10. A SCRIPT ASKS IN TEXT. A script has no host that compiles its
 /// question: it posts GraphQL text to the service's `/graphql`, which
 /// the node's HTTP service answers, as JSON, for a service that
