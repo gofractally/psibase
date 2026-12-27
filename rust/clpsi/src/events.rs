@@ -24,6 +24,15 @@
 //! node answers 401 is the sign-in's matter and ends nothing here: the
 //! driver renews the sign-in and asks the same number again, on this
 //! connection (`driver/renewal.rs`).
+//!
+//! A CONNECTION THE NODE CLOSES WITH THE CODE 4401 named a token the node
+//! does not take ([`after_a_close`]). That token is never presented again,
+//! and nothing here connects by a clock after it: the socket tells the
+//! driver ([`Event::NotTaken`]) and WAITS FOR ITS WORD
+//! ([`Command::Connect`]), which comes when the session holds another
+//! token. What the closed connection had not answered yet is kept and
+//! asked with the next one, its plugin told nothing; what it had answered
+//! is over, as at any drop.
 
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
@@ -204,10 +213,28 @@ pub enum Command {
     Unsubscribe {
         sub: u32,
     },
+    /// THE DRIVER'S WORD to a socket that waits for it
+    /// ([`Event::NotTaken`]): connect, and say who is asking with the
+    /// token the session holds now. A socket that is not waiting does
+    /// nothing with it.
+    Connect,
 }
 
 #[derive(Debug)]
 pub enum Event {
+    /// THE NODE CLOSED THE CONNECTION WITH 4401: it does not take the
+    /// token the connection's first message named (`carried`). The socket
+    /// waits for [`Command::Connect`].
+    NotTaken {
+        carried: Option<String>,
+    },
+    /// A connection has its first message from the node: the node takes
+    /// the token the connection's first message named (`carried`). What
+    /// that says of a sign-in is the driver's to know: it knows whether
+    /// the connection was made at its word.
+    Taken {
+        carried: Option<String>,
+    },
     State(Connection),
     Answer {
         sub: u32,
@@ -241,6 +268,8 @@ struct Wanted {
     sent: bool,
     /// The token the query's message named when it was last sent.
     carried: Option<String>,
+    /// The node answered the query (200) on the connection that lives.
+    answered: bool,
 }
 
 fn pack(request: &EventSocketRequest) -> Message {
@@ -321,6 +350,12 @@ pub async fn run(
                 match ended {
                     Ended::Shutdown => return,
                     Ended::Closed(reason, not_live) => (reason, not_live),
+                    Ended::NotTaken(token) => {
+                        if !the_drivers_word(token, &mut commands, &events, &mut wanted).await {
+                            return;
+                        }
+                        continue;
+                    }
                 }
             }
         };
@@ -355,10 +390,69 @@ pub async fn run(
                 command = commands.recv() => match command {
                     None => return,
                     Some(Command::Subscribe { sub, service, target, query, content_type }) => {
-                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false, carried: None });
+                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false, carried: None, answered: false });
                     }
                     Some(Command::Unsubscribe { sub }) => { wanted.remove(&sub); }
+                    Some(Command::Connect) => {}
                 },
+            }
+        }
+    }
+}
+
+/// THE NODE CLOSED THE CONNECTION WITH 4401, for the token its first
+/// message named (`token`). What that connection had answered may no longer
+/// be complete: it is over, as at any drop, in the ordinary sentence with
+/// the code alone (the node's text is never shown). What it had not
+/// answered is kept for the next connection, and so is what is asked for
+/// meanwhile. The driver is told, and NOTHING CONNECTS UNTIL IT SAYS SO:
+/// no pause, no clock. `false`: the command channel closed.
+async fn the_drivers_word(
+    token: String,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    events: &mpsc::UnboundedSender<Event>,
+    wanted: &mut HashMap<u32, Wanted>,
+) -> bool {
+    let answered: Vec<u32> = wanted
+        .iter()
+        .filter(|(_, want)| want.answered)
+        .map(|(sub, _)| *sub)
+        .collect();
+    for sub in answered {
+        wanted.remove(&sub);
+        let _ = events.send(Event::Ended {
+            sub,
+            reason: failure(kind::LOST, "the node closed the connection (4401)"),
+        });
+    }
+    let _ = events.send(Event::State(Connection::Connecting));
+    let _ = events.send(Event::NotTaken {
+        carried: Some(token),
+    });
+    loop {
+        match commands.recv().await {
+            None => return false,
+            Some(Command::Connect) => return true,
+            Some(Command::Subscribe {
+                sub,
+                service,
+                target,
+                query,
+                content_type,
+            }) => {
+                let want = Wanted {
+                    service,
+                    target,
+                    query,
+                    content_type,
+                    sent: false,
+                    carried: None,
+                    answered: false,
+                };
+                wanted.insert(sub, want);
+            }
+            Some(Command::Unsubscribe { sub }) => {
+                wanted.remove(&sub);
             }
         }
     }
@@ -377,10 +471,48 @@ fn jitter(below: u64) -> u64 {
     hasher.finish() % below
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Shutdown,
     /// (why, whether the node was merely full)
     Closed(String, bool),
+    /// The node does not take the token the connection's first message
+    /// named: that token.
+    NotTaken(String),
+}
+
+/// WHAT A CLOSE BY THE NODE IS, BY ITS CODE ALONE (`text`, the node's words
+/// with it, is shown with an ordinary close and never read). 1013: the
+/// node is full, what is shown is not live, and it is asked again much
+/// later. 1008: this client read too slowly. 4401 ON A CONNECTION WHOSE
+/// FIRST MESSAGE NAMED A TOKEN (`named`): the node does not take that
+/// token, and nothing connects again by a clock ([`the_drivers_word`]).
+/// Every other code, and 4401 where no token was named: a lost connection.
+fn after_a_close(code: u16, text: &str, named: Option<String>) -> Ended {
+    match (code, named) {
+        (1013, _) => Ended::Closed(
+            failure(
+                kind::NO_PLACE,
+                format!("the node is busy ({text}): what is shown is not live"),
+            ),
+            true,
+        ),
+        (1008, _) => Ended::Closed(
+            failure(
+                kind::TOO_SLOW,
+                format!("the node closed the connection ({text})"),
+            ),
+            false,
+        ),
+        (4401, Some(token)) => Ended::NotTaken(token),
+        _ => Ended::Closed(
+            failure(
+                kind::LOST,
+                format!("the node closed the connection ({code} {text})"),
+            ),
+            false,
+        ),
+    }
 }
 
 async fn serve(
@@ -400,8 +532,9 @@ async fn serve(
     // Who is asking (the token the session holds NOW: each connection's
     // hello reads the holder), then the node's own "a block became the
     // head".
+    let named = node.token.get();
     let hello = EventSocketRequest {
-        token: node.token.get(),
+        token: named.clone(),
         subscribe: Some(vec![EventFilterRequest {
             service: psibase::services::transact::SERVICE,
             mask: Some(BLOCK_EVENT_BIT),
@@ -433,7 +566,7 @@ async fn serve(
                         wanted.remove(&old);
                         let _ = events.send(Event::Ended { sub: old, reason: failure(kind::HOST, "replaced by a newer subscription") });
                     }
-                    let mut want = Wanted { service, target, query, content_type, sent: false, carried: None };
+                    let mut want = Wanted { service, target, query, content_type, sent: false, carried: None, answered: false };
                     if let Err(error) = send_query(node, socket, sub, &mut want).await {
                         wanted.insert(sub, want);
                         return closed(&error);
@@ -448,6 +581,7 @@ async fn serve(
                         }
                     }
                 }
+                Some(Command::Connect) => {}
             },
             message = socket.next() => {
                 let bytes = match message {
@@ -456,11 +590,7 @@ async fn serve(
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Close(frame))) => {
                         let (code, text) = frame.map(|f| (u16::from(f.code), f.reason.to_string())).unwrap_or((1005, String::new()));
-                        return match code {
-                            1013 => Ended::Closed(failure(kind::NO_PLACE, format!("the node is busy ({text}): what is shown is not live")), true),
-                            1008 => Ended::Closed(failure(kind::TOO_SLOW, format!("the node closed the connection ({text})")), false),
-                            _ => Ended::Closed(failure(kind::LOST, format!("the node closed the connection ({code} {text})")), false),
-                        };
+                        return after_a_close(code, &text, named);
                     }
                     Some(Ok(_)) => continue,
                 };
@@ -479,11 +609,16 @@ async fn serve(
                     live = true;
                     *failures = 0;
                     let _ = events.send(Event::State(Connection::Live));
+                    // The node takes the token the first message named: a
+                    // node closes a connection whose token it does not
+                    // take, and says nothing on it.
+                    let _ = events.send(Event::Taken { carried: named.clone() });
                 }
                 match message {
                     EventSocketMessage::Subscribed(_) => {}
                     EventSocketMessage::Result(result) => {
-                        if let Some(want) = wanted.get(&result.sub) {
+                        if let Some(want) = wanted.get_mut(&result.sub) {
+                            want.answered |= result.status == 200;
                             let _ = events.send(Event::Answer {
                                 sub: result.sub, block: result.block, status: result.status, body: result.body,
                                 carried: want.carried.clone(),
@@ -896,6 +1031,7 @@ pub(crate) mod tests {
             content_type: None,
             sent: false,
             carried: None,
+            answered: false,
         };
         let sent = query_request(17, &text, None).unwrap().query.unwrap();
         let nodes = NodesQueryRequest {
@@ -926,6 +1062,7 @@ pub(crate) mod tests {
             content_type: Some("application/x-pql".into()),
             sent: false,
             carried: None,
+            answered: false,
         };
         let packed = psio::to_pssz(&query_request(18, &pql, None).unwrap());
         let read: EventSocketRequest = psio::from_pssz(&packed).unwrap();
@@ -948,5 +1085,68 @@ pub(crate) mod tests {
             None
         )
         .is_err());
+    }
+
+    /// WHAT FOLLOWS A CLOSE BY THE NODE GOES BY THE CLOSE'S CODE ALONE.
+    /// 4401 on a connection whose first message named a token: the node
+    /// does not take that token, whatever words came with the code, and
+    /// the socket waits for the driver's word: no sentence, no pause.
+    /// 1013: the node is full, and what is shown is not live. 1008: this
+    /// client read too slowly. Another code is a lost connection, in the
+    /// node's words. THE FAULT: 4401 taken for an ordinary close, which
+    /// connects again by the clock with the token the node closed it for;
+    /// the words read, not the code; a full node asked again as soon as a
+    /// lost one; a slow reader told that the connection was lost.
+    #[test]
+    fn what_follows_a_close_goes_by_its_code_and_4401_waits_for_the_drivers_word() {
+        let named = || Some("alices-session".to_string());
+        assert_eq!(
+            (
+                after_a_close(4401, "invalid_token", named()),
+                after_a_close(4401, "anything else", named()),
+                after_a_close(1013, "full", named()),
+                after_a_close(1008, "too slow", named()),
+                after_a_close(1006, "", named()),
+            ),
+            (
+                Ended::NotTaken("alices-session".to_string()),
+                Ended::NotTaken("alices-session".to_string()),
+                Ended::Closed(
+                    failure(
+                        kind::NO_PLACE,
+                        "the node is busy (full): what is shown is not live"
+                    ),
+                    true
+                ),
+                Ended::Closed(
+                    failure(kind::TOO_SLOW, "the node closed the connection (too slow)"),
+                    false
+                ),
+                Ended::Closed(
+                    failure(kind::LOST, "the node closed the connection (1006 )"),
+                    false
+                ),
+            )
+        );
+    }
+
+    /// A 4401 ON A CONNECTION WHOSE FIRST MESSAGE NAMED NO TOKEN is an
+    /// ordinary lost connection: there is no token the node could have
+    /// refused and nothing to renew, and the socket connects again by its
+    /// clock, as after any drop. THE FAULT: such a close taken for the
+    /// sign-in's, which leaves the socket waiting for a word that nothing
+    /// brings.
+    #[test]
+    fn a_4401_where_no_token_was_named_is_an_ordinary_lost_connection() {
+        assert_eq!(
+            after_a_close(4401, "invalid_token", None),
+            Ended::Closed(
+                failure(
+                    kind::LOST,
+                    "the node closed the connection (4401 invalid_token)"
+                ),
+                false
+            )
+        );
     }
 }

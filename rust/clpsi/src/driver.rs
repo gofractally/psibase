@@ -2287,6 +2287,7 @@ impl Driver {
                 let seen = seen.clone();
                 if session.token.is_some() && self.is_sign_in_of(&seen) {
                     self.node.token.set(session.token);
+                    self.holds_another_token();
                 }
             }
             return false;
@@ -2995,7 +2996,7 @@ impl Driver {
                     _ => true,
                 };
                 if wanted {
-                    let _ = self.events_socket().send(command);
+                    let _ = self.asks_the_socket(command);
                 } else if let events::Command::Subscribe { sub, .. } = &command {
                     self.subs.remove(sub);
                 }
@@ -3021,6 +3022,10 @@ impl Driver {
                 }
                 self.connection = state;
             }
+            // The node's word on the token a connection's first message
+            // named: the sign-in's matter ([`renewal`]).
+            events::Event::NotTaken { carried } => self.hello_not_taken(carried),
+            events::Event::Taken { carried } => self.hello_taken(&carried),
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
@@ -3485,6 +3490,7 @@ impl Driver {
                         time: self.head.as_ref().and_then(block_seconds),
                     };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
+                    self.asked_while_closed();
                     return Ok(());
                 }
                 if self.user.is_empty() && self.node.token.is_some() {
@@ -3587,9 +3593,7 @@ impl Driver {
                     None => Duration::ZERO,
                 };
                 if wait.is_zero() {
-                    self.events_socket()
-                        .send(command)
-                        .map_err(|_| anyhow!("the event socket is gone"))?;
+                    self.asks_the_socket(command)?;
                 } else {
                     crate::dev_log(&format!(
                         "{}: its subscription is asked for again in {} ms",
@@ -4341,6 +4345,18 @@ impl Driver {
         let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
         self.failed_subs
             .insert(app.to_string(), (failures, Instant::now()));
+    }
+
+    /// A subscription's query is given the event socket, at once or when
+    /// its app's wait on the schedule is over. Where the socket is closed
+    /// for the sign-in, that is what moves it
+    /// ([`Driver::asked_while_closed`]).
+    fn asks_the_socket(&mut self, command: events::Command) -> Result<()> {
+        self.events_socket()
+            .send(command)
+            .map_err(|_| anyhow!("the event socket is gone"))?;
+        self.asked_while_closed();
+        Ok(())
     }
 
     fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
