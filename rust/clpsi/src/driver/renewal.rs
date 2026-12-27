@@ -1980,9 +1980,9 @@ mod tests {
         /// without it: a service's own word, or what a node says on
         /// another status of a token it passed over.
         Says(&'static str, bool, &'static [u8]),
-        /// Sent on (307) to a host outside the network
-        /// ([`ELSEWHERE_LINE`]), which answers 401 and writes the sign's
-        /// words itself.
+        /// Answered 307, to a host outside the network
+        /// ([`ELSEWHERE_LINE`]), which answers whatever reaches it 401 and
+        /// writes the sign's words itself.
         Elsewhere,
     }
 
@@ -2024,13 +2024,14 @@ mod tests {
         (status, head, body.to_vec())
     }
 
-    /// How the request reaches a host outside the network that a read was
-    /// sent on to ([`Then::Elsewhere`]), as that host gets it; and what it
-    /// answers: 401, with the sign's words written by itself.
+    /// How a read followed to the host outside the network its 307 names
+    /// ([`Then::Elsewhere`]) reaches that host, as the host gets it; and
+    /// what the host answers it: 401, with the sign's words written by
+    /// itself.
     const ELSEWHERE_LINE: &str = "POST /elsewhere HTTP/1.1";
     const SIGN_IN_AGAIN: &[u8] = b"sign in again";
 
-    /// A read is sent on to a host outside the network: 307, to the port
+    /// A read is answered 307, to a host outside the network at the port
     /// `request` came to (the test's one listener plays that host too:
     /// every name under `localhost` is this machine).
     fn sent_elsewhere(request: &[u8]) -> (&'static str, String, Vec<u8>) {
@@ -8482,11 +8483,13 @@ mod tests {
     const NOT_YOURS: &[u8] = b"not yours";
     const MEMBERS_ONLY: &[u8] = b"members only";
     const NOBODYS: &[u8] = br#"{"data":{"thread":null}}"#;
-    /// What a plugin is told of each of shop's own refusals, and of the
-    /// refusal of a host outside the network.
+    /// What a plugin is told of each of shop's own refusals.
     const SHOPS_403: &str = "refused: the node refused the query (403): not yours";
     const SHOPS_401: &str = "refused: the node refused the query (401): members only";
-    const ELSEWHERES_401: &str = "refused: the node refused the query (401): sign in again";
+    /// What a plugin is told of a read its service answered with a
+    /// redirect, after the address that was asked: the node client's own
+    /// words, which name the host that answered and not where it leads.
+    const NOT_FOLLOWED: &str = "shop.psibase.localhost redirected: a redirect is not followed";
 
     /// A SERVICE'S OWN 403 AND 401 ARE ITS WORD ABOUT THAT READ, AND
     /// NOTHING OF THE SIGN-IN'S. Alice's key is open, and the node takes
@@ -8683,35 +8686,27 @@ mod tests {
         assert_eq!(found, [ended("403"), ended("200")]);
     }
 
-    /// ONLY AN ANSWER OF THE NETWORK'S OWN HOSTS IS READ FOR THE SIGN.
-    /// Shop sends its plugin's read on to a host outside the network
-    /// (307), and that host answers 401 and writes the sign's words
-    /// itself. What a host outside writes is no word of the node's: the
-    /// plugin is told that read's refusal, in that host's words; nothing
-    /// is signed; nobody is led; the token held is the one it was. THE
-    /// FAULT: the sign read wherever a redirect ends: an app's service
-    /// that has the person's key sign a sign-in, and ends her session at
-    /// this terminal, by sending its own plugin's read to a server of its
-    /// own.
+    /// A READ ITS SERVICE SENDS ON TO A HOST OUTSIDE THE NETWORK ENDS AT
+    /// THE REDIRECT, AND NOTHING IS SIGNED. Shop answers its plugin's read
+    /// 307, to a host outside the network that answers whatever reaches
+    /// it 401 and writes the sign's words itself. This client follows no
+    /// redirect (gofractally/psibase#3457): THE HOST OUTSIDE IS NOT
+    /// ASKED. The plugin is told that the read ended at the redirect:
+    /// the address that was asked and the host that answered, and not
+    /// where it leads. Nothing is signed; nobody is led; the read went
+    /// out once; the token held is the one it was. THE FAULT: the client
+    /// made with no word on redirects: the read is posted again where
+    /// shop's `Location` says, and what the host outside answers there
+    /// is told to the plugin as its own service's refusal.
     #[tokio::test]
-    async fn the_sign_of_a_host_outside_the_network_is_not_the_nodes_and_nothing_is_signed() {
+    async fn a_read_sent_on_to_a_host_outside_ends_at_the_redirect_and_nothing_is_signed() {
         let takes = Takes::of(&[OLD, GIVEN]);
         let (mut driver, plugin, _home, played) =
             a_session_at_its_node("sign-elsewhere", false, SignIn::Gives, &takes, true).await;
+        let port = driver.node.api.port().expect("a test's node has a port");
         takes.the_next_reads_go(&[Then::Elsewhere]);
         reads(&mut driver, &plugin, 1, "query");
         let told = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
-        // TOLD, NOT HELD: whether the request this client sent on to the
-        // host outside carried the session's token, as that host got it.
-        let sent_on: Vec<bool> = played
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| the_line_of(request) == ELSEWHERE_LINE)
-            .map(|request| the_token_sent(request).is_some())
-            .collect();
-        println!("TOLD: sent on to the host outside, with Authorization: {sent_on:?}");
         assert_eq!(
             (
                 told,
@@ -8722,8 +8717,10 @@ mod tests {
                 led_to(&driver)
             ),
             (
-                Err(ELSEWHERES_401.to_string()),
-                1,
+                Err(format!(
+                    "error following redirect for url (http://shop.psibase.localhost:{port}/graphql): {NOT_FOLLOWED}"
+                )),
+                0,
                 0,
                 1,
                 Some(OLD),

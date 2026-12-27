@@ -1139,9 +1139,12 @@ impl Node {
     /// WHETHER AN ANSWER SAYS THAT THE TOKEN ITS REQUEST WENT WITH WAS
     /// PASSED OVER: it carries the node's sign ([`says_passed_over`]), on
     /// whatever status, in any header of that name it has. AND IT IS AN
-    /// ANSWER OF THIS NETWORK'S OWN ([`Node::is_of_the_network`]): this
-    /// client follows a redirect, a service may send one, and what a host
-    /// outside the network writes on its answer is no word of the node's.
+    /// ANSWER OF THIS NETWORK'S OWN ([`Node::is_of_the_network`]). This
+    /// client follows no redirect ([`no_redirect`],
+    /// gofractally/psibase#3457), so the answer read here is the one of
+    /// the address asked. That an answer of a host outside the network is
+    /// no word of the node's is held here all the same: it is the rule of
+    /// the sign, not of the road.
     fn passed_over(&self, reply: &reqwest::Response) -> bool {
         self.is_of_the_network(reply.url())
             && reply
@@ -4185,6 +4188,56 @@ mod passed_over_tests {
     const ONE: &str = "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
     const TWO: &str =
         "WWW-Authenticate: Basic realm=\"up\"\r\nWWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
+
+    /// THE SIGN ON AN ANSWER OF A HOST OUTSIDE THE NETWORK IS NOT THE
+    /// NODE'S, held where the sign is read ([`Node::passed_over`]). One
+    /// listener answers whatever it is asked 401 with the sign's words
+    /// (every name under `localhost` is this machine), and this node's
+    /// own client asks it under two hosts: a service's, and one outside
+    /// the network. No request of the product reaches the second: the
+    /// client follows no redirect (gofractally/psibase#3457) and every
+    /// address it asks is the network's ([`Node::url`]), so the test asks
+    /// it itself. Each line: the host, whether its answer carries the
+    /// sign's words, and whether this node reads them as its sign. The
+    /// two answers carry the same words; only the one of the network's
+    /// own host says that the token was passed over. THE FAULT: the sign
+    /// read on an answer whatever its address: a server outside the
+    /// network ends a person's session at this terminal and has her key
+    /// sign a sign-in, by whatever road hands its answer on.
+    #[tokio::test]
+    async fn the_sign_on_an_answer_of_a_host_outside_the_network_is_not_the_nodes() {
+        let serves = |_: &str, _: &[u8]| {
+            (
+                "401 Unauthorized",
+                ONE.to_string(),
+                b"sign in again".to_vec(),
+            )
+        };
+        let (node, _, _) = tests::node_playing(serves).await;
+        let port = node.api.port().expect("a test's listener has a port");
+        let mut read = Vec::new();
+        for host in ["shop.psibase.localhost", "outside.localhost"] {
+            let reply = node
+                .client
+                .get(format!("http://{host}:{port}/graphql"))
+                .send()
+                .await
+                .unwrap();
+            let carries = reply
+                .headers()
+                .get(PASSED_OVER_HEADER)
+                .and_then(|challenges| challenges.to_str().ok())
+                .is_some_and(says_passed_over);
+            read.push((host, carries, node.passed_over(&reply)));
+        }
+        assert_eq!(
+            read,
+            [
+                ("shop.psibase.localhost", true, true),
+                ("outside.localhost", true, false)
+            ]
+        );
+    }
 
     /// WHAT AN ANSWER IS, for a query and for an app's file, BY ITS
     /// STATUS, THE NODE'S SIGN, WHETHER THE REQUEST CARRIED A TOKEN, AND
