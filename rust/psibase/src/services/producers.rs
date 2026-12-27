@@ -179,6 +179,126 @@ impl Card {
     }
 }
 
+/// The most bytes of the name its publisher gives a release.
+pub const MAX_LABEL: usize = 32;
+/// The most accounts one release changes.
+pub const MAX_RELEASE_ACCOUNTS: usize = 32;
+/// The most code files a release sets for one account: the account's
+/// own code and that of its numbered sub-accounts.
+pub const MAX_CODE_FILES: usize = 4;
+/// The most bytes of a code file's name in its folder.
+pub const MAX_CODE_NAME: usize = 64;
+
+/// One code file a release sets: the file `name` of the account's folder
+/// is the code of the account (`sub` 0) or of its numbered sub-account
+/// `sub`, and `hash` is what that account then runs: the hash `setCode`
+/// records for the file (`psibase::app_deploy::deployed_code_hash`).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CodeOf {
+    pub sub: u8,
+    pub name: BoundedString<MAX_CODE_NAME>,
+    pub hash: [u8; 32],
+}
+
+/// What a release says of one account: the app folder it runs (the
+/// digest of the folder's content id), and each code file of that
+/// folder with its hash. The folder becomes the account's published
+/// folder, whole: its pages, and the code its accounts run.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct AccountRelease {
+    /// A primary account.
+    pub account: AccountNumber,
+    pub folder: [u8; 32],
+    pub code: BoundedList<CodeOf, MAX_CODE_FILES>,
+}
+
+/// A RELEASE: for each account it changes, what that account runs. It
+/// is named first (`nameRelease`) and then decided as one change
+/// ([`Change::Upgrade`]), which moves its accounts together. Declared
+/// here, once, as [`Change`] is.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Release {
+    /// The folder the release was published as (the digest of its
+    /// content id): where anybody reads all of it.
+    pub folder: [u8; 32],
+    /// What its publisher calls it ("0.30.1"). Not read by the service.
+    pub label: BoundedString<MAX_LABEL>,
+    /// The node software it needs, if it says so: the three numbers of
+    /// a version.
+    pub node: Option<[u16; 3]>,
+    /// In the order of the accounts' numbers, each once.
+    pub accounts: BoundedList<AccountRelease, MAX_RELEASE_ACCOUNTS>,
+}
+
+impl Release {
+    /// THE ID OF A RELEASE: the SHA-256 of its packing. A vote for a
+    /// release is for exactly these bytes.
+    pub fn id(&self) -> [u8; 32] {
+        crate::sha256(&psio::to_pssz(self))
+    }
+
+    /// Why this is no release the service takes, if it is none. The one
+    /// place its form is held (the lengths are its types').
+    pub fn refused(&self) -> Option<&'static str> {
+        let accounts = &self.accounts.0;
+        if accounts.is_empty() {
+            return Some("a release names at least one account");
+        }
+        let in_order = |pair: &[AccountRelease]| pair[0].account.value < pair[1].account.value;
+        if !accounts.windows(2).all(in_order) {
+            return Some("a release names its accounts in the order of their numbers, each once");
+        }
+        for of in accounts {
+            if of.account.is_subaccount() {
+                return Some("a release names primary accounts");
+            }
+            let files = &of.code.0;
+            for (at, file) in files.iter().enumerate() {
+                if files[..at].iter().any(|other| other.sub == file.sub) {
+                    return Some("an account is given one code file");
+                }
+                if crate::app_folder::code_sub(&file.name.0) != Some(file.sub) {
+                    return Some("a code file is named as the code of its account is");
+                }
+                if file.hash == [0; 32] {
+                    return Some("a code file names its hash");
+                }
+            }
+        }
+        None
+    }
+}
+
 #[crate::service(name = "producers", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {

@@ -12,11 +12,13 @@ use psibase::{AccountNumber, ConfigRow};
 use psio::pssz::{BoundedString, Deferred, Nested};
 
 /// The kinds of change, the most producers a set names, the three
-/// votes, and what an account says of its node with the bounds of its
-/// texts are declared once, with the service's interface (`propose`,
-/// `vote` and `setCard` take them), and are the same here.
+/// votes, what an account says of its node with the bounds of its
+/// texts, and a release with its bounds are declared once, with the
+/// service's interface (`propose`, `vote`, `setCard` and `nameRelease`
+/// take them), and are the same here.
 pub use psibase::services::producers::{
-    Card, Change, MAX_CONTACT, MAX_ENDPOINT, MAX_OPERATOR, MAX_SET, MAX_SITE, NO, NONE, YES,
+    AccountRelease, Card, Change, CodeOf, Release, MAX_CODE_FILES, MAX_CODE_NAME, MAX_CONTACT,
+    MAX_ENDPOINT, MAX_LABEL, MAX_OPERATOR, MAX_RELEASE_ACCOUNTS, MAX_SET, MAX_SITE, NO, NONE, YES,
 };
 
 /// A producer takes a key of its own (`takeKey`) at most once in this
@@ -96,6 +98,21 @@ const _: () = assert!(MAX_CANDIDATE_DATA <= MAX_EVENT_DATA);
 pub const MAX_CARD_DATA: usize = 48 + MAX_ENDPOINT + MAX_OPERATOR + MAX_SITE + MAX_CONTACT;
 const _: () = assert!(MAX_CARD_DATA <= MAX_EVENT_DATA);
 
+/// The most bytes of a packed [`Release`]: for each of its accounts
+/// 72 and its code files, each its name and 48; and 128 for what stands
+/// before the accounts. A test holds the packing of the largest to it.
+/// A release is not carried by an event (it would not fit one): its
+/// events carry its id, and a reader asks for the rest.
+pub const MAX_RELEASE_DATA: usize =
+    128 + MAX_RELEASE_ACCOUNTS * (72 + MAX_CODE_FILES * (48 + MAX_CODE_NAME));
+/// The largest release is named in a block of the least size a decision
+/// may set, with as much room again.
+const _: () = assert!(2 * MAX_RELEASE_DATA <= BLOCK_SIZE.0 as usize);
+/// The most bytes of the data of `ReleaseNamed`: the label, and 64 for
+/// the members beside it.
+pub const MAX_NAMED_DATA: usize = 64 + MAX_LABEL;
+const _: () = assert!(MAX_NAMED_DATA <= MAX_EVENT_DATA);
+
 /// The 32 signs a key is shown in: the digits, and the capital letters
 /// without I, L, O and U, which read as another sign.
 const SIGNS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -122,11 +139,10 @@ pub fn fingerprint_text(id: &[u8; 32]) -> String {
 /// what it holds; none is sent for an action that changed nothing.
 ///
 /// Who is sent which: the candidates and what each says of its node,
-/// the results, (with `Decided`) every change that was made and a key
-/// a producer took are public. An
-/// open decision and its votes
-/// go to the producers in force when the event is emitted, and for an
-/// `Admit` to the candidate it names.
+/// the results, (with `Decided`) every change that was made, a key a
+/// producer took and the releases that are named are public. An open
+/// decision and its votes go to the producers in force when the event
+/// is emitted, and for an `Admit` to the candidate it names.
 ///
 /// NOT TOLD: the moment a decided set takes over. That is the node's
 /// act, at the first block after block `Decided::block` is final; no
@@ -207,6 +223,21 @@ pub enum ProducersUi {
     /// `account` says nothing of its node any more.
     #[bit(7)]
     CardGone { account: AccountNumber },
+    /// A release was named (`nameRelease`) by `by`, at block time
+    /// `named`, and can be decided. `id`: its id ([`Release::id`]);
+    /// `label`: what its publisher calls it. What it says of each
+    /// account is asked for by its id.
+    #[bit(8)]
+    ReleaseNamed {
+        id: [u8; 32],
+        label: BoundedString<MAX_LABEL>,
+        by: AccountNumber,
+        named: u32,
+    },
+    /// The named release `id` is erased: the decision for it ended, or
+    /// it was named a week with none.
+    #[bit(9)]
+    ReleaseGone { id: [u8; 32] },
 }
 
 #[cfg(test)]
@@ -649,9 +680,10 @@ mod tests {
             let one_more = files[0].clone();
             files.push(one_more)
         }));
-        assert!(over(
-            &|release| release.accounts.0[0].code.0[0].name.0.push('x')
-        ));
+        assert!(over(&|release| release.accounts.0[0].code.0[0]
+            .name
+            .0
+            .push('x')));
     }
 
     /// THE ID OF A RELEASE IS THE SHA-256 OF ITS PACKING: a vote for a
@@ -696,7 +728,7 @@ mod tests {
         let release: [u8; 32] = core::array::from_fn(|at| at as u8 + 1);
         let mut expected: Vec<u8> = vec![
             2, 0, // of the arguments, two bytes are fixed:
-            2, 0, //   where the change begins
+            2, 0,  //   where the change begins
             5,  // the kind: an upgrade
             32, // of an upgrade, 32 bytes are fixed: the id
         ];
