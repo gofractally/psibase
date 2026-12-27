@@ -28,8 +28,8 @@
 // an account holds may be replaced at any block, so a hash is never built
 // into a program and never remembered.
 //
-// THE FIXED FORM IS READ BY PLACE, as `readSigningHead` reads the head
-// (transaction-bytes.ts): through a DataView, in ONE function
+// THE FIXED FORM IS READ BY PLACE (the head is not: the format library's
+// reader reads it, signing-head.ts): through a DataView, in ONE function
 // (`readCheckers`), with the length held strictly, so that there is one
 // way to write a list. It is held to doc/consensus/vectors/checkers.json
 // (test/checkers.test.mjs), the file the terminal's reader is held to. This

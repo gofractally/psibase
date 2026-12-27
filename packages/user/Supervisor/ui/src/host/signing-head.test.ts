@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 
 import { fromHex, toHex } from "./host";
 import { NOT_FOR_HEAD, Signing, TOO_LATE, askNode, headOf, whyNoHead, whyNotForHead, whyTooLate } from "./signing-head";
@@ -23,7 +24,7 @@ const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../.
     takenLonger: LongerCase[];
 };
 const PACKED = fromHex(file.signingHead[0].packed);
-const HEAD = transactionBytes.readSigningHead(PACKED);
+const HEAD = readSigningHead(PACKED);
 const TX = Object.fromEntries(file.transactions.map((c) => [c.name, c]));
 const ONE = TX["one action, one claim, a recent block"];
 const PROOF = new Uint8Array(64).fill(0x5a);

@@ -362,32 +362,61 @@ const node = (bytes, status = 200) => {
     };
 };
 
+/**
+ * A stand-in for the one reader of a head (common-lib signing-head.ts `readSigningHead`: the format library's
+ * reader, which plain `node` does not load; its own tests are in the Supervisor page's suite). `seen`: the bytes it
+ * was handed, each time, as hex. It answers `head`, or refuses in the words `refuses`.
+ */
+const reader = ({ head, refuses } = {}) => {
+    const seen = [];
+    return {
+        seen,
+        read: (bytes) => {
+            seen.push(toHex(bytes));
+            if (refuses !== undefined) throw new Error(refuses);
+            return head;
+        },
+    };
+};
+
 for (const c of FILE_HEADS)
     test(`the signing head is read from the bytes the node answers: ${c.name}`, async () => {
-        assert.deepEqual(await signingHead(node(fromHex(c.packed)).ask, HEAD_AT), headOf(c));
+        // (The reader is handed the node's bytes as they came, once, and what it answers is the head.)
+        const head = headOf(c);
+        const r = reader({ head });
+        assert.equal(await signingHead(node(fromHex(c.packed)).ask, HEAD_AT, r.read), head);
+        assert.deepEqual(r.seen, [c.packed]);
     });
 
 test("the head is asked once, as bytes, and never of a cache", async () => {
     const n = node(fromHex(FILE_HEADS[0].packed));
-    await signingHead(n.ask, HEAD_AT);
+    await signingHead(n.ask, HEAD_AT, reader({ head: HEAD }).read);
     assert.deepEqual(n.asked, [[HEAD_AT, { method: "GET", cache: "no-store", headers: { Accept: "application/octet-stream" } }]]);
 });
 
 test("a chain with no head yet (404: a node not booted) is said in words a person understands, not as bytes that could not be read", async () => {
-    await assert.rejects(signingHead(node("Not Found", 404).ask, HEAD_AT), {
+    const r = reader({ refuses: "not a packed signing head" });
+    await assert.rejects(signingHead(node("Not Found", 404).ask, HEAD_AT, r.read), {
         message: "This node's chain has no block yet: it has not been booted, or has not joined a network. There is nothing to sign for, and nothing was signed.",
     });
+    assert.deepEqual(r.seen, []);
 });
 
 test("any other answer that is not ok is said with its status", async () => {
-    await assert.rejects(signingHead(node("", 503).ask, HEAD_AT), { message: "The chain did not say where its head is (503)." });
+    const r = reader({ refuses: "not a packed signing head" });
+    await assert.rejects(signingHead(node("", 503).ask, HEAD_AT, r.read), { message: "The chain did not say where its head is (503)." });
+    assert.deepEqual(r.seen, []);
 });
 
+// (Which bytes the reader refuses, and in which words, is held by the reader's own tests. Here: what it refuses is
+// said as the chain's answer not being one, in the reader's words, for the bytes the node answered.)
 for (const [what, bytes, why] of [
     ["a byte short", fromHex(FILE_HEADS[0].packed).subarray(0, 66), "not a packed signing head"],
     ["with a byte after it", Uint8Array.of(...fromHex(FILE_HEADS[0].packed), 0), "not a packed signing head"],
     ["whose index does not name its block", Uint8Array.from(fromHex(FILE_HEADS[0].packed), (b, i) => (i === 13 ? b ^ 1 : b)), "a signing head whose index does not name its block"],
 ])
     test(`an answer that is no head (${what}) is said as the chain's answer not being one, with why, and nothing is signed`, async () => {
-        await assert.rejects(signingHead(node(bytes).ask, HEAD_AT), { message: `The chain's answer about its head is not one (${why}). Nothing was signed.` });
+        const r = reader({ refuses: why });
+        await assert.rejects(signingHead(node(bytes).ask, HEAD_AT, r.read), { message: `The chain's answer about its head is not one (${why}). Nothing was signed.` });
+        assert.deepEqual(r.seen, [toHex(bytes)]);
     });

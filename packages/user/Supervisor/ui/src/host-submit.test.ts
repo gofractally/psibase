@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
+import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import * as psio from "../../../../../external/psio/js/src/index";
 import { recordRequest } from "./auth-record";
@@ -106,7 +107,7 @@ const PACKED_HEAD = Uint8Array.from(
     (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] }).signingHead[0].packed.match(/../g)!,
     (b) => parseInt(b, 16),
 );
-const THE_HEAD = transactionBytes.readSigningHead(PACKED_HEAD);
+const THE_HEAD = readSigningHead(PACKED_HEAD);
 /** What a key signs for a packed `Transaction` built for that head: the hash for the head's block and the transaction's id. */
 const signsFor = (packed: Uint8Array) => sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(packed)));
 /** Whether the test's `finish-tx` asks the host for the signing's head first, as every signer does. A case switches it off to show what then leaves: nothing. */
@@ -2087,7 +2088,7 @@ type How = {
     flags?: number;
     expiration?: bigint;
     /** What the key store is asked to sign, where it is not the hash for the head's block and the transaction's id. */
-    digest?: (id: Uint8Array, head: transactionBytes.SigningHead) => Uint8Array;
+    digest?: (id: Uint8Array, head: SigningHead) => Uint8Array;
     /** The actions the transaction is built of, where they are not the ones that were added. */
     actions?: <T>(added: T[]) => T[];
     /** The key the transaction's claim names, where it is not the one the key store is asked to sign with. */
@@ -2109,7 +2110,7 @@ const headSigner = (how: How = {}, nodeSays: () => { status: number; body?: Uint
         "alice",
         -1,
         (added, _push, _carried, { send }) => {
-            const head = transactionBytes.readSigningHead(made.supervisor.headForSigning()!.body!.val as Uint8Array);
+            const head = readSigningHead(made.supervisor.headForSigning()!.body!.val as Uint8Array);
             const packed = packTransaction(
                 how.actions ? how.actions(added) : added,
                 {
@@ -2377,7 +2378,7 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
                 return "the call's answer";
             }
             if (args.service !== "transact" || args.method !== "finish-tx") return null;
-            const head = transactionBytes.readSigningHead(supervisor.headForSigning()!.body!.val as Uint8Array);
+            const head = readSigningHead(supervisor.headForSigning()!.body!.val as Uint8Array);
             const packed = packTransaction(
                 [{ sender: "alice", ...action("tokens") }],
                 { expiration: head.headTime + 8n, flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: transactionBytes.signatureBudget(head.claimGasLimit, head.claimGasSetup, 1)! },

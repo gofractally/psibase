@@ -45,10 +45,10 @@ no signature on a fork without that block.
 The answer carries `Cache-Control: no-store`: a head read from a cache names a block that may
 be gone. While the chain has no head block the endpoint answers `404` with a plain text.
 
-A reader checks the answer before it signs for it: the 67 bytes are the record, and with
-`headNum` the index names the block `refBlockNum`. `SigningHead::of_packed` of the Rust
-library and `readSigningHead` of the common library do this (its `fetchHead` asks and reads);
-a program does not parse the bytes on its own.
+A reader checks the answer before it signs for it: the bytes are one packed `SigningHead`, and
+with `headNum` the index names the block `refBlockNum`. `SigningHead::of_packed` of the Rust
+library and `readSigningHead` of the page library's `/common/tapos.js` do this (its `fetchHead`
+asks and reads); a program does not parse the bytes on its own.
 
 Every transaction names a block. Its header has four members, 13 bytes packed:
 

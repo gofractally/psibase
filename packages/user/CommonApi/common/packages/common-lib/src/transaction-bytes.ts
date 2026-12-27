@@ -2,8 +2,7 @@
 // (gofractally/psibase#3275, #3274): the 13-byte header, a claim that names
 // its checker by the 32 bytes of its code's hash, the transaction's id, what
 // a key signs, the block one byte names, the 16-bit budget for a
-// transaction's proofs, the head a signer reads, and the outer record that
-// is pushed.
+// transaction's proofs, and the outer record that is pushed.
 //
 // THIS IS A SIGNER'S READER, EXACT ON PURPOSE: `readTransaction` takes a
 // transaction in the plain form only, the one form `packTransaction` writes,
@@ -15,18 +14,21 @@
 // members), and not this module.
 //
 // A SIGNER'S ORDER (claims.md, section 8): the person says yes; then the
-// head is read, once (`readSigningHead` of what `GET /common/tapos/head`
-// answers); the transaction is built from it (`refBlockIndex`, an
-// expiration counted from `headTime`, `signatureBudget` of its pair);
-// `whatAKeySigns` of the packed transaction and that same head; one proof
-// for each claim; `packSignedTransaction`; push. After a refusal that names
-// another block nothing is signed again without the person. A sign-in
-// (`packLoginData` in its one action, flag 1, index 0) is signed for no head.
+// head is read, once (signing-head.ts `readSigningHead`, of what
+// `GET /common/tapos/head` answers); the transaction is built from it
+// (`refBlockIndex`, an expiration counted from `headTime`,
+// `signatureBudget` of its pair); `whatAKeySigns` of the packed transaction
+// and that same head; one proof for each claim; `packSignedTransaction`;
+// push. After a refusal that names another block nothing is signed again
+// without the person. A sign-in (`packLoginData` in its one action, flag 1,
+// index 0) is signed for no head.
 //
 // Pure functions: nothing here asks a node, and this module imports
 // nothing (a page or a script that wants only this takes this file). It is
 // held to the three vector files under doc/consensus/vectors
-// (test/transaction-bytes.test.mjs).
+// (test/transaction-bytes.test.mjs). The head a signer reads is NOT read
+// here: its one reader is the format library's (signing-head.ts), which
+// this module does not import.
 //
 // THIS IS THE ONE FORM. The helpers that ask a node build on it: tapos.ts
 // (the head, and a header for it) and rpc.ts (a signer of a transaction
@@ -316,7 +318,7 @@ export const NOT_THE_HEADS_BLOCK = "the transaction's header does not name the b
  * `signedHash`.
  *
  * THE ONE WAY A SIGNER GOES. `head` is the head the transaction was built
- * from (`readSigningHead`): its `refBlockId` is the block's whole id, and a
+ * from (signing-head.ts): its `refBlockId` is the block's whole id, and a
  * transaction whose header does not carry that head's `refBlockIndex` is
  * not signed, so a header built from one head is never signed with
  * another's id. `head` is null for a SIGN-IN, which is signed only if it
@@ -474,64 +476,6 @@ export const budgetOutcome = (limit: bigint, setup: bigint, pattern: number, use
     if (used.some((run) => run > most)) return refuse("a run is over the budget");
     if (used.reduce((sum, run) => sum + run, 0n) > most) return refuse("the runs together are over the budget");
     return { gas, refused: null, billed: gas };
-};
-
-// ---- the head a signer reads (section 8) ----
-
-/**
- * What a node answers a signer (`GET /common/tapos/head`, packed, as
- * `application/octet-stream`): the block to name, the head's time, and the
- * pair the budget is counted in, all of ONE state. Read after the person
- * said yes, once for one signing. Not consensus; it may gain members.
- */
-export type SigningHead = {
-    headNum: number;
-    /** The head's time in whole seconds since 1970: an expiration or a sequence is counted from this. */
-    headTime: bigint;
-    /** The block to name: the newest final block while the chain's record still holds it, otherwise the head. */
-    refBlockIndex: number;
-    refBlockNum: number;
-    /** Its WHOLE id: what goes into `signedHash` (`whatAKeySigns`). */
-    refBlockId: Uint8Array;
-    /** Whether the named block is final. A signature for a block that is not final is no signature on a fork without it. */
-    isFinal: boolean;
-    /** The pair in force for a transaction that names that block; a sign-in reads the head for these alone. */
-    claimGasLimit: bigint;
-    claimGasSetup: bigint;
-};
-
-/** The size of the members this reader knows: 4 + 8 + 1 + 4 + 32 + 1 + 8 + 8. */
-const SIGNING_HEAD_KNOWN = 66;
-
-/**
- * The head from its packed bytes: one byte, the size of the members that
- * follow (66 today; more once the record gains members, which are passed
- * over), then the members, and nothing after them: later members are
- * covered by the size growing, so bytes beyond the size it states are not
- * a head. Throws on bytes that are not one, and on a head
- * that contradicts itself: an index that does not name its block under its
- * own head (`namedBlock`), or an id that does not begin with its block's
- * number (most significant byte first, as every block's id does).
- */
-export const readSigningHead = (packed: Uint8Array): SigningHead => {
-    const NOT_ONE = "not a packed signing head";
-    if (packed.length < 1 || packed[0] < SIGNING_HEAD_KNOWN || packed.length !== 1 + packed[0]) throw new Error(NOT_ONE);
-    const view = viewOf(packed.subarray(1));
-    const final = view.getUint8(49);
-    if (final > 1) throw new Error(NOT_ONE);
-    const head = {
-        headNum: view.getUint32(0, true),
-        headTime: view.getBigInt64(4, true),
-        refBlockIndex: view.getUint8(12),
-        refBlockNum: view.getUint32(13, true),
-        refBlockId: packed.slice(18, 50),
-        isFinal: final === 1,
-        claimGasLimit: view.getBigUint64(50, true),
-        claimGasSetup: view.getBigUint64(58, true),
-    };
-    if (namedBlock(head.headNum, head.refBlockIndex) !== head.refBlockNum) throw new Error("a signing head whose index does not name its block");
-    if (view.getUint32(17, false) !== head.refBlockNum) throw new Error("a signing head whose block's id does not begin with its number");
-    return head;
 };
 
 // ---- the hash of verify code (section 5) ----

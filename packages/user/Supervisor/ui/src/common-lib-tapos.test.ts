@@ -18,11 +18,11 @@ import {
     isSequenceRefusal,
     nextSequence,
     raiseSequence,
+    readSigningHead,
     sequencedTapos,
     signedElsewhereText,
     timeText,
-} from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { readSigningHead } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+} from "@psibase/common-lib/tapos";
 
 const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] };
 const PACKED = Uint8Array.from(file.signingHead[0].packed.match(/../g)!, (pair) => parseInt(pair, 16));

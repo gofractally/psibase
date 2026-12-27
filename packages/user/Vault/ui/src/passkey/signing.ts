@@ -12,10 +12,12 @@
 // code, all 32 bytes (`claimChecker`), as this page's own host answers it. That hash has nothing to do with how the
 // key was made: the label of a key's type in the derivation (account-keys.ts `TYPE_LABEL`) is a number, for good,
 // and is another type than the 32 bytes here, so neither can be handed where the other is wanted.
-// (These modules of the shared library, from their sources: none imports anything of a page.)
+// (These modules of the shared library, from their sources: none imports anything of a page. The head and its
+// reader come from the library's entry `./tapos`: the reader is the format library's, which that entry brings.)
 import { type Checker, cannotCheckHere, checkerOf, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
-import { type SigningHead, readSigningHead, signatureBudget } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { signatureBudget } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { type VerifiedKeyType, verifierForKeyType } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
+import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 import { accountNumber } from "./account-keys";
 
 export type { Checker, SigningHead };

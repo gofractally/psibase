@@ -1,11 +1,19 @@
 // A TRANSACTION'S HEADER, as a signer in a page builds it
 // (gofractally/psibase#2512; doc/consensus/claims.md). This module takes
 // the bytes of the form from transaction-bytes.ts and the words of one
-// refusal from refusal.ts, which import nothing: a page that wants only
-// this takes these three files.
+// refusal from refusal.ts, which import nothing, and the head's reader
+// from signing-head.ts, which imports the format library: it loads where
+// that library loads (a page's build, vitest), not under plain `node`.
+//
+// AN ENTRY OF ITS OWN: `./tapos` in package.json, built as dist/tapos.js
+// (vite.tapos.config.ts). The library's main entry (index.ts) exports
+// nothing of this module or of signing-head.ts and imports neither, so
+// that the served main bundle does not carry the format library for the
+// one record a signer reads. A signer imports this module; the head's
+// reader is handed on from here.
 //
 // The node's `GET /common/tapos/head` answers ONE packed record, the
-// signing head (`SigningHead`: transaction-bytes.ts `readSigningHead`):
+// signing head (`SigningHead`: signing-head.ts `readSigningHead`):
 // the head block's number and time, the block a signer names and its
 // index, that block's whole id, and the pair the budget for proofs is
 // counted in. A signer reads it ONCE for one signing, after the person
@@ -35,11 +43,13 @@
 // ITS TESTS run under vitest, in the Supervisor page's suite:
 // packages/user/Supervisor/ui/src/common-lib-tapos.test.ts.
 import { limitDoesNotCover } from "./refusal";
-import { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG, type SigningHead, readSigningHead, signatureBudget } from "./transaction-bytes";
+import { type SigningHead, readSigningHead } from "./signing-head";
+import { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG, signatureBudget } from "./transaction-bytes";
 
 /** The flags of a header and the life of a hash-mode transaction: defined once, with the bytes. */
 export { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG };
-export type { SigningHead };
+/** The head a signer reads and its one reader (signing-head.ts), handed on: this entry is where a page takes them. */
+export { type SigningHead, readSigningHead };
 
 /** A transaction's header, as `/common/pack/Transaction` reads it. */
 export type Tapos = {
