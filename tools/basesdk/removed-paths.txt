@@ -124,6 +124,8 @@ packages/user/SimpleService/
 packages/user/SingleProd/
 packages/user/WebCrypto/
 packages/user/Www/
+# The page of the documents made from the invite service's C++ headers.
+doc/src/default-apps/invite.md
 # The accounts page's status list cites one of these folders' files as text.
 #~ packages/system/Accounts/ui/src/spec-status.ts packages/user/Invite/
 

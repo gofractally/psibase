@@ -123,7 +123,6 @@
   - [docs](default-apps/docs.md)
   - [events](default-apps/events.md)
   - [explorer]()
-  - [invite](default-apps/invite.md)
   - [nft]()
   - [producers]()
   - [http-server](default-apps/http-server.md)
