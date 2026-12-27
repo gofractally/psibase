@@ -364,6 +364,9 @@ describe('what "Remove" writes: the list without the app, and nothing the accoun
     it("what goes is the app's entry, whatever it says: one that says no goes too", () => {
         expect(removed({ reach: { chat: false } }, NAMES, "chat").reach).toEqual({});
     });
+    it("ONLY AN ENTRY OF THE SETTING'S OWN: a name every object carries by itself is no entry, and no key is written for it", () => {
+        expect(removed({ reach: { notes: true } }, [...NAMES, "constructor"], "constructor")).toEqual({ apps: NAMES });
+    });
     it("REMOVED AND ADDED AGAIN, THE APP STARTS AS ANY APP DOES: the dock is present for it no longer while it is closed, and its frame may not ask for the camera", () => {
         // (The account's settings on this device, over what the test holds; read anew at the end, as a load reads them.)
         const kept = { text: null as string | null };

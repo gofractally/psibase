@@ -80,6 +80,15 @@ describe("what is kept", () => {
         const stored = read(JSON.stringify({ v: 1, desks: { "alice1/roles/acme1": kept, "alice1/roles": kept, "alice1/desks/acme1": kept, "alice1/roles/NOT ONE": kept, "alice1/roles/acme1/more": kept, "/roles/acme1": kept } }));
         expect(Object.keys(stored.desks)).toEqual(["alice1/roles/acme1"]);
     });
+    it("ONLY A DESK THAT WAS KEPT IS READ: under a name every object carries by itself there is none, and a new one is made as under any name with none", () => {
+        const stored = read(JSON.stringify({ v: 1, desks: { alice1: { open: ["notes"], routes: {} } } }));
+        expect(["constructor", "toString", "alice1", "bob22"].map((who) => deskOf(stored, who).open)).toEqual([[], [], ["notes"], []]);
+    });
+    it("and where an app was is only what the desk kept for THAT app: no place under a name every object carries by itself", () => {
+        const desk = deskOf(read(null), "alice1");
+        opened(desk, "notes", "/today");
+        expect(["constructor", "toString", "notes", "shop"].map((app) => desk.routes[app])).toEqual([undefined, undefined, "/today", undefined]);
+    });
 });
 
 describe("the dock's widths", () => {
@@ -119,6 +128,10 @@ describe("an app's own icon, as its page told the dock", () => {
         expect(readIcons("not json")).toEqual({});
         expect(readIcons(null)).toEqual({});
     });
+    it("only an icon that was kept for THAT app is read: none under a name every object carries by itself", () => {
+        const kept = readIcons(JSON.stringify({ tokens: svg }));
+        expect(["constructor", "toString", "tokens", "shop"].map((app) => kept[app])).toEqual([undefined, undefined, svg, undefined]);
+    });
 });
 
 describe("which picture stands for an app in the bar (markPicture)", () => {
@@ -134,6 +147,9 @@ describe("which picture stands for an app in the bar (markPicture)", () => {
     it("neither: none (the letter stands in), whatever other apps told", () => {
         expect(markPicture({}, told, "alice")).toBeUndefined();
         expect(markPicture(undefined, {}, "shop")).toBeUndefined();
+    });
+    it("only what a page told for THAT app: none under a name every object carries by itself", () => {
+        expect(["constructor", "toString", "shop", "alice"].map((app) => markPicture(undefined, told, app))).toEqual([undefined, undefined, told.shop, undefined]);
     });
 });
 
@@ -453,6 +469,15 @@ describe("the account's settings", () => {
         expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
         expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);
         expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
+    });
+    it("ONLY THE ACCOUNT'S OWN WORD FOR AN APP IS READ: a name every object carries by itself is no entry of a setting, so an app of that name stands as any app the account said nothing about", () => {
+        // (The settings as they are handed: through the one filter.)
+        const now = cleanSettings({ reach: { chat: true }, media: { chat: true }, asks: { chat: false } });
+        const apps = ["constructor", "toString", "chat", "shop"];
+        expect(apps.map((app) => mayReachClosed(now, app))).toEqual([false, false, true, false]);
+        expect(apps.map((app) => mayUseMedia(now, app))).toEqual([false, false, true, false]);
+        expect(apps.map((app) => frameAllow(now, app))).toEqual(["clipboard-write", "clipboard-write", "clipboard-write; camera; microphone", "clipboard-write"]);
+        expect(apps.map((app) => mayAsk(now, app))).toEqual([true, true, false, true]);
     });
 });
 

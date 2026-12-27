@@ -87,7 +87,19 @@ export interface Desk {
 export const STORE_KEY = "home.desk.v1";
 type Stored = { v: 1; desks: Record<string, Desk> };
 
-const fresh = (): Desk => ({ open: [], routes: {} });
+/**
+ * A RECORD BY NAME THAT HOLDS ONLY WHAT IS PUT INTO IT (the key is an app's or an account's name). It carries no
+ * member by itself, so reading it by a name gives what was kept under that name, or nothing: a plain `{}` carries
+ * `constructor`, `toString` and the like, and a name every object carries by itself is no entry. Every record of this
+ * file that the dock reads by a name is made here: the desks, a desk's places, the icons the apps told.
+ */
+const byName = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+/** An entry of a record that was HANDED IN (the settings as read, what a caller holds): only one of ITS OWN, for the same reason. */
+const entryOf = <T>(record: Readonly<Record<string, T>> | undefined, name: string): T | undefined =>
+    record !== undefined && Object.prototype.hasOwnProperty.call(record, name) ? record[name] : undefined;
+
+/** A desk with nothing on it: a new one, and nobody's (main.ts, where no account is in use). */
+export const emptyDesk = (): Desk => ({ open: [], routes: byName<string>() });
 
 /**
  * WHOSE A DESK IS, as it is kept: a person's own, under their account; and, APART FROM IT, the one they keep while
@@ -101,13 +113,13 @@ const isDeskName = (name: string): boolean => {
 
 /** What is kept, as read: anything that is not what this file writes is left out. */
 export const read = (text: string | null): Stored => {
-    const stored: Stored = { v: 1, desks: {} };
+    const stored: Stored = { v: 1, desks: byName<Desk>() };
     try {
         const raw = JSON.parse(text ?? "null") as { v?: unknown; desks?: unknown } | null;
         if (!raw || raw.v !== 1 || typeof raw.desks !== "object" || raw.desks === null) return stored;
         for (const [account, kept] of Object.entries(raw.desks as Record<string, Partial<Desk> | null>)) {
             if (!isDeskName(account) || !kept) continue;
-            const desk = fresh();
+            const desk = emptyDesk();
             if (Array.isArray(kept.open)) desk.open = [...new Set(kept.open.filter(isApp))];
             if (kept.routes && typeof kept.routes === "object")
                 for (const [app, path] of Object.entries(kept.routes)) if (isApp(app) && isRoute(path)) desk.routes[app] = path;
@@ -273,7 +285,7 @@ export const ownPagePaints = (known: { welcome: WelcomeKnown }): "ground" | "lan
 export const waitsPlain = (known: { pending: boolean; appsRead: boolean; listRead: boolean }): boolean => known.pending && known.appsRead && !known.listRead;
 
 /** The desk kept under `account` (a person's own; or the one they keep in a role, `isDeskName`), made if there was none. */
-export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
+export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= emptyDesk());
 
 export const opened = (desk: Desk, app: string, path?: string) => {
     if (!desk.open.includes(app)) desk.open.push(app);
@@ -333,7 +345,7 @@ export const isIcon = (icon: unknown): icon is string => typeof icon === "string
 /** Where the icons the apps told are kept, for every account of this browser (an app's icon is the app's, not an account's). */
 export const ICONS_KEY = "home.icons.v1";
 export const readIcons = (text: string | null): Record<string, string> => {
-    const icons: Record<string, string> = {};
+    const icons = byName<string>();
     try {
         const raw = JSON.parse(text ?? "null") as Record<string, unknown> | null;
         if (raw && typeof raw === "object") for (const [app, icon] of Object.entries(raw)) if (isApp(app) && isIcon(icon)) icons[app] = icon;
@@ -348,7 +360,7 @@ export const readIcons = (text: string | null): Record<string, string> => {
  * has one in the store (`listed.icon`); only where it has none, the icon the app's own page told the dock (`told`,
  * by the app's name). Neither: undefined, and the first letter of its name stands in.
  */
-export const markPicture = (listed: { icon?: string } | undefined, told: Readonly<Record<string, string>>, app: string): string | undefined => listed?.icon ?? told[app];
+export const markPicture = (listed: { icon?: string } | undefined, told: Readonly<Record<string, string>>, app: string): string | undefined => listed?.icon ?? entryOf(told, app);
 
 /**
  * The two layouts of the bar: narrow (a phone: the network's icon, the open app centred, the account's picture; a
@@ -491,8 +503,8 @@ export interface HomeSettings {
      */
     launcher?: Layout;
 }
-/** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
-export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
+/** Whether `app`'s page may bring up another app's approval page: the account's word (its own entry for the app, `entryOf`); an app that is not named may. */
+export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => entryOf(settings?.asks, app) ?? true;
 /** The setting with `app` blocked. */
 export const asksBlocking = (asks: Record<string, boolean> | undefined, app: string): Record<string, boolean> => ({ ...asks, [app]: false });
 /** The setting with `app` allowed again: its entry is gone. */
@@ -509,16 +521,16 @@ export const asksWithout = (asks: Record<string, boolean> | undefined, gone: Rea
  * settings.
  */
 export const MEDIA_DEFAULT: readonly string[] = [];
-/** Whether `app`'s frame may ask for the camera and microphone: the account's word, or the default. */
-export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => settings?.media?.[app] ?? MEDIA_DEFAULT.includes(app);
+/** Whether `app`'s frame may ask for the camera and microphone: the account's word (its own entry for the app, `entryOf`), or the default. */
+export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => entryOf(settings?.media, app) ?? MEDIA_DEFAULT.includes(app);
 /** What a frame of `app` is allowed (its `allow` attribute): the clipboard, and the camera and microphone where the account lets it. */
 export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
 /** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
 export const REACH_DEFAULT: readonly string[] = [];
 /** The most apps the setting names. */
 export const MAX_REACH = 64;
-/** Whether `app` may reach the account while its page is closed: the account's word, or the default. */
-export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => settings?.reach?.[app] ?? REACH_DEFAULT.includes(app);
+/** Whether `app` may reach the account while its page is closed: the account's word (its own entry for the app, `entryOf`), or the default. */
+export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => entryOf(settings?.reach, app) ?? REACH_DEFAULT.includes(app);
 const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     return Object.fromEntries(
