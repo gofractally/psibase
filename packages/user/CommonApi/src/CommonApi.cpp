@@ -685,6 +685,13 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // no service, and never comes here. Should one come all the same,
       // the prefix is taken in either case, and the one exception is
       // "x-admin" as written.
+      //
+      // TWO REFUSALS, IN THIS ORDER (sessionRefusal, which the three
+      // doors ask): this one, by the host's name alone; then a name no
+      // account holds (gofractally/psibase#3443, heldByNoAccount below),
+      // which asks the chain. A name of the node's services is never put
+      // to the second: the chain holds no account so named, and x-admin's
+      // host, the one such host that takes a session, would fail it.
       constexpr std::string_view noSessionWords =
           "No session is set at a host of the node's own services";
 

@@ -10,6 +10,7 @@ The common-api service endpoints start with the `/common/*` path across all doma
 | `GET`  | `/common/tapos/head`             | Returns [the head a signer reads](#tapos), one packed record                                                           |
 | `GET`  | `/common/thisservice`            | Returns a JSON string containing the service associated with the domain. On the root domain it is an error (`Invalid host`) |
 | `GET`  | `/common/rootdomain`             | Returns a JSON string containing the root domain, e.g. `"psibase.localhost"`                                           |
+| `GET`  | `/common/account-exists?name=N`  | Returns the JSON `true` or `false`: [whether an account holds the name](#account-exists)                              |
 | `POST` | `/common/pack/Transaction`       | [Packs a transaction](#pack-transaction)                                                                               |
 | `POST` | `/common/pack/SignedTransaction` | [Packs a signed transaction](#pack-signed-transaction)                                                                 |
 | `GET`  | `/common/<other>`                | [Common files](#common-files)                                                                                          |
@@ -73,6 +74,38 @@ head's `headTime`, never from its own clock:
   seconds after 1970: `max(headTime, the last sequence signed for the account + 1)`. It must
   be above the account's last and at most 3600 above the block's time. Naming one of the 128
   newest blocks, the transaction is good for 120 blocks after the block it names.
+
+### Account exists
+
+`GET /common/account-exists?name=<name>` says whether an account holds a name. The answer is
+`200`, `application/json`, and the bare `true` or `false`:
+
+- `true`: an account exists whose name, as it is written, is exactly `name`. A name too long
+  for an account's number is kept as a hash, and is compared as it is written.
+- `false`: no account has that name. A text that cannot be an account's name is nobody's:
+  other letters, a space, an account's number written out (`#` and 13 characters).
+- No `name`, or an empty one: `400`.
+
+The answer carries `Cache-Control: no-store`: a name is free until the block that makes its
+account. It carries no CORS header, so a page asks at its own host; every host that answers
+`/common/` gives the same answer. Nobody has to be signed in to ask.
+
+What the answer does not say: who holds the name, or that it is an app. An account that has
+published nothing answers `true`.
+
+A page asks this before it offers to enter an app of that name. The node goes by the same rule
+itself. The three requests that set a host's session (`POST /common/enter`,
+`POST /common/accept-session`, and `POST /common/set-host-cookie` for the cookie `SESSION`
+with a max age above 0) answer `403`, "No account holds this host's name", at a host whose
+label under the network's name no account holds. A host of the node's own services (a label
+that begins with `x-`) is refused before that, in its own words ("No session is set at a host
+of the node's own services"); `x-admin`'s host is the exception and takes a session. Taking a
+session away (a max age of 0, `POST /common/end-session`) is answered at every host, and so
+is the form that sets only the identity usage is counted under (`visitorOnly`).
+
+Where it is not answered: a node with no chain has no accounts and gives anything but `200`;
+and the network's own name answers nothing under `/common/`, it sends every request on to the
+front page's host (`307`, the address kept).
 
 ### Pack transaction
 
