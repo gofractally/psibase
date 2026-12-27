@@ -2122,7 +2122,8 @@ const begin = async () => {
     // (Not on a load that is the tab's way back from the vault's page with a passkey: what was begun there goes on.)
     let noKey: string | undefined;
     if (query.has("refresh") && !query.has("pk_state")) {
-        // (The page the visitor was on: with no app in the address, the dock's, as the rest of this page reads it.)
+        // (The page the visitor was on: with no app in the address, or a text that is no name, the dock's, as the rest
+        // of this page reads it. So `app` is a name here whatever the link wrote.)
         const { app, path } = arrivedFrom(query, destination);
         const pathOk = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
         const origin = app === "supervisor" ? window.location.origin : APP_NAME.test(app) ? siblingOrigin(app) : "";

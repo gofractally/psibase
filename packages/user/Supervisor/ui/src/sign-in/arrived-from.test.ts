@@ -1,5 +1,6 @@
 // THE PAGE A `refresh=1` ARRIVAL CAME FROM (arrived-from.ts). An address that names no app is the dock's address,
-// exactly as `app=home&path=/` is (destination.ts): this arrival reads it so too, and not as a visit from nowhere.
+// exactly as `app=home&path=/` is (destination.ts), and so is one whose `app` is a text that is no name: this arrival
+// reads it so too, and not as a visit from nowhere.
 // Every assertion names the fault that turns it red (FAULT).
 import { describe, expect, it } from "vitest";
 
@@ -21,5 +22,10 @@ describe("the page a visitor was on when the tab was sent to the sign-in page fo
         expect(from("refresh=1")).toEqual(from("refresh=1&app=home&path=/"));
         // FAULT (a path the link wrote kept beside an app it did not name): red here.
         expect(from("refresh=1&path=/x")).toEqual({ app: "home", path: "/" });
+    });
+
+    it("A TEXT THAT IS NO NAME IN THE ADDRESS: THE DOCK'S FRONT PAGE TOO, as the rest of the page reads it", () => {
+        // FAULT (a text that is no name kept as it is given, the page of nobody): red here.
+        expect(from("refresh=1&app=Shop%21&path=/cart")).toEqual({ app: "home", path: "/" });
     });
 });
