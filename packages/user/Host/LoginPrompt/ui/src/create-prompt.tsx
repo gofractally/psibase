@@ -198,12 +198,11 @@ export const CreatePrompt = () => {
                 />
             )}
 
-            {step === "3_CONFIRM" &&
-                (signIn.notSignedIn || signIn.notAccepted) && (
-                    <div className="px-6">
-                        <SignInNote signIn={signIn} />
-                    </div>
-                )}
+            {step === "3_CONFIRM" && signIn.notSignedIn && (
+                <div className="px-6">
+                    <SignInNote signIn={signIn} />
+                </div>
+            )}
 
             {step === "3_CONFIRM" && (
                 <ConfirmKeyStep
