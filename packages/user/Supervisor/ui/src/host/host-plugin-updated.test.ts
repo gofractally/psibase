@@ -372,6 +372,15 @@ describe("the node tells of a changed site: the host notes it, sends nothing on 
         expect(h.node.asked).toEqual(['shop if not "file-1" at 12', 'shop if not "file-1" at 14']);
     });
 
+    it("A CHANGE TOLD FOR AN OLDER BLOCK after one of a newer block does not move the mark back: the next page asks at the newer block", async () => {
+        const { h } = await running();
+        // (Nothing on the way puts what the node tells in order: each event comes with the block its message names.)
+        h.socket.events(14, [filesSite("shop")]);
+        h.socket.events(12, [filesSite("shop")]);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 14']);
+    });
+
     it("`sites` tells of ONE FILE: the plugin's path marks the app, an EMPTY path (some file, whose path did not fit) marks it, and any other file of the site does not", async () => {
         for (const [path, asks] of [["/client/client-plugin.wasm", true], ["", true], ["/index.html", false], ["/client/client-plugin.wasm.map", false]] as const) {
             const { h } = await running("profiles");
