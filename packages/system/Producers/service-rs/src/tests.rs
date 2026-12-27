@@ -4050,3 +4050,181 @@ fn the_largest_upgrade_is_made_at_the_floors(chain: psibase::Chain) -> Result<()
     decide(&chain, Change::MaxUiEvents(MIN_UI_EVENTS + 1))?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------
+// What is voted is what is seated (the second reading, A2).
+
+/// S36. A CANDIDATE THAT CHANGES ITS KEY TAKES ITS OPEN ADMISSION WITH
+/// IT. The producers vote on an account; the seat is the account's
+/// registration as it is when the last yes is counted. So a
+/// registration that changes the key (another key, or none in place of
+/// one) ends the open decision to admit its account as void, in the
+/// same action, with the votes it had, as leaving does (S12): the
+/// producers propose the admission again, of the seat as it now is.
+/// Another address under the same key changes nothing of the seat, and
+/// the decision stays open.
+///
+/// The scenario it is written from: X registers a proven key, one of
+/// the two yes that admit it is given, and X registers no key before
+/// the second. The second yes finds no decision, and no seat is made.
+///
+/// Fault it catches: the open admission left alone when the key changes
+/// (the last yes seats a key, or no key, that no voter saw).
+#[psibase::test_case(packages("Producers"))]
+fn a_changed_key_ends_the_open_admission(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const NO_SUCH_DECISION: &str = "no such decision";
+    const ELSEWHERE: &str = "https://elsewhere.example";
+    network(&chain, &[B, C], false)?;
+    chain.new_account(X)?;
+    let (first, second) = (key(31), key(32));
+    register_key(&chain, X, &first)?;
+    let id = propose(&chain, A, Change::Admit(X)).get()?;
+    assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
+
+    // Another address, the same key: the seat voted on is the same.
+    send(&chain, registering(X, ELSEWHERE, &claim_of(&first), &[])).get()?;
+    assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
+    assert_eq!(outcome(&chain, id), None);
+    said(&chain);
+
+    // NO KEY in place of the key.
+    let (block, at) = here(&chain);
+    register(&chain, X, ELSEWHERE).get()?;
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(
+        outcome(&chain, id),
+        Some(Outcome {
+            id,
+            change: Change::Admit(X),
+            outcome: VOID,
+            yes: 1,
+            no: 0,
+            block,
+            at,
+        })
+    );
+    assert_eq!(
+        said(&chain),
+        vec![
+            to_anybody(block, keyless(X, ELSEWHERE)),
+            to_anybody(
+                block,
+                decided(id, &Change::Admit(X), (VOID, 1, 0), block, at)
+            ),
+        ]
+    );
+    // The yes that would have seated it.
+    vote(&chain, B, id, YES).match_error(NO_SUCH_DECISION)?;
+    assert_eq!(pending(&chain), None);
+    assert_eq!(in_force(&chain), vec![A, B, C]);
+
+    // ANOTHER KEY in place of a key: the same.
+    register_key(&chain, X, &first)?;
+    let id = propose(&chain, A, Change::Admit(X)).get()?;
+    register_key(&chain, X, &second)?;
+    assert_eq!(decision(&chain, id), None);
+    assert_eq!(ended(&chain, id), Some((VOID, 1, 0)));
+    vote(&chain, B, id, YES).match_error(NO_SUCH_DECISION)?;
+    assert_eq!(pending(&chain), None);
+
+    // Proposed again, it is admitted with the key it has registered.
+    let id = propose(&chain, A, Change::Admit(X)).get()?;
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, X]);
+    assert_eq!(key_in_force(&chain, X), claim_of(&second));
+    Ok(())
+}
+
+/// S37. A REGISTRATION WITH NO KEY IS NO SEAT BESIDE A KEY. A seat with
+/// no key is signed for by whoever reaches the network; that is a test
+/// chain's seat, and every seat of such a chain is one. While a producer
+/// in force has a key a candidate with no key is not admitted, alone or
+/// in a set: refused when it is proposed, in this service's words, and
+/// void where the registration lost its key while the decision was
+/// open. A producer in force keeps the seat it has, with a key or
+/// without.
+///
+/// Fault it catches: the candidate's key not asked about (a seat that
+/// anybody signs for is made among seats that have keys).
+#[psibase::test_case(packages("Producers"))]
+fn a_registration_with_no_key_is_no_seat_beside_a_key(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B], false)?;
+    candidate(&chain, X)?;
+    candidate(&chain, Y)?;
+    let of_b = key(41);
+    register_key(&chain, B, &of_b)?;
+    send(&chain, taking(B)).get()?;
+    settle(&chain);
+    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+    assert_eq!(key_in_force(&chain, A), Claim::default());
+
+    // Refused when proposed, alone and in a set, and nothing is open.
+    let refused = |change: Change| propose(&chain, A, change).match_error(NO_KEY_BESIDE_ONE);
+    refused(Change::Admit(X))?;
+    refused(set_of(false, &[A, B, X]))?;
+    assert_eq!(pending(&chain), None);
+
+    // A set that names Y is open while Y has a proven key; Y registers
+    // none, and the yes that would have carried the set ends it as void.
+    let of_y = key(42);
+    register_key(&chain, Y, &of_y)?;
+    let set = propose(&chain, A, set_of(false, &[A, B, Y])).get()?;
+    register(&chain, Y, &address(Y)).get()?;
+    assert!(decision(&chain, set).is_some());
+    vote(&chain, B, set, YES).get()?;
+    assert_eq!(ended(&chain, set), Some((VOID, 2, 0)));
+    assert_eq!(pending(&chain), None);
+
+    // With a proven key X is admitted; A, in force with no key, keeps
+    // the seat it has.
+    let of_x = key(43);
+    register_key(&chain, X, &of_x)?;
+    let both = propose(&chain, A, set_of(false, &[A, B, X])).get()?;
+    assert_eq!(both, set + 1, "a refused proposal took a number");
+    vote(&chain, B, both, YES).get()?;
+    assert_eq!(ended(&chain, both), Some((APPLIED, 2, 0)));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, X]);
+    assert_eq!(key_in_force(&chain, X), claim_of(&of_x));
+    assert_eq!(key_in_force(&chain, A), Claim::default());
+    Ok(())
+}
+
+const NO_KEY_BESIDE_ONE: &str = "xavier has registered no key, and a producer has one";
+
+/// S41. NOR BESIDE A KEY OF THE SET THAT WAITS. Nobody has a key, and an
+/// admission of X, which has none, is open with one yes of two. B
+/// registers a key; in one block it takes it and gives the second yes.
+/// The set that waits has B's key, so the admission has nothing to
+/// decide: it ends as void, and the set that takes over is the two with
+/// B's key. Proposed in the blocks the set waits, the same admission is
+/// refused in the same words.
+///
+/// Fault it catches: the key asked about in the set in force only (a
+/// producer takes its key and, in the same block, the yes is given that
+/// admits a candidate with none: the set that takes over has both).
+#[psibase::test_case(packages("Producers"))]
+fn nor_beside_a_key_of_the_set_that_waits(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let in_block = |action: Action| Sent(push_in_block(&chain, vec![action], &[])).get();
+    network(&chain, &[B], false)?;
+    candidate(&chain, X)?;
+    let admit = propose(&chain, A, Change::Admit(X)).get()?;
+    let of_b = key(44);
+    register_key(&chain, B, &of_b)?;
+
+    in_block(taking(B))?;
+    in_block(voting(B, admit, YES))?;
+    assert_eq!(ended(&chain, admit), Some((VOID, 2, 0)));
+    assert_eq!(pending(&chain), Some(vec![A, B]));
+    chain.start_block();
+    assert!(pending(&chain).is_some(), "the set took over in one block");
+    propose(&chain, A, Change::Admit(X)).match_error(NO_KEY_BESIDE_ONE)?;
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B]);
+    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+    Ok(())
+}
