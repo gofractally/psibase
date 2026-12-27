@@ -8222,10 +8222,11 @@ commit (H.9 says how the build keeps to that).
 - **A block's claim** is a producer's `auth` or its `finality` in a consensus record. It
   holds the hash of LISTED code: the `codeHash` of an entry of `vmType` 0 of `services` of
   the same record (5.2). `aggregateFinality` of the record is the bare 32 bytes of such a
-  hash, where it was 8 bytes (read: `rust/psibase/src/block.rs`, an optional account
-  number today).
+  hash, where it was 8 bytes (`rust/psibase/src/block.rs`: an optional account number
+  before, an optional hash now).
 - **32 zero bytes name no code.** A producer without a key has such a claim, with the empty
-  proof (`header-v2.md`, L4, which says "names no service" and is read so); a transaction's
+  proof (`header-v2.md`, L4, whose name and whose refusal keep the words "names no
+  service" from when a claim named an account); a transaction's
   claim of 32 zero bytes is refused (V1). No rule keeps code from having that hash and none
   is needed: check 3 of a code row holds `codeHash` to the SHA-256 of the row's code, and
   bytes that hash to zero are not to be had.
@@ -8234,10 +8235,11 @@ commit (H.9 says how the build keeps to that).
   what a person pastes, a program sends or a row holds is the 32 bytes.
 
 In JSON `verifier` is the 32 bytes as 64 hex digits. THE MEMBER'S NAME: the design's name is
-`verifier`; in the Rust library it is still `service`, typed as an account number (3.2). It
-is renamed `verifier`, in both libraries, in the landing that widens it: every line that
-reads it changes then anyway, and a member named `service` that holds a hash would be read
-as an account by the next reader. (Ours, and settled here.)
+`verifier`. It was `service`, typed as an account number (3.2), and is renamed `verifier`
+in the landing that widens it: every line that reads it changes then anyway, and a member
+named `service` that holds a hash would be read as an account by the next reader. The Rust
+library has it so now; the service library written in C++ has `service` until it is
+widened (H.5). (Ours, and settled here.)
 
 THE RENAME IS OF `Claim` ALONE. `ClaimKey` IS NOT A CLAIM, IS NOT WIDENED AND IS NOT
 RENAMED. It is the form of a KEY AT REST, with the private key in `rawData`

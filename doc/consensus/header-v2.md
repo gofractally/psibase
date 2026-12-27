@@ -420,12 +420,17 @@ hashed with the portable code.) So every object is checked whole,
 always.
 
 **L4. A claim that names no service has exactly the empty proof.** A
-claim is `{service, rawData}`; a proof is the bytes that are checked
-against it by calling `service`. A claim with `service` 0 (a producer
-without a key has `{0, empty}` in the producers' set) names no service:
-nothing is called, and its proof is the empty byte string and no other.
-A proof of one byte or more for such a claim is refused, wherever a
-proof is held to a claim:
+claim is `{verifier, rawData}`: `verifier` is the 32 bytes of the hash
+of the code that checks the claim, as that code is stored
+(`claims-build.md`, H.2), and a proof is the bytes that are checked
+against the claim by running that code. A claim whose `verifier` is 32
+zero bytes (a producer without a key has `{32 zero bytes, empty}` in
+the producers' set) names no code: nothing is run, and its proof is the
+empty byte string and no other. (The rule's name and the words of its
+refusal, `a claim that names no service has the empty proof`, are from
+when a claim named its checker by an account; they are kept.) A proof
+of one byte or more for such a claim is refused, wherever a proof is
+held to a claim:
 
 | Where | Refused means | Objective |
 |---|---|---|
@@ -433,7 +438,7 @@ proof is held to a claim:
 | A commit to a delta set (`DeltaCommit.proof`) | the block that holds it is refused; a commit that came as message 48 is dropped | yes |
 | A signed peer message (prepare, commit, view change, ...) and each signature inside a `BlockConfirm` | the check of that signature fails, and the node does with the message or the `BlockConfirm` what it does with any signature that does not verify | yes for a `BlockConfirm` that a block or a proof carries |
 | A block signature in a snapshot's headers | the header is refused | (a snapshot load) |
-| A transaction's claim | refused WHATEVER the proof, the empty one too: a transaction's claim is checked by calling the service it names, and there is none. Not new | yes, for a node that verifies transaction proofs; when a producer takes the transaction (speculative), in a block, and on replay it is the same call. A node set to take the producers' word for transaction proofs (`verify_transaction_proofs` off) runs no code of a claim and refuses this one all the same, in a block it executes: that a claim names code is asked without a run (`claims-build.md`, 4.3, "A node that runs no code of a claim") |
+| A transaction's claim | refused WHATEVER the proof, the empty one too: a transaction's claim is checked by running the code it names, and there is none. Not new | yes, for a node that verifies transaction proofs; when a producer takes the transaction (speculative), in a block, and on replay it is the same call. A node set to take the producers' word for transaction proofs (`verify_transaction_proofs` off) runs no code of a claim and refuses this one all the same, in a block it executes: that a claim names code is asked without a run (`claims-build.md`, 4.3, "A node that runs no code of a claim") |
 | A state signature of a snapshot (`StateSignature.rawData`): in a file's footer, in a snapshot transfer, and as message 42 | the signature is not counted, as one that does not verify: a file or a transfer without enough others is refused, a message is dropped. The file loader refused such a claim whatever the proof until 2026-12-10, so a snapshot file of a chain whose producers have no key did not load; the node's own checks (transfer, message 42) already went through `VerifyProver::prove` | (a snapshot load; a message) |
 
 What existed before, and why it mattered. `VerifyProver::prove`
