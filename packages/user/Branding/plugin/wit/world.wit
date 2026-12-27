@@ -21,7 +21,9 @@ interface api {
     ///
     /// The specified network name's host is redirected to the network's
     /// front page: the dock, `home`, on the base system (the path and the
-    /// query are kept).
+    /// query are kept). A network that chose another front page
+    /// (`setFrontPage`) still has its name's host led to `home`: the http
+    /// service has no call that answers the choice.
     set-network-name: func(name: string);
 
     /// Sets the logo for the network, served at `/network_logo` on the branding subdomain
