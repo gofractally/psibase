@@ -407,10 +407,20 @@ pub fn count_run(usage: Option<&crate::usage_meter::UsageHandle>, row: &RunRow) 
     }
 }
 
+/// The line a posted run is reported by. A run in the mode `verify` names
+/// code by its hash and no service: its line names the code by its whole
+/// hash, written as the line for a producer's signature writes a code's
+/// hash (`fork_db.rs`). Every other run is named by its service.
 fn action_report(row: &RunRow, done: &ActionResult) -> String {
+    let code = (row.mode == RunMode::VERIFY)
+        .then(|| nt::code_named(&row.action).ok())
+        .flatten();
     format!(
         "async {}::{}{}",
-        row.action.service,
+        match code {
+            Some((code, _)) => psio::hex::to_hex(code),
+            None => row.action.service.to_string(),
+        },
         row.action.method,
         if done.trace.error.is_some() {
             " failed"
