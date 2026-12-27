@@ -2362,7 +2362,10 @@ times over, the costliest R1 check 1.8 times), and the check of a P-384 or of a 
 signature is over it. It is NOT KNOWN for a check that is not measured:
 one by `verify-br1` (an R1 key an account stored with that verifier's code, which the
 terminal signs for: `ForClaim::claim_checker`, `rust/clpsi/src/checker.rs:326`), and one
-of a claim that is for no key (an app's evidence, a carried proof, a witness). So a signer
+of a claim that is for no key (an app's evidence, a carried proof, a witness). (Of
+`verify-br1` one thing more is known: as the packages build it today its code is refused
+where it is admitted for a claim, before anything of it runs, whatever the budget states:
+`claims.md`, section 7, and gofractally/psibase#3410.) So a signer
 by count makes a transaction a node refuses where one of its claims is for a P-384 key,
 and may make one where a claim is checked by code that is not measured. A signer whose
 every claim is for a K1 or an R1 key checked by its type's default verifier is taken by a
@@ -3858,8 +3861,8 @@ AGAIN ON THE JOINED TREE: the counts are of the runs made while every operator c
 on the modules as they were stored then (`verify-384` with 17 pages), and every time
 "for each unit" is of those counts. UNDER THE WEIGHTS ("The weights", above), with the
 modules as the tree stores them now, each linked with the stack its manifest names and so
-declaring ONE page, the test measured on 26 December on an x86-64 Linux host, twice, by
-two builders from two trees with the engine compiled from each, and on the arm64 Mac
+declaring ONE page, the test measured on 26 December on an x86-64 Linux host, twice, in
+two separate builds of two trees with the engine compiled from each, and on the arm64 Mac
 from one of the trees: an accepted check counts 13,043,687 (K1), 27,611,120 (R1),
 866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
 module's `start` 6,603, and the most the node drew for one check is 13,464,847,
@@ -4078,7 +4081,7 @@ before: 4.9). Each can change as is said with it.
 
    THE FOUR FIGURES ARE MEASURED UNDER THE WEIGHTS ON TWO HOSTS AND ARE THE SAME ON BOTH,
    TO THE UNIT: an arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine
-   with 4 KiB pages, there twice, by two builders from two trees, each run with the
+   with 4 KiB pages, there twice, in two separate builds of two trees, each run with the
    engine compiled from its own tree. The same test (`what_the_stored_checkers_use`),
    which fails where a figure differs by one unit, printed 13,464,847 (K1), 27,984,226
    (R1), 867,199,969 (BLS) and 128,192,902 (P-384) as the most drawn for one check in
@@ -4160,7 +4163,10 @@ before: 4.9). Each can change as is said with it.
      `claims.md`, section 9: "how a wallet learns what a proof needs".)
    - **Not measured, and given no number:** `verify-br1` (a C++ build only), and
      `verify-fn5`, `verify-mld` (Rust builds that are not among the modules the Rust
-     node's tests store, and in no table of key types either). No number is made up for
+     node's tests store, and in no table of key types either). (`verify-br1` as the
+     packages build it today has no run to measure: its code is refused where it is
+     admitted for a claim, before anything of it runs. `claims.md`, section 7, and
+     gofractally/psibase#3410.) No number is made up for
      them: `check_need` answers each with `what a check by verify-br1 needs is not
      measured yet`, an account that is no verifier it knows with `<account> is no
      verifier whose check has a need stated`, and `key_check_need` answers bytes that
@@ -4246,7 +4252,9 @@ before: 4.9). Each can change as is said with it.
    `setup` is a flat charge and no bound: what an instance
    costs to make grows with its module's memory and data, which the limits for proofs
    bound, not `setup`. It does not cover compiling a module the node does not hold
-   compiled (23 to 39 ms here, what a billion units take). THAT IS NOT ONCE FOR EACH CODE
+   compiled (23 to 39 ms here: what a billion units took AT THE RATES OF BEFORE THE
+   WEIGHTS, and more units than that under them, since the checkers' counts rose and
+   their times did not). THAT IS NOT ONCE FOR EACH CODE
    A CHAIN STORES: it is for each node PROCESS, for each KEY a code is compiled under, and
    again after every restart. The key is the code's hash with the limits and the version
    it runs under (`CodeKey` of `rust/node/psizam/src/engine/cache.rs`), so the same bytes
@@ -4389,8 +4397,8 @@ before: 4.9). Each can change as is said with it.
      page is charged 250,000 units and took 10.3 to 17.1 µs there to be had, written and
      given back, so its charge stands for 15 to 24 times that at the bound.
 
-   What a charge is held to is to be said again in terms of that bound where this part
-   is measured again.
+   What a charge is held to is said again in terms of that bound on the joined tree, from
+   the times there are: no new measurement is waited for.
 
    WHAT THE CHARGE IS HELD TO. DECIDED 26 December by the conductor. THE BUDGET BOUNDS
    THE NODE'S TIME BY THE COSTLIEST TIME A CHARGED UNIT CAN BUY, NOT BY THE CHEAPEST. A
@@ -4513,7 +4521,8 @@ before: 4.9). Each can change as is said with it.
    nanosecond of one core in any code that was thought of ("The weights", above), so one
    transaction's proofs take about 4.3 s of one core at the worst. (Before, the limit
    bounded no time: it ran in a tenth to a fifth of a second in the checkers, and by the
-   rows measured since, a call through a table takes 57 ns and counted 1 then, which
+   rows measured since, the slowest single operator named, a `memory.fill` of nothing,
+   takes about 120 ns and a call through a table 58.3 ns; at a count of 1 for each, that
    makes the same limit minutes.) In the four checkers the whole limit runs in 0.04 to
    0.25 s on
    the second host (0.010 to 0.058 ns a unit: "Measured"); it ran in 0.12 to 0.34 s
