@@ -70,6 +70,13 @@
 // passkey: the app is entered as it, the accounts screen lists both accounts
 // again, and the vault keeps its present key again beside the other
 // account's. The walk's last step signs the browser out from there.
+// AN APP NAME THAT BEGINS `x-` (gofractally/psibase#3386) is one of the
+// node's own services and no app. The sign-in page's address with
+// `app=x-events`, typed by hand where an account is signed in, ends on a
+// page that says so, with one press, to the accounts: no account is offered
+// to press, no passkey is asked for, and that host is asked nothing and has
+// no session. Walked for the name the address gives; the two other roads to
+// such a name are named at the step, with the unit tests that hold them.
 //
 // LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
 // counted from 1 in the order they are run; a step that is not run is not
@@ -83,8 +90,8 @@
 // vault keeps says the number the chain had for that key, read by the walk,
 // with those two steps and without them.
 // PLANTS=1: THE WRONG-EXPECTATION LINES. The holds of the steps in Home, at
-// the wallet's own address, of "Remove from this browser" and of the sign-in
-// after it are each made
+// the wallet's own address, of "Remove from this browser", of the sign-in
+// after it and of the refused `x-` name are each made
 // with a wrong expectation, which is then compared at the same line and must
 // turn it red; the walk says so
 // of each, with what was read there, and goes on, and ends well only if
@@ -159,7 +166,8 @@ let pressedAtOwnAddress = false;
 // THE WRONG-EXPECTATION LINES. The holds of the steps in Home and at the wallet's own address that a fault of the
 // pages would turn on (whose passkey a round asks for, what a round's address asks, what the vault keeps after a
 // round that was left, where the tab is taken, how often the passkey is asked for), the four of the step
-// "Remove from this browser" and the five of the step that signs that account in again, are made by `hold`, each
+// "Remove from this browser", the five of the step that signs that account in again and the five of the step of
+// the refused `x-` name, are made by `hold`, each
 // with what was READ, what is held, and a wrong expectation. PLANTS=1 holds that too, in the same comparison at the same
 // line, which must then turn red; the walk says so of each and goes on. Such a walk ends well only if every wrong
 // expectation turned its line red (`wrongEnd`). It is the walk as it is otherwise: what is right is held first at
@@ -179,10 +187,11 @@ const wrong = [];
  * made twice: the walk fails there, saying both numbers (`holdsEnd`). `offRoad`: lines this run's road did not pass
  * where the road itself is told and not held; they are said and count as passed.
  * THE NUMBER: 72 is what the first whole run with PLANTS=1 printed line by line. The 4 more are the lines of the step
- * "Remove from this browser", and the 5 after them the lines of the step that signs that account in again: BOTH SET
- * BY COUNTING, NOT YET TAKEN: the whole walk on the next set of pages shows them.
+ * "Remove from this browser", and the 5 after them the lines of the step that signs that account in again: set by
+ * counting, and then printed line by line, the 81, by a whole run with PLANTS=1 on the pages that have that press.
+ * The last 5 are the lines of the step of the refused `x-` name, by counting them.
  */
-const HOLDS_WHOLE = 72 + 4 + 5;
+const HOLDS_WHOLE = 72 + 4 + 5 + 5;
 let holdsMade = 0;
 let offRoad = 0;
 /** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
@@ -2023,8 +2032,7 @@ await step(a, `"Remove from this browser", pressed for ${A} on the accounts scre
 });
 
 // ${A} IS SIGNED IN AGAIN, which is what the accounts screen said brings it back (src/sign-in/manage-words.ts
-// `removedHere`: "Signing in again brings it back."). NOT YET TAKEN, as the step above: it follows that step, and
-// walks the same pages.
+// `removedHere`: "Signing in again brings it back."). It follows the step above, and walks the same pages.
 //
 // THE ROAD IS THE PAGES' OWN, from the accounts screen a person is left on, each press made where it is drawn: the
 // screen's link "Choose an account" (src/sign-in/manage.ts); the accounts' row "Log in to another account", which is
@@ -2092,6 +2100,118 @@ await step(a, `${A} is signed in again, by the accounts screen's own road ("Choo
         { keys: 0, theOneKeptBefore: false },
     );
     return `under "${headline}", with the passkey asked for once on the vault's page; ${app} is entered as ${A}; the accounts screen lists both; the vault keeps ${A}'s signing key #${now.seq} again, and ${B}'s as it was`;
+});
+
+// AN APP NAME THAT BEGINS `x-` IS REFUSED BY THE SIGN-IN PAGE (gofractally/psibase#3386; Supervisor ui
+// src/sign-in/node-own.ts). Such a name is one of the node's own services (its event socket, its sign-up desk, its
+// admin page): it is served at a host of the network as an app is, and no account is entered into one. A sign-in page
+// that took `app=x-events` for an app showed the person their accounts and, on one press, posted the account's
+// session to that host. So the page says that it is no app, by the host it refuses, and nothing else of it runs
+// (src/sign-in/main.ts `showNotAnApp`): no account is shown to press, no log-in is signed, and that host is asked
+// nothing. ONE PRESS, "Your accounts", leads to the accounts with no app named.
+//
+// WALKED: THE NAME THE ADDRESS GIVES (src/sign-in/destination.ts `readDestination`). Nothing is typed into a field:
+// the sign-in page's address with `app=x-events&path=/` is typed by hand, in ${A}'s window, where ${A} is signed in
+// and the browser lists ${A} and ${B} (the step above left it so): the accounts the page used to show for such a name.
+//
+// NOT WALKED, each held by the pages' unit tests only:
+//   A NAME WHOSE HOST THE NODE REDIRECTS TO ONE OF ITS OWN SERVICES (destination.ts `nodeOwnAnswers`). That needs an
+//   account whose host is redirected to an `x-` host, which this walk does not make (src/sign-in/node-own.test.ts).
+//   WHAT A TAB KEPT OF A ROUND INTO ONE (src/sign-in/enter.ts `returnsTo`, src/sign-in/last-step.ts). Such a record is
+//   a browser's that entered one before the page refused it (src/sign-in/node-own-roads.test.ts).
+//
+// HELD, each by `hold` with a wrong expectation of its own: what the page says and the presses it shows; that the
+// refusal is the one screen shown, with no account to press; that the tab passed no passkey page, the passkey was
+// neither asked for nor made, and the tab asked that host nothing; whose session that host and ${app}'s have in this
+// browser; and where the one press leads. THE WALK'S LAST STEP STARTS AS IT DID: nothing of an account is changed here.
+const NODE_OWN = "x-events";
+await step(a, `an app name that begins x- is refused by the sign-in page: its address with app=${NODE_OWN} is typed by hand in the window where ${A} is signed in and the browser lists ${A} and ${B}. The page says that ${NODE_OWN}'s host is not an app the accounts can sign in to, with ONE press and no account to press; no passkey is asked for, that host is asked nothing and has no session; the press leads to the accounts, with no app named`, async (page) => {
+    const network = root.replace(/:\d+$/, "");
+    // (What the step starts from: both accounts listed, ${app} entered as ${A}, no session at the host named.)
+    await manage(page, A);
+    const listed = await listedAccounts(page);
+    check(same(listed, [A, B].sort()), `before the address is typed the accounts screen lists ${JSON.stringify(listed)}`);
+    const entered = await sessionSub(a);
+    check(entered === A, `before the address is typed ${app}'s session in this browser is ${entered ?? "nobody's"}`);
+    const there = await sessionSub(a, NODE_OWN);
+    check(there === undefined, `before the address is typed ${NODE_OWN}'s host has a session in this browser already, ${there}'s`);
+    // (Counted from here: the passkey pages passed, the passkey asked for or made, and what this tab asks of that host.)
+    a.log.length = 0;
+    a.visited.length = 0;
+    const askedOfIt = [];
+    const note = (request) => {
+        const to = new URL(request.url());
+        if (to.host === `${NODE_OWN}.${root}`) askedOfIt.push(`${request.method()} ${to.pathname}`);
+    };
+    page.on("request", note);
+    let shown = [];
+    let refusal;
+    try {
+        await page.goto(`${SIGN_IN}?${new URLSearchParams({ app: NODE_OWN, path: "/" })}`).catch(() => undefined);
+        // (Any screen the page rests on ends the wait, and so does the tab leaving the page: which it is, is held.)
+        for (const end = Date.now() + T; ; ) {
+            shown =
+                new URL(page.url()).host === `supervisor.${root}`
+                    ? await page.evaluate(() => [...document.querySelectorAll(".si-view")].filter((view) => !view.hidden).map((view) => view.id)).catch(() => [])
+                    : [`the tab left the sign-in page for ${page.url().slice(0, 120)}`];
+            if ((shown.length && !shown.includes("view-working")) || Date.now() > end) break;
+            await page.waitForTimeout(150);
+        }
+        refusal = await page
+            .evaluate(() => {
+                const seen = (element) => !!element && element.getClientRects().length > 0;
+                const words = (element) => (element.innerText ?? "").replace(/\s+/g, " ").trim();
+                const said = (id) => (seen(document.getElementById(id)) ? words(document.getElementById(id)) : null);
+                return {
+                    title: said("refused-title"),
+                    detail: said("refused-detail"),
+                    presses: [...document.querySelectorAll("#view-refused button")].filter(seen).map(words),
+                    accountsToPress: [...document.querySelectorAll("#acct-list button[data-how], #view-manage button.si-acct")].filter(seen).length,
+                };
+            })
+            .catch(() => ({ title: null, detail: null, presses: [], accountsToPress: 0 }));
+    } finally {
+        page.off("request", note);
+    }
+    const did = hopped(a);
+    // (Wrong expectation: the same screen as the page has it for an app that refused a sign-in, with its two presses.)
+    hold(
+        `what the sign-in page says of app=${NODE_OWN}, typed by hand with ${A} signed in: its title, its second line, and the presses it shows`,
+        { title: refusal.title, detail: refusal.detail, presses: refusal.presses },
+        { title: `${NODE_OWN}.${network} is not an app your accounts can sign in to.`, detail: null, presses: ["Your accounts"] },
+        { title: `You are signed in as ${A}`, detail: null, presses: ["Try again", "Your accounts"] },
+    );
+    // (Wrong expectation: the accounts to choose from, as the page showed them for such a name.)
+    hold(`the screens the sign-in page shows for app=${NODE_OWN}, and how many accounts it offers to press`, { shown, accountsToPress: refusal.accountsToPress }, { shown: ["view-refused"], accountsToPress: 0 }, { shown: ["view-account"], accountsToPress: 2 });
+    // (Wrong expectation: the host asked where it answers from, which is the page's first ask for an app's name.)
+    hold(
+        `for app=${NODE_OWN}: how often the tab passed the vault's passkey page, how often the passkey was asked for and made, and what the tab asked of ${NODE_OWN}'s host`,
+        { passkeyPages: did.hops, asked: did.get, made: did.create, askedOfThatHost: askedOfIt },
+        { passkeyPages: 0, asked: 0, made: 0, askedOfThatHost: [] },
+        { passkeyPages: 0, asked: 0, made: 0, askedOfThatHost: ["GET /common/rootdomain"] },
+    );
+    // (Wrong expectation: that host entered as the account, which is what one press did.)
+    hold(
+        `whose session ${NODE_OWN}'s host and ${app}'s have in this browser after the sign-in page was asked for app=${NODE_OWN}`,
+        { [NODE_OWN]: (await sessionSub(a, NODE_OWN)) ?? null, [app]: (await sessionSub(a)) ?? null },
+        { [NODE_OWN]: null, [app]: A },
+        { [NODE_OWN]: A, [app]: A },
+    );
+    // THE ONE PRESS. (There is one such press on the screen, it is shown, and it is in view when it is pressed.)
+    const press = page.locator('#view-refused button:has-text("Your accounts"):visible');
+    check((await press.count()) === 1, `the screen has ${await press.count()} presses "Your accounts" that are shown`);
+    await press.scrollIntoViewIfNeeded();
+    await press.click({ timeout: T });
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    const at = new URL(page.url());
+    // (Wrong expectation: an address that names the same app again, which would end on the refusal again.)
+    hold(
+        `where the press "Your accounts" leads from the refusal of app=${NODE_OWN}: the step and the app its address names, and the accounts listed there`,
+        { step: at.searchParams.get("step"), app: at.searchParams.get("app"), listed: await listedAccounts(page) },
+        { step: "manage", app: null, listed: [A, B].sort() },
+        { step: "manage", app: NODE_OWN, listed: [A, B].sort() },
+    );
+    return `"${refusal.title}" [${refusal.presses.join(" | ")}]; no account to press, no passkey, nothing asked of ${NODE_OWN}.${network}, no session there; "Your accounts" leads to the accounts screen, which names no app and lists both`;
 });
 
 await step(a, "signing out of the browser removes every key the vault kept for its accounts", async () => {
