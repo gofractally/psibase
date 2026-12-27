@@ -55,6 +55,23 @@ describe("a limit order", () => {
         expect((await spot(d, USD)).spot).toBe(before.spot);
         expect((await d.place_limit(limit("BUY", "60000", 1_000_000n, { kind: "POST_ONLY" }))).state).toBe("APPLIED");
     });
+    it("post only is refused exactly where the same order placed plain would trade: at the pool's edge it rests (vectors/place-pool-edge)", async () => {
+        // a pool a hair above 660 / 65,536 and no order (a new one for each side, so that no order of the other side is in the book)
+        const edge = async (side: "BUY" | "SELL") => {
+            const d = dummy();
+            expect((await d.create_market(4, USD, 65_536_000n, 660_002n, 1000)).state).toBe("APPLIED");
+            const market = (await now(d.markets(100, null))).at(-1)!.id;
+            return (quote: bigint) => d.place_limit({ market, mode: "SPOT", side, amount: 100_000_000n, limit: { quote, base: 65_536n }, kind: "POST_ONLY", expires: null, auto: true });
+        };
+        // a sale: 99 base atoms are within 660 / 65,536 and would be paid nothing, the 100 that are paid a quote atom leave the pool under it; one step lower they do not
+        const sell = await edge("SELL");
+        expect(await sell(659n)).toMatchObject({ state: "REFUSED", refused: "would cross" });
+        expect((await sell(660n)).state).toBe("APPLIED");
+        // a purchase: one base atom costs 1 and leaves 660,003 : 65,535,999, within 661 / 65,536 and above 660 / 65,536
+        const buy = await edge("BUY");
+        expect(await buy(661n)).toMatchObject({ state: "REFUSED", refused: "would cross" });
+        expect((await buy(660n)).state).toBe("APPLIED");
+    });
     it("cancelled, gives its funds back", async () => {
         const d = dummy(), before = await spot(d, USD); // prettier-ignore
         await d.place_limit(limit("BUY", "60000", 1_000_000n));

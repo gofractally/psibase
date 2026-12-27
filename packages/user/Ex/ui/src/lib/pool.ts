@@ -46,6 +46,20 @@ export function sellRoom(X: bigint, Y: bigint, K: bigint, at: Ratio): bigint {
 }
 /** With no order ahead a sale ends where the pool is down to its LAST quote atom (a base reserve of K): base past it would be paid nothing more. */
 export const sellLastRoom = (X: bigint, Y: bigint, K: bigint): bigint => (Y > 1n ? max(K - X, 0n) : 0n);
+/**
+ * WOULD A TAKE MAKE A POOL LEG WITHIN THE PRICE `at`, on the reserves as they stand? Post only is refused exactly
+ * there: where the same order placed plain would trade something at once. The least a buy takes is one base atom,
+ * not the pool's last: after it the pool is not dearer than the price. The least a sale is paid anything for takes
+ * the base reserve to ceil(K / (Y - 1)), one atom where the pool holds more than K asks (a leg paid nothing is
+ * not made): after it the pool is not cheaper than the price. Not the hand-over's room, which found room where the
+ * take trades nothing.
+ */
+export const buyLegWithin = (X: bigint, Y: bigint, K: bigint, at: Ratio): boolean => X > 1n && (Y + buyCost(X, Y, K, 1n)) * at.base <= (X - 1n) * at.quote;
+export const leastPaidSale = (X: bigint, Y: bigint, K: bigint): bigint | null => (Y > 1n ? max(ceilDiv(K, Y - 1n) - X, 1n) : null);
+export function sellLegWithin(X: bigint, Y: bigint, K: bigint, at: Ratio): boolean {
+    const d = leastPaidSale(X, Y, K);
+    return d !== null && (Y - sellProceeds(X, Y, K, d)) * at.base >= (X + d) * at.quote;
+}
 
 /**
  * The largest d in [0, top] with ok(d), where ok holds up to some point and not after it (ok(0) is taken to hold).
