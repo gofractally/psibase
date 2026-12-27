@@ -99,6 +99,25 @@ struct Outcome {
     at: u32,
 }
 
+/// Table 6: when a producer last took a key of its own.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct OwnKey {
+    account: AccountNumber,
+    at: u32,
+}
+
+/// The time, in seconds, at which `account` last took a key of its own,
+/// if the service holds one.
+fn last_own_key(chain: &Chain, account: AccountNumber) -> Option<u32> {
+    chain
+        .kv_get::<OwnKey, _>(DbId::Service, &(PRODUCERS, 6u16, 0u8, account))
+        .unwrap()
+        .map(|row| {
+            assert_eq!(row.account, account);
+            row.at
+        })
+}
+
 fn candidate_row(chain: &Chain, account: AccountNumber) -> Option<Candidate> {
     chain
         .kv_get(DbId::Service, &(PRODUCERS, 0u16, 0u8, account))
@@ -1473,6 +1492,159 @@ fn what_cannot_be_decided_is_refused(chain: psibase::Chain) -> Result<(), psibas
     assert_eq!(decision(&chain, id), None);
     assert_eq!(ended(&chain, id), Some((VOID, 2, 0)));
     assert_eq!(pending(&chain), None);
+    Ok(())
+}
+
+/// S19. A PRODUCER TAKES ITS OWN NEW KEY, ALONE, AND ONCE A DAY. A
+/// producer in force that has registered another key, with the proof that
+/// it holds it, takes it with `takeKey`: nobody votes, the set that is
+/// decided has that key in its seat and is the set in force in all
+/// else, and it is said to anybody. Refused, and nothing changed: by an
+/// account that is no producer in force (a stranger; a candidate with a
+/// proven key); with a registration that has no proven key, or that is
+/// the key in force; while a change of the producers is pending; and
+/// within a day of the last key the producer took, to the second. A day
+/// after, it is taken. The day is each producer's own, and a producer's
+/// first key waits for none. The time it last took one is kept with its
+/// registration and goes with it.
+///
+/// As the approved mock of the producers' pages draws it
+/// (gofractally/psibase#2484: a producer changes its own block key
+/// alone, at most once a day).
+///
+/// Faults it catches: the check of the day dropped (one producer, alone,
+/// keeps the chain in a change of consensus, and nothing else can be
+/// decided meanwhile); the time kept when the registration is gone (a
+/// record of an account that is no candidate, for as long as the chain
+/// lives).
+#[psibase::test_case(packages("Producers"))]
+fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const DAY: u32 = 86_400;
+    const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
+    const NO_PROVEN_KEY: &str = "has registered no key with its proof";
+    const IN_FORCE_ALREADY: &str = "is the key in force";
+    const ONCE_A_DAY: &str = "takes a key of its own at most once a day";
+
+    let claim_of = |key: &SigningKey| Claim {
+        service: verifier_for(&public(key)).unwrap(),
+        rawData: public(key).into(),
+    };
+    // `account` registers `key`, with the proof that it holds it.
+    let register_key = |account: AccountNumber, key: &SigningKey| {
+        let claim = claim_of(key);
+        let proof = sign(key, &candidate_key_digest(account, &claim));
+        send(
+            &chain,
+            registering(account, &address(account), &claim, &proof),
+        )
+        .get()
+    };
+    let taking = |account: AccountNumber| door(account, "takeKey", &());
+    let take = |account: AccountNumber| send(&chain, taking(account));
+    // The key of `account`'s seat in a set.
+    let key_in = |consensus: &Consensus, account: AccountNumber| -> Claim {
+        let seats = consensus.data.producers();
+        let seat = seats.iter().find(|seat| seat.name == account);
+        seat.expect("a seat").auth.clone()
+    };
+    let key_in_force = |account: AccountNumber| key_in(&status(&chain).consensus.current, account);
+    let taken = |block: u32, account: AccountNumber, key: &SigningKey| {
+        to_anybody(
+            block,
+            ProducersUi::KeyTaken {
+                account,
+                keyService: claim_of(key).service,
+                keyId: sha256(&psio::to_pssz(&claim_of(key))),
+                block,
+            },
+        )
+    };
+
+    network(&chain, &[B], false)?;
+    chain.new_account(X)?;
+    chain.new_account(C)?;
+    let (first, second, candidates, others) = (key(11), key(12), key(13), key(14));
+    // (a candidate with a proven key that is no producer; and the other
+    // producer, ready to take a key of its own)
+    register_key(C, &candidates)?;
+    register_key(A, &others)?;
+    said(&chain);
+
+    // WHO: a producer in force, and nobody else.
+    take(X).match_error(NOT_IN_FORCE)?;
+    take(C).match_error(NOT_IN_FORCE)?;
+    // WHAT: a key it registered with its proof. B's registration has none.
+    take(B).match_error(NO_PROVEN_KEY)?;
+    assert_eq!(pending(&chain), None);
+    assert_eq!(last_own_key(&chain, B), None);
+    assert_eq!(said(&chain), vec![]);
+
+    // B registers a key with its proof and takes it: alone.
+    register_key(B, &first)?;
+    said(&chain);
+    let (block, at) = here(&chain);
+    take(B).get()?;
+    let next = status(&chain).consensus.next.expect("the set with B's key");
+    assert_eq!(next.blockNum, block);
+    assert_eq!(names(&next.consensus), vec![A, B]);
+    assert!(!is_bft(&next.consensus));
+    assert_eq!(key_in(&next.consensus, A), Claim::default());
+    assert_eq!(key_in(&next.consensus, B), claim_of(&first));
+    // (nothing in force has changed yet)
+    assert_eq!(key_in_force(B), Claim::default());
+    assert_eq!(last_own_key(&chain, B), Some(at));
+    assert_eq!(said(&chain), vec![taken(block, B, &first)]);
+
+    // WHILE A CHANGE IS PENDING nobody takes a key: A, which never took
+    // one and has one to take.
+    assert!(pending(&chain).is_some());
+    take(A).match_error(PENDING)?;
+    settle(&chain);
+    assert_eq!(key_in_force(B), claim_of(&first));
+    assert_eq!(key_in_force(A), Claim::default());
+
+    // The key in force is not taken again.
+    take(B).match_error(IN_FORCE_ALREADY)?;
+
+    // ONCE A DAY: B registers another key at once, and may not take it
+    // until a day after it took the first, to the second.
+    register_key(B, &second)?;
+    take(B).match_error(ONCE_A_DAY)?;
+    chain.start_block_at(block_time_from_seconds(i64::from(at + DAY - 1)).unwrap());
+    push_in_block(&chain, vec![taking(B)], &[]).match_error(ONCE_A_DAY)?;
+    chain.start_block_at(block_time_from_seconds(i64::from(at + DAY)).unwrap());
+    assert_eq!(pending(&chain), None);
+    assert_eq!(key_in_force(B), claim_of(&first));
+    assert_eq!(last_own_key(&chain, B), Some(at));
+    said(&chain);
+
+    let (block, now) = here(&chain);
+    assert_eq!(now, at + DAY);
+    take(B).get()?;
+    let next = status(&chain).consensus.next.expect("the set with B's key");
+    assert_eq!(key_in(&next.consensus, B), claim_of(&second));
+    assert_eq!(last_own_key(&chain, B), Some(now));
+    assert_eq!(said(&chain), vec![taken(block, B, &second)]);
+    settle(&chain);
+    assert_eq!(key_in_force(B), claim_of(&second));
+
+    // THE DAY IS EACH PRODUCER'S OWN: A takes its first key the same day.
+    take(A).get()?;
+    settle(&chain);
+    assert_eq!(key_in_force(A), claim_of(&others));
+    assert_eq!(key_in_force(B), claim_of(&second));
+
+    // THE TIME GOES WITH THE REGISTRATION. B is removed by the two of
+    // them and is a candidate still, with the time it last took a key;
+    // when it leaves the candidates, that is gone too.
+    let removal = propose(&chain, A, Change::Remove(B)).get()?;
+    vote(&chain, B, removal, YES).get()?;
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A]);
+    assert_eq!(last_own_key(&chain, B), Some(now));
+    unregister(&chain, B).get()?;
+    assert_eq!(last_own_key(&chain, B), None);
+    assert!(last_own_key(&chain, A).is_some());
     Ok(())
 }
 

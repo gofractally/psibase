@@ -18,6 +18,9 @@ pub use psibase::services::producers::{Change, MAX_SET, NO, NONE, YES};
 
 /// The most bytes of a candidate's node address.
 pub const MAX_ENDPOINT: usize = 256;
+/// A producer takes a key of its own (`takeKey`) at most once in this
+/// many seconds: a day.
+pub const OWN_KEY_INTERVAL: u32 = 86_400;
 /// The most bytes of the data of one UI event (the node's limit).
 pub const MAX_EVENT_DATA: usize = 2048;
 
@@ -63,8 +66,9 @@ const _: () = assert!(MAX_CANDIDATE_DATA <= MAX_EVENT_DATA);
 /// THE SERVICE'S UI EVENTS. Each is an operation a reader applies to
 /// what it holds; none is sent for an action that changed nothing.
 ///
-/// Who is sent which: the candidates, the results and (with `Decided`)
-/// every change that was made are public. An open decision and its votes
+/// Who is sent which: the candidates, the results, (with `Decided`)
+/// every change that was made and a key a producer took are public. An
+/// open decision and its votes
 /// go to the producers in force when the event is emitted, and for an
 /// `Admit` to the candidate it names.
 ///
@@ -127,6 +131,18 @@ pub enum ProducersUi {
         no: u8,
         block: u32,
         at: u32,
+    },
+    /// `account`, a producer in force, took the key it has registered
+    /// in place of its key in force, alone (`takeKey`), in block
+    /// `block`: the set with that key in its seat is pending from that
+    /// block. `keyService`, `keyId`: of the key taken, as in
+    /// `CandidateSet`.
+    #[bit(5)]
+    KeyTaken {
+        account: AccountNumber,
+        keyService: AccountNumber,
+        keyId: [u8; 32],
+        block: u32,
     },
 }
 
@@ -260,8 +276,14 @@ mod tests {
                 block: 40,
                 at: 130,
             },
+            ProducersUi::KeyTaken {
+                account: account!("bob"),
+                keyService: account!("verify-k1"),
+                keyId: [9; 32],
+                block: 41,
+            },
         ];
-        assert_eq!(ProducersUi::MASK, 0b11111);
+        assert_eq!(ProducersUi::MASK, 0b111111);
         for (bit, event) in events.into_iter().enumerate() {
             assert_eq!(event.ui_event_bit(), bit as u8);
             let data = event.clone().into_data();
