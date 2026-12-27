@@ -193,8 +193,14 @@ export type PasskeyOp =
      * sealed to this frame (`request`, to be passed on unread as `signer`).
      * `{}` where storage is shared or a key is kept: nothing is to be
      * carried. (gofractally/psibase#3252)
+     * `refused`: THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY,
+     * as the sign-in page found it. A key this frame keeps for the account
+     * is then not the one the network takes (it was replaced on another
+     * device, and no epoch moved here), and it does not hold the request
+     * back. Taken only as `true`. Nothing is forgotten on that word: the
+     * vault's own page, which reads the chain, decides what goes.
      */
-    | { op: "pk/key-begin"; account: string }
+    | { op: "pk/key-begin"; account: string; refused?: boolean }
     /**
      * Back from that page with what it sealed for this frame (the address
      * fragment's `vk`): the account's active key is kept here, as `pk/adopt`

@@ -211,9 +211,13 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
  * unread, in the address of the vault's page (enter.ts `signer`). Nothing
  * where the frame shares the vault's storage, keeps a key, or could not be
  * asked: the visit is then as it always was.
+ * `refused`: THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY (main.ts
+ * `enterApp`, and nowhere else). The frame is told so with this request: a
+ * key it keeps is then not the one the network takes, and does not hold its
+ * request back.
  */
-export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
-    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+export const vaultKeyRequest = (account: string, refused = false): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account, ...(refused ? { refused: true } : {}) }).then(
         (answer) => (typeof answer.request === "string" ? answer.request : undefined),
         () => undefined,
     );
@@ -402,8 +406,11 @@ export type Resume =
     /**
      * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
      * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     * `pressed`: the log-in was A PERSON'S PRESS ON THIS PAGE (once-more.ts `pressedLogIn`): only after such a log-in
+     * is the vault's own page told that the account is their choice for the app. The tab's own word, kept as
+     * `renewed` is; a log-in the page asks for by itself leaves it out.
      */
-    | { kind: "signin"; name: string; renewed?: true }
+    | { kind: "signin"; name: string; renewed?: true; pressed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }

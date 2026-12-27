@@ -148,8 +148,13 @@ const signedIn = async (own: Place, account: string, secret: number): Promise<Pr
     return key;
 };
 
-/** The frame's request for `account`'s key, as the sign-in page is given it; nothing where the frame gives none. */
-const begin = async (frame: Place, account: string): Promise<string | undefined> => ((await at(frame).ops.passkeyOp({ op: "pk/key-begin", account })) as { request?: string }).request;
+/**
+ * The frame's request for `account`'s key, as the sign-in page is given it; nothing where the frame gives none.
+ * `refused`: the word the sign-in page adds where the account's login was just refused for want of the key, AS IT IS
+ * SENT (any value: the frame takes one form of it and no other); left out where the page does not say it.
+ */
+const begin = async (frame: Place, account: string, refused?: unknown): Promise<string | undefined> =>
+    ((await at(frame).ops.passkeyOp({ op: "pk/key-begin", account, ...(refused === undefined ? {} : { refused }) } as never)) as { request?: string }).request;
 /** The vault's own page seals `account`'s key to `request`: the sealed text, for the fragment. */
 const seal = (own: Place, request: string | undefined, account: string) => at(own).ops.sealKeyForSignIn(own.transport.decodeRequest(request)!, account);
 /** The frame is handed `sealed` for `account`: whether it kept the key. */
@@ -187,6 +192,60 @@ describe("the frame's request for an account's signing key (`pk/key-begin`)", ()
         expect(await at(frame).store.seesOwnPage()).toBe(true);
         expect(await begin(frame, "alice")).toBeUndefined();
         expect(frame.rows.has("signer-key")).toBe(false);
+    });
+
+    // THE KEY WENT. The account's signing key was replaced on another device, and no epoch moved in this browser: the
+    // key this frame keeps stands by its epoch, and the network takes nothing it signs. The frame does not ask the
+    // chain which key the account has. The sign-in page knows: the account's login was just refused for want of the
+    // key, and it says so with the request it makes (`refused`).
+    it("TOLD THAT THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY, a frame that keeps a key of the account's which stands by its epoch GIVES A REQUEST all the same, of the form every request has. Nothing is forgotten on that word: the key it keeps is still there", async () => {
+        const frame = await open(false);
+        const old = signing();
+        await at(frame).keystore.keepAccountKey("alice", { curve: old.curve, secret: old.secret.slice() }, frame.epoch.presentEpoch("alice"));
+        const request = await begin(frame, "alice", true);
+        expect(request).toMatch(frame.transport.REQUEST);
+        expect(frame.transport.decodeRequest(request)?.shared).toBe(false);
+        expect(frame.rows.has("signer-key")).toBe(true);
+        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(old), epoch: 1 }]);
+        // (Nothing of it is asked of the node.)
+        expect(asked).toEqual([]);
+    });
+
+    it("NONE, THOUGH TOLD SO, where the frame sees the vault's own storage: the key store is that one, the vault's own page puts the present key there, and nothing is to be carried", async () => {
+        const frame = await open(false);
+        frame.rows.set("own-page", { id: "own-page", at: 1 });
+        await at(frame).keystore.keepAccountKey("alice", signing(), frame.epoch.presentEpoch("alice"));
+        expect(await begin(frame, "alice", true)).toBeUndefined();
+        expect(frame.rows.has("signer-key")).toBe(false);
+    });
+
+    it("AND WHAT THE VAULT'S OWN PAGE SEALS TO THAT REQUEST TAKES THE OLD KEY'S PLACE, though the old one stood by its epoch: the frame then keeps ONE key for the account, the present one, and signs with it", async () => {
+        const own = await open(true);
+        const frame = await open(false);
+        const old = signing();
+        await at(frame).keystore.keepAccountKey("alice", { curve: old.curve, secret: old.secret.slice() }, frame.epoch.presentEpoch("alice"));
+        // (The account's passkey has put its present key in the vault's own storage: no epoch moves for that.)
+        const present = await signedIn(own, "alice", 0x2a);
+        expect(idOfPrivate(present)).not.toBe(idOfPrivate(old));
+        const request = await begin(frame, "alice", true);
+        expect(request, "the frame gave no request").toBeDefined();
+        expect(await finish(frame, "alice", await seal(own, request, "alice"))).toBe(true);
+        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(present), epoch: 1 }]);
+        const digest = randomBytes(32);
+        const signature = await at(frame).keystore.signAsAccount("alice", digest);
+        expect(signature && signedBy(present, digest, signature)).toBe(true);
+        expect(frame.rows.has("signer-key")).toBe(false);
+    });
+
+    it("THE WORD IS TAKEN IN ONE FORM, `true`, and in no other: a text, a number, a list, an object, `false` and nothing each leave the kept key holding the request back, as where the page does not say it", async () => {
+        const frame = await open(false);
+        await at(frame).keystore.keepAccountKey("alice", signing(), frame.epoch.presentEpoch("alice"));
+        for (const word of ["true", "refused", 1, [true], { refused: true }, false, null]) {
+            expect(await begin(frame, "alice", word), JSON.stringify(word)).toBeUndefined();
+            expect(frame.rows.has("signer-key"), JSON.stringify(word)).toBe(false);
+        }
+        // (And in that one form it is taken, in this same frame.)
+        expect(await begin(frame, "alice", true)).toMatch(frame.transport.REQUEST);
     });
 
     it("what is no account's name is refused, for the request and for its answer", async () => {

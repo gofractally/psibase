@@ -173,6 +173,26 @@ export const sentBack = (retried: boolean, vault: boolean | undefined, replaced:
  */
 export const renewedLogIn = (name: string, shown: string | undefined, back?: { kind: string; renewed?: unknown }): boolean => (back ? back.renewed === true : shown === name);
 
+/**
+ * WHETHER A LOG-IN IS ONE A PERSON PRESSED FOR ON THIS PAGE: the only log-in
+ * after which the vault's own page is told that the account is their choice
+ * for the app, and so asks nothing (main.ts `signIn`; passkey.ts
+ * `tellVaultChosen`). A log-in the page asks for BY ITSELF (a key round the
+ * dock or an app sent the tab on, an arrival nobody pressed for) is nobody's
+ * choice: nothing is told, and the vault's own page asks what it asks.
+ *
+ * `pressed`: said by the press itself, in the document it was made in
+ * ("Log in" with the name typed, "Other options", a row's "Log in as", the
+ * press on the screen that says this device has no key; and an arrival this
+ * page sent itself to after a row's press, by its own note: switch-sent.ts).
+ * `back`: the log-in is carried on after the visit to the vault's own page,
+ * and this is what the tab kept of it for that way and back (passkey.ts
+ * `Resume`): THE WORD THE TAB KEPT (`pressed`, exactly `true`) AND NOTHING
+ * ELSE. The document is a new one in which nobody pressed, and an address
+ * cannot say it.
+ */
+export const pressedLogIn = (pressed: boolean, back?: { kind: string; pressed?: unknown }): boolean => (back ? back.pressed === true : pressed);
+
 /** The name a press of "Try again" for `app` is noted under, in the tab's own storage. */
 export const tryAgainKey = (app: string): string => `psibase.sign-in.try-again.${app}`;
 /** How long a press stands for the load that follows it. */

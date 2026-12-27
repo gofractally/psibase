@@ -12,7 +12,7 @@
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
-import { RELOGIN_STATE, noteTakeover, reloginParams, takeRelogin, takeTakeover } from "./switch-sent";
+import { RELOGIN_STATE, noteTakeover, reloginParams, takeReloginNote, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
 import { signInOrRefuse } from "../host/one-host";
 import { SUPERVISOR_APP } from "../host/origin";
@@ -63,7 +63,7 @@ import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, type KeyRound, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, afterFailedEntry, forWantOfKey, goesOnUnlessReplaced, goesStraightBack, leavesNote, passingWords, takesLoginBack, tellsVault } from "./quiet-entry";
-import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, takeTryAgain, tryAgainKey } from "./once-more";
+import { keyKeptNow, noteTryAgain, pressedAddress, pressedLogIn, refusedWords, renewedLogIn, replacedWords, takeTryAgain, tryAgainKey } from "./once-more";
 import { causeOf, forgetNotes, noteRound, notesFor, settleArrival, takeNotes } from "./arrival-does";
 import { notSignedOutWords, signOutAll } from "./remove-here";
 import type { GuestSigner } from "./signup";
@@ -1201,16 +1201,20 @@ const enterApp = async (
             // its key. The passkey is not asked for that. THE LOGIN IS OWED (enter.ts `owesLogin`): the visitor
             // goes on to the vault's own page, which asks what it asks, and hands the frame here the account's
             // signing key in the visit in which it gives the app's pages theirs. The login is made when the visitor
-            // is back (`resumeHandOver`). Where the frame gives no request to carry there (it keeps a key, which is
-            // then not the one the network takes), nothing is owed and the failure is the caller's, as before: the
-            // passkey.
+            // is back (`resumeHandOver`).
+            // AND WHERE THE FRAME KEEPS A KEY THAT IS NOT THE ONE THE NETWORK TAKES (the account's signing key was
+            // replaced on another device): THE FRAME IS TOLD THAT THE LOGIN WAS JUST REFUSED FOR WANT OF THE KEY
+            // (passkey.ts `vaultKeyRequest`, `refused`), and gives its request all the same. The login is owed there
+            // too, and the round goes by the vault's own page, which asks what it asks BEFORE the passkey is used.
+            // Where the frame gives no request to carry there (it could not be asked, or says after all that it
+            // shares the vault's storage), nothing is owed and the failure is the caller's, as before: the passkey.
             let signer: string | undefined;
             if (forWantOfKey(e)) {
                 const without = owedWithoutKey(account);
                 const cameBackWithout = Date.now() - Number(window.sessionStorage.getItem(without) ?? 0) < 10 * 60 * 1000;
                 window.sessionStorage.removeItem(without);
                 const keyFile = loadDevice().accounts.find((a) => a.name === account)?.source === "imported";
-                if (owesLogin({ quiet: round.quiet, apart, keyFile, cameBackWithout }, e)) signer = await vaultKeyRequest(account);
+                if (owesLogin({ quiet: round.quiet, apart, keyFile, cameBackWithout }, e)) signer = await vaultKeyRequest(account, true);
             }
             if (!signer) throw e;
             owed = { signer };
@@ -1291,12 +1295,15 @@ const toKeyFile = (account: string): void => (loadGuestSession() ? go("account",
  * press on the screen that says this device has no key.
  * AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE HAS NO PASSKEY TO BE ASKED FOR (gofractally/psibase#3409): its
  * way back in is the form for a key file, with its name filled in (`toKeyFile`), and no passkey is asked for it.
+ * `pressed`: A PERSON PRESSED FOR IT (the press on the screen that says this device has no key; an arrival this page
+ * sent itself to after a row's press). Not where the page asks by itself: the log-in is then nobody's choice of the
+ * account for the app, and the vault's own page is told nothing (`signIn`).
  */
-const askPasskey = async (account: string) => {
+const askPasskey = async (account: string, pressed = false) => {
     if (chooseWayFor(account) === "key-file") return toKeyFile(account);
     renderWelcome();
     $<HTMLInputElement>("start-name").value = account;
-    await signIn();
+    await signIn(undefined, pressed);
 };
 
 /**
@@ -1319,7 +1326,8 @@ const keyAgain = async (e: unknown, account: string): Promise<boolean> => {
         keyNow,
     });
     if (what === "caller") return false;
-    if (what === "says") showNoKey(account, () => void askPasskey(account));
+    // (The screen's press is the person's; the passkey asked for with no screen is the page's own doing.)
+    if (what === "says") showNoKey(account, () => void askPasskey(account, true));
     else await askPasskey(account);
     return true;
 };
@@ -1623,8 +1631,14 @@ const madeFor = (name: string): Uint8Array | undefined => {
  * `back`: the visitor was sent to the vault's page for the passkey and has
  * come back; what was typed on the first screen is in it, and the sign-in
  * carries on from where the passkey was asked for.
+ * `pressedHere`: A PERSON PRESSED FOR THIS LOG-IN, in this document ("Log in"
+ * with the name typed, "Other options", a row's "Log in as", the press on the
+ * screen that says this device has no key, an arrival this page sent itself
+ * to after a row's press). Left out where the page asks for the passkey by
+ * itself. Only a pressed log-in tells the vault's own page that the account
+ * is the person's choice for the app (once-more.ts `pressedLogIn`).
  */
-const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
+const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedHere = false) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
@@ -1639,6 +1653,10 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // given up before the app is entered (below). The word goes with the rest to the vault's page and back.
         const renewed = renewedLogIn(name, replacedShown, back?.resume);
         if (renewed && !back) forgetNotes(window.sessionStorage, NOTES);
+        // WHETHER A PERSON PRESSED FOR THIS LOG-IN (once-more.ts `pressedLogIn`): said by the press in the document it
+        // was made in, and, after the way to the vault's page and back, by the word the tab kept for that way and by
+        // nothing else. A log-in this page asks for by itself is nobody's press.
+        const pressed = pressedLogIn(pressedHere, back?.resume);
         // A new passkey is made under the name, so the password manager
         // shows it under something its holder recognises.
         chosenLabel = { account: name, name, displayName: name };
@@ -1647,7 +1665,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // on a browser that does not know, whichever the visitor picks
         // from those they have (it is checked against the chain below). A
         // passkey is never created here.
-        const resume: Resume = { kind: "signin", name, ...(renewed ? { renewed: true } : {}) };
+        const resume: Resume = { kind: "signin", name, ...(renewed ? { renewed: true } : {}), ...(pressed ? { pressed: true } : {}) };
         if (back?.error) throw back.error;
         // (A row's press for a passkey is said to the vault's page only where it goes against what this browser's
         // record says of the account: device.ts `settleWayFor`.)
@@ -1745,9 +1763,13 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 await goToDestination(session, false);
                 return;
             }
-            // The visitor typed this name and pressed Log in on the way to this app: where the
-            // app is entered as that account, the vault's own page is told it was their choice.
-            if (accountFor(destination.app) === name) await tellVaultChosen(destination.app, name);
+            // THE VISITOR PRESSED FOR THIS LOG-IN on the way to this app (`pressed`: they typed the name and pressed
+            // "Log in", or pressed the account's row, or the press on the screen that says this device has no key):
+            // where the app is entered as that account, the vault's own page is told it was their choice.
+            // NOT WHERE THIS PAGE ASKED FOR THE PASSKEY BY ITSELF (the dock's key round, an arrival nobody pressed
+            // for): nobody chose anything for the app then. Nothing is told, and the vault's own page, where the
+            // round goes by it, asks what it asks.
+            if (pressed && accountFor(destination.app) === name) await tellVaultChosen(destination.app, name);
             await goToDestination(session, true);
             return;
         }
@@ -2047,11 +2069,11 @@ const pageContext = (session: GuestSession): PageContext => ({
     },
     isCancelled: (e) => e instanceof Cancelled,
     logIn: async (account, other = false) => {
-        // (Each press says which way it is: the passkey, or the key in its place. passkey.ts `chooseOtherWay`.)
+        // (Each press says which way it is: the passkey, or the key in its place. passkey.ts `chooseOtherWay`. And that it is A PRESS, the person's: `signIn`.)
         chooseOtherWay(other);
         renderWelcome();
         $<HTMLInputElement>("start-name").value = account;
-        await signIn();
+        await signIn(undefined, true);
     },
     go,
     listed: (redraw) => {
@@ -2341,13 +2363,14 @@ const begin = async () => {
         // in (`toKeyFile`; gofractally/psibase#3409): it has no passkey to be asked for.
         const name = cleanName(startName.value);
         if (chooseWayFor(name) === "key-file") return toKeyFile(name);
-        void signIn();
+        // (The form's own press: the person's. `signIn`.)
+        void signIn(undefined, true);
     });
     // "Other options": the same log-in, for the same name, with the account's secret key in place of its passkey.
     // The key is asked for on the vault's page (passkey.ts `chooseOtherWay`); nothing of it is typed here.
     $("start-other").addEventListener("click", () => {
         chooseOtherWay();
-        void signIn();
+        void signIn(undefined, true);
     });
 
     // Find where the app is served today before doing anything for it. A
@@ -2602,7 +2625,9 @@ const begin = async () => {
         // THE WORD IS THIS ARRIVAL'S, EXACTLY (gofractally/psibase#3359): the address carries the value this page
         // kept in its note when it sent itself here (`relogin_state`), and the note is taken out as it is read. No
         // clock decides it. The value goes from the address with the name.
-        const reloginMeant = !!relogin && ANY_NAME_RULE.test(relogin) && takeRelogin(query.get("app") ?? "", relogin, query.get(RELOGIN_STATE));
+        // (AND WHETHER A PERSON PRESSED FOR IT is the note's to say, never the address's: `reloginNote.pressed`.)
+        const reloginNote = relogin && ANY_NAME_RULE.test(relogin) ? takeReloginNote(query.get("app") ?? "", relogin, query.get(RELOGIN_STATE)) : undefined;
+        const reloginMeant = reloginNote !== undefined;
         if (relogin && reloginMeant && query.get("why") === "replaced") {
             // The account's keys on the chain are no longer the ones this
             // browser has (they were replaced on another device): said,
@@ -2631,7 +2656,9 @@ const begin = async () => {
             // ITSELF, and that is decided where the tab was sent from. key-again.ts.)
             // ("Continue as <name>" where the vault holds no key for it, and every other round that comes here for
             // one account: by the account's own way, its secret key where it signs in here with that. `askPasskey`.)
-            await askPasskey(relogin);
+            // (PRESSED only where the note says a row's press sent the page here: account.ts `enter`. An arrival the
+            // page sent itself to by itself, an address's `switch=` among them, is nobody's press.)
+            await askPasskey(relogin, reloginNote.pressed);
             return;
         }
                 if (step === "manage") {

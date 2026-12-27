@@ -30,7 +30,9 @@
 // grant stands (the copy deleted under the standing page, the first time and again in the same tab), and ASKS where
 // it does not: after the vault was locked by its holder (the pair's second case, and that case again with the person
 // leaving the question and making the round by the note's press, the frame's notes made older than a minute); after
-// the account's signing key was replaced on another device (two browsers, a passkey with a typed password); and
+// the account's signing key was replaced on another device (two browsers, a passkey with a typed password: once for
+// an account made in the browser whose key goes, once for an account that only LOGGED IN there, and in both THE
+// QUESTION COMES BEFORE THE PASSKEY IS ASKED FOR); and
 // after a sign-out in Home's own menu, where the step holds that the person is left at a passkey question with
 // nothing pushed, and says which road came. What is not reached by a person here is said at the walk's end as NOT
 // REACHED, with the unit test that holds it (Supervisor ui src/sign-in/dock-round-note.test.ts). A `relogin=<name>`
@@ -61,7 +63,7 @@ const WALLET = `${S}://${wallet}.${root}`;
 const HOME = `${S}://home.${root}`;
 const APP = `${S}://${app}.${root}`;
 const rootName = root.replace(/:\d+$/, "");
-// THE ACCOUNTS: eight, each drawn of the readable kind (names.mjs), and the run says so. (The walk reads an account's
+// THE ACCOUNTS: nine, each drawn of the readable kind (names.mjs), and the run says so. (The walk reads an account's
 // name off pages and out of a statement's bytes, where it stands as it is spelled.)
 const A = readableName("pa1");
 const B = readableName("pb1");
@@ -71,7 +73,8 @@ const D = readableName("pe1");
 const E = readableName("ph1");
 const F = readableName("pi1");
 const G = readableName("pj1");
-accounts({ A, B, C1, C2, D, E, F, G });
+const H = readableName("pk1");
+accounts({ A, B, C1, C2, D, E, F, G, H });
 // (After a sign-up, which ends in Home, an account's first entry into another app takes no passkey: the vault's own
 // page hands its frame under the sign-in pages the account's signing key in the visit in which it gives Home's pages
 // theirs, gofractally/psibase#3252. The three checks that were open for it are held as every other.)
@@ -155,11 +158,20 @@ const visitor = async (label, hasPrf = true) => {
 };
 
 /**
+ * WHERE IN THE TAB'S ROAD (`p.visited`) the vault's page on the way into an app stands that is up now: the place of
+ * its last address there (and, were none noted yet, the place the next address takes).
+ */
+const grantVisit = (p) => {
+    const at = p.visited.findLastIndex((u) => new URL(u).host === `vault.${root}` && new URL(u).pathname === "/grant.html");
+    return at < 0 ? p.visited.length : at;
+};
+/**
  * Watches for the vault's page on the way into an app (`/grant.html`) and
  * does what a visitor would: where it asks, presses the control once it is
  * active (`approve`) or the way out; where it only shows, waits. What it
- * showed is noted in `p.grants`. (`approve` null: it only looks, and
- * presses nothing.)
+ * showed is noted in `p.grants`, with where in the tab's road that was
+ * (`visit`: `grantVisit`, read as the screen is seen and before anything is
+ * pressed). (`approve` null: it only looks, and presses nothing.)
  */
 const atGrantPage = (p, approve = true) => {
     let seen = "";
@@ -175,14 +187,14 @@ const atGrantPage = (p, approve = true) => {
             if (key === seen) return;
             if (/ can now use /.test(title)) {
                 seen = key;
-                p.grants.push({ kind: "shown", title });
+                p.grants.push({ kind: "shown", title, visit: grantVisit(p) });
             } else if (/^Let .* use .*\?$/.test(title)) {
                 // (Seen as it is first shown: the control is not active yet.)
                 const early = await p.page.isDisabled("#act").catch(() => undefined);
                 seen = key;
                 // NOTED AS IT IS SEEN, before the control is waited for: what carries a sign-up on presses the control
                 // of the vault's pages too (signup-steps.mjs `carryOn`) and may be the first to; the page asked all the same.
-                const asked = { kind: "asked", title, lede: "", inactiveAtFirst: early };
+                const asked = { kind: "asked", title, lede: "", inactiveAtFirst: early, visit: grantVisit(p) };
                 p.grants.push(asked);
                 asked.lede = ((await p.page.textContent("#lede", { timeout: 500 }).catch(() => "")) ?? "").trim();
                 if (approve === null) return;
@@ -579,6 +591,38 @@ const sealedSeen = (p) => [...new Set(p.visited.map((u) => new URLSearchParams(n
 const transit = (p, what) => p.requests.filter((r) => new URL(r.url).host === `vault.${root}` && new URL(r.url).pathname === `/common/transit/${what}`);
 const posted = (p, host) => p.requests.filter((r) => r.method === "POST" && r.url.split("#")[0] === `${S}://${host}.${root}/common/enter`);
 const pageOf = (u) => new URL(u).host.split(".")[0] + new URL(u).pathname;
+/**
+ * THE ROAD OF THIS STEP, VISIT BY VISIT (`p.visited`; a page come to twice in a row is said once), and at each visit of
+ * the vault's page on the way into an app WHAT THAT PAGE DID THERE, as `atGrantPage` noted it: ASKED, SHOWED, or
+ * neither.
+ */
+const roadSaid = (p) => {
+    const visits = [];
+    p.visited.forEach((u, i) => {
+        const at = pageOf(u);
+        const last = visits[visits.length - 1];
+        if (last && last.at === at) last.to = i;
+        else visits.push({ at, from: i, to: i });
+    });
+    return (
+        visits
+            .map((v) => {
+                if (v.at !== "vault/grant.html") return v.at;
+                const did = p.grants.filter((g) => g.visit >= v.from && g.visit <= v.to).map((g) => (g.kind === "asked" ? "ASKED" : "SHOWED"));
+                return `${v.at} [${did.join(", ") || "neither asked nor showed"}]`;
+            })
+            .join(" > ") || "no address"
+    );
+};
+/**
+ * THE QUESTION CAME BEFORE THE PASSKEY: a visit of the vault's page on the way into an app at which that page ASKED
+ * stands earlier in the tab's road than the first visit of the vault's passkey page (or no passkey page was come to at
+ * all). False where the page asked only after the passkey page, and where it did not ask.
+ */
+const askedBeforePasskey = (p) => {
+    const first = p.visited.findIndex((u) => pageOf(u) === "vault/passkey.html");
+    return p.grants.some((g) => g.kind === "asked" && (first < 0 || g.visit < first));
+};
 /**
  * The account's signing key, sealed for the vault's frame under the sign-in pages, as it passed through addresses in
  * this step (`vk` in a fragment): each text, and EVERY page whose address had that text anywhere in it.
@@ -3227,12 +3271,17 @@ const typesPassword = (p, password) => {
 // Home takes the tab by itself, by its own round with the frame's request. The vault's own copy is not the one the
 // network takes, so THE PASSKEY IS NEEDED IN THIS VISIT, and the vault's own page ASKS before it gives Home's pages
 // their keys again: the dock's round takes no question away where the key went (Vault ui enter/again.ts, 1).
+// AND THE QUESTION COMES BEFORE THE PASSKEY IS ASKED FOR (Vault ui enter/page.ts `beforePasskey`): Home took the tab by
+// itself, so the first thing the person meets on the way says which app is to use which account, and the passkey's
+// own sheet, which names neither, comes after their yes. Held by the tab's road: a visit of the vault's page at which
+// it ASKED stands earlier than the first visit of the vault's passkey page (`askedBeforePasskey`). A question that
+// comes once, but only after the passkey was used, is red at that line.
 // THE TWO BROWSERS HAVE A PASSKEY WITH A TYPED PASSWORD: a passkey of the walk's device that is copied to another
 // window no longer gives its secret, and the vault's page then asks for the passkey's password, which a passkey that
 // gives its secret never had. A person's two devices have no such limit.
 const g = await visitor("G", false);
 const g2 = await visitor("G2", false);
-await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in Home; then ${G}'s signing key is replaced ON ANOTHER DEVICE (a second browser with the same passkey: "Sign out other devices") while Home's page stands at the wallet in the first, and "Create token" is pressed there: the transaction is not sent, Home takes the tab by itself by its own round, the passkey is used once, THE VAULT'S OWN PAGE ASKS, once, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND, and is held against the rule in the step after the pair`, async () => {
+await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in Home; then ${G}'s signing key is replaced ON ANOTHER DEVICE (a second browser with the same passkey: "Sign out other devices") while Home's page stands at the wallet in the first, and "Create token" is pressed there: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE THE PASSKEY IS ASKED FOR, the passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND, and is held against the rule in the step after the pair`, async () => {
     const which = "the key replaced on another device";
     await signedUpInHome(g, G);
     check(g.password, "the passkey's password was not shown at the sign-up");
@@ -3274,7 +3323,10 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
         stop();
     }
     const { came, pressed } = found;
-    const said = await foundSaid(g, page, n, found);
+    // (The road, read as the round ends and before anything more is done in Home.)
+    const road = roadSaid(g);
+    const before = askedBeforePasskey(g);
+    const said = `${await foundSaid(g, page, n, found)}; THE ROAD, VISIT BY VISIT: ${road}`;
     let not;
     try {
         check(pressed, "Home's page moved by itself before anything was pressed");
@@ -3288,6 +3340,10 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
         // THE QUESTION, ONCE: the vault's own copy needed the passkey in this visit.
         const questions = g.grants.filter((q) => q.kind === "asked");
         check(questions.length === 1 && questions[0].title.includes(`home.${rootName}`) && questions[0].title.includes(G), `the vault's own page asked ${questions.length} time(s) on the way (${questions.map((q) => `"${q.title}"`).join(", ") || "nothing"}): where the key went it asks once, for Home and this account`);
+        // AND BEFORE THE PASSKEY: the question is what the person meets first, not the passkey's own sheet. (Held
+        // after the line above here, and BEFORE it in the step below: where the page did not ask at all, this step is
+        // red at "asked 0 time(s)" and that one at this line, so that each of the two lines is seen red.)
+        check(before, `the vault's own page did not ask BEFORE the passkey was asked for (it asked ${questions.length} time(s) on the way; the road, visit by visit: ${road}): where the key went the question comes before the passkey`);
         const placed = grantsIn(await vaultKeeps(g), HOME);
         check(placed.length === 1 && placed[0].app === "home", "no copy for Home is under Home's pages after the round");
         check((await keyMarks(g.page)).includes(G), "Home's tab does not keep the account as taken after the round");
@@ -3300,6 +3356,117 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
     return `the key was replaced on the other device. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
 });
 
+/**
+ * A PART OF A STEP THAT ONLY MAKES THE STATE THE STEP IS ABOUT (`what`): where it fails, the failure says that it is
+ * the walk's own preparation and that the round the step holds was not begun, so that it is not read as that round's.
+ */
+const preparing = async (what, run) => {
+    try {
+        return await run();
+    } catch (err) {
+        throw new Error(`IN THE STEP'S OWN PREPARATION (${what}), BEFORE THE ROUND IT HOLDS WAS BEGUN: ${String(err?.message ?? err).split("\n")[0]}`);
+    }
+};
+
+// ITS KEY WENT, AND THE ACCOUNT WAS NOT MADE IN THIS BROWSER: it was made in ANOTHER browser, and this one LOGGED IN as
+// it on the sign-in page, with the same passkey (its password typed), on the way into Home. In the step above the
+// account is made in the browser whose key goes, and the vault's frame under the sign-in pages there was handed the
+// account's signing key by the vault's own page at the sign-up (gofractally/psibase#3252). HERE THAT FRAME TOOK THE KEY
+// AT A LOG-IN, on the sign-in page itself: the state of an account a person uses on a second device. The other browser
+// then replaces the signing key ("Sign out other devices"), and what this one keeps, in the vault's own storage, under
+// the sign-in pages and under Home's pages, is the key from before.
+// THE ROUND, AND WHAT IS HELD OF IT, ARE THE STEP ABOVE'S: the transaction is not sent, Home takes the tab by itself by
+// its own round with the frame's request, THE VAULT'S OWN PAGE ASKS, ONCE, AND BEFORE THE PASSKEY IS ASKED FOR, the
+// passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created.
+// TOLD, NOT HELD: the road visit by visit (`roadSaid`), and how often the node was asked in the round to keep a note
+// that the account was chosen for an app, and to give one up (nobody pressed for Home in this round: Home took the
+// tab by itself).
+// WHAT IS DONE BEFORE THE KEY GOES IS THE WALK'S OWN PREPARATION (`preparing`): a failure there says so.
+const h = await visitor("H", false);
+const h2 = await visitor("H2", false);
+await step(h, `ITS KEY WENT, AND THE ACCOUNT WAS NOT MADE IN THIS BROWSER: ${H} signs up in ANOTHER browser; this one LOGS IN as ${H} on the sign-in page with the same passkey, on the way into Home, and creates a token in the wallet in Home; then ${H}'s signing key is replaced in the other browser ("Sign out other devices") while Home's page stands at the wallet in this one, and "Create token" is pressed here: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE THE PASSKEY IS ASKED FOR, the passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND (with the road visit by visit, and how often the node was asked to keep a note that the account was chosen: told, not held), and is held against the rule in the step after the pair`, async () => {
+    const which = "the key replaced on another device, for an account that logged in here";
+    const { page, inHome, n } = await preparing(`${H} made in the other browser, logged in to in this one on the sign-in page, and a token created in the wallet in Home`, async () => {
+        // THE OTHER BROWSER makes the account: its sign-up ends in Home there.
+        await signedUpInHome(h2, H);
+        check(h2.password, "the passkey's password was not shown at the sign-up");
+        // THIS BROWSER: the same passkey, its password typed; LOGGED IN on the sign-in page, on the way into Home.
+        for (const credential of (await h2.cdp.send("WebAuthn.getCredentials", { authenticatorId: h2.authenticatorId })).credentials) await h.cdp.send("WebAuthn.addCredential", { authenticatorId: h.authenticatorId, credential });
+        const entering = atGrantPage(h);
+        try {
+            await h.page.goto(`${SIGN_IN}?app=home&path=%2F`);
+            await welcome(h.page);
+            await h.page.fill("#start-name", H);
+            await buttonSays(h.page, "Log in");
+            await h.page.click("#btn-create");
+            await carryOn(h, H, { host: `home.${root}`, password: h2.password });
+            await arrived(h.page, "home");
+        } finally {
+            entering();
+        }
+        check((await sessionSub(h, "home")) === H, `after the log-in, Home's session in this browser is ${await sessionSub(h, "home")}`);
+        return signsInHome(h, H);
+    });
+    await preparing(`"Sign out other devices" pressed for ${H} in the other browser`, async () => {
+        await h2.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/&account=${H}`);
+        await h2.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+        await h2.page.locator('#view-manage button:has-text("Sign out other devices")').first().click({ timeout: T });
+        const replacing = typesPassword(h2, h2.password);
+        try {
+            await h2.page.waitForFunction(() => (document.getElementById("mg-notice")?.textContent ?? "").includes("Other devices can no longer sign") && document.getElementById("view-manage")?.hidden === false, null, { timeout: 90000 });
+        } finally {
+            replacing();
+        }
+    });
+    const changed = Date.now();
+    h.log.length = 0;
+    h.visited.length = 0;
+    h.grants.length = 0;
+    h.requests.length = 0;
+    const stop = atGrantPage(h);
+    const typing = typesPassword(h, h2.password);
+    let found;
+    try {
+        found = await afterTheChange(h, page, inHome, n, changed);
+    } finally {
+        typing();
+        stop();
+    }
+    const { came, pressed } = found;
+    // (The road and the notes, read as the round ends and before anything more is done in Home.)
+    const road = roadSaid(h);
+    const before = askedBeforePasskey(h);
+    const kept = transit(h, "chosen").filter((r) => r.method === "PUT").length;
+    const givenUp = transit(h, "chosen/take").filter((r) => r.method === "POST").length;
+    const said = `${await foundSaid(h, page, n, found)}; THE ROAD, VISIT BY VISIT: ${road}; TOLD, NOT HELD: in the round the node was asked ${kept} time(s) to keep a note that an account was chosen for an app, and ${givenUp} time(s) to give one up`;
+    let not;
+    try {
+        check(pressed, "Home's page moved by itself before anything was pressed");
+        check(came.kind === "taken", "the tab was not taken by itself");
+        check(came.docks, "the tab was taken by another address than the dock's own round");
+        check(came.asked.why === "no-key", `the round's address says its cause as ${JSON.stringify(came.asked.why)}, and this device has no key the network takes`);
+        check(came.back, "the tab did not come back to the same place in Home");
+        check(/^[A-Za-z0-9_-]{111}$/.test(came.enter), `the frame's request in the round's address is ${came.enter.length} characters`);
+        // THE PASSKEY, ONCE: it makes the vault take the account's present key.
+        check(prompts(h).get === 1 && prompts(h).create === 0, `the passkey was asked for ${prompts(h).get} time(s), and made ${prompts(h).create} time(s)`);
+        // THE QUESTION BEFORE THE PASSKEY: it is what the person meets first, not the passkey's own sheet. (Held FIRST
+        // of the two lines here, and second in the step above: see there.)
+        const questions = h.grants.filter((q) => q.kind === "asked");
+        check(before, `the vault's own page did not ask BEFORE the passkey was asked for (it asked ${questions.length} time(s) on the way; the road, visit by visit: ${road}): where the key went the question comes before the passkey`);
+        // AND ONCE, for Home and this account: the vault's own copy needed the passkey in this visit.
+        check(questions.length === 1 && questions[0].title.includes(`home.${rootName}`) && questions[0].title.includes(H), `the vault's own page asked ${questions.length} time(s) on the way (${questions.map((q) => `"${q.title}"`).join(", ") || "nothing"}): where the key went it asks once, for Home and this account`);
+        const placed = grantsIn(await vaultKeeps(h), HOME);
+        check(placed.length === 1 && placed[0].app === "home", "no copy for Home is under Home's pages after the round");
+        check((await keyMarks(h.page)).includes(H), "Home's tab does not keep the account as taken after the round");
+        // (Signed with the PRESENT key: the network takes it.)
+        await doneAgainInHome(h, page, H, n);
+    } catch (err) {
+        not = String(err?.message ?? err).split("\n")[0];
+    }
+    if (not) notAsRuled.push(`${which}: ${not}`);
+    return `${H} was made in the other browser and logged in to here; its key was replaced on the other. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
+});
+
 await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where this device could not sign, the transaction was not sent, Home took the tab by itself, once, by its own round, and brought it back to the same place with keys that stand, the vault's own page asking only where it must; done again, it went through; a round that went well bought the next, a round that was left bought none and the note's press made it; an address typed by hand asked for nothing; and after a sign-out the person was left at a passkey question with nothing sent", async () => {
     check(notAsRuled.length === 0, notAsRuled.join(" | "));
     return "all of them";
@@ -3307,5 +3474,5 @@ await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where
 
 // (With PLANTS=1: the wrong-expectation lines, and a run in which one of them was not reached or not red fails.)
 const wrongLines = wrongEnd();
-await done(`accounts: ${A}, ${B}, ${C1}, ${C2}, ${D}, ${E}, ${F}, ${G}${noOutside ? `\nNOT WALKED: the message posted by a window of another site: ${noOutside}` : ""}${notReached.map((said) => `\nNOT REACHED: ${said}`).join("")}${wrongLines.lines}`);
+await done(`accounts: ${A}, ${B}, ${C1}, ${C2}, ${D}, ${E}, ${F}, ${G}, ${H}${noOutside ? `\nNOT WALKED: the message posted by a window of another site: ${noOutside}` : ""}${notReached.map((said) => `\nNOT REACHED: ${said}`).join("")}${wrongLines.lines}`);
 if (!wrongLines.well) process.exit(1);
