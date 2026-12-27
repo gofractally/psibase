@@ -23,7 +23,7 @@ W=$(dirname "$LOGS")/walk-ethereum
 DAEMON=$SIGNING_DIR/offchain/daemon/target/release/signing-daemon
 RELAYER=$RELAY_DIR/offchain/relayer/target/release/eth-relayer
 BEACON=$RELAY_DIR/target/release/examples/dev_beacon
-export ETH_RELAYER_SCHEMAS="ethrelay=$RELAY_DIR/eth-relay.app/server/service.schema.json,eth=$APP_DIR/ethereum.app/server/service.schema.json"
+export ETH_RELAYER_SCHEMAS="ethrelay=$RELAY_DIR/eth-relay.app/server/ethrelay.schema.json,eth=$APP_DIR/ethereum.app/server/eth.schema.json"
 # (The relayer speaks https only, and trusts the authority PSIBASE_CA names.)
 NODE_URL="https://$PSIBASE_HOST:$PORT/"
 P() { "$PSIBASE" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }

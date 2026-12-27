@@ -5,8 +5,8 @@
 //   terms-of-service.md
 //   appstore/listing.md, img/  what the store shows
 //   server/                    RUNS ON THE CHAIN
-//     service.wasm             the code of the account      service.schema.json
-//     query.wasm               the code of the account +1   query.schema.json
+//     signhash.wasm            the code of the account      signhash.schema.json
+//     signhash-query.wasm      the code of the account +1   signhash-query.schema.json
 //
 // The services and their schemas are taken OUT OF THE PACKAGE, so that the
 // folder holds byte for byte the code `cargo psibase` built and the tests

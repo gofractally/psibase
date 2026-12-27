@@ -125,21 +125,21 @@ fn every_part_goes_where_it_runs() {
             "profile.json",
             "psibase.json",
             "server/nodelocal.wasm",
-            "server/query.schema.json",
-            "server/query.wasm",
-            "server/service.schema.json",
-            "server/service.wasm",
+            "server/x-query.schema.json",
+            "server/x-query.wasm",
+            "server/x.schema.json",
+            "server/x.wasm",
             "site/_csp",
             "site/img/a.svg",
             "site/index.html",
             "terms-of-service.md",
         ]
     );
-    assert_eq!(made.out("server/service.wasm"), MODULE.as_bytes());
-    assert_eq!(made.out("server/query.wasm"), ASKS.as_bytes());
+    assert_eq!(made.out("server/x.wasm"), MODULE.as_bytes());
+    assert_eq!(made.out("server/x-query.wasm"), ASKS.as_bytes());
     assert_eq!(made.out("server/nodelocal.wasm"), MODULE.as_bytes());
     assert_eq!(
-        made.out("server/service.schema.json"),
+        made.out("server/x.schema.json"),
         b"{\n  \"service\": \"x\",\n  \"actions\": {}\n}\n"
     );
     assert_eq!(

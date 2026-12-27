@@ -18,10 +18,10 @@ todo-1/
     listing.md              the store's description
     img/                    icon and screenshots
   server/                   RUNS ON THE CHAIN (or a node)
-    service.wasm            the account's service          service.schema.json
-    query.wasm              its query service, +1          query.schema.json
-    index1.wasm …           index services, +2 …           index1.schema.json
-    validate.wasm           a validator, +255              validate.schema.json
+    todo.wasm               the account's service          todo.schema.json
+    todo-query.wasm         its query service, +1          todo-query.schema.json
+    todo-index1.wasm …      index services, +2 …           todo-index1.schema.json
+    todo-validate.wasm      a validator, +255              todo-validate.schema.json
     nodelocal.wasm          runs on a node, outside consensus: never deployed
   client/
     client-plugin.wasm.br   RUNS IN THE BROWSER (and under clpsi)
@@ -30,6 +30,17 @@ todo-1/
   site/                     pages, and the site's settings (_spa, _csp)
     index.html
 ```
+
+A code file is named for the PROJECT it is built from (here `todo`), then
+its kind: `<project>.wasm`, `<project>-query.wasm`,
+`<project>-index<N>.wasm`, `<project>-validate.wasm`. The project's name is
+the account's, unless the project says another: a second implementation of
+one account's service does, so that two folders never hold different code
+under one name. The names are for people. Which file is the code of which
+account is said by `psibase.json` alone (below), and nothing reads it from
+a name. The plugin, the terminal view and the node-local service keep the
+one name each has above: an app has one of each, they are nobody's code,
+and every client asks for them at one address without reading a manifest.
 
 A part an app does not have is absent. `profile.json`, `appstore/` and
 `terms-of-service.md` are carried, uploaded and served; nothing here reads
@@ -92,10 +103,10 @@ host (`packages/user/Supervisor/ui/src/host/deps.ts`) and `clpsi`
 {
   "account": "todo",
   "code": {
-    "server/service.wasm": "",
-    "server/query.wasm": "+1",
-    "server/index1.wasm": "+2",
-    "server/validate.wasm": "+255"
+    "server/todo.wasm": "",
+    "server/todo-query.wasm": "+1",
+    "server/todo-index1.wasm": "+2",
+    "server/todo-validate.wasm": "+255"
   },
   "site": {
     "single-page": false,
@@ -112,7 +123,7 @@ Every member may be left out (`{}` is an app of pages).
 | Member | Meaning |
 |---|---|
 | `account` | The account the app was built for. Required with `code`: a service reads and writes its tables under the name compiled into it, so its code runs only as that account (below). A deploy by another account is refused by the command |
-| `code` | The code files, by their path in the folder, and the account each is the code of. The name says which, and the map must say the same: `server/service.wasm` is `""` (the app's account), `server/query.wasm` is `"+1"`, `server/index<N>.wasm` is `"+<N+1>"` (N from 1 to 252), `server/validate.wasm` is `"+255"`. A code file in `server/` that the map does not name is refused, and so is `server/nodelocal.wasm` in the map |
+| `code` | The code files, by their path in the folder, and the account each is the code of: `""` is the app's account, `"+1"` its query service, `"+2"` and up its index services, `"+255"` a validator (any `"+N"`, N from 1 to 255, written plainly). **This map alone says whose code a file is; the file's name does not.** A code file is a `.wasm` file directly in `server/`. Refused: a file named for its kind alone (`server/service.wasm`, `server/query.wasm`, `server/index<N>.wasm`, `server/validate.wasm`; the refusal says the names above), two files for one account, a `.wasm` under `server/` that the map does not name, and `server/nodelocal.wasm` in the map |
 | `site` | What the site's settings are: `single-page`, `content-policy`. The settings themselves are the files `site/_spa` and `site/_csp`; what is said here must be what the files say, or the command refuses |
 | `dependencies` | The services the app was built against, by account: `reason` for people, and `schema`, the sha-256 (hex) of the bytes of that service's schema file (below). For clients to check before a deploy; a mismatch is a warning, not a failure. **Nothing writes or checks `schema` yet** |
 
@@ -123,9 +134,9 @@ mistyped one is not passed over.
 
 **Code under `server/` is the module as compiled, not compressed**, until
 compressed code is built (gofractally/psibase#2480). A `.wasm.br` there is
-refused: "server/service.wasm.br is compressed code, which cannot be
+refused: "server/todo.wasm.br is compressed code, which cannot be
 deployed yet (gofractally/psibase#2480): the folder must hold the module as
-compiled, server/service.wasm". So is a `.wasm` whose bytes are not a
+compiled, server/todo.wasm". So is a `.wasm` whose bytes are not a
 module. `client/` and `cli/` may hold `.wasm.br` now: they are served, not
 set as code.
 
@@ -137,21 +148,26 @@ a site folder an app folder for the serving rule.
 ### A schema beside each wasm
 
 `<name>.schema.json` beside `<name>.wasm` (`.br` left out):
-`server/service.schema.json`, `server/query.schema.json`,
-`server/index1.schema.json`, `server/validate.schema.json`. It is the
+`server/todo.schema.json`, `server/todo-query.schema.json`,
+`server/todo-index1.schema.json`, `server/todo-validate.schema.json`. It is the
 service's schema (its actions, events and tables, as `cargo psibase`
 writes it into a package's `service/<name>.json`, member `schema`),
 extracted from that wasm's build.
 
 - `files upload` carries them like any file. `files deploy` refuses a code
-  file that has no schema beside it: "the code file server/query.wasm has
-  no schema beside it: the folder must hold server/query.schema.json, …".
+  file that has no schema beside it: "the code file server/todo-query.wasm has
+  no schema beside it: the folder must hold server/todo-query.schema.json, …".
 - **Deploy does not register a schema with `packages`.** `packages.setSchema`
   refuses a schema whose tables are incompatible with the registered one,
   which would fail a roll-back whole; whether a deploy should register is
   not decided.
 - They are served with the rest of `server/`:
-  `https://<account>.<network>/server/service.schema.json`.
+  `https://<account>.<network>/server/<project>.schema.json`. No address
+  of a code file or a schema is the same for every app: `/psibase.json`
+  says which file is the account's service (the path whose value is `""`),
+  and its schema is beside it. (A path under `/server/` that names no
+  file of the folder, as `/server/service.wasm` now does, is answered 404
+  like any file that is not there.)
 - For `client/client-plugin.wasm` and `cli/cli.wasm` no schema file exists
   today: a client plugin's interface is the messages its crate declares
   (psio types in its `api` module) and a terminal view has none of its
@@ -159,8 +175,9 @@ extracted from that wasm's build.
   something does, the name is `client/client-plugin.schema.json`.
 
 **What a client needs to compare a dependency's schema**: the schema file
-of the dependency AS DEPLOYED (`https://<dependency>.<network>/server/service.schema.json`,
-which an app folder serves), its sha-256, and the `schema` hash this
+of the dependency AS DEPLOYED (the one beside its service's code: its
+`/psibase.json` names that file, with the value `""`; an app folder serves
+both), its sha-256, and the `schema` hash this
 app's `dependencies` recorded at build. Equal: the app was built against
 what runs. Different: fetch both schema files and compare what the app
 uses (a warning, not a failure). Two things are missing for that today:
@@ -194,7 +211,8 @@ sub-accounts of one primary share read access.
 
 ### A validator, and a node-local service
 
-`server/validate.wasm` is deployed like other code: its code is set on the
+The validator (the file `code` gives `"+255"`: `server/todo-validate.wasm`)
+is deployed like other code: its code is set on the
 account's sub-account `+255` (the last, so the index services never reach
 it). **That does not make it a validator.** What does, today:
 
@@ -247,7 +265,7 @@ held in the service's memory, which lives for one transaction (below).
 
 1. `folder` is a path in the sender's own files (`/todo-1`).
 2. For each of `code`: `name` is the path of a file in that folder
-   (`server/service.wasm`), and the code of the sender (`sub` 0) or of its
+   (`server/todo.wasm`), and the code of the sender (`sub` 0) or of its
    sub-account `sub` (`1`: `+1`, …). The file is a module as it was
    compiled. Its bytes are read, and the code is one Brotli stream that
    holds them NOT compressed (`psibase::code_not_compressed`: no
@@ -308,7 +326,7 @@ serves and no transaction reads. Pages belong in the second. `setCode` is
 called inside a transaction, so a code file's chunks must be in the first:
 `putChunks(chunks, 0)`. `deploy` refuses a code file that is not:
 
-    the code file server/service.wasm is stored where no transaction can read it:
+    the code file server/todo.wasm is stored where no transaction can read it:
     put its chunks again in the objective tier (putChunks with tier 0), then deploy
 
 Putting the same chunks again with tier 0 moves them; the file's id and the
@@ -636,13 +654,13 @@ psibase files list   ./todo-1 -S <app> -s app.key $NODE
 
 ```
 ./todo-1: 16 files, 1430739 bytes, folder id bafybeib2f3…
-psibase.json: an app folder of mytodoapp; code files, stored where a transaction can read them: server/service.wasm, server/query.wasm
+psibase.json: an app folder of mytodoapp; code files, stored where a transaction can read them: server/todo.wasm, server/todo-query.wasm
 to upload (nothing is sent yet): 16 of 17 chunks (1430478 of 1430739 bytes), 1 file trees, 7 folders
 Uploaded. mytodoapp/todo-1 is now folder bafybeib2f3…
 
 mytodoapp deployed from mytodoapp/todo-1 (folder bafybeib2f3…), in one transaction
-  code   mytodoapp: set from server/service.wasm (5059032c…)
-  code   mytodoapp+1: set from server/query.wasm (8f5f840b…)
+  code   mytodoapp: set from server/todo.wasm (5059032c…)
+  code   mytodoapp+1: set from server/todo-query.wasm (8f5f840b…)
   site   mytodoapp/site is now this folder: its pages are under site/, the rest is served from its own place
   store  mytodoapp is not in the app store. To list this release: psibase files list ./todo-1
   at     https://mytodoapp.<network>/
@@ -678,8 +696,8 @@ psibase files deploy ./todo-2 -S <app> -s app.key $NODE
 
 ```
 mytodoapp deployed from mytodoapp/todo-2 (folder bafybei…), in one transaction
-  code   mytodoapp: set from server/service.wasm (d57ef309…)
-  code   mytodoapp+1: unchanged, skipped (server/query.wasm)
+  code   mytodoapp: set from server/todo.wasm (d57ef309…)
+  code   mytodoapp+1: unchanged, skipped (server/todo-query.wasm)
   site   mytodoapp/site is now this folder: …
   store  To do 2: mytodoapp is listed in the app store from mytodoapp/site (productivity), with this release
   at     https://mytodoapp.<network>/

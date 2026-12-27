@@ -7,7 +7,7 @@ pub type Hash = [u8; 32];
 pub const PERIOD: u64 = 8192;
 pub const MAX_WITNESS: usize = 196_608;
 /// The account of the validator that checks a [`Witness`]: the relay's
-/// sub-account 255, where a deploy puts `server/validate.wasm`. A claim of a
+/// sub-account 255, where a deploy puts `server/ethrelay-validate.wasm`. A claim of a
 /// transaction names it; it runs only once the network has set its
 /// `isVerify` flag.
 pub const VALIDATOR: &str = "ethrelay+255";

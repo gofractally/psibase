@@ -1,8 +1,8 @@
 {
     "account": "btc",
     "code": {
-        "server/service.wasm": "",
-        "server/query.wasm": "+1"
+        "server/btc.wasm": "",
+        "server/btc-query.wasm": "+1"
     },
     "site": {
         "single-page": true,

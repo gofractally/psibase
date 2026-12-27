@@ -43,7 +43,7 @@ MINE="python3 $APP_DIR/tests/regtest.py"
 
 register_schema() {
     python3 -c 'import json,sys; print(json.dumps([{"sender":"btcrelay","service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[1]))}}]))' \
-        "$APP_DIR/btc-relay.app/server/service.schema.json" | P push --trace error -
+        "$APP_DIR/btc-relay.app/server/btcrelay.schema.json" | P push --trace error -
 }
 step "btcrelay registers its schema (packages.setSchema), so that the command line can send its actions" register_schema
 accounts() { P create -i alice && bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" alice; }

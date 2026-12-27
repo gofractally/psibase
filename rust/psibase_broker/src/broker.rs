@@ -3283,7 +3283,7 @@ pub fn valid_app(name: &str) -> bool {
 }
 
 /// How an app's VALIDATOR is written after the app's name: an app
-/// folder's `server/validate.wasm` is the code of the app's sub-account
+/// folder's validator (`"+255"` in its `psibase.json`) is the code of the app's sub-account
 /// 255 (`psibase::app_folder::VALIDATOR_SUB`, rust/psibase/src/app_folder.rs;
 /// this crate does not link `psibase`), and a sub-account is its primary's
 /// name, `+` and its number, as the chain reads and writes it
@@ -4356,7 +4356,7 @@ mod tests {
     }
 
     // An app folder's validator is the app's sub-account 255: the code of
-    // `server/validate.wasm`. The app's own plugin names it by the app's
+    // the file its manifest gives `"+255"`. The app's own plugin names it by the app's
     // name and `+255`, and where the host listed that account for the app
     // (by NUMBER, as the chain says it) the evidence rides on the plugin's
     // own transaction. With an app whose name is hashed too.

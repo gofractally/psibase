@@ -74,7 +74,7 @@ build_tools() { (cd "$APP_DIR" && ./build.sh relayer); }
 step "the relayer and the test beacon build" build_tools
 RELAYER=$APP_DIR/offchain/relayer/target/release/eth-relayer
 BEACON=$APP_DIR/target/release/examples/dev_beacon
-export ETH_RELAYER_SCHEMAS="ethrelay=$APP_DIR/eth-relay.app/server/service.schema.json"
+export ETH_RELAYER_SCHEMAS="ethrelay=$APP_DIR/eth-relay.app/server/ethrelay.schema.json"
 # The relayer speaks https to the node and to nothing else, and trusts the
 # certificate authority PSIBASE_CA names (this run's own), not what a
 # machine's store happens to hold.
@@ -82,7 +82,7 @@ NODE_URL="https://$PSIBASE_HOST:$PORT/"
 
 register_schema() {
     python3 -c 'import json,sys; print(json.dumps([{"sender":"ethrelay","service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[1]))}}]))' \
-        "$APP_DIR/eth-relay.app/server/service.schema.json" | P push --trace error -
+        "$APP_DIR/eth-relay.app/server/ethrelay.schema.json" | P push --trace error -
 }
 step "ethrelay registers its schema (packages.setSchema), so that the command line can read its state" register_schema
 accounts() {

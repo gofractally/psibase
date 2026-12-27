@@ -2,13 +2,15 @@
 //! folder's format: `packages/user/Ipfs/APP.md`). Nothing is compiled here.
 //!
 //! What is built is given in one folder, a file for each part, named by
-//! the part's kind ([`Role::built`]), as [`crate::build`] leaves them:
+//! the part's kind ([`Role::built`]), as [`crate::build`] leaves them. In
+//! the folder to deploy a code file is named for the project, then its
+//! kind ([`App::file`]); here the project `todo`:
 //!
 //! ```text
-//! service.wasm   service.schema.json   -> server/service.wasm, server/service.schema.json
-//! query.wasm     query.schema.json     -> server/query.wasm, server/query.schema.json
-//! index1.wasm    index1.schema.json    -> server/index1.wasm, server/index1.schema.json
-//! validate.wasm  validate.schema.json  -> server/validate.wasm, server/validate.schema.json
+//! service.wasm   service.schema.json   -> server/todo.wasm, server/todo.schema.json
+//! query.wasm     query.schema.json     -> server/todo-query.wasm, server/todo-query.schema.json
+//! index1.wasm    index1.schema.json    -> server/todo-index1.wasm, server/todo-index1.schema.json
+//! validate.wasm  validate.schema.json  -> server/todo-validate.wasm, the schema beside it
 //! nodelocal.wasm                       -> server/nodelocal.wasm
 //! plugin.wasm                          -> client/client-plugin.wasm.br
 //! cli.wasm                             -> cli/cli.wasm.br
@@ -73,7 +75,7 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
                 from.display()
             ));
         }
-        let file = unit.role.file();
+        let file = app.file(unit.role);
         match unit.role {
             Role::Plugin | Role::Cli => files.push((file.clone(), compress(&module, BEST))),
             _ => files.push((file.clone(), module)),

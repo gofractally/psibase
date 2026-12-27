@@ -299,7 +299,7 @@ async fn main() -> anyhow::Result<()> {
         let service: AccountNumber = action.service.into();
         if !schemas.contains_key(&service) {
             // A service deployed as an app folder registers no schema with
-            // `packages`: its schema is the folder's server/service.schema.json.
+            // `packages`: its schema is the folder's server/<account>.schema.json.
             // ETH_RELAYER_SCHEMAS names such files, `service=path,service=path`.
             let from_file = std::env::var("ETH_RELAYER_SCHEMAS").ok().and_then(|list| {
                 list.split(',').find_map(|entry| {

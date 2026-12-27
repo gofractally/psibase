@@ -123,7 +123,7 @@ step "the providers' daemon, the relayer and the test beacon build" build_tools
 schemas() {
     local pair account file
     for pair in "signhash=$SIGNING_DIR/signing.app" "ethrelay=$RELAY_DIR/eth-relay.app" "eth=$APP_DIR/ethereum.app"; do
-        account=${pair%%=*}; file=${pair#*=}/server/service.schema.json
+        account=${pair%%=*}; file=${pair#*=}/server/$account.schema.json
         python3 -c 'import json,sys; print(json.dumps([{"sender":sys.argv[1],"service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[2]))}}]))' "$account" "$file" | P push --trace error - || return 1
     done
 }

@@ -5,8 +5,8 @@
 //   terms-of-service.md
 //   appstore/listing.md, img/  what the store shows
 //   server/                    RUNS ON THE CHAIN
-//     service.wasm             the code of the account      service.schema.json
-//     query.wasm               the code of the account +1   query.schema.json
+//     btcrelay.wasm            the code of the account      btcrelay.schema.json
+//     btcrelay-query.wasm      the code of the account +1   btcrelay-query.schema.json
 //   client/client-plugin.wasm.br   the client plugin, fetched as /client/client-plugin.wasm
 //
 // The services and their schemas are taken OUT OF THE PACKAGE, so that the

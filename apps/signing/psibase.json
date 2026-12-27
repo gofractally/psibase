@@ -1,8 +1,8 @@
 {
     "account": "signhash",
     "code": {
-        "server/service.wasm": "",
-        "server/query.wasm": "+1"
+        "server/signhash.wasm": "",
+        "server/signhash-query.wasm": "+1"
     },
     "dependencies": {
         "transact": {

@@ -11,14 +11,14 @@ Owner: btc-eth session. State: live. Not installed by default.
 ```
 apps/eth-relay/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            ethrelay: committee, checkpoint, execution roots  -> server/service.wasm
+  service/            ethrelay: committee, checkpoint, execution roots  -> server/ethrelay.wasm
     src/lib.rs          `ui`: what it says as it changes (two UI events, to everybody)
     src/tests.rs        tests on a simulated chain
-  query/              ethrelay+1: the relay's state and its headers, as pql -> server/query.wasm
+  query/              ethrelay+1: the relay's state and its headers, as pql -> server/ethrelay-query.wasm
   client-plugin/      the same, kept and answered live                  -> client/client-plugin.wasm.br
     api/                its interface, and the schema of its live query (schema.bin, schema.graphql)
     tests/              the node played: live.rs, schema.rs
-  validate/           ethrelay+255: checks the evidence; no database     -> server/validate.wasm
+  validate/           ethrelay+255: checks the evidence; no database     -> server/ethrelay-validate.wasm
   core/               SSZ, BLS, RLP and trie proofs; shared with the relayer
     fixtures/           test evidence, and saved mainnet and Sepolia evidence
     examples/           make_fixture, dev_beacon (a TEST beacon chain)
@@ -433,7 +433,7 @@ A bundle is `{"actions": [...], "witnesses": [...]}`. Each witness is
 checked on this computer first, then sent as the proof of a claim naming
 the validator. An action's arguments are packed from the service's schema:
 for a service deployed as a folder, name the schema file with
-`ETH_RELAYER_SCHEMAS=ethrelay=<folder>/server/service.schema.json`.
+`ETH_RELAYER_SCHEMAS=ethrelay=<folder>/server/ethrelay.schema.json`.
 
 ## What does not fit the shape yet
 

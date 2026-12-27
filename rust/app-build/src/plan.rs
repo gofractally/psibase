@@ -11,9 +11,13 @@ pub fn plan(app: &App) -> String {
     let mut say = |name: &str, text: String| {
         out.push_str(&format!("{name:<10}{text}\n"));
     };
-    match &app.account {
-        Some(account) => say("app", format!("the account {account}")),
-        None => say("app", "no account of its own (pages only)".to_string()),
+    match (&app.account, &app.name) {
+        (Some(account), Some(name)) => say(
+            "app",
+            format!("the account {account}; the project is named {name}"),
+        ),
+        (Some(account), None) => say("app", format!("the account {account}")),
+        (None, _) => say("app", "no account of its own (pages only)".to_string()),
     }
 
     for unit in &app.units {
@@ -38,7 +42,7 @@ pub fn plan(app: &App) -> String {
                 }
             }
         }
-        let file = unit.role.file();
+        let file = app.file(unit.role);
         let becomes = match unit.role.code_of() {
             Some(sub) => format!(
                 "{file} (the code of {}{sub}), with {} beside it",

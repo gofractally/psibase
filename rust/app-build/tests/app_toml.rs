@@ -60,38 +60,28 @@ mod real_projects {
     #[test]
     fn todo_has_every_part_in_its_usual_place() {
         let app = real("examples/todo");
-        let parts: Vec<(Role, &str, &Language, String)> = app
+        let parts: Vec<(Role, &str, &Language)> = app
             .units
             .iter()
-            .map(|u| (u.role, u.source.as_str(), &u.language, u.role.file()))
+            .map(|u| (u.role, u.source.as_str(), &u.language))
             .collect();
         assert_eq!(
             parts,
             vec![
-                (
-                    Role::Service,
-                    "service",
-                    &rust("todo-service"),
-                    "server/service.wasm".to_string()
-                ),
-                (
-                    Role::Query,
-                    "query",
-                    &rust("todo-query"),
-                    "server/query.wasm".to_string()
-                ),
-                (
-                    Role::Plugin,
-                    "client-plugin",
-                    &rust("todo-client-plugin"),
-                    "client/client-plugin.wasm.br".to_string()
-                ),
-                (
-                    Role::Cli,
-                    "cli",
-                    &rust("todo-cli"),
-                    "cli/cli.wasm.br".to_string()
-                ),
+                (Role::Service, "service", &rust("todo-service")),
+                (Role::Query, "query", &rust("todo-query")),
+                (Role::Plugin, "client-plugin", &rust("todo-client-plugin")),
+                (Role::Cli, "cli", &rust("todo-cli")),
+            ]
+        );
+        // THE CODE FILES ARE NAMED FOR THE PROJECT, then their kind. The
+        // project's name is the account's, since the description says no
+        // other.
+        assert_eq!(
+            app.code(),
+            [
+                ("server/todo.wasm".to_string(), String::new()),
+                ("server/todo-query.wasm".to_string(), "+1".to_string())
             ]
         );
         let pages = app.pages.as_ref().unwrap();
@@ -120,8 +110,10 @@ mod real_projects {
         for line in [
             "app       the account todo\n",
             "service   Rust: the crate todo-service, in service/\n",
-            "          becomes server/query.wasm (the code of todo+1), with server/query.schema.json beside it\n",
+            "          becomes server/todo.wasm (the code of todo), with server/todo.schema.json beside it\n",
+            "          becomes server/todo-query.wasm (the code of todo+1), with server/todo-query.schema.json beside it\n",
             "          becomes client/client-plugin.wasm.br (compressed)\n",
+            "          becomes cli/cli.wasm.br (compressed)\n",
             "pages     site/, built there by: npm run --silent build\n",
             "          its output site/dist/ becomes site/\n",
             "needs     accounts: the accounts that own lists\n",
@@ -152,7 +144,7 @@ mod real_projects {
         assert_eq!(service.own_headers, None);
         assert_eq!(
             app.code(),
-            [("server/service.wasm".to_string(), String::new())]
+            [("server/auth-any.wasm".to_string(), String::new())]
         );
         assert_eq!(needs(&app), [("ipfs", true), ("setcode", true)]);
         assert_eq!(app.dependencies[0].reason, "keeps the app's folder");
@@ -306,8 +298,8 @@ mod real_projects {
         assert_eq!(
             app.code(),
             [
-                ("server/service.wasm".to_string(), String::new()),
-                ("server/query.wasm".to_string(), "+1".to_string())
+                ("server/auth-delg.wasm".to_string(), String::new()),
+                ("server/auth-delg-query.wasm".to_string(), "+1".to_string())
             ]
         );
         let pages = app.pages.as_ref().unwrap();
@@ -390,7 +382,7 @@ mod refused_descriptions {
     fn a_table_that_is_not_known() {
         assert_eq!(
             refused("unknown-table", "account = \"x\"\n[service]\n[sevice]\n", &[CRATE]),
-            "app.toml line 3: `sevice` is not something an app.toml says. What it can say: account, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [lib.NAME], [dependencies]"
+            "app.toml line 3: `sevice` is not something an app.toml says. What it can say: account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [lib.NAME], [dependencies]"
         );
     }
 
@@ -792,6 +784,78 @@ mod refused_descriptions {
             "{said}"
         );
     }
+
+    /// The project's name is one word that can be part of a file's name.
+    #[test]
+    fn a_name_that_is_not_a_projects_name() {
+        for (case, name) in [
+            "\"\"", "\"A\"", "\"a b\"", "\"a/b\"", "\"-a\"", "\"a-\"", "\"..\"", "\"a.b\"", "7",
+            "[\"a\"]",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                refused(
+                    &format!("bad-name-{case}"),
+                    &format!("account = \"x\"\nname = {name}\n[service]\n"),
+                    &[CRATE]
+                ),
+                "app.toml line 2: `name` is the project's name in quotes: small letters, digits and hyphens, not beginning or ending with a hyphen (name = \"auth-any-cpp\")",
+                "{name}"
+            );
+        }
+    }
+
+    /// A name names the code files: an app with no code has none to name.
+    #[test]
+    fn a_name_where_nothing_is_code() {
+        assert_eq!(
+            refused("name-no-code", "name = \"x\"\n[pages]\n", &[("site/index.html", "")]),
+            "app.toml line 1: `name` names the app's code files, and this app has no code. Take the line out"
+        );
+    }
+
+    /// Where no name is written the account's is the project's, and is
+    /// held to what a file's name can be.
+    #[test]
+    fn an_account_that_cannot_name_a_file() {
+        for (case, account) in ["My App", "../x", "a/b", "-a"].iter().enumerate() {
+            assert_eq!(
+                refused(
+                    &format!("bad-account-{case}"),
+                    &format!("account = \"{account}\"\n[service]\n"),
+                    &[CRATE]
+                ),
+                format!("app.toml line 1: the app's code files are named for its account, and `{account}` cannot be part of a file's name: small letters, digits and hyphens, not beginning or ending with a hyphen")
+            );
+        }
+    }
+
+    /// `server/nodelocal.wasm` is the file of the part that runs on a
+    /// node: no project's own code takes its place.
+    #[test]
+    fn a_project_named_as_the_part_that_runs_on_a_node() {
+        let said = |line: usize| {
+            format!("app.toml line {line}: the project cannot be named `nodelocal`: server/nodelocal.wasm is the file of the part that runs on a node. Say another name for the project: name = \"...\"")
+        };
+        assert_eq!(
+            refused(
+                "named-nodelocal-account",
+                "account = \"nodelocal\"\n[service]\n",
+                &[CRATE]
+            ),
+            said(1)
+        );
+        assert_eq!(
+            refused(
+                "named-nodelocal-name",
+                "account = \"x\"\nname = \"nodelocal\"\n[service]\n",
+                &[CRATE]
+            ),
+            said(2)
+        );
+    }
 }
 
 mod taken_descriptions {
@@ -906,47 +970,31 @@ mod taken_descriptions {
                 ("nodelocal/n.cpp", ""),
             ],
         );
-        let parts: Vec<(String, &str, String)> = app
+        let parts: Vec<(String, &str)> = app
             .units
             .iter()
-            .map(|u| (u.role.table(), u.source.as_str(), u.role.file()))
+            .map(|u| (u.role.table(), u.source.as_str()))
             .collect();
         assert_eq!(
             parts,
             vec![
-                (
-                    "service".to_string(),
-                    "service",
-                    "server/service.wasm".to_string()
-                ),
-                (
-                    "index.1".to_string(),
-                    "index1",
-                    "server/index1.wasm".to_string()
-                ),
-                (
-                    "index.2".to_string(),
-                    "index2",
-                    "server/index2.wasm".to_string()
-                ),
-                (
-                    "validate".to_string(),
-                    "validate",
-                    "server/validate.wasm".to_string()
-                ),
-                (
-                    "nodelocal".to_string(),
-                    "nodelocal",
-                    "server/nodelocal.wasm".to_string()
-                ),
+                ("service".to_string(), "service"),
+                ("index.1".to_string(), "index1"),
+                ("index.2".to_string(), "index2"),
+                ("validate".to_string(), "validate"),
+                ("nodelocal".to_string(), "nodelocal"),
             ]
         );
-        // The node-local service is carried and is nobody's code.
+        // The node-local service is carried under its one name and is
+        // nobody's code; every other is named for the project.
+        assert!(app_build::plan(&app).contains(
+            "          becomes server/nodelocal.wasm (runs on a node; a deploy never installs it)\n"
+        ));
         let code: Vec<(String, String)> = [
-            ("server/service.wasm", ""),
-            ("server/index1.wasm", "+2"),
-            ("server/index2.wasm", "+3"),
-            ("server/validate.wasm", "+255"),
+            ("server/x.wasm", ""),
+            ("server/x-index1.wasm", "+2"),
+            ("server/x-index2.wasm", "+3"),
+            ("server/x-validate.wasm", "+255"),
         ]
         .iter()
         .map(|(file, sub)| (file.to_string(), sub.to_string()))
@@ -1003,5 +1051,52 @@ mod taken_descriptions {
         assert!(
             app_build::manifest(&app).contains("\"reason\": \"moves \\\"x\\\" tokens\\\\now\"\n")
         );
+    }
+
+    /// Every account's name can be part of a file's name, one that begins
+    /// with a digit too.
+    #[test]
+    fn an_account_that_begins_with_a_digit() {
+        let app = taken("digit-first", "account = \"4you\"\n[service]\n", &[CRATE]);
+        assert_eq!(
+            app.code(),
+            [("server/4you.wasm".to_string(), String::new())]
+        );
+    }
+
+    /// A project names its code files after itself. Its name is the
+    /// account's unless it says another, which a second implementation of
+    /// one account's service does: the two projects' files then differ in
+    /// name as they do in bytes. The account is said by `psibase.json`,
+    /// which names each file with the account it is the code of.
+    #[test]
+    fn a_project_with_a_name_of_its_own() {
+        let app = taken(
+            "own-name",
+            "account = \"auth-any\"\nname = \"auth-any-cpp\"\n[service]\n[query]\n",
+            &[CPP, ("query/q.cpp", "")],
+        );
+        assert_eq!(app.account.as_deref(), Some("auth-any"));
+        assert_eq!(
+            app.code(),
+            [
+                ("server/auth-any-cpp.wasm".to_string(), String::new()),
+                (
+                    "server/auth-any-cpp-query.wasm".to_string(),
+                    "+1".to_string()
+                )
+            ]
+        );
+        let plan = app_build::plan(&app);
+        for line in [
+            "app       the account auth-any; the project is named auth-any-cpp\n",
+            "          becomes server/auth-any-cpp.wasm (the code of auth-any), with server/auth-any-cpp.schema.json beside it\n",
+            "          becomes server/auth-any-cpp-query.wasm (the code of auth-any+1), with server/auth-any-cpp-query.schema.json beside it\n",
+        ] {
+            assert!(plan.contains(line), "the plan has no line {line:?}:\n{plan}");
+        }
+        assert!(app_build::manifest(&app).starts_with(
+            "{\n    \"account\": \"auth-any\",\n    \"code\": {\n        \"server/auth-any-cpp.wasm\": \"\",\n        \"server/auth-any-cpp-query.wasm\": \"+1\"\n    },\n"
+        ));
     }
 }
