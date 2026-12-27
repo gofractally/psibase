@@ -1398,7 +1398,11 @@ mod tests {
             // 40,740,174 charged: the count, one setup, two pages
             (run(39_240_174, 1, 2), parts(51_500_000, 1, 2), 53_000_000),
             // 197,547,153 charged
-            (run(196_047_153, 1, 2), parts(255_500_000, 1, 2), 257_000_000),
+            (
+                run(196_047_153, 1, 2),
+                parts(255_500_000, 1, 2),
+                257_000_000,
+            ),
             // Two codes called and three pages: 43,750,000 charged
             (run(41_000_000, 2, 3), parts(54_250_000, 2, 3), 57_000_000),
         ];
@@ -1419,8 +1423,7 @@ mod tests {
                     limit: 1 << 34,
                     setup,
                 };
-                let under =
-                    need.units + need.called * setup + need.pages * claim_gas::page(setup);
+                let under = need.units + need.called * setup + need.pages * claim_gas::page(setup);
                 assert_eq!(need.under(pair), under, "{run:?}: {setup}");
                 assert!(under as u128 >= run.used(pair), "{run:?}: {setup}");
             }
