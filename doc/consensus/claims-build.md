@@ -5712,10 +5712,11 @@ other chain, one call for each, all to one other code. In that shape, with the s
 checker of secp256k1 signatures behind a checker written for the test
 (`the_relays_shape_is_checked_once_on_a_worker_in_a_block_a_node_makes` and
 `..._is_given`, on one x86-64 Linux machine), a claim of 3 signatures counted
-17,442,621 units and one of 15 counted 87,170,565: a node
+39,240,174 units and one of 15 counted 196,047,153 under the weights of 4.1 (17,442,621
+and 87,170,565 as the test stood before those weights): a node
 that holds no token makes that run where the transaction is checked for a block (0.7 ms
 and 3.0 ms there, the modules loaded), and the node that made the pre-check makes none
-(0.03 ms for either). THE TWO COUNTS AND THE TIMES WERE MEASURED ONCE AND ARE ASSERTED
+(0.04 ms for either). THE TWO COUNTS AND THE TIMES WERE MEASURED ONCE AND ARE ASSERTED
 NOWHERE: the test prints them. What it asserts is that the node with the token makes no
 run, that both nodes leave the same, and that each call is a whole check of a signature
 (what one direct check counts, within a twentieth). The relay's own module was not run:
