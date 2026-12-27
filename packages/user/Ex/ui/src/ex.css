@@ -220,9 +220,12 @@ th:first-child,td:first-child{text-align:left;padding-left:12px}
 td.act{padding-right:4px;width:1%}
 #acct td,#acct th{padding-left:7px;padding-right:7px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
 td.act .mini{padding:0 7px}
-/* A row's press that is drawn off (a stop that waits on another device: its Cancel), and why, under it. */
+/* A row's press that is drawn off (a stop that waits on another device: its Cancel). WHY IS A LINE OF ITS OWN UNDER THE
+   ROW (`tr.under`; no rule between the two), ending where the row's press ends: in the row's last cell the sentence
+   made that column, and so the list, wider than its pane, or broke at every word. */
 td.act .mini:disabled{color:var(--ink3);cursor:not-allowed}
-td.act .l2{margin:0 7px 4px;font-size:11.5px;font-weight:400;color:var(--ink3)}
+tr:has(+tr.under) td{border-bottom:0}
+#acct tr.under td{height:auto;padding:0 11px 8px;text-align:right;white-space:normal;font-size:11.5px;color:var(--ink3)}
 .l2{display:block;margin-top:2px} .show-n{display:none}
 /* THE PAST TRADES' THREE COLUMNS ARE THE SAME IN EVERY ROW AND IN THE HEADING: each row is a grid of its own, and a
    column that gave way to its text (a share of the width at the least as wide as what it says) made that row's
@@ -232,6 +235,8 @@ td.act .l2{margin:0 7px 4px;font-size:11.5px;font-weight:400;color:var(--ink3)}
 #trades .cols,.tr{grid-template-columns:minmax(0,1.21fr) minmax(0,1fr) minmax(0,1.04fr)} .tr span{white-space:nowrap}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2);white-space:nowrap}
 .tag.long{white-space:normal;border-radius:10px;text-align:left}
+/* (words of such a tag that stay on one line: "On another" of "On another device", which is two lines and never three) */
+.tag .nb{white-space:nowrap}
 /* An open order's row that is tight (a kind's tag by the name, and "Cancelling" or a long price beside it): the tag goes under the market's name, and the table stays as wide as its pane. */
 @media (min-width:701px){ #acct tr[data-mark]>td:first-child{white-space:normal} #acct tr[data-mark]>td:first-child>.pairname{white-space:nowrap} }
 .tag.wait{background:var(--warn-soft);color:var(--warn)}
@@ -245,7 +250,9 @@ td.act .l2{margin:0 7px 4px;font-size:11.5px;font-weight:400;color:var(--ink3)}
 /* THE ONE QUESTION'S BUTTON ("Send without asking") and, after a question not answered yes, where the switch is changed, under it:
    at the left of the open orders' toolbar; in the stop form a line of the lines, flush with their text. */
 .allow{display:flex;flex-direction:column;align-items:flex-start}
-.allow .l2{margin:-8px 0 8px;padding:0 10px;font-size:11.5px;color:var(--ink3)}
+/* (the line begins inside the button's box, which is 44 px high around its words: it is drawn OVER that box, on touch
+   too, where every control is laid over what is not one and a button's ground would cover the line's upper half) */
+.allow .l2{position:relative;margin:-8px 0 8px;padding:0 10px;font-size:11.5px;color:var(--ink3)}
 .toolbar .allow{margin-right:auto}
 .sum .note .allow{margin-left:-10px}
 .pool{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:14px 12px}
@@ -326,7 +333,7 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   td,th{padding-left:8px;padding-right:8px}
   .hide-n{display:none} .show-n{display:block}
   #acct td,#acct th{padding-left:5px;padding-right:5px} #acct th:first-child,#acct td:first-child{padding-left:10px}
-  td.act .mini{padding:0 6px}
+  td.act .mini{padding:0 6px} #acct tr.under td{padding-right:10px}
 }
 
 /* ---- added to the mock's rules ---- */
@@ -573,6 +580,13 @@ dialog.wide #dmsg::before{content:"";position:absolute;inset:-3px -12px auto;hei
    in another column of these tables has the width of a short name; a wider window gives it more. */
 #acct td.tk{max-width:0;width:23%;overflow:hidden;white-space:normal} #acct td.tk.most{width:45%}
 @media (max-width:700px){ #acct td.tk,#acct td.tk.most{width:100%} }
+/* IN THE OPEN ORDERS (`table.ords`, the wide page) WHAT GIVES WAY TO A MARKET'S NAMES, IN THIS ORDER: the other columns
+   go to their least (a tag of several words takes a second line, `.tag.long`; a stop's sentence breaks where it must;
+   a figure never does); then a LONG name of the market is cut with "…", down to its coin and a letter; and only then
+   its SHORT names (token.tsx `short`) are cut too: "B…/U…" names no market. The list is never wider than its pane for
+   a name: a row's Cancel in view comes before a whole name. (A long name's token takes all of the shrinking while it
+   has any to give: its share against a short name's is a million to one, which is nothing of a pixel.) */
+@media (min-width:701px){ #acct table.ords td.tk .pair>.tok:has(>.nm:not(.short)){flex-shrink:1000000;min-width:2.7em} }
 /* (where a token is pressed over 44 px, its box reaches past this column above and below, on a wide page that is touched: a
    name too long for the column is cut at the column's sides only; so is the line that reads the pool's charts) */
 @media (pointer:coarse),(max-width:700px){ @supports (overflow:clip){ #acct td.tk,#acct.poolpane>#poolread{overflow-x:clip;overflow-y:visible} } }
