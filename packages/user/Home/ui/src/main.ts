@@ -86,7 +86,7 @@ import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, key
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, emptyDesk, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, mayAsk, asksBlocking, asksAllowing, goneApps } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -190,7 +190,7 @@ const keys = keyRound({
 window.addEventListener("pageshow", (event) => {
     if (event.persisted) keys.shown();
 });
-let desk: Desk = { open: [], routes: {} };
+let desk: Desk = emptyDesk();
 /**
  * THE ROLES ENTERED (roles-core.ts), outermost first; empty: the person acts as themselves. The account in use is
  * the last. Everything about roles is asked of the one hooks module (roles-hooks.ts).
@@ -518,7 +518,7 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
     // (The camera and microphone only for an app the account lets have them: desk.ts `frameAllow`. Read as the frame
     // is made: a change of the setting holds from the next time the app's frame is made.)
-    frame.setAttribute("allow", frameAllow(settings?.get(), app));
+    frame.setAttribute("allow", frameAllow(settingsNow(), app));
     frame.dataset.app = app;
     // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO WITH THE WORD OF ITS LOAD (dock.css; slot.ts): a page takes the
     // person's scheme as its library starts, and until then its box could be the other scheme's inside this
@@ -657,7 +657,7 @@ const peer = peerRouter({
     },
     serves: (app) => apart === undefined && isListed(app),
     // (Only an app in the account's own dock: one it removed, or never added, reaches nobody while closed.)
-    reachClosed: () => (peerReady() ? apps.map((a) => a.app).filter((app) => mayReachClosed(settings?.get(), app)) : []),
+    reachClosed: () => (peerReady() ? apps.map((a) => a.app).filter((app) => mayReachClosed(settingsNow(), app)) : []),
     // THE ACCOUNT'S CONTACTS are on its device, kept by the Contacts app's plugin: asked as that app's view, through
     // the one supervisor, as the bar's figures are (the dock's hooks). An account without the app has no contacts here.
     isContact: (other) => (carry && isListed(CONTACTS_APP) ? hooks.isContact(other) : always(false)),
@@ -1589,13 +1589,13 @@ const dropOnTop = (gone: (app: string) => boolean) => {
  * WHAT GOES NOW, by what the dock keeps and what it knows (what-goes.ts `whatGoes`, where the rule is tested without a
  * page; gofractally/psibase#3428): the blocks, the bar's offer and line, what the desk keeps, the frames, and what is
  * on top of the stage. ONLY WHAT THE DOCK KNOWS IT MAY NOT FRAME; what it does not know of yet stays until its answer
- * is kept (`settle`).
+ * is kept (`settle`). AND WHAT THE ACCOUNT ALLOWED AN APP THAT IS NOT IN ITS LIST (gofractally/psibase#3494).
  */
 const goesNow = (): Goes =>
     whatGoes(
         {
             storeSaid: dockRead,
-            blocked: Object.keys(asksNow() ?? {}),
+            ...dropped.named(settings?.get()),
             offer: offer?.askerApp,
             refused,
             open: desk.open,
@@ -1618,7 +1618,7 @@ const settle = () => {
     if (!goes.frames.length && !goes.desk.length && !goes.front && !goes.blocks.length && !goes.offer && !goes.refused) return;
     dropGone();
     if (refused && goesNow().refused) refused = undefined;
-    dropAsks();
+    dropAppSettings();
     drawDesktop();
     draw();
 };
@@ -1713,7 +1713,7 @@ const dockSaid = (cards: StoreCard[]) => {
     peer.sync();
     // (The app an approval was refused for is installed now, or the app that asked is gone: nothing to say.)
     if (refused && goesNow().refused) refused = undefined;
-    dropAsks();
+    dropAppSettings();
     // (A BLOCK ON AN APP OUTSIDE THE LIST waits for the chain's word on its account, which nobody else asks for: the
     // dock asks now, once for an app and a load. No block outside the list, no request. what-goes.ts `blockAsker`.)
     void blocksAsked.run(Object.keys(asksNow() ?? {}));
@@ -2897,12 +2897,16 @@ const takeSettings = () => {
         if (settings !== mine || who !== as) return;
         keepPreferences(as, { appearance: now.appearance });
         tellPreferences();
+        // (What the file keeps for an app that is not in the account's list goes as at a reading of the list.)
+        dropAppSettings();
         // (Which apps may reach the account while closed may have come from its file.)
         peer.sync();
         draw();
         drawDesktop();
     });
-    readAsksGone(as);
+    dropped.read();
+    // (And what these settings keep for an app that is not in the list, where the list is known: a role's are opened with it read.)
+    dropAppSettings();
     const now = mine.get();
     keepPreferences(who, { appearance: now.appearance });
 };
@@ -3461,7 +3465,7 @@ const introPanel = (): (Node | string)[] => [
 
 /** "MAY REACH ME WHEN CLOSED", for each app that could: those the account decided and those whose page asked to be present (no app is on by default). */
 const reachRows = (): Node[] => {
-    const now = settings?.get();
+    const now = settingsNow();
     const named = [...new Set([...REACH_DEFAULT, ...Object.keys(now?.reach ?? {}), ...peer.seen()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
@@ -3479,7 +3483,7 @@ const reachRows = (): Node[] => {
  * to be present at the introducer (an app that reaches people is the kind that calls). No app is on by default.
  */
 const mediaRows = (): Node[] => {
-    const now = settings?.get();
+    const now = settingsNow();
     const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {}), ...peer.seen()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
@@ -3740,8 +3744,8 @@ document.addEventListener("click", (event) => {
             // for the app, or not, from now.
             const app = t.dataset.app;
             if (!who || !settings || !app || !isApp(app)) return;
-            const now = settings.get();
-            putSettings({ reach: { ...now.reach, [app]: !mayReachClosed(now, app) } });
+            const now = settingsNow();
+            putSettings({ reach: { ...now?.reach, [app]: !mayReachClosed(now, app) } });
             peer.sync();
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="reach"][data-app="${app}"]`)?.focus();
@@ -3770,8 +3774,8 @@ document.addEventListener("click", (event) => {
             // THE ACCOUNT SAYS WHETHER AN APP'S FRAME MAY ASK FOR THE CAMERA AND MICROPHONE: one of its settings.
             const app = t.dataset.app;
             if (!who || !settings || !app || !isApp(app)) return;
-            const now = settings.get();
-            putSettings({ media: { ...now.media, [app]: !mayUseMedia(now, app) } });
+            const now = settingsNow();
+            putSettings({ media: { ...now?.media, [app]: !mayUseMedia(now, app) } });
             drawPanels();
             return void document.querySelector<HTMLElement>(`#settings [data-do="media"][data-app="${app}"]`)?.focus();
         }
@@ -5051,44 +5055,26 @@ let offer: { askerApp: string } | undefined;
  */
 const askedAt = new Map<string, number>();
 /**
- * A BLOCK DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING. When the account's list was read and a
- * blocked app is not in it, the block is dropped HERE (this page's memory and a note on this device, `ASKS_GONE_KEY`)
- * and holds at once (`asksNow`). The account's settings file is not written for it: writing is a transaction of the
- * account's, and the person pressed nothing. The drop rides the next settings write the person causes
- * (`putSettings`), and the note is then cleared. (Removed and added again on another device between two reads here:
- * this device never saw it gone, and the block stays.)
+ * WHAT THE ACCOUNT ALLOWED OR REFUSED AN APP DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING (desk.ts
+ * `goneApps`, where the way is tested without a page; gofractally/psibase#3494, #3428). That the app may reach the
+ * account while closed and may use the camera and microphone go once the store has said the list and the app is not
+ * in it; a block of its requests, once the dock knows it may not frame the app. Dropped HERE (this page's memory and a
+ * note on this device), holding at once (`settingsNow`); the account's settings file is not written for it: writing
+ * is a transaction of the account's, and the person pressed nothing. The drop rides the next settings write the
+ * person causes (`putSettings`), and the note is then cleared. (Removed and added again on another device between
+ * two reads here: this device never saw it gone, and what it kept for the app stays.)
  */
-const asksGone = new Set<string>();
-const ASKS_GONE_KEY = (account: string) => `home.asks.gone.v1.${account}`;
-const keepAsksGone = () => {
-    if (!who) return;
-    try {
-        if (asksGone.size) localStorage.setItem(ASKS_GONE_KEY(who), JSON.stringify([...asksGone]));
-        else localStorage.removeItem(ASKS_GONE_KEY(who));
-    } catch {
-        // Not kept: the drop holds for this page.
-    }
-};
-/** The note of this device, read when the account's settings are opened. */
-const readAsksGone = (account: string) => {
-    asksGone.clear();
-    try {
-        const kept: unknown = JSON.parse(localStorage.getItem(ASKS_GONE_KEY(account)) ?? "[]");
-        if (Array.isArray(kept)) for (const app of kept) if (isApp(app)) asksGone.add(app);
-    } catch {
-        // Nothing kept.
-    }
-};
-/** Which apps are blocked NOW: the account's setting without the blocks dropped here. */
-const asksNow = (): Record<string, boolean> | undefined => asksWithout(settings?.get().asks, asksGone);
-const dropAsks = () => {
-    // (ONLY FOR AN APP THE DOCK KNOWS IT MAY NOT FRAME, `goesNow`: one it does not know of yet keeps its block, and
-    // the offer about it stays, until the answer is kept. gofractally/psibase#3428.)
+const dropped = goneApps({ account: () => who, store: () => localStorage });
+/** THE ACCOUNT'S SETTINGS AS THEY HOLD NOW: without what was dropped here. What an app may do is read of this, never of the settings themselves. */
+const settingsNow = (): HomeSettings | undefined => dropped.now(settings?.get());
+/** Which apps are blocked NOW. */
+const asksNow = (): Record<string, boolean> | undefined => settingsNow()?.asks;
+const dropAppSettings = () => {
+    // (A BLOCK ONLY FOR AN APP THE DOCK KNOWS IT MAY NOT FRAME, `goesNow`: one it does not know of yet keeps its block,
+    // and the offer about it stays, until the answer is kept. gofractally/psibase#3428.)
     const goes = goesNow();
     if (offer && goes.offer) offer = undefined;
-    const before = asksGone.size;
-    for (const app of goes.blocks) asksGone.add(app);
-    if (asksGone.size !== before) keepAsksGone();
+    dropped.drop(goes);
 };
 /**
  * A SETTINGS WRITE THE PERSON CAUSED (a press): what was dropped here rides in it. THE STARS OF BEFORE ARE NEVER
@@ -5097,9 +5083,7 @@ const dropAsks = () => {
  */
 const putSettings = (values: Partial<HomeSettings>) => {
     if (!settings) return;
-    const riding = asksGone.size ? { asks: asksNow() ?? {} } : {};
-    asksGone.clear();
-    keepAsksGone();
+    const riding = dropped.riding(settings.get());
     settings.set(withoutStars({ ...riding, ...values }));
 };
 /** What an app asked for and the person has not answered yet. */
@@ -5446,7 +5430,7 @@ const start = (account_: string | null) => {
     drawUnpublished();
     // (The note that this device cannot sign was the account's before: it is not this one's.)
     keys.forget();
-    desk = who ? deskOf(stored, who) : { open: [], routes: {} };
+    desk = who ? deskOf(stored, who) : emptyDesk();
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
     // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
@@ -5836,7 +5820,7 @@ const onDevice = (user: string) => {
     fuelNow: () => (carry ? asked(hooks.fuel) : Promise.resolve(null)),
     /** The introducer: what is held for apps that are not open, which apps may reach the account while closed, and what the account's connection has cost so far. */
     get peer() {
-        return { held: peer.held(), reach: apps.map((a) => a.app).filter((app) => mayReachClosed(settings?.get(), app)), seen: peer.seen(), cost: peer.cost() ?? null };
+        return { held: peer.held(), reach: apps.map((a) => a.app).filter((app) => mayReachClosed(settingsNow(), app)), seen: peer.seen(), cost: peer.cost() ?? null };
     },
     /** The settings file read again now (as coming back to the page does). */
     syncSettings: () => syncSettings(),
