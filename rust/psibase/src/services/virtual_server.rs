@@ -79,9 +79,12 @@
 //! - `transact::getBillingService() -> Option<AccountNumber>`: anybody
 //!   may ask.
 //! - `cpu-limit::setCpuLimit(limit_ns: Option<u64>)`, in the run mode
-//!   `rpc`: the run limit of the transaction it is asked about
-//!   (`setBillableAcc`). `cpu-limit` takes it from the name `vserver`
-//!   alone today.
+//!   `rpc`: another run limit for the transaction it is asked about
+//!   (`setBillableAcc`), in the place of the default that `transact`
+//!   armed for it (`transact::getRunLimit`: 200 ms until `transact` sets
+//!   another; gofractally/psibase#3471). The limit set last holds,
+//!   longer or shorter, and none leaves the default. `cpu-limit` takes a
+//!   limit from the service that is named, and from nobody else.
 
 use async_graphql::SimpleObject;
 

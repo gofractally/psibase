@@ -350,6 +350,20 @@ namespace SystemService
    using SnapshotInfoTable = psibase::Table<SnapshotInfo, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SnapshotInfoTable)
 
+   // THE DEFAULT RUN LIMIT (gofractally/psibase#3471). The one row holds
+   // the time, in nanoseconds, that this service gives the run of a
+   // transaction whose authority it checks, until the billing service sets
+   // another for it. NO ROW IS THE STARTING VALUE of the code
+   // (`Transact::defaultRunLimitNs`). Only `setRunLimit` writes the row,
+   // and only this account sends it.
+   struct RunLimit
+   {
+      std::uint64_t nanoseconds;
+   };
+   PSIO_REFLECT(RunLimit, nanoseconds)
+   using RunLimitTable = psibase::Table<RunLimit, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(RunLimitTable)
+
    /// All transactions enter the chain through this service
    ///
    /// This privileged service dispatches top-level actions to other
@@ -374,7 +388,13 @@ namespace SystemService
                                             AppliedTrxTable,
                                             CallbacksTable,
                                             EventIndexerTable,
-                                            SnapshotInfoTable>;
+                                            SnapshotInfoTable,
+                                            RunLimitTable>;
+
+      /// The default run limit where the row is absent: 200 ms
+      static constexpr std::uint64_t defaultRunLimitNs = 200'000'000;
+      /// The least the row may be set to: 50 ms
+      static constexpr std::uint64_t leastRunLimitNs = 50'000'000;
 
       /// This action enables the boot procedure to be split across multiple blocks
       ///
@@ -551,6 +571,30 @@ namespace SystemService
       /// The service that bills, if one is set
       std::optional<psibase::AccountNumber> getBillingService();
 
+      /// Sets the default run limit, in nanoseconds
+      /// (gofractally/psibase#3471).
+      ///
+      /// THE DEFAULT RUN LIMIT is the time the run of a transaction is
+      /// given. This service arms it (the host call `setMaxCpuTime`, which
+      /// costs a block nothing) for every transaction whose authority it
+      /// checks, before that check, with or without a billing service: not
+      /// for the transactions of a chain's first block, nor for the node's
+      /// own transaction at the start of a block. A billing service that
+      /// is named (`setBillingService`) may set another limit for the
+      /// transaction it is asked about (`CpuLimit::setCpuLimit`), longer
+      /// or shorter; the limit set last holds.
+      ///
+      /// It is 200,000,000 (200 ms) until this is sent. The sender must be
+      /// `transact` itself. A limit under 50,000,000 (50 ms) is refused:
+      /// the transaction that sets it again runs under it too.
+      ///
+      /// The limit acts only where a block is being produced and is no
+      /// rule of blocks: a node that applies a block applies none.
+      void setRunLimit(std::uint64_t nanoseconds);
+
+      /// The default run limit, in nanoseconds
+      std::uint64_t getRunLimit();
+
       /// Marks what is stored from here on as the system's own, not the
       /// transaction's payer's (`enable`), until it is called again with
       /// `false` or the transaction's last action returns
@@ -628,6 +672,8 @@ namespace SystemService
                 method(checkFirstAuth, id, transaction),
                 method(setBillingService, service),
                 method(getBillingService),
+                method(setRunLimit, nanoseconds),
+                method(getRunLimit),
                 method(systemWrite, enable),
                 method(setWork, work),
                 method(getTransaction),

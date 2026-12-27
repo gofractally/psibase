@@ -367,6 +367,36 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets the default run limit, in nanoseconds
+    /// (gofractally/psibase#3471).
+    ///
+    /// THE DEFAULT RUN LIMIT is the time the run of a transaction is
+    /// given. This service arms it (the host call `setMaxCpuTime`, which
+    /// costs a block nothing) for every transaction whose authority it
+    /// checks, before that check, with or without a billing service: not
+    /// for the transactions of a chain's first block, nor for the node's
+    /// own transaction at the start of a block. A billing service that is
+    /// named (`setBillingService`) may set another limit for the
+    /// transaction it is asked about (`cpu-limit::setCpuLimit`), longer or
+    /// shorter; the limit set last holds.
+    ///
+    /// It is 200,000,000 (200 ms) until this is sent. The sender must be
+    /// `transact` itself. A limit under 50,000,000 (50 ms) is refused:
+    /// the transaction that sets it again runs under it too.
+    ///
+    /// The limit acts only where a block is being produced and is no rule
+    /// of blocks: a node that applies a block applies none.
+    #[action]
+    fn setRunLimit(nanoseconds: u64) {
+        unimplemented!()
+    }
+
+    /// The default run limit, in nanoseconds
+    #[action]
+    fn getRunLimit() -> u64 {
+        unimplemented!()
+    }
+
     /// Marks what is stored from here on as the system's own, not the
     /// transaction's payer's (`enable`), until it is called again with
     /// `false` or the transaction's last action returns

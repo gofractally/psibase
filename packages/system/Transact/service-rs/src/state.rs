@@ -201,6 +201,50 @@ pub fn billing() -> Option<virtual_server::Actions<ServiceCaller>> {
     billing_service().map(virtual_server::Wrapper::call_to)
 }
 
+// ---------------------------------------------------------------------
+// THE DEFAULT RUN LIMIT (gofractally/psibase#3471): the time the run of a
+// transaction is given, with or without a billing service.
+//
+// THE LIMIT ACTS ONLY WHERE A BLOCK IS BEING PRODUCED, AND IS NO RULE OF
+// BLOCKS. It is handed to the node with the host call `setMaxCpuTime`
+// (the node's `set_max_cpu_time`), which ends a run that is over it only
+// on a node that is producing the block (or running a trial or a query);
+// a node that applies a block applies no limit, whatever the block's
+// transactions took where it was made.
+//
+// THIS SERVICE MAKES THE HOST CALL ITSELF (it is privileged) and asks no
+// service for it. A call of `cpu-limit` is a call in another run mode,
+// and the answer of every such call is recorded in the block
+// (doc/consensus/block-sections.md, section 1): the default would then be
+// one more call and one more recorded item for every transaction of every
+// chain. So it costs a block nothing, and no trace shows it.
+
+/// The limit where the row is absent: 200 ms.
+pub const DEFAULT_RUN_LIMIT_NS: u64 = 200_000_000;
+/// The least the row may be set to: 50 ms.
+pub const LEAST_RUN_LIMIT_NS: u64 = 50_000_000;
+pub const RUN_LIMIT_UNDER_THE_LEAST: &str = "the default run limit is at least 50 ms";
+
+/// The default run limit, in nanoseconds: the row's, or the starting
+/// value. One row read.
+pub fn run_limit() -> u64 {
+    RunLimitTable::read()
+        .get_index_pk()
+        .get(&())
+        .map_or(DEFAULT_RUN_LIMIT_NS, |row| row.nanoseconds)
+}
+
+/// ARMS THE DEFAULT for the transaction being run. For every transaction
+/// whose authority is checked, before that check. NOT for the
+/// transactions of a chain's first block, where an install may be long,
+/// and NOT for the node's own transaction at the start of a block: the
+/// authority of neither is checked. The billing service, where one is
+/// set, may set another limit after this, for the transaction it is told
+/// the payer of; the limit set last holds.
+fn arm_run_limit() {
+    unsafe { native_raw::setMaxCpuTime(run_limit()) }
+}
+
 /// What `setBillingService` does once it has taken the row away.
 pub fn no_billing_service() {
     unsafe { BILLING_SERVICE = Some(None) }
@@ -800,6 +844,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     }
 
     if enforce_auth {
+        arm_run_limit();
         if let Some(billing) = billing() {
             billing.prestartTx(trx_sender);
         }

@@ -172,6 +172,31 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    // THE DEFAULT RUN LIMIT (gofractally/psibase#3471). The one row holds
+    // the time, in nanoseconds, that this service gives the run of a
+    // transaction whose authority it checks (`arm_run_limit`), until the
+    // billing service sets another for it. NO ROW IS THE STARTING VALUE of
+    // the code (`DEFAULT_RUN_LIMIT_NS`). Only `setRunLimit` writes the row,
+    // and only this account sends it.
+    #[table(name = "RunLimitTable", index = 7)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct RunLimit {
+        pub nanoseconds: u64,
+    }
+    impl RunLimit {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 /// An account whose authority is asked for, with the action it is asked
@@ -702,6 +727,27 @@ pub mod service {
     fn getBillingService() -> Option<AccountNumber> {
         let _entered = enter();
         billing_service()
+    }
+
+    // Sets the default run limit, in nanoseconds (see `RunLimitTable`).
+    // Sent by this account alone, as `setBillingService` is. A limit under
+    // the least is refused: every transaction is given the default, the
+    // one that sets it again too, and a chain whose default cuts every
+    // transaction could not be given another.
+    #[action]
+    fn setRunLimit(nanoseconds: u64) {
+        let _entered = enter();
+        check(get_sender() == get_service(), WRONG_SENDER);
+        check(nanoseconds >= LEAST_RUN_LIMIT_NS, RUN_LIMIT_UNDER_THE_LEAST);
+        RunLimitTable::read_write()
+            .put(&RunLimit { nanoseconds })
+            .unwrap();
+    }
+
+    #[action]
+    fn getRunLimit() -> u64 {
+        let _entered = enter();
+        run_limit()
     }
 
     #[action]

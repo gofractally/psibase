@@ -49,6 +49,31 @@ namespace SystemService
          return billingServiceCache;
       }
 
+      // THE DEFAULT RUN LIMIT (gofractally/psibase#3471): the time the run
+      // of a transaction is given, with or without a billing service. The
+      // row's, or the starting value where there is none. One row read.
+      //
+      // THE LIMIT ACTS ONLY WHERE A BLOCK IS BEING PRODUCED, AND IS NO RULE
+      // OF BLOCKS. It is handed to the node with the host call
+      // `setMaxCpuTime` (the Rust node's `set_max_cpu_time`), which ends a
+      // run that is over it only on a node that is producing the block (or
+      // running a trial or a query); a node that applies a block applies
+      // no limit, whatever the block's transactions took where it was
+      // made.
+      //
+      // THIS SERVICE MAKES THE HOST CALL ITSELF (it is privileged) and asks
+      // no service for it. A call of `cpu-limit` is a call in another run
+      // mode, and the answer of every such call is recorded in the block
+      // (doc/consensus/block-sections.md, section 1): the default would
+      // then be one more call and one more recorded item for every
+      // transaction of every chain. So it costs a block nothing, and no
+      // trace shows it.
+      std::uint64_t runLimit()
+      {
+         auto row = Transact::Tables(Transact::service, KvMode::read).open<RunLimitTable>().get({});
+         return row ? row->nanoseconds : Transact::defaultRunLimitNs;
+      }
+
       // WHAT A TRANSACTION STORED (gofractally/psibase#2437).
       //
       // The node counts the bytes every write of an execution adds and
@@ -1133,7 +1158,9 @@ namespace SystemService
 
             if (auto billing = billingService())
             {
-               // Where no billing service is set, no CPU limit is set for the transaction
+               // (Told the payer, the billing service may set another run
+               // limit for the transaction, in the place of the default
+               // armed for it: `runLimit`.)
                //
                // The system's own: the payer's fuel escrow may be taken
                // here and its credit row made. The check of authority
@@ -1241,6 +1268,23 @@ namespace SystemService
    std::optional<psibase::AccountNumber> Transact::getBillingService()
    {
       return billingService();
+   }
+
+   // Sets the default run limit, in nanoseconds (see `RunLimitTable`).
+   // Sent by this account alone, as `setBillingService` is. A limit under
+   // the least is refused: every transaction is given the default, the one
+   // that sets it again too, and a chain whose default cuts every
+   // transaction could not be given another.
+   void Transact::setRunLimit(std::uint64_t nanoseconds)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      check(nanoseconds >= leastRunLimitNs, "the default run limit is at least 50 ms");
+      Transact::Tables(Transact::service).open<RunLimitTable>().put({nanoseconds});
+   }
+
+   std::uint64_t Transact::getRunLimit()
+   {
+      return runLimit();
    }
 
    void Transact::systemWrite(bool enable)
@@ -1458,6 +1502,15 @@ namespace SystemService
 
       if (enforceAuth)
       {
+         // THE DEFAULT RUN LIMIT IS ARMED HERE (`runLimit`): for every
+         // transaction whose authority is checked, before that check. NOT
+         // for the transactions of a chain's first block, where an install
+         // may be long, and NOT for the node's own transaction at the
+         // start of a block: the authority of neither is checked. The
+         // billing service, where one is set, may set another limit after
+         // this, for the transaction it is told the payer of; the limit
+         // set last holds.
+         psibase::raw::setMaxCpuTime(runLimit());
          if (auto billing = billingService())
             to<VirtualServer>(*billing).prestartTx(trxSender.value());
       }

@@ -312,5 +312,32 @@ billing service answers are listed in one place, the head of
 `rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
 with no change to Transact.
 
+## The run limit of a transaction
+
+Transact gives the run of a transaction a time limit, with or without a billing service
+(https://github.com/gofractally/psibase/issues/3471). Before it checks a transaction's
+authority it arms the default run limit. It arms it with the host call (`setMaxCpuTime`)
+itself and asks no service for it, so the default costs a block nothing: no call and no
+recorded answer for a transaction. The default is a row of Transact's own, in nanoseconds:
+200 ms until the account `transact` sets another (`setRunLimit`, which is refused every other
+sender, and refused a limit under 50 ms; `getRunLimit` reads it).
+
+A billing service that Transact's row names may then set another limit for the transaction it
+is told the payer of (`cpu-limit`'s `setCpuLimit`), longer or shorter, and the limit set last
+holds. `cpu-limit` takes a limit from the billing service that is named, and from nobody else.
+
+No limit is armed for the transactions of a chain's first block, where an install may be
+long, nor for the node's own transaction at the start of a block.
+
+The limit acts only where a block is being produced (and in a trial run or a query): there a
+run that is over it is ended, the transaction fails with `transaction timed out`, and the
+block goes on without it. It is no rule of blocks: a node that applies a block made elsewhere
+applies no limit.
+
+The time of a transaction's checks (the runs of the code its claims name, on its proofs) is
+outside this limit: each runs before the transaction, in a context of its own. What holds a
+check is the gas the transaction states for its claims, and on a node that produces also the
+node's own setting for the time of one proof (`proof-timeout-ms`).
+
 {{#cpp-doc ::SystemService::Transact}}
 {{#cpp-doc ::SystemService::AuthInterface}}

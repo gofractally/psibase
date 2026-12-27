@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <set>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/blockStore.hpp>
@@ -17,6 +18,7 @@
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/system/CpuLimit.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/SetCode.hpp>
@@ -6992,4 +6994,111 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
       CHECK(std::get<0>(*call) == bob);
       CHECK(std::get<2>(*call) == 0);
    }
+}
+
+// TRANSACT HAS A DEFAULT RUN LIMIT (gofractally/psibase#3471). For every
+// transaction whose authority it checks, before that check, it arms the
+// time the run is given: the value of a row of its own, 200 ms where the
+// row is absent. It arms it with the host call (`setMaxCpuTime`) and asks
+// no service for it, so no trace shows it and no block records it. Only
+// the account `transact` sets the row (`setRunLimit`; a limit under 50 ms
+// is refused), and `getRunLimit` reads it. A billing service that
+// Transact's row names may set another limit after it, with
+// `cpu-limit::setCpuLimit`, which takes a limit from the billing service
+// that is named and from nobody else: before this it took one from the
+// account `vserver` by name.
+//
+// The chain is the default one: its `cpu-limit` is the package's own, and
+// its billing service (`vserver`, named by its install) is not enabled,
+// so it asks `cpu-limit` for no limit. What `cpu-limit` was asked is read
+// from a transaction's trace.
+//
+// WHAT THIS CASE DOES NOT HOLD: what a transaction's run was armed with (a
+// tester gives a test no way to read it), that a run over the limit is cut
+// where a block is produced, and that a long run of a chain's first block
+// is not. Those, and each thing this case holds, are held for the Rust
+// builds of the two services by tests of
+// rust/node/psinode-native/tests/system_services.rs:
+// `transact_arms_the_default_run_limit_and_a_billing_service_sets_another_after_it`,
+// `the_default_run_limit_is_a_row_that_the_account_transact_alone_sets`,
+// `cpu_limit_takes_a_limit_from_the_billing_service_alone`,
+// `a_run_ten_times_the_default_is_not_cut_in_the_first_block_nor_under_a_longer_limit`
+// and the three whose names begin
+// `a_pushed_transaction_that_never_ends_is_cut`.
+TEST_CASE("Transact has a default run limit, which the account transact alone sets")
+{
+   DefaultTestChain t;
+   auto             alice   = t.addAccount("alice");
+   const auto       refused = "Unauthorized call to setCpuLimit";
+   auto             limit = [&] { return t.from(alice).to<Transact>().getRunLimit().returnVal(); };
+   auto             set   = [&](AccountNumber sender, std::uint64_t nanoseconds)
+   { return t.from(sender).to<Transact>().setRunLimit(nanoseconds); };
+   // Every limit `cpu-limit` was asked for in a transaction, in order: who
+   // asked, and the limit
+   using Asked = std::pair<AccountNumber, std::optional<std::uint64_t>>;
+   std::function<void(const ActionTrace&, std::vector<Asked>&)> within =
+       [&](const ActionTrace& action, std::vector<Asked>& out)
+   {
+      if (action.action.service == CpuLimit::service &&
+          action.action.method == MethodNumber{"setCpuLimit"})
+         out.push_back({action.action.sender,
+                        std::get<0>(psio::from_pssz<std::tuple<std::optional<std::uint64_t>>>(
+                            action.action.rawData))});
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            within(*below, out);
+   };
+   auto asked = [&]
+   {
+      auto trace = t.pushTransaction(
+          t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(alice)}));
+      INFO("the transaction: " << trace.error.value_or("no error"));
+      REQUIRE(!trace.error);
+      std::vector<Asked> out;
+      for (const auto& action : trace.actionTraces)
+         within(action, out);
+      return out;
+   };
+   const auto          none   = std::optional<std::uint64_t>{};
+   const std::uint64_t longer = 350'000'000;
+
+   // No row: the starting value of the code. `transact` asks `cpu-limit`
+   // for nothing: the one that asks is the billing service, which is not
+   // enabled and asks for none
+   CHECK(Transact::defaultRunLimitNs == std::uint64_t{200'000'000});
+   CHECK(limit() == Transact::defaultRunLimitNs);
+   CHECK(asked() == std::vector<Asked>{{VirtualServer::service, none}});
+
+   // Nobody but `transact` sets it: not the billing service either
+   CHECK(set(alice, longer).failed("Wrong sender"));
+   CHECK(set(VirtualServer::service, longer).failed("Wrong sender"));
+   // and a limit under the least is refused, whoever sends it
+   CHECK(set(Transact::service, 0).failed("the default run limit is at least 50 ms"));
+   CHECK(set(Transact::service, Transact::leastRunLimitNs - 1)
+             .failed("the default run limit is at least 50 ms"));
+   CHECK(limit() == Transact::defaultRunLimitNs);
+
+   // Set by `transact`: answered, and transactions run as before
+   REQUIRE(set(Transact::service, longer).succeeded());
+   CHECK(limit() == longer);
+   CHECK(asked() == std::vector<Asked>{{VirtualServer::service, none}});
+
+   // `cpu-limit` TAKES A LIMIT FROM THE BILLING SERVICE THAT IS NAMED, and
+   // from nobody else: not from `transact` either
+   auto asks = [&](AccountNumber sender)
+   {
+      return t.from(sender).to<CpuLimit>().setCpuLimit(std::optional<std::uint64_t>{1'000'000'000});
+   };
+   CHECK(asks(alice).failed(refused));
+   CHECK(asks(Transact::service).failed(refused));
+   CHECK(asks(VirtualServer::service).succeeded());
+   // With no billing service named, the name `vserver` is nothing, and
+   // nothing is asked of `cpu-limit` in a transaction
+   REQUIRE(t.from(Transact::service)
+               .to<Transact>()
+               .setBillingService(std::optional<AccountNumber>{})
+               .succeeded());
+   CHECK(asks(VirtualServer::service).failed(refused));
+   CHECK(asks(Transact::service).failed(refused));
+   CHECK(asked() == std::vector<Asked>{});
 }
