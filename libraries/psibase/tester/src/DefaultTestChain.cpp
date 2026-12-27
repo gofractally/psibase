@@ -379,10 +379,10 @@ void TestChain::install(const PackagedService& package, bool installUI)
 
 std::vector<std::string> DefaultTestChain::defaultPackages()
 {
-   return {"Accounts", "AuthAny",     "AuthDelegate", "AuthNone",   "AuthSig", "CommonApi",
-           "CpuLimit", "Credentials", "Events",       "Explorer",   "Invite",
-           "Nft",      "Packages",    "Producers",    "HttpServer", "Sites",
-           "SetCode",  "StagedTx",    "Tokens",       "Transact"};
+   return {"Accounts",  "AuthAny",  "AuthDelegate", "AuthNone",   "AuthSig",
+           "CommonApi", "CpuLimit", "Credentials",  "Events",     "Explorer",
+           "Nft",       "Packages", "Producers",    "HttpServer", "Sites",
+           "SetCode",   "StagedTx", "Tokens",       "Transact"};
 }
 
 // A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as

@@ -24,8 +24,9 @@ fn text_of(file: &str) -> String {
 // ---- the real descriptions ------------------------------------------------
 
 /// The Rust service of auth-any is built in its crate's own folder, by
-/// the crate's name, into the target folder given. That folder is where
-/// the service's stack is set: the file is held to here.
+/// the crate's name, into the target folder given. The service's stack
+/// is said in the crate's own manifest, which cargo-psibase reads: the
+/// description does not repeat it, and the line is held to here.
 #[test]
 fn auth_any_is_built_in_its_crates_own_folder() {
     let project = tree().join("packages/system/AuthAny");
@@ -54,9 +55,11 @@ fn auth_any_is_built_in_its_crates_own_folder() {
         step.schema,
         Path::new("/t/wasm32-wasip1/release/auth-any-service.schema.json")
     );
+    let manifest = text_of("packages/system/AuthAny/service-rs/Cargo.toml");
     assert!(
-        text_of("packages/system/AuthAny/service-rs/.cargo/config.toml")
-            .contains("link-arg=-zstack-size=16384")
+        manifest.contains("[package.metadata.psibase]\n")
+            && manifest.contains("\nstack-size = 16384\n"),
+        "the crate's manifest says its stack"
     );
 }
 

@@ -473,8 +473,15 @@ fn a_test_signs_under_the_pair_its_chain_wrote() {
     // With the budget of the default pair: what it leaves one run on this
     // chain is under what a check of a signature uses, and the
     // transaction is refused for it.
+    // (Asked of the library's own figure for this key's checker under
+    // the written pair, not of a number: a number written here went
+    // stale when the weights of a check's count were frozen.)
     let left = claim_gas::run_limit(WRITTEN, by_default, 1).unwrap();
-    assert!(left < 1_000_000, "{left} is left for the run");
+    let uses = psibase::check_measured_run(verifier).unwrap().used(WRITTEN);
+    assert!(
+        u128::from(left) < uses,
+        "{left} is left for the run, and a check uses {uses}"
+    );
     refused(
         transact_stating(&chain, USER, &key, Some(by_default), sign),
         "a run is over the budget",

@@ -15,7 +15,6 @@ members = [
     "system/Producers/plugin/",
     "user/Aes/plugin",
     "user/Base64/plugin",
-    "user/BrotliCodec/plugin",
     "user/ClientData/plugin",
     "user/Config/plugin",
     "user/Explorer/plugin",
@@ -30,19 +29,15 @@ members = [
     "user/Host/plugin/prompt",
     "user/Host/plugin/types",
     "user/Host/LoginPrompt/plugin",
-    "user/Invite/plugin",
     "user/Kdf/plugin",
     "user/KvTests/plugin",
     "user/Packages/plugin",
     "user/Permissions/plugin",
     "user/Sites/plugin",
-    "user/WebCrypto/plugin",
-    "user/Workshop/plugin",
 ]
 resolver = "2"
 
 exclude = [
-    "deprecated",
     # A crate of the workspace packages/user that auth-sig's plugin here links by path (the one maker and reader
     # of an account's record, which auth-sig's client plugin links too).
     "system/AuthSig/record",

@@ -7456,8 +7456,8 @@ step, from this text and the vector files:
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
   them for a reader to see what was found. The file's maker
-  (`vectors/claim_code_vectors.py`) is to be entered in the table of
-  `tools/check-vector-makers.py` where this work joins the line that has that tool;
+  (`vectors/claim_code_vectors.py`) is in the table of `tools/check-vector-makers.py`,
+  which holds the file to be what the maker writes;
 - THE ENGINE'S SETTING, AND EVERY WEIGHT OF IT (4.1, "What the engine counts" and "The
   weights"). The piece: the count of a claim's gas. The Rust side has it: the cost table
   the Rust node program gives the engine (`every_operator_cost` and `claim_weights` of

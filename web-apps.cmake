@@ -108,35 +108,21 @@ add_page_build(CommonApiCommonLib_js ${COMMON_LIB_DIR}
 # Define all UI projects
 set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
-    user/Evaluations/ui:Evaluations_js
     user/Tokens/ui:Tokens_js
-    user/Escrow/ui:Escrow_js
     user/Ipfs/ui:Ipfs_js
     user/AppStore/ui:AppStore_js
     user/Bridge/ui:Bridge_js
     user/Relay/ui:Relay_js
-    user/Contacts/ui:Contacts_js
-    user/Invite/ui:Invite_js
-    user/Mining/ui:Mining_js
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
-    user/Psi/ui:Psi_js
-    user/PowerPlay/ui:PowerPlay_js
-    user/Forum/ui:Forum_js
-    user/Chat/ui:Chat_js
-    user/Mail/ui:Mail_js
-    user/Www/ui:Www_js
-    user/Cli/ui:Cli_js
     user/Home/ui:Home_js
     user/Vault/ui:Vault_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
     user/Explorer/ui:Explorer_js
-    user/Identity/ui:Identity_js
     user/Permissions/ui:Permissions_js
     user/Supervisor/ui:Supervisor_js
-    user/Workshop/ui:Workshop_js
     user/Config/ui:Config_js
     local/XAdmin/ui:XAdmin_js
     local/XProxy/ui:XProxy_js
@@ -167,17 +153,6 @@ add_page_build(AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Multi
     COMMAND yarn build
 )
 set(AuthMultiNew_js_DEP AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html)
-
-# The pages outside the yarn project. Each is built from its own directory
-# alone (--own-sources).
-set(IF_BUILD_NEEDED ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/packages/if-build-needed.mjs --own-sources)
-
-# Favor keeps its npm lockfile and dependencies local to its UI workspace.
-add_page_build(Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui
-    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html
-    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
-)
-set(Favor_js_DEP Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html)
 
 # PSIO's JavaScript (the pinned external/psio/js), built once for the build
 # directory: what prepares a page's queries (tools/pql-prepare.mjs and the
@@ -432,24 +407,6 @@ psibase_page_queries(AppStore_js
     SDL ${APPSTORE_DIR}/client-plugin/api/schema.graphql
     QUERIES ${APPSTORE_DIR}/ui/src/queries
     OUT ${APPSTORE_DIR}/ui/src/generated
-)
-# psi's page: its live queries (packages/user/Psi/ui/src/queries), prepared the
-# same way against the schema psi's client plugin publishes.
-set(PSI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Psi)
-psibase_page_queries(Psi_js
-    SCHEMA ${PSI_DIR}/client-plugin/api/schema.bin
-    SDL ${PSI_DIR}/client-plugin/api/schema.graphql
-    QUERIES ${PSI_DIR}/ui/src/queries
-    OUT ${PSI_DIR}/ui/src/generated
-)
-# PowerPlay's page: its two live queries (packages/user/PowerPlay/ui/src/queries),
-# prepared the same way against the schema PowerPlay's client plugin publishes.
-set(POWERPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/PowerPlay)
-psibase_page_queries(PowerPlay_js
-    SCHEMA ${POWERPLAY_DIR}/client-plugin/api/schema.bin
-    SDL ${POWERPLAY_DIR}/client-plugin/api/schema.graphql
-    QUERIES ${POWERPLAY_DIR}/ui/src/queries
-    OUT ${POWERPLAY_DIR}/ui/src/generated
 )
 psibase_page_queries(Supervisor_js SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/schema.bin QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/queries OUT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/generated)
 

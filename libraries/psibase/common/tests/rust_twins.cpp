@@ -53,7 +53,6 @@
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
 #include <services/system/VirtualServer.hpp>
-#include <services/system/WsAuth.hpp>
 #include <services/user/DynLd.hpp>
 #include <services/user/Nft.hpp>
 #include <services/user/Packages.hpp>
@@ -810,7 +809,7 @@ namespace
       // mirrored by a C++ header (the Rust view is checked against the
       // header, which was renamed to the Rust service's names). Not here:
       // brotli-svc and subgroups, whose C++ headers are not on this target's
-      // include path.
+      // include path, and wsauth, whose C++ header is not in this tree.
       f.interfaceNames<SystemService::Accounts>("accounts");
       f.interfaceNames<SystemService::AuthAny>("auth-any");
       f.interfaceNames<SystemService::AuthDelegate>("auth-delg");
@@ -841,7 +840,6 @@ namespace
       f.interfaceNames<SystemService::StagedTxService>("staged-tx");
       f.interfaceNames<UserService::Tokens>("tokens");
       f.interfaceNames<SystemService::VirtualServer>("vserver");
-      f.interfaceNames<SystemService::WsAuth>("wsauth");
 
       return std::move(f).text();
    }

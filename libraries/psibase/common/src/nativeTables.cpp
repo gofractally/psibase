@@ -1,6 +1,12 @@
 #include <psibase/nativeTables.hpp>
 
+#include <psibase/exactPssz.hpp>
+
+#include <psio/key.hpp>
+#include <psio/pssz.hpp>
+
 #include <algorithm>
+#include <cstring>
 
 namespace psibase
 {
@@ -36,6 +42,49 @@ namespace psibase
    auto CodeRow::key() const -> CodeKeyType
    {
       return codeKey(codeNum);
+   }
+
+   auto codeEntriesKey(AccountNumber account) -> CodeEntriesKeyType
+   {
+      return std::tuple{codeEntryTable, nativeTablePrimaryIndex, account};
+   }
+
+   auto CodeEntriesRow::key() const -> CodeEntriesKeyType
+   {
+      return codeEntriesKey(account);
+   }
+
+   // The rules in the order of CodeEntriesRow::canonical
+   // (rust/psibase/src/native_tables.rs): the answer for bytes that break
+   // more than one rule is the first of these they break.
+   std::optional<NotCodeEntries> codeEntriesRowRefusal(std::span<const char> key,
+                                                       std::span<const char> value)
+   {
+      // (longer than the longest row: refused before anything is read)
+      if (value.size() > CodeEntriesRow::maxPacked)
+         return NotCodeEntries::format;
+      if (!isExactPssz<CodeEntriesRow>(value))
+         return NotCodeEntries::format;
+      auto row      = psio::from_pssz<CodeEntriesRow>(psio::trusted{value});
+      auto expected = psio::to_key(codeEntriesKey(row.account));
+      if (key.size() != expected.size() || std::memcmp(key.data(), expected.data(), key.size()))
+         return NotCodeEntries::key;
+      if (row.account.base().value == 0)
+         return NotCodeEntries::noAccount;
+      if (row.entries.empty())
+         return NotCodeEntries::noEntry;
+      std::uint8_t before = 0;
+      for (const auto& entry : row.entries)
+      {
+         if (entry.kind == 0)
+            return NotCodeEntries::kindZero;
+         if (entry.hash == Checksum256{})
+            return NotCodeEntries::zeroHash;
+         if (entry.kind <= before)
+            return NotCodeEntries::kindsNotRising;
+         before = entry.kind;
+      }
+      return std::nullopt;
    }
 
    auto codeByHashKey(const Checksum256& codeHash, uint8_t vmType, uint8_t vmVersion)

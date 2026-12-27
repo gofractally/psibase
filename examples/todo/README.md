@@ -48,10 +48,10 @@ todo/
   appstore/listing.md the store's description
   build.sh            builds everything; ./build.sh test runs every test
   Cargo.toml          the Rust workspace, and the package description
-  service/            the service              -> server/service.wasm
+  service/            the service              -> server/todo.wasm
     src/lib.rs          the table, the three actions, the events
     src/tests.rs        tests on a simulated chain
-  query/              the query service        -> server/query.wasm
+  query/              the query service        -> server/todo-query.wasm
   client-plugin/      the client plugin        -> client/client-plugin.wasm.br
     api/src/lib.rs      its interface: what a view can ask of it
     src/lib.rs          the plugin
@@ -74,10 +74,10 @@ todo.app/
   terms-of-service.md
   appstore/listing.md
   server/                   runs on the chain
-    service.wasm            the service: the code of the account
-    service.schema.json     its schema: actions, events, tables
-    query.wasm              the query service: the code of the account +1
-    query.schema.json
+    todo.wasm               the service: the code of the account
+    todo.schema.json        its schema: actions, events, tables
+    todo-query.wasm         the query service: the code of the account +1
+    todo-query.schema.json
   client/
     client-plugin.wasm.br   runs in the browser (and under clpsi)
   cli/
@@ -265,7 +265,7 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
    ```
    ./todo-1: 14 files, 1422464 bytes, folder id bafybeicqxl…
-   psibase.json: an app folder of todo; code files, stored where a transaction can read them: server/service.wasm, server/query.wasm
+   psibase.json: an app folder of todo; code files, stored where a transaction can read them: server/todo.wasm, server/todo-query.wasm
    to upload (nothing is sent yet): 15 of 15 chunks (1422464 of 1422464 bytes), 1 file trees, 6 folders
    Uploaded. todo/todo-1 is now folder bafybeicqxl…
    ```
@@ -280,8 +280,8 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
    ```
    todo deployed from todo/todo-1 (folder bafybeicqxl…), in one transaction
-     code   todo: set from server/service.wasm (f9b16126…)
-     code   todo+1: set from server/query.wasm (184bccd6…)
+     code   todo: set from server/todo.wasm (f9b16126…)
+     code   todo+1: set from server/todo-query.wasm (184bccd6…)
      site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
      at     http://todo.mynet.localhost/
             (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)
@@ -320,7 +320,7 @@ What to know:
   the account's files is exactly the directory you name. (`deploy --stored
   /todo-1` deploys a folder that is already in the account's files, with no
   directory: step 8.)
-- **Each code file has its schema beside it** (`server/service.schema.json`).
+- **Each code file has its schema beside it** (`server/todo.schema.json`).
   The build takes it from what `cargo psibase` made with the service; a
   deploy refuses a code file without one.
 - **Only the app's own account can deploy it.** The account is in
@@ -465,8 +465,8 @@ psibase files deploy ./todo-2 -S todo $NODE
 to upload (nothing is sent yet): 1 of 15 chunks (2142 of 1422460 bytes), 0 file trees, 2 folders
 …
 todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
-  code   todo: unchanged, skipped (server/service.wasm)
-  code   todo+1: unchanged, skipped (server/query.wasm)
+  code   todo: unchanged, skipped (server/todo.wasm)
+  code   todo+1: unchanged, skipped (server/todo-query.wasm)
   site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
@@ -485,8 +485,8 @@ psibase files deploy ./todo-3 -S todo $NODE
 ```
 
 ```
-  code   todo: set from server/service.wasm (8ab9e8a1…)
-  code   todo+1: unchanged, skipped (server/query.wasm)
+  code   todo: set from server/todo.wasm (8ab9e8a1…)
+  code   todo+1: unchanged, skipped (server/todo-query.wasm)
   site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
@@ -515,8 +515,8 @@ todo/: 4 entries, folder id bafybeib5n7…
   folder      1423700  bafybeieqwl…  todo-3/  (app folder; kept at /site)
   …
 todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
-  code   todo: set from server/service.wasm (f9b16126…)
-  code   todo+1: unchanged, skipped (server/query.wasm)
+  code   todo: set from server/todo.wasm (f9b16126…)
+  code   todo+1: unchanged, skipped (server/todo-query.wasm)
   site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
@@ -642,7 +642,7 @@ an `index/` crate and `index-2.wasm` in `todo.app/`.
 | Field | Meaning |
 |---|---|
 | `account` | The account the app runs as. **The one place to change it.** |
-| `code` | Which file is the code of which account. The file's name says it, and the value must say the same: `server/service.wasm` is `""` (the account itself), `server/query.wasm` is `"+1"` (its query service). |
+| `code` | Which file is the code of which account, and the one place that says it: `server/todo.wasm` is `""` (the account itself), `server/todo-query.wasm` is `"+1"` (its query service). A code file is named for the project (`todo`), then its kind; the names stay as they are when `account` changes. `./build.sh` gives the built files these names by reading them here. |
 | `site.content-policy`, `site.single-page` | The site's settings. The settings that count are files of the pages folder: `site/_csp` holds the policy (one line), and a file `site/_spa` would turn single-page mode on. `./build.sh` writes `_csp` from this field; a deploy is refused when the two disagree. The policy here lets the network's home page show the app in a frame. |
 | `dependencies` | The accounts this app needs on the chain, and why. Nothing checks them yet. |
 
@@ -755,7 +755,9 @@ first deploy, a release that changes only a page, `files ls` and the
 roll-back with `--stored`, with every part fetched from the app's address
 (the pages, `/psibase.json`, `/profile.json`, `/terms-of-service.md`,
 `/appstore/listing.md`, `/client/client-plugin.wasm`, `/cli/cli.wasm`,
-`/server/service.wasm` and its schema). NOT run again in that layout: the
+`/server/service.wasm` and its schema, as the code files were named then;
+they are `/server/todo.wasm` and `/server/todo-query.wasm` now, and were not
+fetched again under those names). NOT run again in that layout: the
 browser (step 5), the terminal (step 6), the copy outside the repository,
 and the change of the service (step 7's second part). The outputs of steps
 4, 7 (first part) and 8 are of the new run, with ids shortened; step 7's

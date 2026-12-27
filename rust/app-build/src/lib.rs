@@ -26,14 +26,20 @@
 //!
 //! | table | usual place | becomes |
 //! |---|---|---|
-//! | `[service]` | `service/` | `server/service.wasm`, the account's code |
-//! | `[query]` | `query/` | `server/query.wasm`, the code of `+1` |
-//! | `[index.N]` | `index<N>/` | `server/index<N>.wasm`, the code of `+<N+1>` |
-//! | `[validate]` | `validate/` | `server/validate.wasm`, the code of `+255` |
+//! | `[service]` | `service/` | `server/<project>.wasm`, the account's code |
+//! | `[query]` | `query/` | `server/<project>-query.wasm`, the code of `+1` |
+//! | `[index.N]` | `index<N>/` | `server/<project>-index<N>.wasm`, the code of `+<N+1>` |
+//! | `[validate]` | `validate/` | `server/<project>-validate.wasm`, the code of `+255` |
 //! | `[nodelocal]` | `nodelocal/` | `server/nodelocal.wasm`, never deployed |
 //! | `[plugin]` | `client-plugin/` | `client/client-plugin.wasm.br` |
 //! | `[cli]` | `cli/` | `cli/cli.wasm.br` |
 //! | `[pages]` | `site/` | `site/` |
+//!
+//! `<project>` is the project's name, which is the account's unless the
+//! description says another at the top (`name = "auth-any-cpp"`): a second
+//! project that is built into the same account's code says one, so that
+//! the two projects' files differ in name as they do in bytes. Which
+//! account a file is the code of is said by `psibase.json` alone.
 //!
 //! A part's keys: `source` (its place, when not the usual one: a crate's
 //! folder, a folder of `.cpp` files, or one `.cpp` file) and, for C++
@@ -166,19 +172,6 @@ impl Role {
         }
     }
 
-    /// The file of the folder to deploy that the part becomes.
-    pub fn file(&self) -> String {
-        match self {
-            Role::Service => "server/service.wasm".into(),
-            Role::Query => "server/query.wasm".into(),
-            Role::Index(n) => format!("server/index{n}.wasm"),
-            Role::Validate => "server/validate.wasm".into(),
-            Role::NodeLocal => "server/nodelocal.wasm".into(),
-            Role::Plugin => "client/client-plugin.wasm.br".into(),
-            Role::Cli => "cli/cli.wasm.br".into(),
-        }
-    }
-
     /// The name of the part's module in the folder of what is built.
     pub fn built(&self) -> String {
         match self {
@@ -294,6 +287,9 @@ pub struct Dependency {
 pub struct App {
     /// The account it runs as. None only for an app with no code.
     pub account: Option<String>,
+    /// The project's name, where the description says one: what the code
+    /// files are named for in place of the account.
+    pub name: Option<String>,
     /// Its parts, in the order of [`Role`].
     pub units: Vec<Unit>,
     /// The libraries its C++ parts use, in the order first named.
@@ -308,14 +304,53 @@ pub struct App {
 }
 
 impl App {
+    /// The project's name: the one the description says, or the
+    /// account's. None only for an app with no code.
+    pub fn project(&self) -> Option<&str> {
+        self.name.as_deref().or(self.account.as_deref())
+    }
+
+    /// The file of the folder to deploy that a part becomes. A code file
+    /// is named for the project, then its kind; the others have one name
+    /// in every app.
+    pub fn file(&self, role: Role) -> String {
+        // (an app with code has an account: `read` takes none without)
+        let project = self.project().unwrap_or_default();
+        match role {
+            Role::Service => format!("server/{project}.wasm"),
+            Role::Query => format!("server/{project}-query.wasm"),
+            Role::Index(n) => format!("server/{project}-index{n}.wasm"),
+            Role::Validate => format!("server/{project}-validate.wasm"),
+            Role::NodeLocal => NODE_LOCAL.into(),
+            Role::Plugin => "client/client-plugin.wasm.br".into(),
+            Role::Cli => "cli/cli.wasm.br".into(),
+        }
+    }
+
     /// The files that are set as code, and the account each is the code
     /// of (`psibase.json`'s `code`).
     pub fn code(&self) -> Vec<(String, String)> {
         self.units
             .iter()
-            .filter_map(|unit| Some((unit.role.file(), unit.role.code_of()?)))
+            .filter_map(|unit| Some((self.file(unit.role), unit.role.code_of()?)))
             .collect()
     }
+}
+
+/// The file of the part that runs on a node, in every app.
+const NODE_LOCAL: &str = "server/nodelocal.wasm";
+
+/// What can be part of a file's name: every account's name can.
+const NAMES_A_FILE: &str =
+    "small letters, digits and hyphens, not beginning or ending with a hyphen";
+
+fn names_a_file(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('-')
+        && !text.ends_with('-')
+        && text
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 }
 
 /// Reads the description of the project in `dir` and holds it to the
@@ -348,8 +383,8 @@ struct Reader<'a> {
 }
 
 /// The tables and keys of a description, as a fault names them.
-const SAYS: &str = "account, [service], [query], [index.N], [validate], [nodelocal], [plugin], \
-                    [cli], [pages], [lib.NAME], [dependencies]";
+const SAYS: &str = "account, name, [service], [query], [index.N], [validate], [nodelocal], \
+                    [plugin], [cli], [pages], [lib.NAME], [dependencies]";
 
 impl Reader<'_> {
     fn read(mut self) -> Result<App, Fault> {
@@ -357,6 +392,8 @@ impl Reader<'_> {
         let root = doc.as_table();
 
         let mut account = None;
+        let mut account_line = None;
+        let mut project: Option<(String, Option<usize>)> = None;
         let mut units: Vec<(Unit, Option<usize>)> = Vec::new();
         let mut tables = Vec::new();
         let mut pages = None;
@@ -365,13 +402,20 @@ impl Reader<'_> {
             let line = self.line_of(root, name);
             match name {
                 "account" => match item.as_str() {
-                    Some(text) if !text.is_empty() => account = Some(text.to_string()),
+                    Some(text) if !text.is_empty() => {
+                        account = Some(text.to_string());
+                        account_line = line;
+                    }
                     _ => {
                         return fault(
                             line,
                             "`account` is the account's name in quotes: account = \"todo\"",
                         )
                     }
+                },
+                "name" => match item.as_str() {
+                    Some(text) if names_a_file(text) => project = Some((text.to_string(), line)),
+                    _ => return fault(line, format!("`name` is the project's name in quotes: {NAMES_A_FILE} (name = \"auth-any-cpp\")")),
                 },
                 "service" => units.push((self.unit(Role::Service, item, line)?, line)),
                 "query" => units.push((self.unit(Role::Query, item, line)?, line)),
@@ -431,8 +475,10 @@ impl Reader<'_> {
         }
         let libraries = self.libraries(tables)?;
 
+        let name_line = project.as_ref().and_then(|(_, line)| *line);
         let mut app = App {
             account,
+            name: project.map(|(name, _)| name),
             units,
             libraries,
             pages,
@@ -446,6 +492,7 @@ impl Reader<'_> {
         if app.account.is_none() && !app.code().is_empty() {
             return fault(None, "an app with code says which account it runs as: write account = \"...\" at the top");
         }
+        self.names_its_code(&app, account_line, name_line)?;
         app.dependencies = by_build(&app);
         for (account, reason, line) in written {
             if app
@@ -462,6 +509,35 @@ impl Reader<'_> {
             });
         }
         Ok(app)
+    }
+
+    /// The project's name is part of each code file's name.
+    fn names_its_code(
+        &self,
+        app: &App,
+        account_line: Option<usize>,
+        name_line: Option<usize>,
+    ) -> Result<(), Fault> {
+        if app.code().is_empty() {
+            return match &app.name {
+                Some(_) => fault(name_line, "`name` names the app's code files, and this app has no code. Take the line out"),
+                None => Ok(()),
+            };
+        }
+        let project = app.project().unwrap_or_default();
+        let line = if app.name.is_some() {
+            name_line
+        } else {
+            account_line
+        };
+        if !names_a_file(project) {
+            // (a name that is written was held to this where it was read)
+            return fault(line, format!("the app's code files are named for its account, and `{project}` cannot be part of a file's name: {NAMES_A_FILE}"));
+        }
+        if app.file(Role::Service) == NODE_LOCAL {
+            return fault(line, format!("the project cannot be named `{project}`: {NODE_LOCAL} is the file of the part that runs on a node. Say another name for the project: name = \"...\""));
+        }
+        Ok(())
     }
 
     // ---- where a thing is in the file ------------------------------------

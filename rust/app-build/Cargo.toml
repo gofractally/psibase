@@ -3,6 +3,10 @@
 #
 # A workspace of its own, with its own lock, until it is joined to the
 # workspace in ../Cargo.toml: no other build reads this crate.
+# Its lock holds, for every crate from outside, the version the node's
+# lock (../node/Cargo.lock) holds: `cargo update` or `cargo
+# generate-lockfile` undoes that, and `cargo update -p NAME --precise
+# VERSION` sets one entry back.
 [package]
 name = "app-build"
 description = "One app build: a hand-written app.toml in, the folder to deploy out"

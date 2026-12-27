@@ -19,7 +19,7 @@
 //     now; and
 //   - `a`'s OWN VALIDATOR, `a+255` (gofractally/psibase#2954), where the
 //     chain says NOW that it is an account and that it has code.
-// THE VALIDATOR. An app folder's `server/validate.wasm` is the code of the
+// THE VALIDATOR. An app folder's validator (`"+255"` in its `psibase.json`) is the code of the
 // app's sub-account 255 (rust/psibase/src/app_folder.rs, `VALIDATOR_SUB`).
 // It needs no owner at `auth-delg` and no package (an app folder's deploy
 // records neither), because the chain itself ties that account to the app:

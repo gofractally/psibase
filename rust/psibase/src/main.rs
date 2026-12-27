@@ -2471,13 +2471,13 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             Some(other) => println!("  store  {}", other.said(account)),
         }
     }
-    if code
+    if let Some(validator) = code
         .iter()
-        .any(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
+        .find(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
     {
         println!(
             "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
-            psibase::app_folder::VALIDATOR_FILE,
+            validator.name,
             code_account(account, psibase::app_folder::VALIDATOR_SUB)
         );
     }

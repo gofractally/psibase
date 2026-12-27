@@ -554,11 +554,21 @@ printf 'rustc %s (made here)\nrelease: %s\nhost: made\nLLVM version: 0\n' \
 MADE_CARGO = '#!/bin/sh\n[ "$1" = -V ] && echo "cargo $RUSTUP_TOOLCHAIN (made here)" || exit 1\n'
 
 
+# What `told` gives for a run that ended in an error of Python's and no answer of the tool's
+# (the tool's own answers are 0 to 3).
+NO_ANSWER = 70
+
+
 def told(arguments):
-    """What the tool ends with and says, given these arguments."""
+    """What the tool ends with and says, given these arguments. A run that ends in an error
+    of Python's is told as that: NO_ANSWER, and the error in words as the last line."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        code = main(['check-stored-modules.py'] + arguments)
+        try:
+            code = main(['check-stored-modules.py'] + arguments)
+        except Exception as error:  # (whatever it is: the self-test says it)
+            code = NO_ANSWER
+            print('ENDED IN AN ERROR, with no answer: %s: %s' % (type(error).__name__, error))
     return code, out.getvalue().splitlines()
 
 
@@ -586,6 +596,14 @@ def self_test_on_a_tree():
     def wrong(text):
         faults.append(text)
         say('self-test: ' + text)
+
+    def asked(arguments):
+        """As `told`; a run that ended in an error is a fault, said with what was asked."""
+        code, lines = told(arguments)
+        if code == NO_ANSWER:
+            wrong('asked `%s`, the tool %s'
+                  % (' '.join(arguments).replace(root + os.sep, ''), lines[-1]))
+        return code, lines
 
     built = b'\0asm\x01\0\0\0'
     other = built + bytes([11, 3]) + b'old'
@@ -635,7 +653,7 @@ def self_test_on_a_tree():
                 wrong('a tree made to the table was refused: %r' % refused)
 
             # THE COMPILER'S FILE, as `--list` says it for each crate.
-            code, lines = told(['tree', '--list'])
+            code, lines = asked(['tree', '--list'])
             for name, said in (
                     ('accounts-service', 'made-here (packages/rust-toolchain.toml)'),
                     ('asker-rs', 'made-there (%s/rust-toolchain.toml)' % asker),
@@ -684,7 +702,7 @@ def self_test_on_a_tree():
             # fetch and install nothing.
             for way, given in enumerate(('tree', os.path.join('.', 'tree'), tree)):
                 scratch = 'scratch-%d' % way
-                code, lines = told([given, scratch, '--only', 'accounts-service',
+                code, lines = asked([given, scratch, '--only', 'accounts-service',
                                     '--only', 'asker-rs', '--only', 'verify-bls-service'])
                 if code != 0 or not any('3 the same, 0 not the same' in line for line in lines):
                     wrong('three rows were not built and found the same with SOURCE_DIR given '
@@ -735,7 +753,7 @@ def self_test_on_a_tree():
             # A build that fails leaves no module: the one an earlier build left in the same
             # target folder is not taken for it.
             os.environ['MADE_FAILS'] = 'accounts-service'
-            code, lines = told([tree, 'scratch-0', '--only', 'accounts-service'])
+            code, lines = asked([tree, 'scratch-0', '--only', 'accounts-service'])
             del os.environ['MADE_FAILS']
             if code != 1 or not any(line.startswith('accounts-service') and 'NOT BUILT' in line
                                     for line in lines):
@@ -744,7 +762,7 @@ def self_test_on_a_tree():
 
             # A row whose variables name one that is not set is not built.
             del os.environ['WASI_SDK_PREFIX']
-            code, lines = told([tree, 'scratch-unset', '--only', 'verify-bls-service'])
+            code, lines = asked([tree, 'scratch-unset', '--only', 'verify-bls-service'])
             if code != 3 or not any(line.startswith('verify-bls-service') and 'NOT CHECKED' in line
                                     and 'WASI_SDK_PREFIX' in line for line in lines):
                 wrong('a row that needs WASI_SDK_PREFIX was not left out where it is not set: '
@@ -754,7 +772,7 @@ def self_test_on_a_tree():
             stored = os.path.join(tree, STORED, 'db-service.wasm')
             put('tree/%s/db-service.wasm' % STORED, other)
             before = snapshot(tree)
-            code, lines = told([tree, 'scratch-other', '--only', 'db-service'])
+            code, lines = asked([tree, 'scratch-other', '--only', 'db-service'])
             if code != 1 or not any(line.startswith('db-service') and 'NOT THE SAME' in line
                                     for line in lines):
                 wrong('a stored file that is not what is built was not found: ended %d' % code)
@@ -764,12 +782,12 @@ def self_test_on_a_tree():
             # THE COMPILER FOUND IS NOT THE ONE NAMED: a comparing run says so and goes on; a
             # storing run is refused before anything is built, and writes nothing.
             os.environ['MADE_RELEASE'] = 'another'
-            code, lines = told([tree, 'scratch-warned', '--only', 'db-service'])
+            code, lines = asked([tree, 'scratch-warned', '--only', 'db-service'])
             if code != 1 or not any('WARNING' in line and 'another' in line and 'made-here' in line
                                     for line in lines):
                 wrong('a comparing run does not warn that the compiler found (another) is not '
                       'the one named (made-here): ended %d' % code)
-            code, lines = told([tree, 'scratch-refused', '--store', 'db-service'])
+            code, lines = asked([tree, 'scratch-refused', '--store', 'db-service'])
             if code != 2 or not any('--store db-service' in line and 'another' in line
                                     and 'made-here' in line for line in lines):
                 wrong('--store was not refused, in words that name both, where the compiler '
@@ -781,7 +799,7 @@ def self_test_on_a_tree():
 
             # --store: the rebuilt module is written over the stored file, nothing else is
             # written in the tree, and one line says what was replaced.
-            code, lines = told([tree, 'scratch-stored', '--store', 'db-service'])
+            code, lines = asked([tree, 'scratch-stored', '--store', 'db-service'])
             about = [line for line in lines if line.startswith('db-service')]
             words = ['STORED', 'was %d bytes sha256 %s' % (len(other), sum_of(other)),
                      'now %d bytes sha256 %s' % (len(built), sum_of(built))]
@@ -792,7 +810,7 @@ def self_test_on_a_tree():
             if snapshot(tree) != before:
                 wrong('--store did not write the rebuilt module over the stored file and '
                       'nothing else')
-            code, lines = told([tree, 'scratch-cpp', '--store', NOT_BUILT_HERE[0][0]])
+            code, lines = asked([tree, 'scratch-cpp', '--store', NOT_BUILT_HERE[0][0]])
             if code != 2:
                 wrong('--store of a module this tool does not build ended %d, not 2' % code)
         finally:
@@ -832,6 +850,24 @@ def self_test():
         if got != expected:
             failed += 1
             say('self-test: wrong words for a difference: %r, not %r' % (got, expected))
+    # A RUN THAT ENDS IN AN ERROR OF PYTHON'S, with no answer of the tool's, is told as that
+    # and in words. A rule taken out of the tool then shows as a line of this self-test, each
+    # case saying what it found, and not as a traceback that names no rule.
+    def no_answer(argv):
+        return {}['no-such-row']
+
+    tool = globals()['main']
+    globals()['main'] = no_answer
+    try:
+        code, lines = told(['SOURCE_DIR', 'SCRATCH_DIR'])
+    except KeyError:
+        code, lines = None, []
+    finally:
+        globals()['main'] = tool
+    if code != 70 or not lines or 'KeyError' not in lines[-1] or 'no-such-row' not in lines[-1]:
+        failed += 1
+        say('self-test: a run that ended in an error of Python\'s was not told as that, in '
+            'words: ended %r, said %r' % (code, lines[-1:]))
     failed += self_test_on_a_tree()
     if failed:
         return 1
@@ -841,7 +877,7 @@ def self_test():
         'with SOURCE_DIR given three ways, a failed build not taken for an earlier one, a row '
         'left out for a variable not set, a manifest that is not there refused, nothing '
         'written without --store, the warning and the refusal where the compiler found is not '
-        'the one named, --store)' % len(cases))
+        'the one named, --store; and a run that ends in an error told in words)' % len(cases))
     return 0
 
 
