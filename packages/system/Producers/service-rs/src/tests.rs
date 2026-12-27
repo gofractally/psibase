@@ -3313,9 +3313,10 @@ fn release_of(out: &Published, label: &str, mut accounts: Vec<AccountRelease>) -
 /// before it in the release either. The decision stays open.
 ///
 /// Faults it catches: the second account skipped (the accounts of a
-/// release run mixed); consent given for whatever the folder holds (the
-/// producers vote for one hash and another runs); a release taken as
-/// made whose named code the account does not run.
+/// release run mixed); a release taken as made whose named code the
+/// account does not run; nothing kept of what an account ran before
+/// (no way back from the upgrade); the code set and the pages left as
+/// they were.
 #[psibase::test_case(packages("Producers"))]
 fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), psibase::Error> {
     network(&chain, &[B, C], false)?;
@@ -3799,8 +3800,10 @@ fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<()
 /// decision stays OPEN with the votes it had: the refused vote is not
 /// counted and the decision does not end. The same vote, sent once the
 /// set is in force, carries it. While nothing waits such a service is
-/// upgraded as any account is, and signatures are checked by its new
-/// code.
+/// upgraded as any account is, and the key an account stores from then
+/// on is checked by its new code. (A key stored before goes on being
+/// checked by the code it was stored with: the chain's rule for claims,
+/// which an upgrade does not touch.)
 ///
 /// Faults it catches: the check not made here (the first accounts of
 /// the release are made, then SetCode refuses the one that checks
@@ -3861,17 +3864,24 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
     let id = name_release(&chain, A, &first).get()?;
     both_decide(Change::Upgrade { release: id })?;
     assert_eq!(code_of(&chain, verify), Some(deployed(&verify1)));
-    chain.new_account(Y)?;
-    keyed(&chain, Y, &signer);
-    let signed = |key: &SigningKey| {
-        push_signed(
-            &chain,
-            vec![registering(Y, "y", &Claim::default(), &[])],
-            &[key],
-        )
+    // A key is checked by the code its checker's account ran when the
+    // key was stored (the chain's rule for claims): an account that
+    // stores its key now is held to the code just made.
+    let checks = |account: AccountNumber| -> Result<(), psibase::Error> {
+        chain.new_account(account)?;
+        keyed(&chain, account, &signer);
+        let signed = |key: &SigningKey| {
+            push_signed(
+                &chain,
+                vec![registering(account, "y", &Claim::default(), &[])],
+                &[key],
+            )
+        };
+        signed(&key(8)).match_error(NOT_THE_SENDERS)?;
+        signed(&signer).ok()?;
+        Ok(())
     };
-    signed(&key(8)).match_error(NOT_THE_SENDERS)?;
-    signed(&signer).ok()?;
+    checks(Y)?;
 
     // The second release is named and its decision opened: one yes of
     // the two it needs.
@@ -3910,6 +3920,6 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
     assert_eq!(ended(&chain, open), Some((APPLIED, 2, 0)));
     assert_eq!(code_of(&chain, verify), Some(deployed(&verify2)));
     assert_eq!(code_of(&chain, wren), Some(deployed(&wren2)));
-    signed(&signer).ok()?;
+    checks(E)?;
     Ok(())
 }
