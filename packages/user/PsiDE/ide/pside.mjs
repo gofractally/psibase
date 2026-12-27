@@ -168,13 +168,13 @@ const usage = `PsiDE   Psi Development Environment
   pside new DIR [--template react|rust|cpp] [--account NAME]
   pside new DIR --example headcount|gate|tickets
   pside lock DIR
-  pside verify APP_DIR|APP.zip [--report json]
+  pside verify APP_DIR|APP.zip [-j N] [--report json]
   pside verify @account --network https://network.tld [--report json]
   pside verify SOURCE_DIR --record FILE
   pside schema embed|extract|verify ...
   pside view DIR [FILE]
   pside edit DIR FILE
-  pside build DIR [--out NEW_DIR] [--release] [--clean] [--clear-cache]
+  pside build DIR [-j N] [--out NEW_DIR] [--release] [--clean] [--clear-cache]
   pside deps list|check|add|update|remove|bindings|export|vendor DIR [--account NAME] [--methods NAMES] [--network ORIGIN | --source DIR] [--out NEW_DIR]
   pside deploy RELEASE_DIR --node URL --account NAME [--sign KEYFILE] [--list] [--apply]
 Locked builds and agent checks share a compiler cache. Set PSIDE_CACHE_DIR to an absolute path to override its location.
@@ -209,6 +209,7 @@ async function main() {
       "out",
     ].map((k) => [k, { type: "string" }]),
   );
+  opt.jobs = { type: "string", short: "j" };
   for (const k of ["allow-deploy", "help", "apply", "list", "release", "clean", "clear-cache"])
     opt[k] = { type: "boolean" };
   const {
@@ -216,6 +217,11 @@ async function main() {
     positionals: [verb, dir, file, ...rest],
   } = parseArgs({ allowPositionals: true, options: opt });
   if (!verb || v.help) return console.log(usage);
+  if (v.jobs !== undefined) {
+    if (!["build", "verify"].includes(verb) || !/^[1-9][0-9]?$/.test(v.jobs) || Number(v.jobs) > 64)
+      throw Error("Use -j 1 through -j 64 with build or verify.");
+    process.env.PSIDE_BUILD_THREADS = v.jobs;
+  }
   if (verb !== "build" && (v.clean || v["clear-cache"]))
     throw Error("--clean and --clear-cache are build options. Verify always builds clean.");
   if (verb !== "web" && v["ai-model"] !== undefined)
