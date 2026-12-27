@@ -61,9 +61,10 @@ let did: string[] = [];
 const show = (view: string) => {
     for (const each of document.querySelectorAll<HTMLElement>(".si-view")) each.hidden = each.id !== `view-${view}`;
 };
-const context = (): PageContext => ({
+/** The page around the step. `app`: the app the visitor is on the way to. `quiet`: what the page says of its round (main.ts `isQuiet`). */
+const context = (app: string, quiet: boolean): PageContext => ({
     session: { token: "t", guest: "g", exp: Math.floor(Date.now() / 1000) + 3600, publicKey: "30", credentialId: PASSKEY },
-    app: "tokens",
+    app,
     path: "/",
     rootName: "net.test",
     net: { siblingOrigin: (service) => `https://${service}.net.test`, token: "t" },
@@ -82,16 +83,17 @@ const context = (): PageContext => ({
     logIn: async (account, other) => void did.push(`log in ${account}${other ? ", with its secret key" : ""}`),
     go: (step, extra) => void did.push(`go ${step} ${JSON.stringify(extra ?? {})}`),
     listed: () => undefined,
+    quiet: () => quiet,
 });
 
-const at = (more = "") => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.net.test/sign-in.html?step=account&app=tokens&path=%2F${more}`);
-/** The accounts step, loaded at its address (`more`: the rest of it) and run to where it stands. */
-const run = async (more = "") => {
-    at(more);
+const at = (more = "", app = "tokens") => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.net.test/sign-in.html?step=account&app=${app}&path=%2F${more}`);
+/** The accounts step, loaded at its address (`more`: the rest of it; `app`: the app it is for; `quiet`: the page's word of its round) and run to where it stands. */
+const run = async (more = "", app = "tokens", quiet = false) => {
+    at(more, app);
     document.body.innerHTML = BODY;
     vi.resetModules();
     const { runAccountStep } = await import("./account");
-    await runAccountStep(context());
+    await runAccountStep(context(app, quiet));
 };
 /** THE NOTES OF THIS HOST (../left-list.ts), as the page's own scripts read and write them: the frame under the dock's page notes a sign-out there. */
 const notes = () => import("../left-list");
@@ -213,6 +215,35 @@ describe("A ROW DRAWN WHILE THE ACCOUNT WAS IN, AND PRESSED AFTER THE DOCK SIGNE
         (await notes()).noteSignedOut("kay");
         await press("Continue as pat");
         expect({ did, vault: seen.vault }).toEqual({ did: ["app entered as pat"], vault: ["pk/chosen"] });
+    });
+});
+
+// gofractally/psibase#3452. Somebody signed out of the dock in this browser, and the note of this host that the dock was
+// left stands (../left-list.ts `noteAskerLeft`). ANOTHER ACCOUNT OF THE BROWSER THAT IS STILL IN has "Continue as", and
+// its press for the dock is the person's own doing: the note is dropped AT THE PRESS, by the page's one door for a
+// choice (passkey.ts `personChose`, which is real here over the real note; the vault's frame is the stand-in above).
+// The dock's page names the account before the frame under it has entered, and a tab that left then never reached the
+// frame's own drop.
+describe("\"CONTINUE AS\" PRESSED FOR THE DOCK IN A BROWSER THAT HAD LEFT IT: the standing note that the dock was left", () => {
+    /** The dock was left in this browser; the step is run for the dock, in a round the page says is `quiet` or not; the row of pat, who is in, is pressed. */
+    const pressedForDock = async (quiet: boolean) => {
+        keep([PAT]);
+        (await notes()).noteAskerLeft("home");
+        await run("", "home", quiet);
+        await press("Continue as pat");
+        return { did, vault: seen.vault, stands: (await notes()).askerLeft("home") };
+    };
+    afterEach(async () => (await notes()).forgetAskerLeft("home"));
+
+    it("the note is dropped at the press; the vault is told of the choice and the dock is entered, as for any app", async () => {
+        // RED BEFORE THE MEND: the note stood.
+        // FAULT (the page's door is wired with no dropper): red here.
+        expect(await pressedForDock(false)).toEqual({ did: ["app entered as pat"], vault: ["pk/chosen"], stands: false });
+    });
+
+    it("IN A ROUND THE PAGE SAYS IS QUIET the note stands: the step hands the door the page's own word of the round", async () => {
+        // FAULT (the step hands the door "not quiet", whatever the page says): red here.
+        expect(await pressedForDock(true)).toEqual({ did: ["app entered as pat"], vault: ["pk/chosen"], stands: true });
     });
 });
 

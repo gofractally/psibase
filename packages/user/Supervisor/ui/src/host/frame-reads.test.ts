@@ -137,7 +137,7 @@ describe("everywhere else a call is the page's own, as it was, whatever the mess
         expect((await page.live({ reads: true })).reads).toBeUndefined();
     });
 
-    it("a page at the held name `cli` that names no view: a page of its own app, as any other", async () => {
+    it("a page at the reserved name `cli` that names no view: a page of its own app, as any other", async () => {
         const page = opened("cli", "c");
         const call = await page.call();
         expect({ app: call.channel.app, shell: call.channel.shell, page: call.channel.page }).toEqual({ app: "cli", shell: undefined, page: true });
@@ -146,7 +146,7 @@ describe("everywhere else a call is the page's own, as it was, whatever the mess
 });
 
 describe("a channel that was refused at its `open` is no channel: a call on it reaches no host", () => {
-    it("the dock's `open` that says `terminal`; a page at the held name `cli` that names a view", async () => {
+    it("the dock's `open` that says `terminal`; a page at the reserved name `cli` that names a view", async () => {
         const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
         try {
             opened("home", "9/t", { view: "shop", terminal: true });
@@ -169,10 +169,43 @@ describe("a channel that was refused at its `open` is no channel: a call on it r
             said.mockRestore();
         }
     });
+
+    // (The page library's guard takes an `open` whatever it says of `terminal`: the refusal is this frame's alone.)
+    it("an `open` that says `terminal` is refused WHOLE, WHATEVER IT SAYS (true, false, a word, a number, null, an object), from the dock's page and from an app's own: no call on it reaches a host, the page is posted nothing, and the console says so", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const refused: number[] = [];
+            const channels: string[] = [];
+            [true, false, "yes", 1, null, {}].forEach((terminal, n) => {
+                for (const [origin, channel, open] of [
+                    ["home", `6/t${n}`, { view: "shop" }],
+                    ["shop", `t${n}`, {}],
+                ] as const) {
+                    opened(origin, channel, { ...open, terminal });
+                    const id = ++nextId;
+                    handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel, action: "call", id, method: "m", args: "{}" }, origin: `https://${origin}.${NETWORK}`, source: windows.get(origin) } as unknown as MessageEvent);
+                    refused.push(id);
+                    channels.push(channel);
+                }
+            });
+            // (The call each window makes next, on a channel that is open, is handed over: the twelve before it were not.)
+            await opened("home", "6/c", { view: "shop" }).call();
+            await opened("shop", "c6").call();
+            expect(callsOf().filter((c) => refused.includes(c.id))).toEqual([]);
+            expect(told.filter((m) => channels.includes(m.channel))).toEqual([]);
+            expect(said.mock.calls.map((c) => c[0])).toEqual(
+                channels.map((channel) => `client host: a page of ${channel.startsWith("6/") ? "home" : "shop"} opened a channel marked as a terminal's: refused (no channel is marked so)`),
+            );
+        } finally {
+            said.mockRestore();
+        }
+    });
 });
 
-// The page library still types three requests that were a terminal page's (`view-module`, `views`, `host-answer`).
-// This frame serves none of them: no channel is a terminal's, and the host has nothing to hand out for one.
+// Three requests that were a terminal page's (`view-module`, `views`, `host-answer`) are no requests of the page
+// library's any more: its type and its guard do not know them. This frame takes only what that guard knows (frame.ts,
+// the `handle` it gives out), so a message that says one of them is dropped before any channel is looked at: it is
+// not handed on as a call, and nobody is answered.
 describe("`view-module`, `views` and `host-answer` are no requests of this frame's, on a channel that is open", () => {
     it("they reach no host and are answered nothing: from an app's page, from a page the dock carries, and on the dock's own channel to an app's plugin", async () => {
         const asked: number[] = [];

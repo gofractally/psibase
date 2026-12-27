@@ -22,7 +22,6 @@ export interface BuildRequest {
     blockSigningKeyPem: string | undefined;
     accountKeyPem: string | undefined;
     compression: number;
-    opening: Parameters<typeof boot.bootTransactions>[5];
 }
 
 /**
@@ -42,9 +41,9 @@ const scope = self as unknown as { onmessage: ((event: MessageEvent<BuildRequest
 listenPrepared((done, of) => scope.postMessage({ prepared: done, of }));
 
 scope.onmessage = (event) => {
-    const { producer, packages, blockSigningKeyPem, accountKeyPem, compression, opening } = event.data;
+    const { producer, packages, blockSigningKeyPem, accountKeyPem, compression } = event.data;
     try {
-        const [first, transactions, labels] = boot.bootTransactions(producer, packages, blockSigningKeyPem, accountKeyPem, compression, opening);
+        const [first, transactions, labels] = boot.bootTransactions(producer, packages, blockSigningKeyPem, accountKeyPem, compression);
         const reply: Built = { ok: true, boot: first, transactions: transactions.map(([bytes, completed, started]) => ({ bytes, completed, started })), labels };
         // (Handed over, not copied: megabytes.)
         scope.postMessage(reply, [first.buffer as ArrayBuffer, ...transactions.map(([bytes]) => bytes.buffer as ArrayBuffer)]);

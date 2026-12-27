@@ -16,12 +16,11 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { NotAKey, dropBroughtKey, forgetAccountKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
+import { NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
 import { openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
 import { epochs, presentEpoch, raiseEpoch } from "../enter/epoch";
-import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
 import {
     CARRIED_KEY,
@@ -410,24 +409,40 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // (By the account's epoch as it reads NOW: a key from before the account last left this browser is not kept.)
             return { kept: await keepsAccountKey(String(request.account), epochs()) };
         case "pk/forget-account": {
-            await forgetAccountKey(String(request.account));
-            await dropGrant(String(request.account));
+            const account = String(request.account);
+            // EACH STEP IS TRIED WHATEVER BECAME OF THOSE BEFORE IT, and the account is not answered to be
+            // forgotten where one failed: the first failure is handed on once all were tried. A sign-out removes
+            // keys, and the epoch is the one thing that crosses to the copies kept under other pages: a store that
+            // fails at a step here must not leave those standing, nor leave the request or what is in transit.
+            // The person's "Try again" does every step again, and each is safe to do twice: a key, a grant or a
+            // request that is gone is not deleted again, a locked vault is not saved again, the epoch goes up by
+            // one more, and the node ends a session that is ended already.
+            const failures: unknown[] = [];
+            const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
+            // (The account's signing key and its grants kept here go, and its vault here is locked: keystore.ts.)
+            await tried(() => signedOutHere(account));
             // And the request this frame keeps waiting for the account's signing key to be carried to it
             // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
             // its question, and nothing it seals after this is opened here.
-            if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === String(request.account)) await deleteRecord(KEY_REQUEST);
+            await tried(async () => {
+                if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === account) await deleteRecord(KEY_REQUEST);
+            });
             // Signed out of this browser: every copy of the account's keys
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
             // passkey before it hands the account's keys on again.
-            // WHETHER THE EPOCH MOVED is read back from the browser. Where it did not, those copies stand on, and
-            // the account is not answered to be forgotten: said below, once all the rest is done.
-            const raised = raiseEpoch(String(request.account));
+            // WHETHER THE EPOCH MOVED is read back from the browser. Where it did not, those copies stand on:
+            // that is a failure as the others are, in its own words.
+            await tried(async () => {
+                if (!raiseEpoch(account)) throw new Error(`This browser did not keep what the vault has to remember about ${account}: copies of its keys under other pages still stand.`);
+            });
             // And whatever is in transit for this host (transit.ts) goes
             // now, not when its two minutes are up: the node clears a
             // host's transit values where that host's session is ended.
+            // (A node that cannot be reached fails nothing here, as before: an account is signed out of a browser
+            // that is off-line too, and what is in transit ends when its two minutes are up.)
             await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
-            if (!raised) throw new Error(`This browser did not keep what the vault has to remember about ${String(request.account)}: copies of its keys under other pages still stand.`);
+            if (failures.length) throw failures[0];
             return {};
         }
         case "pk/keep-brought": {

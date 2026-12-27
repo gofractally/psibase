@@ -613,8 +613,6 @@ LISTED = together(
         packages/user/Supervisor/ui/src/stored-checker.ts
         packages/user/Supervisor/ui/src/supervisor.ts
         packages/user/Vault/ui/src/passkey/checker-label.test.ts
-        packages/user/Vault/ui/src/passkey/invite.test.ts
-        packages/user/Vault/ui/src/passkey/invite.ts
         packages/user/Vault/ui/src/passkey/new-form.testkit.ts
         packages/user/Vault/ui/src/passkey/signing.test.ts
         packages/user/Vault/ui/src/passkey/signing.ts

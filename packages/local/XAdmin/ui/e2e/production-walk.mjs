@@ -91,6 +91,31 @@
 // nobody's way in);
 // `close()` stops the node by its PID and cleans up.
 //
+// WHAT THE WALK STILL ASKS OF APPS THIS TREE DOES NOT CARRY. The steps
+// named here are as they were written, for a chain that has both; none of
+// them was rewritten when the apps left, and on a chain of this tree's
+// packages alone they were run nowhere:
+//   - THE MINING SERVICE (kept in a repository of its own), for the miner's
+//     pot: Create's third sign-up choice and its payment by the boot
+//     (CREATE_POT), `payMinerPot`, and with HAND_OVER=1 the steps "before
+//     the hand-over the operator can still pay the miner's pot", "after the
+//     hand-over the page offers none of what the chain would refuse" and "a
+//     transaction as the producer's account SIGNED THROUGH THE NODE'S VAULT
+//     is refused by the chain".
+//   - A NODE'S INVITES: the chain's invite service (one of the packages a
+//     launched network adds), through which the node's sign-up service
+//     (x-signup) invites. The sign-up account that the boot makes and pays
+//     (Create's gift and what is paid in: CREATE_GIFT, CREATE_FUND), what
+//     x-signup's `/inviter` says of it (ready, what one invitation takes,
+//     how many it is enough for) in "WHAT THE SUMMARY SAID BEFORE THE BOOT
+//     IS WHAT THE NODE SAYS AFTER IT", "THE BOOT OPENED SIGN-UP BY ITSELF"
+//     and the steps at the Sign-up settings after them, "Open sign-up"
+//     (OPEN_SIGNUP=1, SIGNUP_GIFT, SIGNUP_FUNDS), and the hand-off's
+//     `signup` and its token.
+// The store's two lists (the step "the store of the new chain lists the
+// apps…") ARE this tree's: the accounts of the two sets' packages that
+// carry a listing, written by reading the packages, run nowhere.
+//
 // WHAT IS NOT SHOWN: a real passkey device (the authenticator is
 // Chromium's virtual one), Safari, a real sign-in provider (GitHub cannot
 // be reached from a test: the development provider is turned on at the
@@ -1582,11 +1607,12 @@ export const partOne = async (options = {}) => {
     await step("the store of the new chain lists the apps whose packages carry a listing, each by the name the dock gives it", async () => {
         // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
         // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
-        // (`auth-multi`: MultiAuth lists itself as "Shared accounts"; the Development set has Union Vote too.)
-        // (`chat`, `teams`, `mail`, `forum`: the four apps a network made by Create has from its boot.)
+        // (`auth-multi`: MultiAuth lists itself as "Shared accounts". `verify-384`: its listing is a package of its own.)
+        // (The two sets list the same seven: what the Development set has more, AuthAny, Merkle and Relay, carries no listing.)
+        // (An app kept in a repository of its own is in neither set, and so in neither list here.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "chat", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "verify-384", "vserver", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "config", "ipfs", "tokens", "verify-384", "vserver"].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -1611,9 +1637,9 @@ export const partOne = async (options = {}) => {
         expect(file, `this step needs the dock's list of names, the tree's rust/psibase_client_plugin/apps.txt: it is neither beside this walk as apps.txt (${path.join(here, "apps.txt")}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree`);
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
-        // (Shared accounts, Config and Union Vote are not in the dock's list either: each is called what its own listing says.
-        // Nor are the apps kept in repositories of their own: the list names the apps of this tree only.)
-        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "chat", "config", "contacts", "favor", "forum", "invite", "mail", "mining", "teams", ...(set === "dev" ? ["union-vote"] : []), "verify-384"].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
+        // (Shared accounts, Config and the P-384 key type are not in the dock's list either: each is called what its own
+        // listing says. The dock's list names `tokens`, `ipfs` and `vserver` of the seven.)
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "config", "verify-384"].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
         same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
         for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
         console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);

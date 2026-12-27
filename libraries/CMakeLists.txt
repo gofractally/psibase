@@ -58,9 +58,15 @@ if(DEFINED IS_WASM)
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/psio/external COMPONENT libpsibase)
 endif()
 
-add_subdirectory(psibase)
+# The native build of these libraries is the node program written in C++ and
+# its tests: it is configured only with PSIBASE_BUILD_CPP_NODE (the top
+# CMakeLists.txt). The wasm build of psibase (the C++ service library, the
+# tester's wasm-side library and their tests) is configured either way.
+if(DEFINED IS_WASM OR PSIBASE_BUILD_CPP_NODE)
+    add_subdirectory(psibase)
+endif()
 
-if(DEFINED IS_NATIVE)
+if(DEFINED IS_NATIVE AND PSIBASE_BUILD_CPP_NODE)
   add_subdirectory(psibase_http)
   add_subdirectory(net)
 endif()

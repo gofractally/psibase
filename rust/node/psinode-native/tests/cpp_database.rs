@@ -18,6 +18,11 @@
 //! directories of this test's own). NOTES.md of `psinode-storage` has the
 //! commands that make the capture. Without the variables the tests print
 //! SKIPPED and pass; under `PSINODE_REQUIRE=1` they fail.
+//!
+//! `PSINODE_NO_CPP_PROGRAMS=1` says that the build holds no program written
+//! in C++ (CMake: `PSIBASE_BUILD_CPP_NODE` is OFF). The two tests that run
+//! the C++ `psitest` are then not run, and each writes one line that says
+//! so; the test that reads the capture's dumps runs as before.
 
 mod common;
 use common::*;
@@ -248,6 +253,11 @@ struct Cpp {
 }
 
 fn cpp() -> Option<Cpp> {
+    if psinode_difftest::corpus::no_cpp_programs(
+        "the C++ psitest reading a directory the Rust wrote",
+    ) {
+        return None;
+    }
     let Some(build) = std::env::var_os("PSINODE_CPP_BUILD") else {
         missing("PSINODE_CPP_BUILD is not set: it names the C++ build directory, whose psitest reads what the Rust wrote (see tests/cpp_database.rs)");
         return None;

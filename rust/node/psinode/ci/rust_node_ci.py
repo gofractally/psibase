@@ -6,11 +6,13 @@ step per entry. Every step can also be run by hand; rust/node/psinode/NOTES.md,
 section "CI", has the commands.
 
   rust_node_ci.py corpus  --build B --fixtures F --tools T --state-dump W
+                          [--tester X]
   rust_node_ci.py kept    --build B --fixtures F --tools T --state-dump W
+                          --tester X
   rust_node_ci.py logs    --build B --fixtures F
   rust_node_ci.py modules --build B --fixtures F
   rust_node_ci.py live    --build B --fixtures F --tools T --state-dump W
-                          --psinode-rs P --phase PHASE --out DIR
+                          --tester X --psinode-rs P --phase PHASE --out DIR
                           [options of sync_live.py]
   rust_node_ci.py p2p     --build B --fixtures F --tools T --out DIR
                           [options of p2p_live.py]
@@ -19,11 +21,14 @@ section "CI", has the commands.
   rust_node_ci.py clean   --fixtures F
 
 B is the C++ build directory (the CMake build directory of this commit:
-psinode, psitest, share/psibase/packages, rust/release/psibase). Nothing is
+psinode, share/psibase/packages, rust/release/psibase). Nothing is
 written to it except below F, which CMake puts at B/rust-node-fixtures.
 T holds p2p-tap, ws-relay, snapshot-file and p2p-dump (and, for `live`,
 psinode-replay; psinode-rs-load-snapshot and the other psinode-rs-* tools
-are beside P). W is state-dump.wasm.
+are beside P). W is state-dump.wasm. X is the tester that runs it: the
+build's own (CMake: PSIBASE_TESTER_EXECUTABLE), whichever tester the build
+chose. No step looks for a tester in B. `corpus` needs X only when it
+captures from the C++ node (a Rust node dumps its own state).
 
 What each step writes below F, and the variable that names it to the tests:
 
@@ -34,7 +39,7 @@ What each step writes below F, and the variable that names it to the tests:
            F/kept/out/single PSINODE_REPLAY_CAPTURE
            a `single` capture that kept the directories of its two C++
            nodes (F/kept/work/single/{a,1}), with every database of both
-           dumped by the C++ psitest (about 5 minutes, about 1.2 GB)
+           dumped by the tester X (about 5 minutes, about 1.2 GB)
   logs     F/logs            PSINODE_LOG_CAPTURE
            log_capture.py: the log records of a C++ node in every format
   modules  F/modules         PSINODE_ADMISSION_MODULES
@@ -136,14 +141,13 @@ def need(path, what):
         raise SystemExit('%s is missing: %s' % (what, path))
 
 
-def check_build(build, psinode=True, psitest=True):
+def check_build(build, psinode=True):
     """What a step needs of the build directory. A step that starts no C++
-    node, or reads nothing with the C++ tester, says so: a tree built for
-    the Rust tester has neither program."""
+    node says so: a build without the node program written in C++ has
+    none. No step takes a tester from the build directory: the one that
+    runs state-dump.wasm is named by --tester."""
     if psinode:
         need(os.path.join(build, 'psinode'), 'the C++ psinode (is --build the CMake build directory?)')
-    if psitest:
-        need(os.path.join(build, 'psitest'), 'the C++ psitest')
     need(os.path.join(build, 'rust', 'release', 'psibase'), 'the psibase command line tool')
     need(os.path.join(build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
 
@@ -220,6 +224,8 @@ def capture(args, out, scenario, extra, work, keep=False):
         argv.append('--keep')
     if args.psinode_rs:
         argv += ['--psinode-rs', args.psinode_rs]
+    if args.tester:
+        argv += ['--tester', args.tester]
     run(argv, 880)
 
 
@@ -236,9 +242,11 @@ def copy_regular_files(source, target):
 
 
 def step_corpus(args):
-    check_build(args.build, psinode=not args.psinode_rs, psitest=not args.psinode_rs)
+    check_build(args.build, psinode=not args.psinode_rs)
     check_tools(args.tools)
     need(args.state_dump, 'state-dump.wasm')
+    if not args.psinode_rs:
+        need(args.tester, 'the tester (--tester)')
     out = os.path.join(args.fixtures, 'corpus')
     fresh(out)
     # One scenario at a time, as rust/node/psinode-difftest/NOTES.md runs them.
@@ -257,6 +265,7 @@ def step_kept(args):
     check_build(args.build, psinode=not args.psinode_rs)
     check_tools(args.tools)
     need(args.state_dump, 'state-dump.wasm')
+    need(args.tester, 'the tester (--tester)')
     kept = os.path.join(args.fixtures, 'kept')
     fresh(kept)
     out = os.path.join(kept, 'out')
@@ -270,15 +279,15 @@ def step_kept(args):
             copy_regular_files(source, os.path.join(kept, 'work', 'single', node))
     finally:
         remove_scratch(work)
-    # Every database of both nodes as the C++ psitest reads it, one file
-    # each (one psitest run cannot hold them all; psitest needs absolute
-    # paths).
-    psitest = os.path.join(args.build, 'psitest')
+    # Every database of both nodes as the build's tester reads it
+    # (--tester: state-dump.wasm run under it). One file each and absolute
+    # paths: what the C++ psitest needs, kept so that either tester can
+    # be the build's.
     env = dict(os.environ, PSIBASE_NATIVE_AOT_CACHE=os.path.join(args.fixtures, 'aot-cache'))
     for node in ('a', '1'):
         for db in DATABASES:
             dump = os.path.join(out, 'single', '%s.db%d.statedump' % (node, db))
-            run([psitest, os.path.abspath(args.state_dump), os.path.join(kept, 'work', 'single', node), dump, str(db)],
+            run([args.tester, os.path.abspath(args.state_dump), os.path.join(kept, 'work', 'single', node), dump, str(db)],
                 100, env=env)
             need(dump, 'a database dump')
     need(os.path.join(out, 'single', 'traces.jsonl'), 'the traces of the capture')
@@ -287,7 +296,7 @@ def step_kept(args):
 
 
 def step_logs(args):
-    check_build(args.build, psinode=not args.psinode_rs, psitest=not args.psinode_rs)
+    check_build(args.build, psinode=not args.psinode_rs)
     out = os.path.join(args.fixtures, 'logs')
     fresh(out)
     work = scratch('psinode-rs-ci-')
@@ -327,7 +336,8 @@ def step_admin_config(args):
     """The live phase `admin-config`: live/admin_config_live.py, one Rust node
     and no C++ node (configuration changes, restart and shutdown through
     x-admin)."""
-    check_build(args.build)
+    # It starts no C++ program: the build need not hold the C++ psinode.
+    check_build(args.build, psinode=False)
     need(args.psinode_rs, 'psinode-rs')
     # Its nodes listen on https with the development CA's certificate
     # (admin_config_live.py, DEV_CA). A machine without one cannot run the
@@ -362,12 +372,13 @@ def step_live(args):
                  'psinode-rs-verify-store'):
         need(os.path.join(os.path.dirname(args.psinode_rs), tool), tool)
     need(args.state_dump, 'state-dump.wasm')
+    need(args.tester, 'the tester (--tester)')
     fresh(args.out)
     work = scratch('psinode-rs-ci-')
     try:
         run([sys.executable, SYNC_LIVE, '--build', args.build, '--phase', args.phase,
              '--psinode-rs', args.psinode_rs, '--tools', args.tools, '--state-dump', args.state_dump,
-             '--work', work, '--out', args.out, '--aot-cache', os.path.join(args.fixtures, 'aot-cache'),
+             '--tester', args.tester, '--work', work, '--out', args.out, '--aot-cache', os.path.join(args.fixtures, 'aot-cache'),
              '--time-limit', str(args.time_limit)] + args.rest, args.time_limit + 60)
     finally:
         remove_scratch(work)
@@ -375,7 +386,7 @@ def step_live(args):
 
 
 def step_p2p(args):
-    check_build(args.build, psinode=not args.psinode_rs, psitest=not args.psinode_rs)
+    check_build(args.build, psinode=not args.psinode_rs)
     check_tools(args.tools, ('ws-relay',))
     fresh(args.out)
     work = scratch('psinode-rs-ci-')
@@ -394,7 +405,7 @@ def step_p2p(args):
 
 
 def step_node_test(args):
-    check_build(args.build, psinode=False, psitest=False)
+    check_build(args.build, psinode=False)
     need(args.psinode_rs, 'psinode-rs')
     script = os.path.join(NODE_TESTS, args.test + '.py')
     need(script, 'the test')
@@ -575,6 +586,8 @@ def main():
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
     parser.add_argument('--tools', help='the directory of p2p-tap, ws-relay, snapshot-file, p2p-dump')
     parser.add_argument('--state-dump', help='state-dump.wasm')
+    parser.add_argument('--tester', help="kept, live; corpus of the C++ node: the tester that runs state-dump.wasm, "
+                                         "the build's own (CMake: PSIBASE_TESTER_EXECUTABLE)")
     parser.add_argument('--psinode-rs', help='live, node-test, logging, mounts: the Rust node; corpus, kept, logs: capture from it instead of the C++ node')
     parser.add_argument('--test', help='node-test: the test of programs/psinode/tests, without .py')
     parser.add_argument('--pythonpath', help="node-test, delta-join, delta-attest: where PSIO's Python package is")
@@ -606,12 +619,16 @@ def main():
     args.build = os.path.abspath(args.build)
     if args.step in ('corpus', 'kept'):
         required('tools', 'state_dump')
+    if args.step == 'kept' or (args.step == 'corpus' and not args.psinode_rs):
+        required('tester')
     # With --psinode-rs the captures are of the Rust node (the C++ node
     # is no test node: it does not know --insecure-test-mode).
     if args.step in ('corpus', 'kept', 'logs') and args.psinode_rs:
         args.psinode_rs = os.path.abspath(args.psinode_rs)
     if args.step == 'live':
         required('tools', 'state_dump', 'psinode_rs', 'phase', 'out')
+        if args.phase != 'admin-config':
+            required('tester')
         args.out = os.path.abspath(args.out)
         args.psinode_rs = os.path.abspath(args.psinode_rs)
     if args.step == 'node-test':
@@ -629,6 +646,8 @@ def main():
         args.tools = os.path.abspath(args.tools)
     if args.state_dump:
         args.state_dump = os.path.abspath(args.state_dump)
+    if args.tester:
+        args.tester = os.path.abspath(args.tester)
     # (`mounts` uses no fixture: it must not leave one behind after `clean`.)
     if args.step not in ('mounts', 'delta-join', 'delta-attest'):
         os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)

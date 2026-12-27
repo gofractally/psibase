@@ -50,7 +50,7 @@ export type SignedLogRow = {
     path: string;
     /** The app whose page it was sent for ("": not known). A page shown inside Home is its own app's, not Home's. */
     app: string;
-    /** The page that showed that app, where it is another's: "home" (Home), or the network's terminal page. */
+    /** The page that showed that app, where it is another's: "home" (Home). A row noted earlier keeps the name it was noted with. */
     shell?: string;
     /** The account it is filed under. */
     account: string;
@@ -270,24 +270,12 @@ export type ClientPluginRequest = {
     channel: string;
 } & (
     /**
-     * `view`: ONLY THE NETWORK'S TERMINAL PAGE (the account `cli`) names the app this channel is the view of;
-     * the supervisor's frame refuses an `open` that names one from any other origin (Supervisor host/shell.ts).
+     * `view`: ONLY THE DOCK'S PAGE (the account `home`; gofractally/psibase#2444) names the app this channel is the
+     * view of; the supervisor's frame refuses an `open` that names one from any other origin (Supervisor
+     * host/shell.ts). NO CHANNEL IS A TERMINAL'S: an `open` has no member `terminal`, and one that says it, whatever
+     * it says, is refused whole by the frame.
      */
-    | {
-          action: "open";
-          view?: string;
-          /**
-           * THE DOCK ONLY (gofractally/psibase#2444): this channel is for the network's TERMINAL PAGE, which the
-           * dock runs in a frame: the view it names is held to the terminal page's narrower rule (an app's own
-           * actions only), under the dock's session. From any other origin it means nothing.
-           */
-          terminal?: boolean;
-      }
-    /** The terminal page's answer to a `host-ask` of the same `id` (`json`: the answer, or why not). From no other page. */
-    | { action: "host-answer"; id: number; ok: boolean; json: string }
-    /** The terminal page asks for its channel's app's terminal view and plugin schema (`view-module`), or which of `apps` have a view (`views`). */
-    | { action: "view-module"; id: number }
-    | { action: "views"; id: number; apps: string[] }
+    | { action: "open"; view?: string }
     | { action: "call"; id: number; method: string; args: string; as?: string; beside?: Beside }
     /**
      * THE DOCK ONLY (gofractally/psibase#2444): the page it put on top for `app`'s request `request`, at the
@@ -426,13 +414,7 @@ export type ClientPluginPayload =
     | { kind: "roles"; id: number; ok: false; message: string }
     /** The answer to `user-preferences`: what the account keeps (unknown keys left out by the reader), or that it cannot be said now. */
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
-    | { kind: "user-preferences"; id: number; ok: false }
-    /** The host asks the network's terminal page (the user's own files); answered by a `host-answer`. Sent to no other page. */
-    | { kind: "host-ask"; id: number; method: string; json: string }
-    /** For the terminal page: an app's terminal view file and its plugin's packed schema, or why not; and which apps have a view. */
-    | { kind: "view-module"; id: number; ok: true; wasm: Uint8Array; schema: Uint8Array }
-    | { kind: "view-module"; id: number; ok: false; message: string }
-    | { kind: "views"; id: number; apps: string[] };
+    | { kind: "user-preferences"; id: number; ok: false };
 
 export interface ClientPluginMessage {
     type: typeof CLIENT_PLUGIN_MESSAGE;
@@ -444,11 +426,9 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     !!data &&
     data.type === CLIENT_PLUGIN_REQUEST &&
     typeof data.channel === "string" &&
-    ((data.action === "open" && (data.view === undefined || typeof data.view === "string") && (data.terminal === undefined || typeof data.terminal === "boolean")) ||
+    // (An `open` that says `terminal` is an `open` here: the frame refuses it whole. Dropped here, it would be passed over in silence.)
+    ((data.action === "open" && (data.view === undefined || typeof data.view === "string")) ||
         data.action === "close" ||
-        (data.action === "view-module" && typeof data.id === "number") ||
-        (data.action === "views" && typeof data.id === "number" && Array.isArray(data.apps) && data.apps.every((a: unknown) => typeof a === "string")) ||
-        (data.action === "host-answer" && typeof data.id === "number" && typeof data.ok === "boolean" && typeof data.json === "string") ||
         ((data.action === "session" ||
             data.action === "network-name" ||
             data.action === "accounts" ||

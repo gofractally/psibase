@@ -1326,7 +1326,9 @@ fn execute_checked_block_state(
 /// once, not for lack of room, at a named place of the fork database.
 /// `PSINODE_RS_STORE_FAULT=<where>:<n>`: the `n`th time the place `where`
 /// is reached. The places: `start` (a leader starts a block), `produce`
-/// (a leader finishes one), `execute` (a received block is executed),
+/// (a leader finishes one), `produce-state` (the state of the header of
+/// the block a leader finishes is made), `produce-proof` (the proof of
+/// that block is read back), `execute` (a received block is executed),
 /// `signature-arrival` (the signature of a block that arrives),
 /// `signature-path` and `signature-settle` (those of blocks taken on
 /// their hash links: before a path is executed, and when catch-up ends).
@@ -5360,6 +5362,54 @@ impl ForkDb {
             bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
+            // WHAT CAN FAIL FOR THE BLOCK ITSELF COMES BEFORE THE STORE'S
+            // HEAD MOVES (gofractally/psibase#3434): the state of its
+            // header, which writes rows of its own and which every node
+            // that is sent the block makes of it too, and the read of its
+            // proof. A block that fails here is this node's head
+            // nowhere: not the fork database's, and not the store's, which
+            // is what a node that is started again reads. (The store's
+            // head used to move first: a block whose header's state could
+            // not be made was then the head of the store and not of the
+            // fork database.)
+            let info = BlockInfo {
+                header: bc.current.borrow().header.clone(),
+                blockId: id,
+            };
+            store_fault_at("produce-state")?;
+            let state = BlockHeaderState::next(
+                &self.system_context,
+                &self.writer,
+                &head,
+                info,
+                Some(revision.clone()),
+            )?;
+            store_fault_at("produce-proof")?;
+            let proof = {
+                let db = Database::new(
+                    self.system_context.shared_database.clone(),
+                    revision.clone(),
+                );
+                let _session = db.start_read()?;
+                db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &state.block_num())?
+                    .unwrap_or_default()
+            };
+            // THE MOVE. ONE STEP THAT CAN FAIL IS INSIDE IT
+            // (`SharedDatabase::set_head`): the store commits the head's
+            // row with the block's entry, and then writes its copy of the
+            // head's state on a root of its own (the head cache), which
+            // can fail with the row moved. Then this call gives no block,
+            // the fork database stays on the block before, and the
+            // store's head row is the block. It is left so: the block is
+            // whole and valid by then (its header's state is made, its
+            // proof read); the failure is the store's own and has its
+            // type, so the node stops (`store_failed` below; a full store
+            // tells the node's full-store watch itself, at the write that
+            // found no room); and a node that is started again has a
+            // valid block as its head that nobody was sent, as after a
+            // stop between the head's move and the block's sending. The
+            // two are two publications of the store, and no order makes
+            // them one.
             // State deltas: the delta thread may still be at this block,
             // and closing a block waits for nothing. The state the block
             // was produced on stays beside the head until the head moves
@@ -5371,15 +5421,20 @@ impl ForkDb {
             ) {
                 (Some(before), true) => self.system_context.shared_database.set_head_produced(
                     &self.writer,
-                    revision.clone(),
+                    revision,
                     before,
                     bc.previous_delta.get(),
                 )?,
                 _ => self
                     .system_context
                     .shared_database
-                    .set_head(&self.writer, revision.clone())?,
+                    .set_head(&self.writer, revision)?,
             }
+            // NOTHING BELOW LEAVES THIS CALL BY AN ERROR: the store's head
+            // is the block, and the fork database's follows it. (Two
+            // things below can go wrong and are dropped on purpose: the
+            // hub's thread having no room for the block's events, and
+            // the boot watch's own read, which is logged.)
             // The block is the head: its events go to the node's hub
             // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
             // hand-off is one move of the buffer; nothing is waited for.
@@ -5394,36 +5449,20 @@ impl ForkDb {
             // `block_context` above and goes with this call): the block's
             // body is moved out of it, not copied. Its header stays, for
             // whoever still holds the context and asks what it built
-            // (`tests/replaced_change.rs` reads it after a block the fork
-            // database then refuses).
+            // (`tests/replaced_change.rs` reads it after a block that was
+            // taken; a block that is refused does not come this far, and
+            // its context keeps the whole block).
             let block = {
                 let mut current = bc.current.borrow_mut();
                 let header_only = psibase::Block::header_only(current.header.clone());
                 std::mem::replace(&mut *current, header_only)
             };
-            let info = BlockInfo {
-                header: block.header.clone(),
-                blockId: id,
-            };
-            let state = BlockHeaderState::next(
-                &self.system_context,
-                &self.writer,
-                &head,
-                info,
-                Some(revision.clone()),
-            )?;
             self.by_order_index.insert(state.order(), id);
             self.by_blocknum_index.insert(state.block_num(), id);
             self.states.insert(id, state.clone());
             self.head = id;
             self.forget_untaken_the_head_passed();
             self.release_block_hold(&id);
-            let proof = {
-                let db = Database::new(self.system_context.shared_database.clone(), revision);
-                let _session = db.start_read()?;
-                db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block.header.blockNum)?
-                    .unwrap_or_default()
-            };
             let text = block_text(&block.header, &id);
             let (number, transactions) = (block.header.blockNum, block.transactions.len());
             let stored = StoredBlock::from_block(SignedBlock {

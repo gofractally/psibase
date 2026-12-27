@@ -1593,13 +1593,16 @@ await step(p, "ONE WINDOW AT A TIME, and an app that asks again at once: a secon
     const now = approvals();
     check(now.length === 1 && now[0] === first[0] && (await page.locator("#ask-body iframe").count()) === 1, `after the second request the approval pages up are: ${now.join(", ")} (the first was ${first[0]})`);
     check((await frameOf(page, SHOP).evaluate(() => window.bought)) === undefined, "the first call was answered when the second was refused");
-    // THE BAR IS THE DOCK'S OWN, names the app WHOSE PAGE ASKED (not the wallet), and is over the dimmed part: it
-    // takes a press while the window is up.
+    // THE BAR IS THE DOCK'S OWN, names the app WHOSE PAGE ASKED (not the wallet), and stands in the window's own
+    // column, over its head: it takes a press while the window is up.
     await page.waitForSelector("#block-offer", { timeout: T });
     const said = await offerText();
     check(said.startsWith(OFFER) && !/@tokens/.test(said), `the bar says: ${said}`);
     check(JSON.stringify(await page.evaluate(() => window.__home.offer)) === JSON.stringify({ askerApp: SHOP }), `the dock offers to block ${JSON.stringify(await page.evaluate(() => window.__home.offer))}`);
     await shot("5-block-offer");
+    // (Issue 3421: the bar lay over the window's head. With the bar up a press on the window's "×" lands on the "×".
+    // A trial: where a press would land is looked at, and nothing is pressed; the window stays for what follows.)
+    check(await page.click("#ask-x", { trial: true, timeout: T }).then(() => true, () => false), "with the dock's bar up, a press on the window's \"×\" does not land on it");
     await page.click('#bar [data-do="block-no"]');
     check((await offerText()) === "" && (await page.locator("#ask").isVisible()) && approvals().length === 1, "after \"Not now\" on the bar: the bar is still there, or the window is not");
     check(JSON.stringify(await blockedNow()) === "{}", `"Not now" blocked something: ${JSON.stringify(await blockedNow())}`);

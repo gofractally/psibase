@@ -1,7 +1,7 @@
 // @vitest-environment node
 // THE ONE PAGE THAT NAMES THE APP A CHANNEL IS THE VIEW OF IS THE DOCK'S (shell.ts):
 // what is admitted for it, and that every other origin's page is refused, the
-// held name `cli` as any other, at each place a transaction passes on its way
+// reserved name `cli` as any other, at each place a transaction passes on its way
 // to the key (consent.ts), where a channel is made (viewOf), and where a host
 // learns of one (remote.ts). What a plugin that asks for the user's own files
 // is answered (host.ts) is here too.
@@ -15,7 +15,7 @@ import { isShell, viewOf } from "./shell";
 import { packTransaction } from "./transaction";
 
 describe("which app a channel is the view of", () => {
-    it("is the origin's own app, with no mark, when the page names none: every page, one of the held name `cli` too", () => {
+    it("is the origin's own app, with no mark, when the page names none: every page, one of the reserved name `cli` too", () => {
         expect(viewOf("tokens", undefined)).toEqual({ app: "tokens", shell: undefined });
         expect(viewOf("cli", undefined)).toEqual({ app: "cli", shell: undefined });
     });
@@ -81,11 +81,11 @@ describe("THE CHECK for a page that names the app it shows", () => {
         const other = await checkHostTransaction(packed([act("tokens")], "bob"), claims({ shell: "home" }), stores({ home: "alice" }));
         expect(!other.ok && other.why).toMatch(/sent by another account/);
     });
-    it("REFUSED: a mark that is not the dock's, the held name `cli` as any other. An app's page cannot speak for an app it names, wherever the user is entered", async () => {
+    it("REFUSED: a mark that is not the dock's, the reserved name `cli` as any other. An app's page cannot speak for an app it names, wherever the user is entered", async () => {
         for (const shell of ["cli", "shop", "tokens", "supervisor", "www", "cli2", ""])
             expect(await check([act("tokens")], { shell }, { cli: "alice", tokens: "alice", shop: "alice", [shell]: "alice" }), shell).toMatch(/only the dock speaks for an app it names/);
     });
-    it("without a mark the held name `cli` is an app like any other: a page of `cli` has `cli`'s own actions signed, and no other's", async () => {
+    it("without a mark the reserved name `cli` is an app like any other: a page of `cli` has `cli`'s own actions signed, and no other's", async () => {
         const asked: string[] = [];
         expect(await check([act("cli")], { page: "cli", opener: "cli" }, { cli: "alice" }, asked)).toBe("own");
         expect(asked).toEqual(["cli"]);

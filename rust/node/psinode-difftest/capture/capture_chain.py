@@ -325,7 +325,9 @@ class Capture:
         return True
 
     def statedump(self, node, path):
-        """The native databases of a stopped node, read by a wasm tool under the C++ psitest."""
+        """The native databases of a stopped node: a Rust node writes the
+        file itself; a C++ node's are read by a wasm tool under the build's
+        tester (--tester)."""
         if self.rust:
             # The Rust node writes the same file itself, of the databases
             # the tool dumps when it is given none (native, the previous
@@ -336,7 +338,9 @@ class Capture:
         tool = self.args.state_dump
         if not os.path.exists(tool):
             raise Exception('%s not built (see state-dump/Cargo.toml)' % tool)
-        subprocess.run([os.path.join(self.build, 'psitest'), tool, node.dir, path],
+        if not self.args.tester:
+            raise Exception("--tester is not given: the build's tester, which runs %s" % os.path.basename(tool))
+        subprocess.run([os.path.abspath(self.args.tester), tool, node.dir, path],
                        check=True, timeout=120)
 
     def save_logs(self, scenario, cluster):
@@ -868,7 +872,10 @@ def main():
                         help='compiled-service cache shared by the nodes of every run')
     parser.add_argument('--state-dump',
                         default=os.path.join(HERE, '..', 'state-dump', 'target', 'wasm32-wasip1', 'release', 'state-dump.wasm'),
-                        help='the state-dump wasm tool, run under <build>/psitest')
+                        help='the state-dump wasm tool, run under --tester')
+    parser.add_argument('--tester',
+                        help="the tester that runs --state-dump on a C++ node's directory: the build's own "
+                             '(CMake: PSIBASE_TESTER_EXECUTABLE). Not used with --psinode-rs')
     parser.add_argument('--no-conformance', action='store_true',
                         help='leave out the failing transactions and the native-function conformance service')
     parser.add_argument('--loop-service', action='store_true',
