@@ -4,7 +4,9 @@ use crate as psibase;
 use crate::{account, AccountNumber};
 
 pub const COMMON_API_SERVICE: AccountNumber = account!("common-api");
-pub const FRONT_PAGE_DEFAULT: AccountNumber = account!("www");
+/// Where the network's bare name leads until a front page is set
+/// (`setFrontPage`): the dock's account. The service's `frontPageDefault`.
+pub const FRONT_PAGE_DEFAULT: AccountNumber = account!("home");
 
 #[crate::service(name = "http", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
@@ -158,9 +160,10 @@ mod service {
     }
 
     /// Sets the app that the network's bare name (the root host, with no
-    /// subdomain) leads to. Until it is set, that is `www`. Only this
-    /// service may set it. It moves the bare name and nothing else: every
-    /// app's own host goes on serving that app.
+    /// subdomain) leads to. Until it is set, that is `home`, the dock: the
+    /// base system has no other front page. Only this service may set it.
+    /// It moves the bare name and nothing else: every app's own host goes
+    /// on serving that app.
     #[action]
     fn setFrontPage(app: AccountNumber) {
         unimplemented!()
