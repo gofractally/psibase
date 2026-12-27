@@ -326,7 +326,6 @@ LISTED = together(
         doc/consensus/vectors/checkers.json
         doc/consensus/vectors/claim-without-service.json
         doc/consensus/vectors/claim_code_vectors.py
-        doc/consensus/vectors/claim_vectors.py
         doc/consensus/vectors/code-id.json
         doc/consensus/vectors/consensus-finality.json
         doc/consensus/vectors/delta-attest-rules.json
@@ -472,7 +471,6 @@ LISTED = together(
         rust/psibase/tests/sign_for_block.rs
         rust/psibase_checker_list/src/lib.rs
         rust/psibase_checker_list/tests/vector.rs
-        tools/check-vector-makers.py
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
     '''),
@@ -578,6 +576,7 @@ LISTED = together(
     ''', why=STAGED_AND_WIDE),
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/claim-gas.json  8 bytes or 16 hex beside code=1
+        doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1
         doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md  8 bytes or 16 hex beside code=1
         doc/rust-node-port-plan.md  8 bytes or 16 hex beside code=2
         doc/src/specifications/app-architecture/client-plugins/handoff.md  8 bytes or 16 hex beside code=1

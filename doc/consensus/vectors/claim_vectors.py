@@ -6,7 +6,8 @@ six vector files beside it:
                               that names a block
     claim-gas.json            the 16-bit budget, the limit in force, the sum over a
                               transaction's claims, the row that keeps the limit
-    code-id.json              the 64-bit id of verify code and the rule that binds it
+    code-hash.json            the hash that names verify code, and the one action a node
+                              enters such code with
     stored-code.json          code as one Brotli stream, and the size its uploader states
     code-window.json          the window the tools' compressor states for a module of a length
                               (the tools' choice, no rule of the chain)
@@ -80,9 +81,12 @@ def login_data(root_host, nonce):
     return u32(8) + u32(8) + u32(nonce) + root_host.encode()
 
 
-def claim(code_id, raw):
-    assert len(code_id) == 8
-    return u32(12) + code_id + u32(12) + raw
+def claim(named, raw):
+    """A claim (doc/consensus/claims-build.md, H.2): 36 as a u32 (the size of the fixed part:
+    the 32 bytes and one offset), the hash of the code that checks the claim, 36 as a u32
+    (where rawData begins, from the start of the fixed part), then rawData to the end."""
+    assert len(named) == 32
+    return u32(36) + named + u32(36) + raw
 
 
 def packed_list(items):
@@ -361,8 +365,9 @@ KEY = bytes.fromhex("3036301006072a8648ce3d020106052b8104000a03220002207bba70bc6
                     "d68026c51f6326f8ccedcbd2c1b7eb82")
 
 
-def code_id(code):
-    return sha256(code)[:8]
+def code_hash(code):
+    """What names code: the hash of its bytes, all 32."""
+    return sha256(code)
 
 
 def hx(b):
@@ -370,7 +375,7 @@ def hx(b):
 
 
 def signed_transaction_file():
-    verifier = code_id(EMPTY_MODULE)
+    verifier = code_hash(EMPTY_MODULE)
     headers = []
     for expiration in (0, 1, 2**32 - 1, 1_700_000_000, I64_MIN, I64_MAX):
         headers.append((expiration, 0, 0, 0))
@@ -451,7 +456,7 @@ def signed_transaction_file():
                 [credit], one_claim, 8192, b8192),
         tx_case("two actions, two claims", (1_800_000_008, 0, 387 & 0x7F, 0x4000),
                 [credit, action(ALICE, TOKENS, CREDIT, b"")],
-                [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")], 387, b387),
+                [claim(verifier, KEY), claim(code_hash(b"another verifier"), b"\x01\x02")], 387, b387),
         tx_case("no claim", (1_800_000_008, 0, 387 & 0x7F, 0), [credit], [], 387, b387,
                 "nothing signs it, and its budget is 0"),
         tx_case("a sign-in: it names no block", (1_800_000_008, 1, 0, 0x2000),
@@ -474,7 +479,7 @@ def signed_transaction_file():
     with_one = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000), [credit], one_claim)
     with_two = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x4000),
                            [credit, action(ALICE, TOKENS, CREDIT, b"")],
-                           [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")])
+                           [claim(verifier, KEY), claim(code_hash(b"another verifier"), b"\x01\x02")])
     pushed = [
         pushed_case("no claim, no proof", with_no_claim, []),
         pushed_case("one proof of 64 bytes", with_one, [some_bytes("proof 1", 64)]),
@@ -871,9 +876,6 @@ SERVICE_MODULE = (EMPTY_MODULE
 assert len(SERVICE_MODULE) == 41
 
 
-CODE_ID_TABLE = 31
-
-
 # The method verifySys as a number, least significant byte first. TYPED IN, not worked out
 # here: doc/method-names/names.csv has the number (0x7cfdcf0000000000).
 VERIFY_SYS = bytes.fromhex("0000000000cffd7c")
@@ -892,131 +894,55 @@ def verify_args(signed, claim_bytes, proof):
 def entry_cases():
     key = b"\x02" + bytes(range(0x40, 0x60))
     cases = [
-        ("a key's claim and a proof of 64 bytes", sha256(EMPTY_MODULE)[:8], key,
+        ("a key's claim and a proof of 64 bytes", code_hash(EMPTY_MODULE), key,
          bytes(range(0x80, 0xC0))),
-        ("a claim with no data and an empty proof", sha256(MODULE_1)[:8], b"", b""),
-        ("an id whose last byte is the number's highest", bytes.fromhex("0102030405060788"),
-         b"\x00", b"\xff"),
-        ("a proof of 300 bytes", sha256(b"another verifier")[:8], key, bytes(300)),
+        ("a claim with no data and an empty proof", code_hash(MODULE_1), b"", b""),
+        ("a hash whose first eight bytes are zero (made up): it names code as any other does",
+         bytes(8) + bytes(range(0x09, 0x21)), b"\x00", b"\xff"),
+        ("a proof of 300 bytes", code_hash(b"another verifier"), key, bytes(300)),
     ]
     out = []
-    for i, (name, code_id, raw, proof) in enumerate(cases):
+    for i, (name, named, raw, proof) in enumerate(cases):
+        assert len(named) == 32
         signed = sha256(b"entry vector %d" % i)
-        args = verify_args(signed, claim(code_id, raw), proof)
-        out.append({"name": name, "signedHash": hx(signed), "codeId": hx(code_id),
-                    "number": str(int.from_bytes(code_id, "little")), "rawData": hx(raw),
-                    "proof": hx(proof), "args": hx(args),
-                    "action": hx(action(bytes(8), code_id, VERIFY_SYS, args))})
+        args = verify_args(signed, claim(named, raw), proof)
+        out.append({"name": name, "signedHash": hx(signed), "codeHash": hx(named),
+                    "rawData": hx(raw), "proof": hx(proof), "args": hx(args),
+                    "action": hx(action(bytes(8), bytes(8), VERIFY_SYS, named + args)),
+                    "handed": hx(action(bytes(8), bytes(8), VERIFY_SYS, args))})
     return out
 
 
-def code_id_key(code_id):
-    """The key of the row of native table 31 that binds `code_id`: the table (2 bytes, most
-    significant first), the index (zero) and the id."""
-    return CODE_ID_TABLE.to_bytes(2, "big") + bytes(1) + code_id
-
-
-def code_id_row(code_hash):
-    """The row: the id (the first 8 bytes of the hash) and the hash. Its definition will not
-    change, so the packing is the two fields one after the other."""
-    return code_hash[:8] + code_hash
-
-
-def code_id_file():
+def code_hash_file():
     codes = [("the empty module", EMPTY_MODULE),
              ("a module with one custom section", MODULE_1),
-             ("not a module at all (the id is of the bytes, whatever they are)", b"another verifier")]
-    ids = []
-    for name, code in codes:
-        h = sha256(code)
-        ids.append({"name": name, "code": hx(code), "codeHash": hx(h), "codeId": hx(h[:8])})
-    h = sha256(EMPTY_MODULE)
-    other = h[:8] + sha256(b"other code that meets the same id")[8:]
-    zero = bytes(8) + h[8:]
-    binding = [
-        {"name": "an id that is free", "bound": None, "put": hx(h), "outcome": "accepted",
-         "after": {"codeId": hx(h[:8]), "codeHash": hx(h)}},
-        {"name": "the same code set again (its bytes were removed, or another account sets it)",
-         "bound": {"codeId": hx(h[:8]), "codeHash": hx(h)}, "put": hx(h), "outcome": "accepted",
-         "after": {"codeId": hx(h[:8]), "codeHash": hx(h)}},
-        {"name": "other code that meets a bound id",
-         "bound": {"codeId": hx(h[:8]), "codeHash": hx(other)}, "put": hx(h), "outcome": "refused",
-         "after": {"codeId": hx(h[:8]), "codeHash": hx(other)},
-         "note": "the hash in `bound` is made up: a test puts this entry in place and then sets "
-                 "the empty module"},
-        {"name": "code whose id is zero", "bound": None, "put": hx(zero), "outcome": "refused",
-         "after": None,
-         "note": "the hash is made up: 8 zero bytes are a claim that names no code"},
-    ]
-    def row_case(name, key, value, why=None):
-        case = {"name": name, "key": hx(key), "value": hx(value),
-                "outcome": "refused" if why else "accepted"}
-        if why:
-            case["why"] = why
-        return case
-
-    h1 = sha256(MODULE_1)
-    no_form, no_key, no_id = ("CodeIdRow has invalid format", "CodeIdRow has incorrect key",
-                              "CodeIdRow has incorrect codeId")
-    rows = [
-        row_case("the row of the empty module", code_id_key(h[:8]), code_id_row(h)),
-        row_case("the row of another module", code_id_key(h1[:8]), code_id_row(h1)),
-        row_case("a row one byte short", code_id_key(h[:8]), code_id_row(h)[:-1], no_form),
-        row_case("a row with one byte more", code_id_key(h[:8]), code_id_row(h) + bytes(1),
-                 no_form),
-        row_case("no bytes", code_id_key(h[:8]), b"", no_form),
-        row_case("the row under the key of another id", code_id_key(h1[:8]), code_id_row(h),
-                 no_key),
-        row_case("the row under a key with a byte after the id", code_id_key(h[:8]) + bytes(1),
-                 code_id_row(h), no_key),
-        row_case("the row under a key that is the table and the index alone",
-                 code_id_key(b""), code_id_row(h), no_key),
-        row_case("an id that is not the first 8 bytes of its hash, under that id's key",
-                 code_id_key(h1[:8]), h1[:8] + h, no_id),
-        row_case("the same under the key of the hash's own id: the key is looked at first",
-                 code_id_key(h[:8]), h1[:8] + h, no_key),
-        row_case("the id of 8 zero bytes, with a hash that begins with them (made up)",
-                 code_id_key(bytes(8)), code_id_row(zero), no_id),
-    ]
-    assert all(len(bytes.fromhex(r["value"])) == 40 for r in rows[:2])
-
+             ("not a module at all (the hash is of the bytes, whatever they are)",
+              b"another verifier")]
     return {
-        "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes "
-                 "of its hash, and an id once bound to a hash is bound for good. Bytes are "
-                 "lower-case hex.",
+        "about": "gofractally/psibase#3275: verify code is named by the hash of its bytes, all "
+                 "32 of them, and by nothing shorter. Bytes are lower-case hex.",
         "rule": ["codeHash = SHA-256(the code's bytes as they are stored: the compressed module); "
-                 "the id does not look inside the bytes, and the `code` of the cases below is "
+                 "the hash does not look inside the bytes, and the `code` of the cases below is "
                  "not compressed",
-                 "codeId = the first 8 bytes of codeHash, in order",
-                 "when code is stored: an id not bound yet is bound to the hash; an id bound to "
-                 "the same hash is accepted; an id bound to another hash is refused; 8 zero bytes "
-                 "are refused",
-                 "removing the code's bytes does not remove the entry",
-                 "what is bound is kept in native table 31 (`table`)"],
-        "ids": ids,
-        "binding": binding,
-        "table": {"note": "where a node keeps what is bound: native table 31 of the database "
-                          "`native`, written by the node alone when a code row is put (and for "
-                          "each code of the first block), never changed and never removed. Its "
-                          "key is the table (2 bytes), the index (1 byte, zero) and the id; its "
-                          "value is the id and the hash, 40 bytes. `row` is the row of the "
-                          "empty module. `rows` is what a node that is given the table's rows "
-                          "in a state delta holds each to, in the order form, key, id: a "
-                          "refusal reads `state delta: native table 31: ` and the text",
-                  "number": CODE_ID_TABLE,
-                  "row": {"codeId": hx(h[:8]), "codeHash": hx(h),
-                          "key": hx(code_id_key(h[:8])), "value": hx(code_id_row(h))},
-                  "rows": rows},
+                 "a claim names the code that checks it by the 32 bytes of codeHash; no part of "
+                 "them stands for the whole, and nothing finds code by fewer",
+                 "32 zero bytes name no code",
+                 "an action that names code, and no account, is entered with sender 0, service 0 "
+                 "and the hash as the first 32 bytes of its data (`entry`)"],
+        "codes": [{"name": name, "code": hx(code), "codeHash": hx(code_hash(code))}
+                  for name, code in codes],
         "entry": {"note": "how a node enters the code a claim names, to check one proof: ONE "
-                          "action. sender: the zero account. service: the claim's codeId, its "
-                          "8 bytes as they are (as a number: least significant byte first; "
-                          "`number` is that number in decimal). method: verifySys (`method`: "
-                          "its 8 bytes, least significant byte first; typed into the program "
-                          "that wrote this file, not worked out by it). rawData (`args`): the "
-                          "packed record of signedHash (what a key signs), the claim as the "
-                          "transaction holds it, and the proof. `action` is the packed "
-                          "action, as a trace has it. The signedHash of case N is made up: "
-                          "SHA-256 of the text `entry vector N`.",
+                          "action, which is two values. AS IT IS ENTERED (`action`: the packed "
+                          "action, as a trace has it): sender, the zero account; service, zero; "
+                          "method, verifySys (`method`: its number, least significant byte "
+                          "first; typed into the program that wrote this file, not worked out "
+                          "by it); rawData, the 32 bytes of the claim's codeHash and then the "
+                          "arguments. WHAT THE CODE IS HANDED (`handed`): the same action "
+                          "without the 32 bytes, so that its rawData is the arguments alone. "
+                          "The arguments (`args`) are the packed record of signedHash (what a "
+                          "key signs), the claim as the transaction holds it, and the proof. "
+                          "The signedHash of case N is made up: SHA-256 of the text `entry "
+                          "vector N`.",
                   "method": hx(VERIFY_SYS),
                   "cases": entry_cases()},
     }
@@ -1036,7 +962,7 @@ VERIFY_NEW = bytes.fromhex("0048aad354e48771")       # verify-new: an account no
 
 
 def checkers_file():
-    of_k1, of_r1, of_384 = (code_id(code)
+    of_k1, of_r1, of_384 = (code_hash(code)
                             for code in (EMPTY_MODULE, MODULE_1, b"another verifier"))
 
     def packed(entries):
@@ -1045,14 +971,14 @@ def checkers_file():
     def accepted(name, entries):
         return {"name": name, "packed": hx(packed(entries)), "outcome": "accepted",
                 "entries": [{"account": str(int.from_bytes(account, "little")),
-                             "codeId": hx(code)} for account, code in entries]}
+                             "codeHash": hx(code)} for account, code in entries]}
 
     def refused(name, answer, why):
         return {"name": name, "packed": hx(answer), "outcome": "refused", "why": why}
 
     def no_multiple(name, answer, more=""):
-        assert len(answer) % 16
-        return refused(name, answer, "%d bytes: no multiple of 16%s" % (len(answer), more))
+        assert len(answer) % 40
+        return refused(name, answer, "%d bytes: no multiple of 40%s" % (len(answer), more))
 
     three = [(VERIFY_K1, of_k1), (VERIFY_R1, of_r1), (VERIFY_384, of_384)]
     whole = packed(three)
@@ -1065,24 +991,26 @@ def checkers_file():
         accepted("the empty list", []),
         accepted("one entry", [(VERIFY_R1, of_k1)]),
         accepted("the default checker of each key type (verify-k1, verify-r1, verify-384) with "
-                 "the three ids", three),
+                 "the three hashes", three),
         accepted("an account the reader does not know among them (verify-new)",
                  with_second((VERIFY_NEW, of_r1), (VERIFY_R1, of_r1))),
-        accepted("two accounts holding the same id (verify-r1 and verify-br1)",
+        accepted("two accounts holding the same hash (verify-r1 and verify-br1)",
                  with_second((VERIFY_R1, of_r1), (VERIFY_BR1, of_r1))),
+        accepted("a hash whose first eight bytes are zero (made up): it names code as any "
+                 "other does", with_second((VERIFY_R1, bytes(8) + of_r1[8:]))),
         no_multiple("one byte short", whole[:-1]),
         no_multiple("one byte more", whole + bytes(1)),
-        no_multiple("8 bytes more (half an entry)", whole + VERIFY_BR1,
-                    "; the last 8 are an account with no id"),
-        refused("an id of 8 zero bytes", packed(with_second((VERIFY_R1, bytes(8)))),
-                "verify-r1's id is 8 zero bytes, which names no code"),
+        no_multiple("8 bytes more (an account and no hash)", whole + VERIFY_BR1,
+                    "; the last 8 are an account with no hash"),
+        refused("a hash of 32 zero bytes", packed(with_second((VERIFY_R1, bytes(32)))),
+                "verify-r1's hash is 32 zero bytes, which name no code"),
         refused("the same account twice",
                 packed(with_second((VERIFY_R1, of_r1), (VERIFY_R1, of_r1))),
-                "verify-r1 is listed twice (with one id: an account is listed once, whatever "
-                "the ids)"),
-        refused("the same account twice, with another id",
+                "verify-r1 is listed twice (with one hash: an account is listed once, whatever "
+                "the hashes)"),
+        refused("the same account twice, with another hash",
                 packed(with_second((VERIFY_R1, of_r1), (VERIFY_R1, of_384))),
-                "verify-r1 is listed twice (with two ids: which code it holds now cannot be "
+                "verify-r1 is listed twice (with two hashes: which code it holds now cannot be "
                 "said)"),
     ]
     return {
@@ -1090,9 +1018,8 @@ def checkers_file():
                  "network's key checkers and the code each holds now. A reader takes an answer "
                  "whole or refuses it whole. Bytes are lower-case hex.",
         "rule": ["Checkers = list of Checker; Checker = account (8 bytes: the account's number, "
-                 "little-endian), codeId (8 bytes: the first 8 bytes of the code's hash, in "
-                 "order)",
-                 "the bytes are pSSZ as the packer writes them: a bare list, 16 bytes for each "
+                 "little-endian), codeHash (32 bytes: the hash of the code the account holds)",
+                 "the bytes are pSSZ as the packer writes them: a bare list, 40 bytes for each "
                  "entry, no size in front; there is no count in them, so none can disagree with "
                  "them",
                  "one entry for each checker account that holds code the chain runs, in the "
@@ -1100,14 +1027,16 @@ def checkers_file():
                  "the empty table is zero bytes: an empty body (status 200, "
                  "application/octet-stream) is a valid answer and means this chain has no key "
                  "checker",
-                 "refused as a whole: a length that is no multiple of 16; an id of 8 zero bytes "
-                 "(it names no code); the same account twice (with the same id or with another)",
-                 "accepted: two accounts with the same id (two checker accounts may hold one "
-                 "code); an account the reader does not know (kept as it is, never looked up)",
+                 "refused as a whole: a length that is no multiple of 40; a hash of 32 zero "
+                 "bytes (it names no code); the same account twice (with the same hash or with "
+                 "another)",
+                 "accepted: two accounts with the same hash (two checker accounts may hold one "
+                 "code); an account the reader does not know (kept as it is, never looked up); "
+                 "a hash of which a part is zero bytes (no part of a hash is read by itself)",
                  "`packed` is the whole answer; `entries` (accepted cases) is what it says, in "
-                 "its order: `account` is the account's number as a decimal string, `codeId` 16 "
-                 "hex digits; `why` (refused cases) is for a reader and is not compared",
-                 "the ids are those of code-id.json"],
+                 "its order: `account` is the account's number as a decimal string, `codeHash` "
+                 "64 hex digits; `why` (refused cases) is for a reader and is not compared",
+                 "the hashes are those of code-hash.json"],
         "cases": cases,
     }
 
@@ -1638,7 +1567,7 @@ def files():
     return [(name, json.dumps(make(), indent=1) + "\n")
             for name, make in (("signed-transaction.json", signed_transaction_file),
                                ("claim-gas.json", claim_gas_file),
-                               ("code-id.json", code_id_file),
+                               ("code-hash.json", code_hash_file),
                                ("stored-code.json", stored_code_file),
                                ("code-window.json", code_window_file),
                                ("checkers.json", checkers_file))]
