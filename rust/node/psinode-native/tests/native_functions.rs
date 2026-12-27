@@ -4999,6 +4999,324 @@ fn calls_code(callee: psibase::Checksum256) -> Vec<u8> {
     )
 }
 
+/// What a run of the code `code` names ends with, entered at the root of a
+/// verify run as the code of a claim is, with `arguments`: `None` where
+/// the code answered the one byte 01.
+fn claims_code_ends(
+    chain: &Chain,
+    code: &psibase::Checksum256,
+    arguments: &[u8],
+) -> Option<String> {
+    act_in(
+        chain,
+        DbMode::verify(),
+        psibase::action_by_hash(code, MethodNumber::from("verifySys"), arguments),
+    )
+    .err()
+}
+
+/// Test 8 of H.8 (doc/consensus/claims-build.md). VERIFY CODE CALLS CODE BY
+/// ITS HASH (H.5, place 2): an action with sender 0 and service 0 whose
+/// data begins with the callee's 32 bytes. The caller here returns what
+/// its callee returned, so the claim is taken where the callee answers 01
+/// and not where it answers 00. All 32 bytes name the callee: a hash that
+/// begins as held code's does names nothing. Every other form of the call
+/// is refused in its own words. Code handed its own hash calls it, until
+/// the chain's limit of open calls ends the run.
+///
+/// The count of a call (32 units more than a call by id was, H.5) is not
+/// pinned here: the pinned counts of `claim_gas_checkers` are the stored
+/// checkers', and show it when those modules are made again.
+#[test]
+fn verify_code_calls_code_by_its_hash() {
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const NOT_HELD: &str = "verify code calls code this chain does not hold";
+    const OTHER_SENDER: &str = "service is not authorized to call as another sender";
+    let mut chain = Chain::new("verify-code-calls");
+    chain.set_privileged(true);
+    let yes = store_code(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 0) (i32.const 1))"),
+        0,
+    );
+    // (the byte at 1 of a checker's memory is 00)
+    let no = store_code(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
+        0,
+    );
+    assert_eq!(claims_code_ends(&chain, &hash_of(&yes), &[]), None);
+    assert_eq!(
+        claims_code_ends(&chain, &hash_of(&no), &[]).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    // A caller: one call of the code whose hash it holds, as `sender`, of
+    // `service`, with the first `len` bytes of the hash as data; it
+    // returns what the call left.
+    let caller = |callee: &psibase::Checksum256, sender: u64, service: u64, len: u32| {
+        checker_with(
+            &hash_at_2048(callee),
+            &format!(
+                "(call $setRetval (i32.const 512) (i32.wrap_i64 \
+                 (call $call (i64.const {sender}) (i64.const {service}) (local.get $method) \
+                 (i32.const 2048) (i32.const {len}) (i64.const 0) (i32.const 512) (i32.const 16))))"
+            ),
+        )
+    };
+    let ends = |chain: &mut Chain, module: Vec<u8>| -> Option<String> {
+        let row = store_code(chain, &module, 0);
+        claims_code_ends(chain, &hash_of(&row), &[])
+    };
+    // Taken, and refused where the callee returns 00
+    assert_eq!(ends(&mut chain, caller(&hash_of(&yes), 0, 0, 32)), None);
+    assert_eq!(
+        ends(&mut chain, caller(&hash_of(&no), 0, 0, 32)).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    // A hash the chain does not hold; and one that begins as held code's
+    // does, in its first 8 bytes and in its first 31
+    assert_eq!(
+        ends(&mut chain, caller(&[9; 32], 0, 0, 32)).as_deref(),
+        Some(NOT_HELD)
+    );
+    let held = hash_of(&yes);
+    let mut first_8 = [0xEE; 32];
+    first_8[..8].copy_from_slice(&held[..8]);
+    let mut first_31 = held;
+    first_31[31] ^= 1;
+    for look_alike in [first_8, first_31] {
+        assert_eq!(
+            ends(&mut chain, caller(&look_alike, 0, 0, 32)).as_deref(),
+            Some(NOT_HELD),
+            "{look_alike:?}"
+        );
+    }
+    // A service other than 0, and data of 31 bytes: each in its own words
+    assert_eq!(
+        ends(&mut chain, caller(&held, 0, conf().value, 32)).as_deref(),
+        Some(psibase::BY_HASH_HAS_SERVICE_0)
+    );
+    assert_eq!(
+        ends(&mut chain, caller(&held, 0, 0, 31)).as_deref(),
+        Some(psibase::BY_HASH_HAS_THE_HASH)
+    );
+    // A sender other than 0: verify code has no account to call as
+    assert_eq!(
+        ends(&mut chain, caller(&held, conf().value, 0, 32)).as_deref(),
+        Some(OTHER_SENDER)
+    );
+    // Code handed its own hash calls it, handing the hash on: the data of
+    // its call is the hash twice, the callee's name and its arguments.
+    let copies: String = (0..4)
+        .map(|word| {
+            let at = word * 8;
+            format!(
+                "(i64.store (i32.const {}) (i64.load (i32.add (local.get 3) (i32.const {at})))) \
+                 (i64.store (i32.const {}) (i64.load (i32.add (local.get 3) (i32.const {at})))) ",
+                2048 + at,
+                2080 + at
+            )
+        })
+        .collect();
+    let itself = store_code(
+        &mut chain,
+        &checker(&format!(
+            "{copies} (call $setRetval (i32.const 512) (i32.wrap_i64 \
+             (call $call (i64.const 0) (i64.const 0) (local.get $method) \
+             (i32.const 2048) (i32.const 64) (i64.const 0) (i32.const 512) (i32.const 16))))"
+        )),
+        0,
+    );
+    let ended = claims_code_ends(&chain, &hash_of(&itself), &hash_of(&itself))
+        .expect("a run that never ends is ended");
+    assert!(
+        ended.starts_with("call depth exceeded: at most "),
+        "{ended}"
+    );
+}
+
+/// Test 8a of H.8 (doc/consensus/claims-build.md). TWO CODES NAMED BY THEIR
+/// HASHES SHARE NO INSTANCE, and code named by its hash shares none with
+/// an account that holds the same code. Every action by hash has service
+/// 0: a node that kept a run's instances by the action's service would
+/// hand the second code the first one's instance.
+///
+/// A, entered by its hash, leaves a mark in its memory and calls B by B's
+/// hash. B tells what it finds where A left the mark, and what its own
+/// module starts with, and leaves a mark of its own. A calls B again in
+/// the same run: B finds its own mark, one instance for each code of a
+/// run. Back in A, A's mark and A's own data are as A left them.
+#[test]
+fn two_codes_named_by_their_hashes_share_no_instance() {
+    let mut chain = Chain::new("by-hash-instances");
+    chain.set_privileged(true);
+    let b = store_code(
+        &mut chain,
+        &checker_with(
+            r#"(data (i32.const 3000) "B")"#,
+            "(i32.store8 (i32.const 512) (i32.load8_u (i32.const 3100))) \
+             (i32.store8 (i32.const 513) (i32.load8_u (i32.const 3000))) \
+             (i32.store8 (i32.const 3100) (i32.const 98)) \
+             (call $setRetval (i32.const 512) (i32.const 2))",
+        ),
+        0,
+    );
+    let a = store_code(
+        &mut chain,
+        &checker_with(
+            &format!(
+                r#"(data (i32.const 3000) "A") {}"#,
+                hash_at_2048(&hash_of(&b))
+            ),
+            &format!(
+                "(i32.store8 (i32.const 3100) (i32.const 97)) \
+                 (drop {CALLS_THE_HASH}) \
+                 (i32.store16 (i32.const 600) (i32.load16_u (i32.const 512))) \
+                 (drop {CALLS_THE_HASH}) \
+                 (i32.store16 (i32.const 602) (i32.load16_u (i32.const 512))) \
+                 (i32.store8 (i32.const 604) (i32.load8_u (i32.const 3100))) \
+                 (i32.store8 (i32.const 605) (i32.load8_u (i32.const 3000))) \
+                 (call $setRetval (i32.const 600) (i32.const 6))"
+            ),
+        ),
+        0,
+    );
+    // (A answers six bytes and not 01: the run ends as a claim not
+    // accepted, and what A returned is in its trace)
+    let bc = chain.block();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    {
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        count_by_hash(&tc);
+        let ended = tc.exec_non_trx_action(
+            0,
+            psibase::action_by_hash(&hash_of(&a), MethodNumber::from("verifySys"), &[]),
+        );
+        let trace = tc.take_trace();
+        tc.set_failed();
+        assert_eq!(
+            ended.err().map(|e| e.what()).as_deref(),
+            Some("the claim's code did not accept the proof")
+        );
+        assert_eq!(
+            trace.action_traces[0].raw_retval,
+            [0, b'B', b'b', b'B', b'a', b'A'],
+            "what B found the first time (nothing, and its own data), what it found the \
+             second time (its own mark), and what A has after (its own mark and data)"
+        );
+    }
+    drop(tc);
+    drop(bc);
+
+    // CODE NAMED BY ITS HASH AND AN ACCOUNT'S INSTANCE OF THE SAME CODE. The
+    // account `holder` holds code H. Its service, handed H's hash, leaves a
+    // mark in its memory and asks H by that hash (flags 3), naming itself
+    // as sender. The code asked is handed no arguments, and tells what it
+    // finds where the mark is: nothing of the service's memory.
+    let holder: AccountNumber = "holder".parse().unwrap();
+    let h = store_code(
+        &mut chain,
+        &checker(
+            "(if (i32.eqz (local.get 4)) \
+               (then \
+                 (i32.store8 (i32.const 512) (i32.load8_u (i32.const 3100))) \
+                 (call $setRetval (i32.const 512) (i32.const 1))) \
+               (else \
+                 (i32.store8 (i32.const 3100) (i32.const 109)) \
+                 (drop (call $call (local.get $service) (i64.const 0) (local.get $method) \
+                   (local.get 3) (i32.const 32) (i64.const 3) (i32.const 512) (i32.const 16))) \
+                 (i32.store8 (i32.const 513) (i32.load8_u (i32.const 3100))) \
+                 (call $setRetval (i32.const 512) (i32.const 2))))",
+        ),
+        0,
+    );
+    give_code(&mut chain, &[holder], &h);
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::transaction(),
+            Action {
+                sender: holder,
+                service: holder,
+                method: MethodNumber::from("ask"),
+                rawData: hash_of(&h).to_vec(),
+            },
+        ),
+        Ok(vec![0, b'm']),
+        "what the code asked found (nothing), and the service's own mark after"
+    );
+}
+
+/// Test 11a of H.8 (doc/consensus/claims-build.md, 5.3, "Which profile").
+/// LISTED CODE IS COMPILED UNDER VERSION 0, THE STRICT PROFILE, WHATEVER
+/// `vmVersion` ITS ENTRY CARRIES and whatever version its row is stored
+/// under: it is found by the one lookup of code named by its hash. The
+/// checker answers 01 only where (a * b) + c of a relaxed multiply-add is
+/// computed in two steps, as the strict profile does (a = b = 1 + 2^-12
+/// and c = -(1 + 2^-11) give exactly 0 in two steps and 2^-24 fused). So
+/// under its entry's version 1 the product would be fused, the checker
+/// would not answer 01, and the producer's signature would be refused.
+///
+/// The check of a producer's claim runs where admission's rule for a
+/// claim's code (no float, no vector) is not asked, so the module is taken
+/// there; the same code under a transaction's claim is refused by that
+/// rule (`a_transactions_claim_is_checked_by_the_code_its_hash_names`).
+#[test]
+fn listed_code_is_compiled_under_version_0_whatever_its_entry_says() {
+    let mut chain = Chain::new("listed-version-0");
+    chain.set_privileged(true);
+    let strict_only = checker(
+        "(if (i32.eqz (i32x4.extract_lane 0 (f32x4.relaxed_madd \
+         (v128.const i32x4 0x3f800800 0 0 0) (v128.const i32x4 0x3f800800 0 0 0) \
+         (v128.const i32x4 0xbf801000 0 0 0)))) \
+         (then (call $setRetval (i32.const 0) (i32.const 1))))",
+    );
+    // The check of a producer's claim that names `code`, where the
+    // consensus lists that code in an entry of this version: the node's
+    // own entry to it (`VerifyProver`).
+    let listed = |chain: &Chain, code: &psibase::CodeByHashRow, entry_version: u8| {
+        let bc = chain.block();
+        let list: Rc<[psibase::BlockHeaderAuthAccount]> =
+            Rc::from(vec![psibase::BlockHeaderAuthAccount {
+                codeNum: conf(),
+                codeHash: code.codeHash,
+                vmType: 0,
+                vmVersion: entry_version,
+            }]);
+        let tc = TransactionContext::listed(&bc, list);
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let result = tc.exec_verify_proof(
+            &[0u8; 32],
+            Claim {
+                verifier: code.codeHash,
+                rawData: b"a key".to_vec(),
+            },
+            b"a proof".to_vec(),
+        );
+        tc.set_failed();
+        result.err().map(|e| e.what())
+    };
+    // Stored under version 1 alone, as a checker built for that version is
+    let stored_under_1 = store_code(&mut chain, &strict_only, 1);
+    for entry_version in [1, 0] {
+        assert_eq!(
+            listed(&chain, &stored_under_1, entry_version),
+            None,
+            "stored under 1, an entry of version {entry_version}"
+        );
+    }
+    // Stored under version 0 as well: the same
+    let stored_under_0 = store_code(&mut chain, &strict_only, 0);
+    assert_eq!(stored_under_0.codeHash, stored_under_1.codeHash);
+    for entry_version in [1, 0] {
+        assert_eq!(
+            listed(&chain, &stored_under_0, entry_version),
+            None,
+            "stored under 0 and 1, an entry of version {entry_version}"
+        );
+    }
+}
+
 /// Test 3 of 3.5. V1 TO V4 AND THE COUNT ARE THE NODE'S REFUSALS: each
 /// ends the run of the service that asked, with the text 3.2 has for it,
 /// and is no abort that the caller could answer. They are made on the
