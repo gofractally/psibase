@@ -44,7 +44,7 @@ const load = async (href, installed) => {
     };
     vm.runInNewContext(source, context);
     await new Promise((done) => setTimeout(done, 10));
-    return { files: elements[2], sentence: elements[3], docs: elements[4], account: elements[1], asked };
+    return { home: elements[0], files: elements[2], sentence: elements[3], docs: elements[4], account: elements[1], asked };
 };
 
 test("the link leads to the site folder, in Files, of the account in the address", async () => {
@@ -60,6 +60,23 @@ test("the link leads to the site folder, in Files, of the account in the address
         assert.ok(page.docs.href.startsWith(`${new URL(href).protocol}//docs.`), "the developer documentation line stays");
         // Everything it asks, it asks of its own host.
         assert.ok(page.asked.every((target) => target.startsWith("/proxy/")), page.asked.join(" "));
+    }
+});
+
+// The network's name, at the top of the page, leads to the network's front
+// page. On the base system that is the dock, `home`: the address the page
+// library gives as the way back (`links.home()`), and where the network's
+// bare name leads (the http service's `frontPageDefault`). (The fault: it
+// led to an app, `www`, that no network of the base system has.)
+test("the network's name leads to the network's front page, the dock", async () => {
+    for (const [href, to] of [
+        ["https://demo.files.lvh.me:8741/", "https://home.files.lvh.me:8741/"],
+        ["https://alice.example.org/some/page?x=1#y", "https://home.example.org/"],
+        ["http://bob-2.psibase.localhost:8080/", "http://home.psibase.localhost:8080/"],
+    ]) {
+        const page = await load(href, ["Ipfs"]);
+        assert.equal(page.home.href, to);
+        assert.deepEqual([page.home.textContent, page.home.hidden], ["A network", false], "it is shown by the network's name");
     }
 });
 

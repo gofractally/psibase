@@ -207,15 +207,17 @@ fn names_answered_to_without_a_package_are_reserved() {
 }
 
 /// A name that nothing in this tree answers to, and that a network built
-/// on this one will want for an app of its own: `contacts`. No package of
-/// the tree makes the account, so the names file is its only seed, and the
-/// sets that have the reserved names hold it for the network. (The package
-/// BaseNames is not its place: that list is of names code answers to.)
+/// on this one will want for an app of its own: `contacts`, and `www`, the
+/// name a front page of a network's own had (the base's front page is the
+/// dock, `home`). No package of the tree makes the account, so the names
+/// file is its only seed, and the sets that have the reserved names hold
+/// it for the network. (The package BaseNames is not its place: that list
+/// is of names code answers to.)
 /// The fault this catches: the line leaving generic-names.txt, or never
 /// entering it.
 #[test]
 fn names_held_for_an_app_of_a_network_on_top_are_reserved() {
-    let missing = not_reserved_by_the_names_file(&["contacts", "c0ntacts"]);
+    let missing = not_reserved_by_the_names_file(&["contacts", "c0ntacts", "www", "vvww"]);
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
 

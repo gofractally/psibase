@@ -14,7 +14,7 @@ mod tests {
     /// The names a plugin or a page of the base system takes at its word:
     /// the accounts of the package BaseNames. Its block in the build file
     /// says, name by name, who takes it at its word.
-    const HELD: [&str; 10] = [
+    const HELD: [&str; 9] = [
         "config",
         "home",
         "explorer",
@@ -22,7 +22,6 @@ mod tests {
         "branding",
         "packages",
         "supervisor",
-        "www",
         "invite",
         "cli",
     ];
