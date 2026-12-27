@@ -56,7 +56,7 @@ import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
-import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
+import { type PublishKind, Publications } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { startWithRoom } from "./room";
 import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
@@ -624,12 +624,6 @@ export class ClientHost {
             query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
             tables: deps.tables,
             now: () => deps.now(),
-            fuel: async () => {
-                const ask = async (text: string) => new TextDecoder().decode(await deps.query("vserver", GRAPHQL, new TextEncoder().encode(text), this.anyFloor()));
-                const billing = await ask(billingQuery);
-                // (The balance is the account's own to read: asked only where the network bills.)
-                return fuelOf(billing, billingOf(billing) === true ? await ask(balanceQuery(deps.user)).catch(() => undefined) : undefined);
-            },
             other: (app) => deps.log(`key-roots holds a key for ${app || "the account"} that this device's passkey does not make`),
             // THE DOCK IS TOLD, on the page's own channel; a page that is not in the dock has nobody to tell (false:
             // it is said again with the next transaction).

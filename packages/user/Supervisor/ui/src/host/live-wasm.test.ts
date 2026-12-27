@@ -546,8 +546,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             query: async (service: string, _type: string, body: Uint8Array) => {
                 const query = new TextDecoder().decode(body);
                 const text = (answer: unknown) => new TextEncoder().encode(JSON.stringify(answer));
-                // (The network does not bill; its key directory has nothing of alice yet: no older roots, no account row.)
-                if (service === "vserver") return text({ data: { getBillingConfig: { enabled: false }, newAccountFuel: null } });
+                // (The key directory has nothing of alice yet: no older roots, no account row.)
                 if (service !== "key-roots") throw new Error("refused: the node refused the query (400)");
                 if (query.includes("roots(account:")) return text({ data: { roots: { account: "alice", state: "no-roots", roots: null } } });
                 return text({ data: { keysOf: [{ account: "alice", state: "no-account", kind: 0, key: "", firstContact: "" }] } });
