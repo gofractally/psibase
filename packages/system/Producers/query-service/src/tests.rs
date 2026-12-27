@@ -889,15 +889,19 @@ fn me_says_when_a_key_may_be_taken_again(chain: psibase::Chain) -> Result<(), ps
     assert_eq!(not_before(B), json!(taken + DAY));
     assert_eq!(not_before(A), Value::Null);
 
-    // The service agrees with the answer, to the second.
+    // The service agrees with the answer, to the second: refused in the
+    // block one second before it, taken in the block at it. (The tester
+    // begins the next block, one second on, after what it pushed; and
+    // nothing is asked between the two, since a question finishes
+    // blocks too.)
     settle(&chain);
     keyed_candidate(&chain, B, &key(6));
+    assert_eq!(not_before(B), json!(taken + DAY));
     chain.start_block_at(at(taken + DAY - 1));
+    assert_eq!(here(&chain).1, taken + DAY - 1);
     Producers::push_from(&chain, B)
         .takeKey()
         .match_error("at most once a day")?;
-    assert_eq!(not_before(B), json!(taken + DAY));
-    chain.start_block_at(at(taken + DAY));
     let (_, again) = here(&chain);
     assert_eq!(again, taken + DAY);
     Producers::push_from(&chain, B).takeKey().get()?;
