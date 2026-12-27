@@ -275,8 +275,8 @@ impl Query {
 
     /// An upgrade that was made, or a going back: what each of its
     /// accounts ran before. None: no upgrade of this number is kept
-    /// (the number is no upgrade's, or its result has left the last
-    /// 32). Answered to any account that is signed in.
+    /// (the number is no upgrade's, or eight upgrades were made
+    /// after it). Answered to any account that is signed in.
     ///
     /// - `result`: the number of the upgrade's decision.
     // (Never held: the service's to answer.)

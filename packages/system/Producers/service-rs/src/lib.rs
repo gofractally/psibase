@@ -468,8 +468,9 @@ pub mod tables {
     /// (`Change::Upgrade`, or `Change::GoBack`): the release with its
     /// label (none, and no text: a going back), and for each account it
     /// moved, in their order, what the account ran before. What
-    /// `Change::GoBack` of this number returns to. Erased with the
-    /// result of its number (`retire`).
+    /// `Change::GoBack` of this number returns to. The last
+    /// `producers_core::MAX_UPGRADES` are kept: the upgrade that is
+    /// made erases the lowest number where there is one more (`upgrade`).
     #[table(name = "UpgradeTable", index = 11)]
     #[derive(
         Debug,
@@ -506,8 +507,8 @@ pub mod service {
     use producers_core::{
         change_bytes, fingerprint, max_producers_bounds, ui_event_bounds, AccountRelease, Card,
         Change, ProducersUi, Release, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED, MAX_ENDPOINT,
-        MAX_LABEL, MAX_RESULTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN,
-        YES,
+        MAX_LABEL, MAX_RESULTS, MAX_UPGRADES, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID,
+        WITHDRAWN, YES,
     };
     use psibase::files_format::Cid;
     use psibase::services::accounts::{self, NewAccountMode};
@@ -1522,10 +1523,11 @@ pub mod service {
             .take(MAX_RESULTS + 1)
             .map(|result| result.id)
             .collect();
+        // (What an upgrade kept of the way back does not go with its
+        // result: one producer ends decisions alone, by opening them
+        // and taking them back. `upgrade` bounds its own rows.)
         if kept.len() > MAX_RESULTS {
             results.erase(&kept[0]);
-            // (and, of an upgrade, what it kept of the way back)
-            UpgradeTable::read_write().erase(&kept[0]);
         }
         ProducersUi::Decided {
             id: result.id,
@@ -1942,8 +1944,8 @@ pub mod service {
 
     // WHAT GOING BACK FROM UPGRADE `result` MAKES: for each account that
     // upgrade moved, what the account ran before it. `Err`, with the
-    // reason, where that upgrade is not kept (it was none, or its result
-    // has left the last that are kept), where one of its accounts ran
+    // reason, where that upgrade is not kept (it was none, or
+    // `MAX_UPGRADES` were made after it), where one of its accounts ran
     // nothing a decision had made (every account returns, or none), and
     // where an account no longer keeps the folder it ran then (a later
     // upgrade took it out of its files).
@@ -2036,7 +2038,8 @@ pub mod service {
                 }),
             });
         }
-        UpgradeTable::read_write()
+        let upgrades = UpgradeTable::read_write();
+        upgrades
             .put(&Upgraded {
                 result,
                 release,
@@ -2044,6 +2047,19 @@ pub mod service {
                 before,
             })
             .unwrap();
+        // One was added, so one too many at most: the lowest number goes.
+        // (An account keeps two release folders, so there is no going
+        // back from an upgrade once its accounts were upgraded twice
+        // more: the rows that go are of no use to anybody.)
+        let kept: Vec<u32> = upgrades
+            .get_index_pk()
+            .iter()
+            .take(MAX_UPGRADES + 1)
+            .map(|upgrade| upgrade.result)
+            .collect();
+        if kept.len() > MAX_UPGRADES {
+            upgrades.erase(&kept[0]);
+        }
     }
 
     // MAKES WHAT A RELEASE SAYS OF ONE ACCOUNT, each call as that account

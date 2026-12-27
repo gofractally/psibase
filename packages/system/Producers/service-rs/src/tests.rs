@@ -3414,8 +3414,12 @@ fn decide(chain: &Chain, change: Change) -> Result<u32, psibase::Error> {
 /// Refused, with the reason: going back from an upgrade that was an
 /// account's first by a decision (it has nothing to go back to, and no
 /// account of that upgrade returns alone); to a folder an account no
-/// longer keeps; and from an upgrade whose result has left the last 32,
-/// with which what it kept goes too.
+/// longer keeps; and from an upgrade after which eight more were made.
+///
+/// THE WAY BACK IS KEPT OF THE LAST EIGHT UPGRADES, counted by the
+/// upgrades themselves (a going back is one): the ninth takes the first
+/// out, and a decision of another kind takes none out, however many
+/// end (S38).
 ///
 /// A LIMIT OF THIS VERSION: where the account's own act took the oldest
 /// folder out of its files before, the upgrade that would take it out
@@ -3426,9 +3430,10 @@ fn decide(chain: &Chain, change: Change) -> Result<u32, psibase::Error> {
 /// Faults it catches: one account left upgraded; the oldest folder left
 /// in the account's files (they grow by one folder an upgrade, for
 /// ever); a going back to a folder the account's files no longer hold;
-/// the way back kept after its result left; a refusal that names
-/// neither the account nor the path (the producers read "nothing is at
-/// that path" and cannot tell what to put back).
+/// what an upgrade kept never erased (a record an upgrade, for as long
+/// as the chain lives), or erased by what is no upgrade; a refusal
+/// that names neither the account nor the path (the producers read
+/// "nothing is at that path" and cannot tell what to put back).
 #[psibase::test_case(packages("Producers"))]
 fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<(), psibase::Error> {
     settle(&chain);
@@ -3631,24 +3636,35 @@ fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<()
         .match_error("wren no longer keeps the folder it ran before")?;
     assert_eq!((runs(wren), runs(robin)), (3, 2));
     // From the third there is: wren runs the second again.
-    decide(&chain, Change::GoBack(third))?;
+    let from_third = decide(&chain, Change::GoBack(third))?;
     assert_eq!((runs(wren), runs(robin)), (2, 2));
     assert_eq!(running(&chain, wren), row(wren, 2, Some(3)));
     assert_eq!(kept(wren), [false, true, true]);
 
-    // WHAT AN UPGRADE KEPT GOES WITH ITS RESULT. Six decisions ended so
-    // far; the 33rd takes the first out of the 32 that are kept.
-    assert_eq!((forward, third), (first + 3, first + 4));
-    for n in 0..26u8 {
+    // THE WAY BACK IS KEPT OF THE LAST EIGHT UPGRADES. Six were made so
+    // far. Decisions of another kind take none out: 27 more end, the
+    // first upgrade's result leaves the 32 that are kept, and what that
+    // upgrade kept stays.
+    assert_eq!(
+        (forward, third, from_third),
+        (first + 3, first + 4, first + 5)
+    );
+    for n in 0..27u8 {
         decide(&chain, Change::MaxProducers(20 + n % 2))?;
     }
-    assert!(upgraded(&chain, first).is_some());
-    assert_eq!(ended(&chain, first), Some((APPLIED, 1, 0)));
-    let last = decide(&chain, Change::MaxProducers(30))?;
-    assert_eq!(last, first + 32);
     assert_eq!(ended(&chain, first), None);
+    assert!(upgraded(&chain, first).is_some());
+    // The seventh and the eighth (wren goes to the third again, and
+    // back): all eight are kept.
+    let seventh = decide(&chain, Change::GoBack(from_third))?;
+    let eighth = decide(&chain, Change::GoBack(seventh))?;
+    assert_eq!((runs(wren), runs(robin)), (2, 2));
+    assert!(upgraded(&chain, first).is_some());
+    // The ninth takes the first out, and no other.
+    let ninth = decide(&chain, Change::GoBack(eighth))?;
     assert_eq!(upgraded(&chain, first), None);
     assert!(upgraded(&chain, second).is_some());
+    assert!(upgraded(&chain, ninth).is_some());
     propose(&chain, A, Change::GoBack(first)).match_error("no upgrade of this number is kept")?;
     Ok(())
 }

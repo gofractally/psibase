@@ -95,6 +95,12 @@ pub const VOID: u8 = 5;
 /// A reader that keeps the results by the service's events keeps as many.
 pub const MAX_RESULTS: usize = 32;
 
+/// How many upgrades the service keeps the way back from: the last this
+/// many that were made (a going back is one), by their numbers. One more
+/// is made, and the lowest number goes. Counted by the upgrades
+/// themselves and by nothing else: a decision that ends takes none out.
+pub const MAX_UPGRADES: usize = 8;
+
 /// The most bytes of a packed [`Change`]: `Set` with [`MAX_SET`] names of
 /// 8 bytes, and 16 for what stands before them (the alternative's number
 /// and length, the form, the list's offset). A test holds the packing of

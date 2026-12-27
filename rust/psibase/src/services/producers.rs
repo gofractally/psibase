@@ -66,7 +66,8 @@ pub enum Change {
     /// was named first (`nameRelease`), the SHA-256 of what it says.
     Upgrade { release: [u8; 32] },
     /// 6: every account of the applied upgrade whose result has this
-    /// number goes back to what it ran before, all together.
+    /// number goes back to what it ran before, all together. The way
+    /// back is kept of the last 8 upgrades that were made.
     GoBack(u32),
     /// 7: the most bytes of a block.
     MaxBlockSize(u32),
