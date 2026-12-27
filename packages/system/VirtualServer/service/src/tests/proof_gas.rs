@@ -14,14 +14,16 @@
 //! size fails the transaction.
 //!
 //! WHAT THEY SHOW AND WHAT THEY DO NOT. A chain booted from the packages
-//! runs the C++ build of `Transact`, which hands `useCpuSys` 0 for the
-//! proof gas of every transaction: that build bills no proof gas yet. So
+//! runs the C++ build of `Transact`, which handed `useCpuSys` 0 for the
+//! proof gas of every transaction when these tests were written. So
 //! every test here calls `useCpuSys` AS `transact` ITSELF (in a transaction
 //! the producer stages and pays for), with a third argument that is not 0.
 //! They do NOT show that a real transaction with a claim is billed for its
-//! proofs on a packaged chain: that is NOT BUILT until the C++ Transact
-//! reads the budget. (What the Rust build of `Transact` hands is held in the
-//! node's crate: `transact_hands_the_billing_service_the_gas_a_transaction_
+//! proofs on a packaged chain. The C++ Transact hands the stated gas as it
+//! is written now (gofractally/psibase#3467; its own case is in
+//! `packages/system/Transact/test/Transact-test.cpp`), and no test here
+//! was changed for it. (What the Rust build of `Transact` hands is held in
+//! the node's crate: `transact_hands_the_billing_service_the_gas_a_transaction_
 //! states` in `rust/node/psinode-native/tests/system_services.rs`.)
 //!
 //! TWO MORE, of the arithmetic the billed time goes through, with no proof
