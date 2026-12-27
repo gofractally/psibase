@@ -140,6 +140,8 @@ packages/user/Evaluations/
 packages/user/Favor/
 packages/user/Forum/
 packages/user/KeyNotes/
+# What a chain needs for the KeyNotes walks, from the app's own listing folders.
+tools/landing/keynotes-setup.sh
 packages/user/Mailbox/
 packages/user/Mining/
 # The miner's proxy is built against the mining app's crates by path and goes with it.
