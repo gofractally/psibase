@@ -81,8 +81,9 @@ namespace
    // signature checks one identity can ask for to one every thirty seconds.
    constexpr std::uint32_t maxListWritesPerWindow = 20;
    constexpr auto          listWriteWindow        = std::chrono::minutes(10);
-   // Shorter names are sold by the name market; the accounts service
-   // refuses them here (MIN_ALLOWED_ACCOUNT_LENGTH in Accounts.cpp).
+   // The accounts service refuses a shorter name to an ordinary sender
+   // (MIN_ALLOWED_ACCOUNT_LENGTH in Accounts.cpp). No name market is built
+   // that could sell one: gofractally/psibase#2784 asks for it.
    constexpr std::size_t minAccountNameLength = 8;
 
    // A ticket lives this long after the last step of its sign-up.
