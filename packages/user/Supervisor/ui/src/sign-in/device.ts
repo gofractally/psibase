@@ -16,6 +16,7 @@ import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
 import { adopting, bringing, loggingIn } from "./adopt-tries";
+import { DEVICE_KEY, markedSignedOut } from "./device-mark";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { type RemoveDoors } from "./remove-here";
 import {
@@ -45,8 +46,8 @@ import {
 } from "./passkey";
 
 // ------------------------------------------------------- this browser
-
-const DEVICE_KEY = "psibase.accounts.v1";
+// (The record's name, and the one reading of the mark "signed out of the dock", are in a module the page's first step
+// can read without this one: device-mark.ts.)
 
 /** `held` is false while this browser knows the account but has no key for it. */
 export interface DeviceEntry extends ListedAccount {
@@ -244,8 +245,8 @@ export const markSignedOut = (name: string, out: boolean) => {
     saveDevice(withSignedOut(device, entry.name, out));
 };
 
-/** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. */
-export const signedOutHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.signedOut === true);
+/** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. (By the one reading of the mark: device-mark.ts.) */
+export const signedOutHere = (name: string): boolean => markedSignedOut(loadDevice().accounts, name);
 
 /** The accounts this browser's record marks as signed out of the dock. */
 export const signedOutAccounts = (): string[] =>

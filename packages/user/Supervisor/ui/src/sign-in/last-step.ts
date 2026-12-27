@@ -1,5 +1,6 @@
 import { noteRound, notesFor } from "./arrival-does";
 import { readDestination } from "./destination";
+import { dockSignedOut } from "./device-mark";
 import { finishedByThePage, grantText } from "./enter";
 import { atNodeOwn, forNodeOwn } from "./node-own";
 // The last step of a sign-in round, made so that it leaves no entry in the
@@ -110,6 +111,13 @@ const fromVaultPage = (): boolean => {
     if (forNodeOwn(kept)) return false;
     // (The page has something to do first: left to main.ts, with the record where it is.)
     if (finishedByThePage(kept)) return false;
+    // THE DOCK SIGNED THE ROUND'S ACCOUNT OUT WHILE THE TAB WAS AWAY (device-mark.ts `dockSignedOut`: this browser's
+    // record marks it, or the note of the sign-out names it; gofractally/psibase#3409): NOTHING IS POSTED. The round
+    // began while the account was in, and asks nothing more of the page; posted here, the app would be entered as an
+    // account that is in again only by its own log-in. Left to main.ts, with the record where it is: the note is
+    // taken up there, and the return is read as one that brought no key (enter.ts `refusedReturn`), which ends on
+    // the account's log-in.
+    if (typeof kept.account === "string" && kept.account !== "" && dockSignedOut(kept.account)) return false;
     const sealed = grantText(new URLSearchParams(here.hash.slice(1)).get("vg"));
     here.searchParams.delete("vg");
     here.hash = "";
