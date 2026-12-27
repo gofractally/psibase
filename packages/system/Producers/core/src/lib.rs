@@ -9,7 +9,7 @@
 #![allow(non_snake_case)]
 
 use psibase::AccountNumber;
-use psio::pssz::BoundedString;
+use psio::pssz::{BoundedString, Deferred, Nested};
 
 /// The kinds of change, the most producers a set names and the three
 /// votes are declared once, with the service's interface (`propose` and
@@ -40,6 +40,20 @@ pub const MAX_CHANGE_DATA: usize = 16 + 8 * MAX_SET;
 /// The most bytes of the data of an event that carries a change
 /// (`Proposed`, `Decided`): the change, and 32 for the members beside it.
 pub const MAX_DECISION_DATA: usize = 32 + MAX_CHANGE_DATA;
+
+/// THE CHANGE AS AN EVENT CARRIES IT: the bytes of the packed
+/// [`Change`], which the reader of the event does not look into. The
+/// kinds of change grow, and a reader is built with those of its day:
+/// of an event whose `kind` it does not have it still reads every other
+/// member, and shows the decision by its number as a change it does not
+/// know. `decode()` gives the change, or says the bytes are none this
+/// reader has.
+pub type ChangeBytes = Nested<Change, Deferred>;
+
+/// `change` as an event carries it.
+pub fn change_bytes(change: &Change) -> ChangeBytes {
+    Nested::new(change).expect("a change the service took is packed")
+}
 /// The most bytes of the data of `CandidateSet`: the address, and 64 for
 /// the members beside it.
 pub const MAX_CANDIDATE_DATA: usize = 64 + MAX_ENDPOINT;
@@ -77,12 +91,15 @@ pub enum ProducersUi {
     /// `account` is no candidate any more.
     #[bit(1)]
     CandidateGone { account: AccountNumber },
-    /// Decision `id` was opened by `proposer`, whose yes it has. Times
-    /// are block times, in seconds: it is open until `expires`.
+    /// Decision `id` was opened by `proposer`, whose yes it has. `kind`
+    /// is the number of the change's kind ([`Change::kind`]) and
+    /// `change` the change ([`ChangeBytes`]). Times are block times, in
+    /// seconds: it is open until `expires`.
     #[bit(2)]
     Proposed {
         id: u32,
-        change: Change,
+        kind: u8,
+        change: ChangeBytes,
         proposer: AccountNumber,
         proposed: u32,
         expires: u32,
@@ -98,11 +115,13 @@ pub enum ProducersUi {
     /// Decision `id` ended as `outcome` ([`APPLIED`] ... [`VOID`]) in
     /// block `block`, at time `at`, and is erased. `yes`, `no`: the
     /// votes of the producers in force then, as counts. An applied
-    /// change of the producers is pending from `block`.
+    /// change of the producers is pending from `block`. `kind` and
+    /// `change`: as in `Proposed`.
     #[bit(4)]
     Decided {
         id: u32,
-        change: Change,
+        kind: u8,
+        change: ChangeBytes,
         outcome: u8,
         yes: u8,
         no: u8,

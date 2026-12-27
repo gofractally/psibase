@@ -301,8 +301,8 @@ pub mod service {
     use crate::tables::*;
     use crate::{key_id, tally};
     use producers_core::{
-        Change, ProducersUi, APPLIED, EXPIRED, MAX_ENDPOINT, MAX_SET, NO, NONE, REFUSED, VOID,
-        WITHDRAWN, YES,
+        change_bytes, Change, ProducersUi, APPLIED, EXPIRED, MAX_ENDPOINT, MAX_SET, NO, NONE,
+        REFUSED, VOID, WITHDRAWN, YES,
     };
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
@@ -1135,7 +1135,8 @@ pub mod service {
         }
         ProducersUi::Decided {
             id: result.id,
-            change: result.change,
+            kind: result.change.kind(),
+            change: change_bytes(&result.change),
             outcome,
             yes: result.yes,
             no: result.no,
@@ -1277,7 +1278,8 @@ pub mod service {
         };
         ProducersUi::Proposed {
             id,
-            change: decision.change.clone(),
+            kind,
+            change: change_bytes(&decision.change),
             proposer: sender,
             proposed: decision.proposed,
             expires: decision.expires,
