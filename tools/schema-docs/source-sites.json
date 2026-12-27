@@ -288,7 +288,7 @@
   "service": "auth-sig",
   "what": "the emit site (C++): the one UI event of the service leaves here, to readers and never to everybody: the account, then its partner now, then its partner before; the table above the function says which action tells the partners",
   "path": "packages/system/AuthSig/src/AuthSig.cpp",
-  "line": 368,
+  "line": 377,
   "symbol": "void changed(AccountNumber                account,",
   "before": 42,
   "calls": "\\bchanged\\("
@@ -305,7 +305,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 601,
+  "line": 608,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("
