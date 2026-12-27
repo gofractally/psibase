@@ -1,10 +1,512 @@
 //! `producers+1`: what a page or a script reads of the producers
-//! (gofractally/psibase#2484). Not built yet: the door answers nothing.
+//! (gofractally/psibase#2484): the set in force and the one that is
+//! decided and has not taken over, the candidates, the producers' open
+//! decisions and how the last ones ended.
+//!
+//! One GraphQL schema, served as pql and nothing else
+//! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`).
+//!
+//! WHO IS ANSWERED (default deny; a refusal is the field's error):
+//!
+//! - Nobody is answered nothing: a request with no signed-in account,
+//!   and a request another app's page passes on, are refused every field.
+//! - `network`, `candidate`, `candidates`, `results`: any account that is
+//!   signed in.
+//! - `decisions`: a producer IN FORCE. `decision(id)`: a producer in
+//!   force, and the candidate the decision would admit. Anybody else is
+//!   refused in the same words whether or not the number is open: the
+//!   refusal tells nothing of what is open.
+//! - `me`: the account that asks, about itself.
+//!
+//! WHAT IS COUNTED IS COUNTED BY THE SERVICE'S OWN FUNCTION. A decision's
+//! `yes`, `no` and `needed` are `producers_service::tally` of the
+//! record's votes against the producers in force at the answer, as the
+//! service counts them at the next vote; the record's own lists (which
+//! may still hold the vote of an account that has left) are not answered.
+//!
+//! The set in force is the status record's `consensus.current`; the
+//! pending one its `consensus.next`. Nothing here reads the pending set
+//! as the one in force.
+//!
+//! Accounts are accounts, times are block times in seconds, and a key
+//! and its id are bytes: nothing is answered as hex text.
+//!
+//! THE KINDS OF CHANGE ARE NOT A CLOSED SET. A decision and a result
+//! carry the number of their change's kind (`kind`) beside the change
+//! itself, so a reader built before a kind was added can still say "a
+//! change of kind 7" of a row whose `change` it has no words for, and
+//! shows the row all the same.
 #![allow(non_snake_case)]
 
 #[psibase::service(name = "producers+1")]
 mod service {
+    use producers_core::Change;
+    use producers_service::tables::{
+        CandidateInfo, CandidateInfoTable, DecisionTable, ProdsConfigTable, ResultTable,
+    };
+    use producers_service::{key_id, most_producers, needed, tally};
+    use psibase::services::http_server;
     use psibase::*;
+
+    const PRODUCERS: AccountNumber = producers_service::SERVICE;
+    const SIGN_IN: &str = "not authorized: sign in to read the producers";
+    const FOR_PRODUCERS: &str = "not authorized: for the producers";
+    /// The most candidates one page answers.
+    const MAX_PAGE: u32 = 100;
+    /// The most open decisions, and the most results, the service keeps.
+    const MAX_ROWS: usize = 32;
+
+    type Answer<T> = Result<T, String>;
+
+    /// A producer's seat: the account, and the key its node signs its
+    /// blocks with.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Seat {
+        /// The producer's account. It votes by this account, not by the
+        /// key.
+        account: AccountNumber,
+        /// The service that checks the key's signatures. The account
+        /// with no name (number 0) for a seat with no key.
+        keyService: AccountNumber,
+        /// The key's id: the SHA-256 of its packed claim, the id the
+        /// service's events carry for the key.
+        keyId: Vec<u8>,
+        /// The key, as the service that checks it takes it. Empty for a
+        /// seat with no key.
+        key: Vec<u8>,
+    }
+
+    /// A set of producers that is decided and has not taken over. It
+    /// takes over when the block it is pending from is final; until then
+    /// it changes nothing.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Pending {
+        /// The block that decided it.
+        sinceBlock: u32,
+        /// Its form of consensus: BFT, or else CFT.
+        bft: bool,
+        /// Its producers, in their order.
+        producers: Vec<Seat>,
+    }
+
+    /// The producers of the network as they are now.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Network {
+        /// The form of consensus in force: BFT, or else CFT.
+        bft: bool,
+        /// How many of the producers in force must say yes for a change
+        /// to be made.
+        needed: u32,
+        /// The most producers a set may name.
+        maxProducers: u32,
+        /// The producers in force, in their order.
+        producers: Vec<Seat>,
+        /// The set that is decided and has not taken over, if there is
+        /// one.
+        pending: Option<Pending>,
+    }
+
+    /// An account that has registered to produce blocks.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Candidate {
+        /// The candidate's account.
+        account: AccountNumber,
+        /// The address of its node.
+        endpoint: String,
+        /// The service that checks its key's signatures. The account
+        /// with no name (number 0) for a candidate with no key.
+        keyService: AccountNumber,
+        /// The key's id: the SHA-256 of its packed claim, the id the
+        /// service's events carry for the key.
+        keyId: Vec<u8>,
+        /// The key, as the service that checks it takes it. Empty for a
+        /// candidate with no key.
+        key: Vec<u8>,
+        /// It has shown that its node holds the key.
+        proven: bool,
+        /// It has registered a key for finality by one aggregated
+        /// signature.
+        finality: bool,
+        /// It is a producer in force.
+        producer: bool,
+    }
+
+    /// One page of the candidates.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct CandidatePage {
+        /// The candidates of the page, in the order of their accounts'
+        /// numbers.
+        candidates: Vec<Candidate>,
+        /// The account to give as `after` for the next page. None: these
+        /// were the last.
+        next: Option<AccountNumber>,
+    }
+
+    /// A registered candidate joins the producers, with the key it has
+    /// registered.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Admit {
+        /// The candidate.
+        account: AccountNumber,
+    }
+
+    /// A producer leaves.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Remove {
+        /// The producer.
+        account: AccountNumber,
+    }
+
+    /// The whole set and the form of consensus. A producer in force
+    /// keeps the key in force; a candidate takes the key it has
+    /// registered.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Set {
+        /// BFT, or else CFT.
+        bft: bool,
+        /// The producers, in their order.
+        producers: Vec<AccountNumber>,
+    }
+
+    /// The most producers a set may name.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct MaxProducers {
+        /// The new maximum.
+        most: u32,
+    }
+
+    /// The time between snapshots.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SnapshotInterval {
+        /// In seconds; 0: no snapshots.
+        seconds: u32,
+    }
+
+    /// One kind of change the producers decide.
+    #[derive(Debug, Clone, psio::GraphqlUnion)]
+    #[graphql(name = "Change")]
+    enum ChangeView {
+        Admit(Admit),
+        Remove(Remove),
+        Set(Set),
+        MaxProducers(MaxProducers),
+        SnapshotInterval(SnapshotInterval),
+    }
+
+    impl From<Change> for ChangeView {
+        fn from(change: Change) -> Self {
+            match change {
+                Change::Admit(account) => ChangeView::Admit(Admit { account }),
+                Change::Remove(account) => ChangeView::Remove(Remove { account }),
+                Change::Set { bft, producers } => ChangeView::Set(Set {
+                    bft,
+                    producers: producers.0,
+                }),
+                Change::MaxProducers(most) => {
+                    ChangeView::MaxProducers(MaxProducers { most: most.into() })
+                }
+                Change::SnapshotInterval(seconds) => {
+                    ChangeView::SnapshotInterval(SnapshotInterval { seconds })
+                }
+            }
+        }
+    }
+
+    /// An open decision of the producers: one change, and the votes on
+    /// it as they count now.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Decision {
+        /// Its number.
+        id: u32,
+        /// The number of the kind of its change (0: admit, 1: remove,
+        /// 2: set, 3: the most producers, 4: the time between snapshots;
+        /// more kinds may follow). What a reader that does not know the
+        /// kind shows of the change.
+        kind: u32,
+        /// The change it decides.
+        change: ChangeView,
+        /// The producer that opened it.
+        proposer: AccountNumber,
+        /// When it was opened: the block's time, in seconds.
+        proposed: u32,
+        /// It is open while the block's time is before this, in seconds.
+        expires: u32,
+        /// The producers in force that said yes.
+        yes: Vec<AccountNumber>,
+        /// The producers in force that said no.
+        no: Vec<AccountNumber>,
+        /// How many yes make the change, of the producers in force.
+        needed: u32,
+    }
+
+    /// How a decision ended.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    #[graphql(name = "Result")]
+    struct Ended {
+        /// Its number.
+        id: u32,
+        /// The number of the kind of its change, as a decision has it.
+        kind: u32,
+        /// The change it decided.
+        change: ChangeView,
+        /// 1: the change was made. 2: refused (too many said no for it
+        /// ever to carry). 3: expired. 4: its proposer took it back.
+        /// 5: void (its change stopped being possible).
+        outcome: u32,
+        /// How many of the producers then in force had said yes.
+        yes: u32,
+        /// How many of the producers then in force had said no.
+        no: u32,
+        /// The block it ended in. A change of the producers that was
+        /// made is pending from this block.
+        block: u32,
+        /// That block's time, in seconds.
+        at: u32,
+    }
+
+    /// What the account that asks is.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Me {
+        /// It is a producer in force: it opens decisions and votes.
+        producer: bool,
+        /// It is a registered candidate.
+        candidate: bool,
+    }
+
+    fn status() -> StatusRow {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn is_bft(consensus: &Consensus) -> bool {
+        matches!(consensus.data, ConsensusData::BftConsensus(_))
+    }
+
+    /// The accounts of the producers IN FORCE, and whether their form is
+    /// BFT: what the service counts against.
+    fn in_force() -> (Vec<AccountNumber>, bool) {
+        let current = status().consensus.current;
+        (
+            current.data.producers().iter().map(|p| p.name).collect(),
+            is_bft(&current),
+        )
+    }
+
+    fn seats(consensus: &Consensus) -> Vec<Seat> {
+        consensus
+            .data
+            .producers()
+            .iter()
+            .map(|producer| Seat {
+                account: producer.name,
+                keyService: producer.auth.service,
+                keyId: key_id(&producer.auth).to_vec(),
+                key: producer.auth.rawData.to_vec(),
+            })
+            .collect()
+    }
+
+    fn candidate_view(row: CandidateInfo, producers: &[AccountNumber]) -> Candidate {
+        Candidate {
+            account: row.account,
+            endpoint: row.endpoint,
+            keyService: row.claim.service,
+            keyId: key_id(&row.claim).to_vec(),
+            key: row.claim.rawData.to_vec(),
+            proven: row.proven,
+            finality: row.finality.is_some(),
+            producer: producers.contains(&row.account),
+        }
+    }
+
+    fn decision_view(
+        row: producers_service::tables::Decision,
+        producers: &[AccountNumber],
+        bft: bool,
+    ) -> Decision {
+        let votes = tally(producers, bft, &row.yes, &row.no);
+        Decision {
+            id: row.id,
+            kind: row.change.kind().into(),
+            change: row.change.into(),
+            proposer: row.proposer,
+            proposed: row.proposed,
+            expires: row.expires,
+            yes: votes.yes,
+            no: votes.no,
+            needed: votes.needed as u32,
+        }
+    }
+
+    struct Query {
+        user: Option<AccountNumber>,
+    }
+
+    impl Query {
+        /// The account that asks; nobody is refused.
+        fn asker(&self) -> Answer<AccountNumber> {
+            self.user.ok_or_else(|| SIGN_IN.to_string())
+        }
+    }
+
+    #[psio::graphql_object]
+    impl Query {
+        /// The producers in force with their form of consensus, how many
+        /// yes a change needs, the most producers a set may name, and
+        /// the set that is decided and has not taken over. Answered to
+        /// any account that is signed in.
+        fn network(&self) -> Answer<Network> {
+            self.asker()?;
+            let consensus = status().consensus;
+            let current = &consensus.current;
+            let bft = is_bft(current);
+            let most = most_producers(&ProdsConfigTable::with_service(PRODUCERS));
+            Ok(Network {
+                bft,
+                needed: needed(current.data.producers().len(), bft) as u32,
+                maxProducers: most.into(),
+                producers: seats(current),
+                pending: consensus.next.as_ref().map(|next| Pending {
+                    sinceBlock: next.blockNum,
+                    bft: is_bft(&next.consensus),
+                    producers: seats(&next.consensus),
+                }),
+            })
+        }
+
+        /// One candidate. None: the account is not registered. Answered
+        /// to any account that is signed in.
+        ///
+        /// - `account`: the candidate's account.
+        fn candidate(&self, account: AccountNumber) -> Answer<Option<Candidate>> {
+            self.asker()?;
+            let (producers, _) = in_force();
+            Ok(CandidateInfoTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .get(&account)
+                .map(|row| candidate_view(row, &producers)))
+        }
+
+        /// The candidates, in the order of their accounts' numbers, a
+        /// page at a time. Answered to any account that is signed in.
+        ///
+        /// - `first`: how many, 100 at most; 100 when not given.
+        /// - `after`: the page begins after this account (the `next` of
+        ///   the page before).
+        fn candidates(
+            &self,
+            first: Option<u32>,
+            after: Option<AccountNumber>,
+        ) -> Answer<CandidatePage> {
+            self.asker()?;
+            let first = first.unwrap_or(MAX_PAGE);
+            if first > MAX_PAGE {
+                return Err("at most 100 candidates in one query".into());
+            }
+            let (producers, _) = in_force();
+            let index = CandidateInfoTable::with_service(PRODUCERS).get_index_pk();
+            let begin = match after {
+                Some(after) => match after.value.checked_add(1) {
+                    Some(next) => AccountNumber::new(next),
+                    None => {
+                        return Ok(CandidatePage {
+                            candidates: Vec::new(),
+                            next: None,
+                        })
+                    }
+                },
+                None => AccountNumber::new(0),
+            };
+            let mut rows = index.range(begin..);
+            let candidates: Vec<Candidate> = rows
+                .by_ref()
+                .take(first as usize)
+                .map(|row| candidate_view(row, &producers))
+                .collect();
+            let next = match (rows.next(), candidates.last()) {
+                (Some(_), Some(last)) => Some(last.account),
+                _ => None,
+            };
+            Ok(CandidatePage { candidates, next })
+        }
+
+        /// One open decision, with its votes as they count now. None:
+        /// no decision of that number is open. Answered to a producer in
+        /// force, and to the candidate the decision would admit; anybody
+        /// else is refused, whether or not the number is open.
+        ///
+        /// - `id`: the decision's number.
+        fn decision(&self, id: u32) -> Answer<Option<Decision>> {
+            let asker = self.asker()?;
+            let (producers, bft) = in_force();
+            let row = DecisionTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .get(&id);
+            let admits_asker = row
+                .as_ref()
+                .is_some_and(|row| row.change == Change::Admit(asker));
+            if !producers.contains(&asker) && !admits_asker {
+                return Err(FOR_PRODUCERS.into());
+            }
+            Ok(row.map(|row| decision_view(row, &producers, bft)))
+        }
+
+        /// The open decisions, in the order of their numbers (32 at
+        /// most), each with its votes as they count now. Answered to a
+        /// producer in force; anybody else is refused.
+        fn decisions(&self) -> Answer<Vec<Decision>> {
+            let asker = self.asker()?;
+            let (producers, bft) = in_force();
+            if !producers.contains(&asker) {
+                return Err(FOR_PRODUCERS.into());
+            }
+            Ok(DecisionTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .iter()
+                .take(MAX_ROWS)
+                .map(|row| decision_view(row, &producers, bft))
+                .collect())
+        }
+
+        /// How the last decisions ended (32 at most), the highest number
+        /// first. Counts, no accounts. Answered to any account that is
+        /// signed in.
+        fn results(&self) -> Answer<Vec<Ended>> {
+            self.asker()?;
+            Ok(ResultTable::with_service(PRODUCERS)
+                .get_index_pk()
+                .iter()
+                .rev()
+                .take(MAX_ROWS)
+                .map(|row| Ended {
+                    id: row.id,
+                    kind: row.change.kind().into(),
+                    change: row.change.into(),
+                    outcome: row.outcome.into(),
+                    yes: row.yes.into(),
+                    no: row.no.into(),
+                    block: row.block,
+                    at: row.at,
+                })
+                .collect())
+        }
+
+        /// What the account that asks is: a producer in force, a
+        /// registered candidate, both or neither.
+        fn me(&self) -> Answer<Me> {
+            let asker = self.asker()?;
+            let (producers, _) = in_force();
+            Ok(Me {
+                producer: producers.contains(&asker),
+                candidate: CandidateInfoTable::with_service(PRODUCERS)
+                    .get_index_pk()
+                    .get(&asker)
+                    .is_some(),
+            })
+        }
+    }
 
     #[action]
     fn serveSys(
@@ -12,7 +514,17 @@ mod service {
         _socket: Option<i32>,
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
-        None
+        if get_sender() != http_server::SERVICE {
+            abort_message("only the HTTP service may call serveSys");
+        }
+        // A request passed on from another app's page carries that app's
+        // visitor: it is answered as nobody.
+        let passed_on = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
+        let user = if passed_on { None } else { user };
+        serve_pql(&request, &Query { user })
     }
 }
 

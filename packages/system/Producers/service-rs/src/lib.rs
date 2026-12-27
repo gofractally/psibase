@@ -85,7 +85,29 @@ pub fn tally(
     }
 }
 
+/// The most producers a set may name while the producers have decided
+/// no other number.
+pub const DEFAULT_MAX_PRODUCERS: u8 = 13;
+
+/// The most producers a set may name: what the producers decided, or
+/// else [`DEFAULT_MAX_PRODUCERS`]. Read from the service's one record of
+/// it, by the service and by whoever answers a reader.
+pub fn most_producers(table: &tables::ProdsConfigTable) -> u8 {
+    use psibase::Table;
+    table
+        .get_index_pk()
+        .get(&())
+        .map_or(DEFAULT_MAX_PRODUCERS, |config| config.maxProds)
+}
+
+/// THE ID OF A KEY: the SHA-256 of its packed claim. What the service's
+/// events carry in a key's place, and what a reader is answered for it.
+pub fn key_id(claim: &psibase::Claim) -> psibase::Checksum256 {
+    psibase::sha256(&psio::to_pssz(claim))
+}
+
 #[psibase::service_tables]
+#[allow(non_snake_case)]
 pub mod tables {
     use producers_core::Change;
     use psibase::*;
@@ -277,7 +299,7 @@ pub mod tables {
 )]
 pub mod service {
     use crate::tables::*;
-    use crate::tally;
+    use crate::{key_id, tally};
     use producers_core::{
         Change, ProducersUi, APPLIED, EXPIRED, MAX_ENDPOINT, MAX_SET, NO, NONE, REFUSED, VOID,
         WITHDRAWN, YES,
@@ -301,7 +323,6 @@ pub mod service {
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_DECIDED_HERE_YET: &str = "the snapshot interval is not decided here yet";
 
-    const DEFAULT_MAX_PRODS: u8 = 13;
     // Nothing proves or checks finality by one aggregated signature yet
     const AGGREGATE_FINALITY_ENABLED: bool = false;
     const WEAK: AccountNumber = account!("producers+2");
@@ -573,10 +594,7 @@ pub mod service {
     }
 
     fn max_prods() -> u8 {
-        ProdsConfigTable::read_write()
-            .get_index_pk()
-            .get(&())
-            .map_or(DEFAULT_MAX_PRODS, |config| config.maxProds)
+        crate::most_producers(&ProdsConfigTable::read_write())
     }
 
     fn check_count(producers: &[Producer], max: u8) {
@@ -852,11 +870,6 @@ pub mod service {
         }
         table.put(&candidate).unwrap();
         say_candidate(&candidate);
-    }
-
-    // The id of a key: the hash of its packed claim.
-    fn key_id(claim: &Claim) -> Checksum256 {
-        sha256(&psio::to_pssz(claim))
     }
 
     fn finality_key_id(claim: &Claim) -> Checksum256 {
