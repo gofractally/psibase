@@ -94,8 +94,9 @@ interface! {
         fn hosts_of(account: String) -> Vec<String>;
         /// The signed-in account's own cap for `host` (the chain tells it
         /// to the account and to that host only). ANSWERED TO THE HOSTS
-        /// APP'S OWN PAGE AND TO THE DOCK ONLY: no other app's plugin is
-        /// told what the person lets a host draw, nor what it drew.
+        /// APP'S OWN PAGE ONLY: no other app's plugin, the dock's no more
+        /// than another, is told what the person lets a host draw, nor
+        /// what it drew.
         fn my_cap(host: String) -> Cap;
     }
 }
