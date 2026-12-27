@@ -94,7 +94,7 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerBody, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, barPlace, blockOffer, hostQuestion, layerBody, layerWords, notAsked, outsideQuestion, putBar, refusalSaid, refusedBy, refusedLine, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { loadAnewWhenKept } from "./kept-page";
@@ -4973,15 +4973,14 @@ let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; wa
 
 const fillBar = () => {
     const bar = $("bar");
+    // WHERE IT STANDS (approvals.ts `barPlace`, `putBar`; issue 3421): WHILE A REQUEST WINDOW IS UP, IN THE WINDOW'S
+    // OWN COLUMN, OVER ITS HEAD, so that it does not lie over who asks, why, and the "×"; else in the page's body,
+    // where it stood. Moved only where its place differs. It is part of the bar's draw, so it waits as the draw
+    // does while a press is on its way in the bar (`pressBar`).
+    putBar(bar, barPlace(!$("ask").hidden), { window: { in: $("ask"), before: $("ask").querySelector<HTMLElement>("header") }, body: { in: document.body, before: $("carried") } });
     if (wanted) {
         const host = new URL(wanted.href).host;
-        const words = outsideWords({ app: wanted.app, name: appOf(wanted.app)?.name ?? "", host });
-        bar.replaceChildren(
-            el("span", { class: "grow" }, el("b", {}, words.who), words.opens, el("b", {}, host), ` in a new window.`),
-            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
-            el("button", { class: "press", "data-do": "outside-open" }, "Open"),
-            el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
-        );
+        bar.replaceChildren(...outsideQuestion(el, outsideWords({ app: wanted.app, name: appOf(wanted.app)?.name ?? "", host }), host));
     } else if (hostWanted) {
         // THE DOCK'S OWN QUESTION (approvals.ts `hostQuestion`): the app by its account first, as every sentence of the
         // dock's names one; WHO REGISTERED THE DOMAIN, from the Hosts registry and from nowhere else (the question
@@ -4993,20 +4992,11 @@ const fillBar = () => {
     } else if (offer) {
         // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
         const narrow = document.body.dataset.width === "narrow";
-        const words = blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, narrow);
-        bar.replaceChildren(
-            el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
-            el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
-            narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
-        );
+        bar.replaceChildren(...blockOffer(el, blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, narrow), narrow));
     } else if (refused) {
         const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" }, listed: storeKnown.has(refused.app), ...(refused.unchecked ? { unchecked: true } : {}) });
-        bar.replaceChildren(
-            el("span", { class: "grow", id: "refused" }, el("b", {}, words.said), " ", words.then),
-            // (The person's own press: the store's page of the app, where they may add it. `show`, "pressed".)
-            ...(words.store ? [el("button", { class: "press", type: "button", "data-open": STORE_APP, "data-path": storePage(refused.app) }, words.store)] : []),
-            el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
-        );
+        // (The person's own press: the store's page of the app, where they may add it. `show`, "pressed".)
+        bar.replaceChildren(...refusedLine(el, words, { app: STORE_APP, path: storePage(refused.app) }));
     } else bar.replaceChildren();
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
     // is in front: never over an app's page (for the bridge the window stays open the whole visit).

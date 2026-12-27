@@ -5,6 +5,9 @@
 // window, how it is marked. Nothing is pressed (the pictures answer no press); the words themselves are held by the
 // unit tests (src/approvals.test.ts).
 //
+// AND THE BAR TOGETHER WITH A REQUEST WINDOW (issue 3421: the bar lay over the window's head, the "×" among it): with
+// the offer to block, the question about a host and the line of a refused approval, neither covers the other.
+//
 //   node e2e/approvals-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
 // Each state at 1280 wide (light) and at 390 wide (dark, touch), with short and with long words. WebKit here is
@@ -61,6 +64,26 @@ const drawn = (page, selector) =>
 const inSight = (of) => !!of && of.shown && of.inside && of.onTop;
 /** Set apart: a rule down its left edge and a ground of its own, other than the one it stands on. */
 const setApart = (of) => !!of && of.edge >= 2 && of.own !== "rgba(0, 0, 0, 0)" && of.own !== of.ground;
+/**
+ * What lies over `selector`, looked for at its very middle and just inside each of its four corners (far enough along
+ * the edge to be inside a rounded corner too): for each of those places where what is drawn on top is not the element
+ * itself or something in it, the place and what is there. None: nothing lies over it there. Null: there is no such
+ * element.
+ */
+const over = (page, selector, places = ["middle", "top left", "top right", "bottom left", "bottom right"]) =>
+    page.evaluate(
+        ([sel, where]) => {
+            const node = document.querySelector(sel);
+            if (!node) return null;
+            const box = node.getBoundingClientRect();
+            const at = { middle: [box.left + box.width / 2, box.top + box.height / 2], "top left": [box.left + 16, box.top + 3], "top right": [box.right - 16, box.top + 3], "bottom left": [box.left + 16, box.bottom - 3], "bottom right": [box.right - 16, box.bottom - 3] };
+            return where.flatMap((place) => {
+                const top = document.elementFromPoint(...at[place]);
+                return top && (top === node || node.contains(top)) ? [] : [`${place}: ${top ? `${top.tagName.toLowerCase()}${top.id ? `#${top.id}` : ""}` : "nothing of the page"}`];
+            });
+        },
+        [selector, places],
+    );
 
 const part = async (browser, name, { width, height, dark = false, touch = false, state }, steps) => {
     console.log(`== part ${++parts}`);
@@ -135,6 +158,37 @@ const refused = async ({ page, check }) => {
     check(inSight(text) && setApart(text), "the reason is set apart as somebody else's: a rule down its left edge and a ground of its own", text);
     check(inSight(close), "Close is in sight", close);
 };
+/**
+ * THE BAR TOGETHER WITH A REQUEST WINDOW (issue 3421): the bar lay over the window's head. Neither covers the other:
+ * the bar stands in the window's own column, over its head, as wide as the window. `line`: the bar's sentence here.
+ */
+const together = (line) => async ({ page, check }) => {
+    const [bar, head, app, why, x, said] = [await drawn(page, "#bar"), await drawn(page, "#ask > header"), await drawn(page, "#ask-app"), await drawn(page, "#ask-why"), await drawn(page, "#ask-x"), await drawn(page, `#bar ${line}`)];
+    const [overX, overBar] = [await over(page, "#ask-x", ["middle"]), await over(page, "#bar")];
+    check(!!x && x.shown && x.inside && !!overX && overX.length === 0, `the window's "×" is in the window, and at its middle it is the "×" that is drawn: nothing lies over it`, { x, over: overX });
+    check(!!bar && !!head && bar.shown && head.shown && bar.bottom <= head.top + 0.5, "the bar ends where the window's head begins: the head is under it, not behind it", { bar: bar && [bar.top, bar.bottom], head: head && [head.top, head.bottom] });
+    check(inSight(app) && inSight(why), "both lines of the window's head are in sight: who asks, and why", { app, why });
+    const answers = await page.locator("#bar > button").count();
+    const hidden = [];
+    for (let n = 0; n < answers; n++) if (!inSight(await drawn(page, `#bar > button:nth-of-type(${n + 1})`))) hidden.push(n + 1);
+    check(inSight(said) && said.text.length > 0 && answers > 0 && hidden.length === 0, "the bar's own sentence and each of its answers are in sight", { said, answers, hidden });
+    check(!!bar && bar.inside && !!overBar && overBar.length === 0, "nothing lies over the bar: at its middle and in its four corners it is the bar that is drawn", { bar: bar && [bar.left, bar.top, bar.right, bar.bottom], over: overBar });
+    check(!!bar && !!head && Math.abs(bar.left - head.left) < 0.5 && Math.abs(bar.right - head.right) < 0.5, "the bar is as wide as the window: its edges are the head's", { bar: bar && [bar.left, bar.right], head: head && [head.left, head.right] });
+};
+/**
+ * ON A SHORT PHONE, the line of a refused approval WITH ITS PRESS TO THE STORE (issue 3421): beside its two answers
+ * the sentence had a column a few words wide, and the bar was taller than the phone; the window's head stands under
+ * the bar, and was out of sight. (The bar's padding and its edge: 15 on each side.)
+ */
+const shortPhone = async ({ page, check }) => {
+    const [bar, said, store, ok, head] = [await drawn(page, "#bar"), await drawn(page, "#bar #refused"), await drawn(page, "#bar [data-open]"), await drawn(page, '#bar [data-do="refused-ok"]'), await drawn(page, "#ask > header")];
+    const overHead = await over(page, "#ask > header");
+    const wide = !!bar && !!said && said.left - bar.left <= 15.5 && bar.right - said.right <= 15.5;
+    // (Side by side: the one beside the other on one row. The press to the store runs to two lines at this width, and "OK" stands at its middle.)
+    const under = !!said && !!store && !!ok && store.top >= said.bottom - 0.5 && ok.top >= said.bottom - 0.5 && ok.left >= store.right && ok.top < store.bottom && store.top < ok.bottom;
+    const whole = !!head && head.shown && head.inside && !!overHead && overHead.length === 0;
+    check(wide && under && whole, "on a short phone the sentence has the bar's width to itself, its two answers stand under it side by side, and the window's head is whole in view under the bar", { bar: bar && [bar.left, bar.top, bar.right, bar.bottom], said: said && [said.left, said.right, said.bottom], store: store && [store.left, store.top, store.right, store.bottom], ok: ok && [ok.left, ok.top, ok.right, ok.bottom], head: head && [head.top, head.bottom, head.inside], over: overHead });
+};
 
 let browser;
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
@@ -147,12 +201,17 @@ try {
         ["a send in a role, the dock's sheet", "#role-approve", sheet],
         ["a send in a role, a layer's page", "#role-layer", layer],
         ["a send in a role, refused", "#role-refused", refused],
+        ["the bar with a request window, the offer to block", "#bar-block", together("#block-offer")],
+        ["the bar with a request window, a host for files", "#bar-host", together("#host-ask")],
+        ["the bar with a request window, an approval refused", "#bar-refused", together("#refused")],
     ]) {
         await part(browser, `1280, ${name}`, { ...desk, state }, steps);
         await part(browser, `390 dark, ${name}`, { ...phone, state }, steps);
         await part(browser, `1280, ${name}, long words`, { ...desk, state: `${state}-long` }, steps);
         await part(browser, `390 dark, ${name}, long words`, { ...phone, state: `${state}-long` }, steps);
     }
+    // (A SHORT PHONE, 390 by 664: what a phone of 390 by 844 leaves a page between its browser's own bars.)
+    await part(browser, "390 by 664 dark, the bar with a request window, an approval refused with its press to the store", { ...phone, height: 664, state: "#bar-refused" }, shortPhone);
 } catch (error) {
     bad++;
     console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);

@@ -50,6 +50,17 @@ const FAULTS = [
     { name: "the reason is not said to be anybody's", file: MADE, find: "by: `${name}'s sign-in service gave this reason:`", put: `by: ""` },
     { name: "the reason is not set apart as somebody else's", file: MADE, find: `el("blockquote", { class: "app-said", id: "ask-said-text" }, said.text)`, put: `el("blockquote", { id: "ask-said-text" }, said.text)` },
     { name: "the reason pushes Close out of the window", file: ROLES, find: "#ask-said { display: grid; gap: 6px; }", put: "#ask-said { display: grid; gap: 6px; padding-top: 100vh; }" },
+    // ---- the bar together with a request window (issue 3421) ----
+    { name: "the bar stays in the page's body while a request window is up", file: MADE, find: `(windowUp ? "window" : "body");`, put: `(windowUp ? "body" : "body");` },
+    { name: "the bar is put at the foot of the window's column, not over its head", file: MADE, find: `    to.in.insertBefore(bar, to.before);`, put: `    to.in.insertBefore(bar, null);` },
+    { name: "in the window's column the bar is still fixed", file: DOCK, find: "#ask > #bar { position: static;", put: "#ask > #bar { position: fixed;" },
+    // (With long names on a phone the window's head is taller than the offer to block: the bar in its old place ends above the "×" there and does not lie over it. This fault lies over all of the head.)
+    { name: "in the window's column the bar takes no room: it is laid over the whole window", file: DOCK, find: "#ask > #bar { position: static; flex: none; width: min(var(--ask-w), 100%);", put: "#ask > #bar { position: absolute; inset: 0; flex: none; width: auto;" },
+    // (In the column the bar is a flex item with a z-index, and is drawn over the head: a head that is only pulled up goes under it.)
+    { name: "the window's head is drawn over the bar's foot", file: DOCK, find: "#ask > header { position: relative; z-index: 1; flex: none;", put: "#ask > header { position: relative; z-index: 30; flex: none; margin-top: -20px;" },
+    { name: "on a wide window the bar keeps a width of its own in the window's column", file: DOCK, find: "#ask > #bar { position: static; flex: none; width: min(var(--ask-w), 100%);", put: "#ask > #bar { position: static; flex: none;" },
+    { name: "on a phone the bar is narrower than the window", file: DOCK, find: `body[data-width="narrow"] #ask > #bar { width: 100%;`, put: `body[data-width="narrow"] #ask > #bar { width: 80%;` },
+    { name: "on a phone the line of a refused approval is squeezed beside its two answers", file: DOCK, find: `body[data-width="narrow"] #bar #refused:has(~ [data-open]) { flex: 1 0 100%; }`, put: `body[data-width="narrow"] #bar #refused:has(~ [data-open]) { flex: 1; }` },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];
