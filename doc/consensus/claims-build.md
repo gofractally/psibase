@@ -2343,8 +2343,9 @@ first: `a_signer_states_by_the_types_of_its_keys_what_their_checks_need`,
 `a_need_is_held_in_two_parts_its_units_and_its_pages` (they did not compile);
 `a_head_states_the_pages_of_a_check_at_its_own_setup` (it failed by its assertion, at a
 `setup` of 7,795,308); `the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup`
-(by its assertion, at a `setup` of 8,000,000, the first it tries).
-`under_the_default_pair_every_need_is_what_it_was` pins the needs of the default pair, and
+(by its assertion, at a `setup` of 8,000,000, the first it tried then).
+`under_the_default_pair_every_need_is_pinned_to_the_unit` pins the needs of the default
+pair, and
 `the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_p384_or_bls_one` what is said
 of the figure here.
 
@@ -6319,10 +6320,10 @@ BUILT, what a signer states (4.1, "The numbers"). The library:
     verifier, each refused with its text; a number for the default verifier of every
     type of key; by a key, the number of the default verifier of its type, and bytes
     that are no key refused; the needs of several verifiers in their order; the budget,
-    which is the smallest that covers them; 10 BLS claims within the default limit and
-    11 not.
-4a''. `the_default_limit_holds_this_many_claims_of_each_verifier` (the same file): 536 by
-    `verify-k1`, 306 by `verify-r1`, 10 by `verify-bls`, 32 by `verify-384`, each with its
+    which is the smallest that covers them; 3 BLS claims within the default limit and
+    4 not.
+4a''. `the_default_limit_holds_this_many_claims_of_each_verifier` (the same file): 226 by
+    `verify-k1`, 114 by `verify-r1`, 3 by `verify-bls`, 25 by `verify-384`, each with its
     `setup`, and one more of each is beyond the whole limit. (Seen failing with the needs
     of before the pages: 318 for R1.)
 4a'. `every_need_is_made_by_the_one_rule_from_its_measured_figure` (the same file): the
