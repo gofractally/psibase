@@ -34,8 +34,14 @@
 //! committed (`fork_db.rs`, `finish_block`, "ONE STEP THAT CAN FAIL IS
 //! INSIDE IT"), which is left as it is.
 //!
-//! One test, and no other in this file: the fault is the process's, not
-//! the thread's, and any block finished beside it would take it.
+//! THE PROOF'S READ is the other step that used to come after the move,
+//! and after the fork database's head had moved too: a read that failed
+//! left both heads on the block, gave no block, and left the fork
+//! database's head a block not among the blocks it holds. It has its own
+//! place, `produce-proof`, and its own test.
+//!
+//! The two tests run one at a time (a lock): the fault is the process's,
+//! not the thread's, and any block finished beside it would take it.
 #![cfg(feature = "test-faults")]
 
 mod common;
@@ -51,6 +57,10 @@ use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
+use std::sync::Mutex;
+
+/// One test of this file at a time: an armed fault is the process's.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// A `transact` that accepts every call and does nothing.
 const TRANSACT_WAT: &str = r#"
@@ -172,14 +182,33 @@ impl Node {
 ///   the stop.
 #[test]
 fn a_block_whose_headers_state_is_not_made_leaves_the_stores_head_where_it_was() {
-    let mut node = Node::new("store-head");
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    a_step_before_the_move_fails("store-head", "produce-state");
+}
+
+/// A BLOCK WHOSE PROOF CANNOT BE READ BACK LEAVES BOTH HEADS WHERE THEY
+/// WERE. The same run with the fault where the proof of the finished
+/// block is read: no block is produced, the fork database's head and the
+/// store's are the block before, a fork database made anew has that head,
+/// and the next block builds on it. (When the read came after the fork
+/// database's head had moved, both heads were on a block that was never
+/// given to the caller.)
+#[test]
+fn a_block_whose_proof_is_not_read_leaves_both_heads_where_they_were() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    a_step_before_the_move_fails("store-head-proof", "produce-proof");
+}
+
+/// The run of both tests, with the fault at `place`.
+fn a_step_before_the_move_fails(name: &str, place: &str) {
+    let mut node = Node::new(name);
     node.start();
     let third = node.chain.finish_block().expect("block 3");
     assert_eq!(third.block_num(), 3);
     assert_eq!(node.stored_head(), 3);
 
-    // The store has no room where the header's state is made.
-    store_fault::arm("produce-state!full", 1);
+    // The store has no room at the step.
+    store_fault::arm(&format!("{place}!full"), 1);
     node.start();
     assert!(node.chain.finish_block().is_none(), "no block is produced");
     assert!(node.chain.get_block_context().is_none());
@@ -209,13 +238,13 @@ fn a_block_whose_headers_state_is_not_made_leaves_the_stores_head_where_it_was()
 
     // The store fails, and not for lack of room: the node is to stop,
     // and what it starts again on is the block the fork database holds.
-    store_fault::arm("produce-state", 1);
+    store_fault::arm(place, 1);
     node.start();
     assert!(node.chain.finish_block().is_none(), "no block is produced");
     assert_eq!(node.chain.get_head_state().block_num(), 4);
     let (what, why) = node.chain.store_failed().expect("the store failed").clone();
     assert_eq!(what, "block 5: not produced");
-    assert_eq!(why, "test fault: the store fails at produce-state");
+    assert_eq!(why, format!("test fault: the store fails at {place}"));
     assert_eq!(
         node.stored_head(),
         4,
