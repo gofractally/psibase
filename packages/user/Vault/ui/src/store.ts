@@ -183,6 +183,13 @@ export const deleteRecord = (id: string) => run("readwrite", (s) => s.delete(id)
 /** The ids of everything kept whose id starts with `prefix`. */
 export const idsWith = async (prefix: string) =>
     (await run<IDBValidKey[]>("readonly", (s) => s.getAllKeys())).map(String).filter((id) => id.startsWith(prefix));
+/**
+ * The ids of every vault kept here under `account`'s name, WHATEVER CHAIN EACH WAS MADE FOR, found by the id's own
+ * form (`vaultId`: a chain's id in hex, then the name). Nothing else kept here has that form: the id of every other
+ * kind of record begins with its kind's own word. The network is not asked which chain this is.
+ */
+export const vaultIdsOf = async (account: string) =>
+    (await idsWith("")).filter((id) => /^(?:[0-9a-f]{2})+:/.test(id) && id.slice(id.indexOf(":") + 1) === account);
 
 const aad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}`);
 const aes = (raw: Uint8Array, usage: KeyUsage[]) =>
@@ -443,10 +450,12 @@ export const terminalNoteId = (chainIdHex: string, account: string) => `terminal
 
 /**
  * Locks the vault. `byHolder`: its holder pressed the lock, and what a
- * passkey unlocked before now does not open it again. Not so where the
- * vault's own page closes a vault whose account was signed out of the
- * browser (enter/page.ts): the passkey used to sign in again was used
- * before that page ran, and is what opens it.
+ * passkey unlocked before now does not open it again. Not so where a vault
+ * is closed because its account was signed out of the browser: by the
+ * sign-out itself (keystore.ts `signedOutHere`), or by a page of the
+ * vault's that finds the account left (`forgetStaleKeys`; enter/page.ts).
+ * The passkey used to sign in again is what opens it, and where a page
+ * closes the vault that passkey was used before the page ran.
  */
 export const lock = async (id: string, byHolder = true) => {
     const record = await load(id);

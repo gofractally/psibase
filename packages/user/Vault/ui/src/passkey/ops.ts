@@ -16,12 +16,11 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { NotAKey, dropBroughtKey, forgetAccountKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
+import { NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
 import { openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
 import { epochs, presentEpoch, raiseEpoch } from "../enter/epoch";
-import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
 import {
     CARRIED_KEY,
@@ -410,8 +409,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // (By the account's epoch as it reads NOW: a key from before the account last left this browser is not kept.)
             return { kept: await keepsAccountKey(String(request.account), epochs()) };
         case "pk/forget-account": {
-            await forgetAccountKey(String(request.account));
-            await dropGrant(String(request.account));
+            // (The account's signing key and its grants kept here go, and its vault here is locked: keystore.ts.)
+            await signedOutHere(String(request.account));
             // And the request this frame keeps waiting for the account's signing key to be carried to it
             // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
             // its question, and nothing it seals after this is opened here.
