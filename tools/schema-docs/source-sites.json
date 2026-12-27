@@ -225,5 +225,22 @@
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
   "line": 131,
   "symbol": "pub enum AuthSigUi {"
+ },
+ {
+  "service": "producers",
+  "what": "the events: one variant each, with its bit, its members and who is sent it (the last, `ReleaseHeld`, says to anybody that a decision for a named release is open)",
+  "path": "packages/system/Producers/core/src/lib.rs",
+  "line": 180,
+  "symbol": "pub enum ProducersUi {",
+  "max": 100
+ },
+ {
+  "service": "producers",
+  "what": "who is sent an open decision and its votes (`Proposed`, `Voted`): the producers in force and the account the decision is about; every other event is said to everybody",
+  "path": "packages/system/Producers/service-rs/src/lib.rs",
+  "line": 1445,
+  "symbol": "fn readers(change: &Change, now: &InForce)",
+  "before": 3,
+  "calls": "\\.emit(_public)?\\("
  }
 ]
