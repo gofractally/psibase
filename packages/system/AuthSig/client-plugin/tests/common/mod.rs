@@ -538,6 +538,7 @@ impl Host {
             block: self.block,
             answer: Some(answer),
             events: vec![],
+            time: None,
         });
     }
 
@@ -549,6 +550,7 @@ impl Host {
             block: self.block,
             answer: None,
             events,
+            time: None,
         });
         self.block
     }
@@ -561,6 +563,7 @@ impl Host {
             block: self.block,
             answer: None,
             events,
+            time: None,
         });
     }
 

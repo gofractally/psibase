@@ -262,6 +262,7 @@ fn an_event_that_names_the_account_has_its_own_record_read_again_at_that_block()
         block,
         answer: None,
         events: vec![changed("frank")],
+        time: None,
     });
     assert!(picture::to_read(&[Part::Own]).is_empty());
     assert_eq!(host.ensure(&[Part::Own]), Some(false));
