@@ -503,7 +503,7 @@ pub struct ValidatorNow {
 
 /// `app`'s own VALIDATOR: its sub-account 255
 /// (`psibase::app_folder::VALIDATOR_SUB`), the account an app folder's
-/// `server/validate.wasm` is the code of. None for an account that is
+/// validator is the code of (`"+255"` in its `psibase.json`). None for an account that is
 /// itself a sub-account: that is no app, and "its" 255 is its primary's.
 pub fn own_validator(app: AccountNumber) -> Option<AccountNumber> {
     use psibase::app_folder::{code_account, VALIDATOR_SUB};
@@ -5917,7 +5917,7 @@ pub(crate) mod tests {
         }
     }
 
-    // An app folder's validator (`server/validate.wasm`, the code of the
+    // An app folder's validator (the file its manifest gives `"+255"`, the code of the
     // app's sub-account 255) is its app's own plugin's to name where the
     // chain says NOW that the account exists and that it holds code the
     // chain runs. NO FLAG IS ASKED (gofractally/psibase#3275): a validator

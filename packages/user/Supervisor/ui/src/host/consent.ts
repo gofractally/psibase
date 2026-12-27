@@ -376,7 +376,7 @@ const keyVerifier = (service: string) => KEY_VERIFIERS.includes(service);
 
 /**
  * How an app's VALIDATOR is written after the app's name (gofractally/psibase#2954): an app folder's
- * `server/validate.wasm` is the code of the app's sub-account 255, and a sub-account is its primary's name, `+` and
+ * validator (`"+255"` in its `psibase.json`) is the code of the app's sub-account 255, and a sub-account is its primary's name, `+` and
  * its number. The broker's `VALIDATOR_SUFFIX` (rust/psibase_broker/src/broker.rs), to the letter: `<app>+255` is the
  * text a plugin's piece names, and the text of the entry on the host's list (./verifiers.ts).
  */
