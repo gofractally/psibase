@@ -116,6 +116,15 @@
 //     the sessions are being ended has named the account already. A sign-out of the dock whose vault step WAS done
 //     takes the account's name out of both. Nothing here reads either: they are for the sign-in pages. Nobody named
 //     as leaving the dock: there is no account to name, and the answer is false all the same.
+//   - THAT THE DOCK WAS LEFT IS SAID FOR THE SIGN-IN PROBE TOO (gofractally/psibase#3405). The dock's page, told
+//     nobody by the node, asks the signed-in page whether this browser is signed in, and a yes sends it through the
+//     sign-in page by itself (sign-in/probe.ts). That the dock was left is read there from the record written in
+//     step 3. Kept apart under the dock's page that record is this frame's own copy, and it is gone when the frame's
+//     storage is (the installed app, ended and started again): the person who signed out was taken to the sign-in
+//     page at the next start. So the dock's sign-out says it in a note of this host as well, WHICH STANDS until the
+//     frame finds the dock entered as an account again (../left-list.ts `noteAskerLeft`; frame.ts `enter`): whoever
+//     is named as leaving, or nobody; with a record here or without one; and where the vault's step failed. Not
+//     where step 1 failed: the dock's session stands, and the person is still entered.
 import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 
 import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";
@@ -142,6 +151,8 @@ export type SignOutDoors = {
     arrived(app: string, account?: string): void;
     /** THE DOCK ONLY, for the account that leaves: `stands`, the vault did not say it forgot the account's key, and the account is noted as one whose key stands; not `stands`, it did, and an older such note of the account is dropped (left-list.ts; `keyNotes`). */
     keyStands(account: string, stands: boolean): void;
+    /** THE DOCK ONLY: `app` (the dock) is noted as left for the sign-in probe, a note that stands (left-list.ts `noteAskerLeft`). */
+    asker(app: string): void;
 };
 
 // AN ACCOUNT'S NAME AND AN APP'S NAME ARE WHAT THE ONE SHARED RULE SAYS (shared-ui account-form.ts: `isAccountName`,
@@ -247,6 +258,13 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         for (const other of others) doors.note(other);
         // (Never a record made here where there is none.)
         if (left !== undefined) doors.write(left);
+        // THE DOCK WAS LEFT, FOR THE SIGN-IN PROBE (gofractally/psibase#3405; the header says why a note): whoever is
+        // named as leaving, or nobody, and with a record here or without one. HERE AND NO EARLIER: a page of the dock
+        // that is entered while this runs is still told the account until the record above says the dock was left
+        // (./entered-as.ts: the record answers where the key store's cannot be read), and the frame drops this note
+        // where it finds the dock entered as an account (frame.ts `enter`). AND NO LATER: before the other apps'
+        // sessions are ended, as the other notes are.
+        if (app === DOCK_APP) doors.asker(app);
         // NOTED FOR THE SIGN-IN PAGES where no record was written, AND ALWAYS FOR THE DOCK'S SIGN-OUT: the record
         // written here may be this frame's own copy, which the sign-in pages never read (the header says how).
         if (left === undefined || account !== undefined) doors.note(app, account);
@@ -285,6 +303,7 @@ export const browserDoors = (
     note: (app: string, account?: string) => void,
     arrived: (app: string, account?: string) => void,
     keyStands: (account: string, stands: boolean) => void,
+    asker: (app: string) => void,
 ): SignOutDoors => ({
     logout,
     end,
@@ -295,6 +314,7 @@ export const browserDoors = (
     note,
     arrived,
     keyStands,
+    asker,
 });
 
 /**

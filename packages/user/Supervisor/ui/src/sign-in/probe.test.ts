@@ -2,7 +2,7 @@
 // frame: this window with another window above it, which takes what is posted and the one origin each post was
 // addressed to. What the browser then does with a post addressed to an origin the window above is not of (it hands it
 // to nobody) is the browser's, and is not held here.
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const NETWORK = "net.example";
 const at = (app: string) => `https://${app}.${NETWORK}`;
@@ -48,5 +48,46 @@ describe("whom the signed-in page answers", () => {
 
     it("the dock that frames it is answered at the dock's own origin, and at no wider one", async () => {
         expect((await load([at("home")])).map((post) => post.to)).toEqual([at("home")]);
+    });
+});
+
+// gofractally/psibase#3405. THE STATE AFTER THE INSTALLED APP WAS ENDED AND STARTED AGAIN: this browser is signed in by
+// the sign-in pages' mark (a cookie), the frame is kept apart from their storage, and the frame's own storage is new:
+// nothing is kept under the record's name. What says "the dock was left" there is the standing note (../left-list.ts),
+// a cookie too, and the page hands its word to the rule (./probe-answer.ts). The cookies are kept by a jar of this
+// file's (one browser's): each line's name and value, a name written with `Max-Age=0` removed.
+describe("what the signed-in page answers the dock that frames it, kept apart, with nothing under the record's name", () => {
+    const jar = new Map<string, string>();
+    beforeAll(() => {
+        Object.defineProperty(document, "cookie", {
+            configurable: true,
+            get: () => [...jar].map(([name, value]) => `${name}=${value}`).join("; "),
+            set: (line: string) => {
+                const [pair, ...attributes] = line.split("; ");
+                const cut = pair.indexOf("=");
+                if (attributes.includes("Max-Age=0")) jar.delete(pair.slice(0, cut));
+                else jar.set(pair.slice(0, cut), pair.slice(cut + 1));
+            },
+        });
+    });
+    afterAll(() => {
+        delete (document as unknown as { cookie?: string }).cookie;
+        window.localStorage.clear();
+    });
+    /** A sign-in page of this host said that this browser knows an account (../signed-mark.ts), in a storage this frame does not see. */
+    beforeEach(async () => {
+        jar.clear();
+        vi.resetModules();
+        (await import("../signed-mark")).markSigned(true);
+        window.localStorage.clear();
+    });
+
+    it("THE DOCK IS NOTED AS LEFT: NO", async () => {
+        (await import("../left-list")).noteAskerLeft("home");
+        expect(await load([at("home")])).toEqual([{ to: at("home"), data: { type: "PSIBASE_SIGNED_IN", signedIn: false } }]);
+    });
+
+    it("nothing is noted: YES, as before. A signed-in browser is entered quietly", async () => {
+        expect(await load([at("home")])).toEqual([{ to: at("home"), data: { type: "PSIBASE_SIGNED_IN", signedIn: true } }]);
     });
 });

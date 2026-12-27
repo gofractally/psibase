@@ -187,6 +187,8 @@ describe("the dock's sign-out after one return, whole (`signOutOf` over that fra
                 (app, account) => void forgot.push([app, account]),
                 // (What is said of the account's key after the vault's step: host/sign-out-person.test.ts.)
                 () => undefined,
+                // (What is said for the sign-in probe, that the dock was left: host/sign-out.test.ts.)
+                () => undefined,
             ),
             SUPERVISOR,
         );

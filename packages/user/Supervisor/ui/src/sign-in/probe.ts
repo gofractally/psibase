@@ -16,6 +16,7 @@
 // THE FRONT PAGE (`www`) was the first asker and is none since gofractally/psibase#3405: today's front page is one
 // static page, which frames nothing (./probe-askers.ts `ASKERS` says the rest).
 import { loadGuestSession, rootHost } from "../guest-session";
+import { askerLeft } from "../left-list";
 import { signedButApart } from "../signed-mark";
 import { answerFor } from "./probe-answer";
 import { ASKERS, askersToAnswer } from "./probe-askers";
@@ -28,7 +29,8 @@ const signedIn = (asker: string): boolean => {
     } catch {
         // No storage here: nothing is kept.
     }
-    return answerFor(asker, { apart: signedButApart(), guest: !!loadGuestSession(), record });
+    // (`left`: the note of this host that the asker was left, which stands where the record above is gone with its storage.)
+    return answerFor(asker, { apart: signedButApart(), guest: !!loadGuestSession(), record, left: askerLeft(asker) });
 };
 
 const originOf = (asker: string) => `${window.location.protocol}//${asker}.${rootHost()}`;

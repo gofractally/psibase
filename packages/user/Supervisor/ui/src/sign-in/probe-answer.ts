@@ -10,6 +10,8 @@ export type Seen = {
     guest: boolean;
     /** The text kept in this storage under the sign-in pages' record's name, or null: THEIR record, or one this frame's own kind wrote. */
     record: string | null;
+    /** The asker is noted as left, in the note of this host that stands (../left-list.ts `askerLeft`). */
+    left: boolean;
 };
 
 type Device = { current?: unknown; accounts?: { name?: string; held?: boolean }[]; apps?: Record<string, string> };
@@ -25,6 +27,12 @@ type Device = { current?: unknown; accounts?: { name?: string; held?: boolean }[
  * Asked after the kept-apart rule instead, a tab opened at the dock after "Sign out" was sent to the sign-in page and
  * rested there (gofractally/psibase#3190).
  *
+ * AND THE SAME FROM THE NOTE THAT STANDS (`left`; gofractally/psibase#3405), read next and before the kept-apart rule
+ * for the same reason. The record kept under the dock is gone when that frame's storage is (the installed app, ended
+ * and started again), and the sign-in pages' mark is not: with nothing under the record's name the kept-apart rule
+ * said yes, and the person who had signed out was sent to the sign-in page at the next start. The note is a cookie of
+ * this host, said by the dock's sign-out and dropped where the dock is entered as an account again.
+ *
  * Then: kept apart, nothing else kept here can be believed or seen. The sign-in pages' mark says this browser knows
  * an account; the sign-in page, which the asker then goes through quietly, reads the records themselves.
  * Otherwise the record here is the sign-in pages': a session, and a current account whose keys are held.
@@ -38,6 +46,7 @@ export const answerFor = (asker: string, seen: Seen): boolean => {
         // Unreadable: as if nothing were kept.
     }
     if (device.apps?.[asker] === "") return false;
+    if (seen.left) return false;
     if (seen.apart) return true;
     if (!seen.guest) return false;
     return typeof device.current === "string" && !!device.accounts?.some((a) => a.name === device.current && a.held !== false);

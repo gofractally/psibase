@@ -11,15 +11,16 @@
 // - what is noted of an arrival at the app, and of the account's, is dropped (../arrived-list.ts `forgetArrival`);
 // - the account whose key the vault did not say it forgot is noted as one whose key stands, and an older such note
 //   of it is dropped where the vault did say so (`keyNotes`, over ../left-list.ts `noteKeyStands` and
-//   `forgetKeyStands`; gofractally/psibase#3400).
+//   `forgetKeyStands`; gofractally/psibase#3400);
+// - the dock is noted as left for the sign-in probe (../left-list.ts `noteAskerLeft`; gofractally/psibase#3405).
 //
 // (Not in sign-out.ts itself: the two lists read this page's address as they load, and sign-out.ts is under tests
 // that have no page.)
 import { forgetArrival } from "../arrived-list";
-import { forgetKeyStands, forgetLeft, noteKeyStands, noteLeft, noteSignedOut } from "../left-list";
+import { forgetKeyStands, forgetLeft, noteAskerLeft, noteKeyStands, noteLeft, noteSignedOut } from "../left-list";
 
 import { browserDoors, keyNotes, notes, type SignOutDoors, vaultLeft } from "./sign-out";
 
 /** The doors of a frame of the supervisor's origin, given its three own. */
 export const frameDoors = (logout: SignOutDoors["logout"], end: SignOutDoors["end"], vault: Parameters<typeof vaultLeft>[1]): SignOutDoors =>
-    browserDoors(logout, end, forgetLeft, (app, account) => vaultLeft(app, vault, account), notes(noteLeft, noteSignedOut), forgetArrival, keyNotes(noteKeyStands, forgetKeyStands));
+    browserDoors(logout, end, forgetLeft, (app, account) => vaultLeft(app, vault, account), notes(noteLeft, noteSignedOut), forgetArrival, keyNotes(noteKeyStands, forgetKeyStands), noteAskerLeft);

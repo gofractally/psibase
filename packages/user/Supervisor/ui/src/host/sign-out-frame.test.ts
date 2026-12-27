@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { forgetArrivals, noteArrival, takeUpArrivals } from "../arrived-list";
-import { noteKeyStands, takeKeyStands, takeLeft, takeSignedOut } from "../left-list";
+import { askerLeft, forgetAskerLeft, noteKeyStands, takeKeyStands, takeLeft, takeSignedOut } from "../left-list";
 import { signOutOf } from "./sign-out";
 import { frameDoors } from "./sign-out-frame";
 
@@ -45,6 +45,7 @@ describe("the doors of the supervisor's frames for a sign-out", () => {
         takeLeft();
         takeSignedOut();
         takeKeyStands();
+        forgetAskerLeft("home");
         forgetArrivals();
     });
 
@@ -93,5 +94,11 @@ describe("the doors of the supervisor's frames for a sign-out", () => {
         noteKeyStands("bob");
         await signOutOf(HOME, frame("alice").doors, MINE);
         expect(takeKeyStands()).toEqual(["bob"]);
+    });
+
+    // gofractally/psibase#3405. (When it is said and when not: sign-out.test.ts. What becomes of it: frame-asker-left.test.ts.)
+    it("THE DOCK'S SIGN-OUT, IN A DOCUMENT WHOSE STORAGE HOLDS NO RECORD, LEAVES THE STANDING NOTE THAT THE DOCK WAS LEFT, for the sign-in probe (../left-list.ts `askerLeft`)", async () => {
+        await signOutOf(HOME, frame("alice").doors, MINE);
+        expect(askerLeft("home")).toBe(true);
     });
 });
