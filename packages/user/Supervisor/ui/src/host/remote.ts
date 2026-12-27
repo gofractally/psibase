@@ -32,7 +32,7 @@
 // welcomed. So the lock alone only makes the host forget the frame; the host's runner ENDS ITSELF ONLY AT A FRAME'S
 // OWN WORD (`bye`), and never while a frame went from it without one (`lastGone`).
 import { type Beside, transferOfBeside } from "./beside";
-import { type KeyNeeded, asKeyNeeded, failure, keyNeededOf, markKeyNeeded, markSent, wasSent } from "./failure";
+import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
@@ -100,8 +100,13 @@ export type ToHost =
     /**
      * `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known.
      * `keyNeeded`: the vault would not sign for the account on this device (./failure.ts `keyNeededOf`); absent: that is not why.
+     * `notEntered`: the check the frame that signs made again (or the key store's side after it) refused because an
+     * app is not entered as the account in this browser (./failure.ts `notEnteredOf`); absent: that is not why. IN A
+     * BROWSER THIS IS THE ONLY WAY THE HOST LEARNS IT: no host a browser makes is handed a reader of the key store
+     * (host.ts `stores`), so its own check never refuses so there. It changes nothing of what is signed or sent: the
+     * same two names were already in `error`, as a sentence.
      */
-    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded }
+    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded; notEntered?: NotEntered }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
@@ -629,6 +634,9 @@ export const serveHost = (
                     // (The failure's marks, as they came over the port: its text says neither. A mark that is not one is none.)
                     const failed = message.sent === true ? markSent(new Error(message.error)) : new Error(message.error);
                     const key = asKeyNeeded(message.keyNeeded);
+                    // (Made again only in the form of one: two account names and one of the three words. Anything else is no mark.)
+                    const notEntered = asNotEntered(message.notEntered);
+                    if (notEntered) markNotEntered(failed, notEntered);
                     asked.reject(key ? markKeyNeeded(failed, key.why, key.enter) : failed);
                 }
                 return;
@@ -836,7 +844,17 @@ export const remoteHost = (
                     ({ id, block, floor, answers }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor, answers }),
                     (e) => {
                         const key = keyNeededOf(e);
-                        port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}), ...(key ? { keyNeeded: key } : {}) });
+                        // (The check's mark, where the failure carries one in form: its text is posted as it always was.)
+                        const notEntered = notEnteredOf(e);
+                        port.post({
+                            t: "submitted",
+                            n: message.n,
+                            ok: false,
+                            error: String((e as Error)?.message ?? e),
+                            ...(wasSent(e) ? { sent: true as const } : {}),
+                            ...(key ? { keyNeeded: key } : {}),
+                            ...(notEntered ? { notEntered } : {}),
+                        });
                     },
                 );
             // Signed only for a page this frame still has.
