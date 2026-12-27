@@ -34,10 +34,17 @@ impl ServerSpecs {
             "Storage space",
         );
 
+        // (The sum is checked, never a plain one: the packages' release
+        // build would wrap it. The setter of the variables takes no two
+        // allotments whose sum passes 64 bits; for a stored row no setter
+        // wrote, such a sum is above any storage and is refused as that,
+        // not read as the small figure left.)
         let network_vars = NetworkVariables::get();
-        let min_storage_bytes = network_vars.obj_storage_bytes + network_vars.subj_storage_bytes;
         assert!(
-            self.storage_bytes >= min_storage_bytes,
+            network_vars
+                .obj_storage_bytes
+                .checked_add(network_vars.subj_storage_bytes)
+                .is_some_and(|allotted| self.storage_bytes >= allotted),
             "Storage space cannot be decreased below what has already been allocated to the network",
         );
     }

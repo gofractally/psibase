@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 
+pub mod adjuster;
 pub mod resource_type;
 pub mod rpc;
 pub mod tables;
@@ -84,7 +85,8 @@ mod tx_cache;
 ///    payer's credit is read and its CPU limit set.
 /// 2. `useNetSys`, after that check: the transaction's size is charged.
 /// 3. (The transaction's actions run. THIS SERVICE IS NOT CALLED WHEN A SERVICE WRITES.)
-/// 4. `useCpuSys`: the time the transaction ran is charged.
+/// 4. `useCpuSys`: the time the transaction ran is charged, and with it the time the gas
+///    it states for the checks of its claims stands for (`cpu_proof_rate`).
 /// 5. `finishTx(storage, system)`: THE SETTLEMENT, with what the transaction stored.
 /// 6. `sysStored`, only when something was stored after settlement, net (below).
 ///
@@ -304,7 +306,6 @@ mod service {
     use psibase::services::{
         accounts::Wrapper as Accounts,
         cpu_limit::Wrapper as CpuLimit,
-        nft::Wrapper as Nft,
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
@@ -328,7 +329,11 @@ mod service {
         let mut from: Vec<u8> = Vec::new();
         while let Some((key, value_size)) = kv_first_size(&handle, &from, &[]) {
             if counted(&key) {
-                total += storage_cost(key.len() as u64, value_size as u64);
+                total = crate::math_utils::add_or_fail(
+                    total,
+                    storage_cost(key.len() as u64, value_size as u64),
+                    "disk accounting",
+                );
             }
             from = key;
             from.push(0); // the next search starts past this row
@@ -350,7 +355,7 @@ mod service {
     fn get_prealloc() -> u64 {
         let native = db_used_bytes(DbId::Native, |key| !crate::is_node_own_row(key));
         let service = db_used_bytes(DbId::Service, |_| true);
-        native + service
+        crate::math_utils::add_or_fail(native, service, "disk accounting")
     }
 
     /// What a single fixed-width table row is billed as. (Fixed width
@@ -371,11 +376,18 @@ mod service {
             return;
         }
 
-        Nft::call().setAutoDebit(Some(false));
-
         // Initialize network resource consumption tracking
-        RateLimitPricing::initialize(Net, 5, 600, 1800, 8);
-        RateLimitPricing::initialize(Cpu, 5, 600, 1800, 1_000_000);
+        // (The last figure is the rate stated proof gas is billed at, which
+        // only the CPU row has a use for.)
+        RateLimitPricing::initialize(Net, 5, 600, 1800, 8, 0);
+        RateLimitPricing::initialize(
+            Cpu,
+            5,
+            600,
+            1800,
+            1_000_000,
+            psibase::claim_gas::DEFAULT_PICOSECONDS_A_UNIT,
+        );
 
         Transact::call().resMonitoring(false);
 
@@ -385,16 +397,25 @@ mod service {
         // Therefore we must explicitly add what they are billed as into the
         // prealloc. Everything is counted as the node counts a row: its cost,
         // not its key and value (gofractally/psibase#2509).
-        let prealloc = get_prealloc()
-            + row_size(&crate::db::write::<InitTable, _>(), &InitRow::default())
-            + row_size(
+        // (A checked sum, as `get_prealloc`'s own is, failing in the same
+        // words, `disk accounting overflow`: the count of what a chain
+        // stores has no bound of its own that this code could state.)
+        let stored = get_prealloc();
+        let prealloc = [
+            row_size(&crate::db::write::<InitTable, _>(), &InitRow::default()),
+            row_size(
                 &crate::db::write::<NetworkSpecsTable, _>(),
                 &NetworkSpecs::default(),
-            )
-            + row_size(
+            ),
+            row_size(
                 &crate::db::write::<CapacityPricingTable, _>(),
                 &CapacityPricing::default(),
-            );
+            ),
+        ]
+        .into_iter()
+        .fold(stored, |sum, row| {
+            crate::math_utils::add_or_fail(sum, row, "disk accounting")
+        });
 
         InitRow::init(prealloc);
 
@@ -572,6 +593,28 @@ mod service {
     /// of the actual nodes. Only a subset of the nodes resources are available for
     /// use by users of the network to account for other overhead and system
     /// functionality.
+    ///
+    /// The service itself sends this. REFUSED, each in words of its own:
+    /// * a block replay factor of 0 (`Block replay factor must be greater
+    ///   than 0`): both of a block's capacities are divided by it;
+    /// * a share of the second for the system (`per_block_sys_cpu_ns`)
+    ///   that leaves a block less than 1 ns of CPU after the division by
+    ///   the replay factor (`per_block_sys_cpu_ns leaves the network no
+    ///   CPU time`): every block's start divides by that capacity;
+    /// * a share, or a replay factor, that leaves a block a CPU capacity
+    ///   under the least, 50 ms (`Block CPU capacity must be at least
+    ///   50000000 ns`): with billing on no transaction's time limit is
+    ///   more than that capacity, the limit of the one that sets these
+    ///   variables among them (`NetworkSpecs::MIN_BLOCK_CPU_NS`);
+    /// * a share, or a replay factor, that leaves a block less CPU than
+    ///   the CPU billable unit as it is stored (`CPU billable unit must
+    ///   not be more than the block CPU capacity`): a transaction's time
+    ///   limit counts the whole units that fit a block
+    ///   (`NetworkSpecs::check_cpu_unit`);
+    /// * an objective and a subjective storage allotment that are
+    ///   together more than the server's storage, or whose sum passes 64
+    ///   bits (`Total storage allocation must not exceed available server
+    ///   storage`).
     #[action]
     fn set_network_variables(variables: NetworkVariables) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -742,6 +785,11 @@ mod service {
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
     /// * `halving_time_sec` - Time it takes to halve the price when idle
+    ///
+    /// Each is over 0 and at most 1,386,294 seconds (some 16 days). A
+    /// rate is kept in whole parts per million a second: a longer time
+    /// would make a rate of 0, with which the price would never move
+    /// that way, and is refused.
     #[action]
     fn net_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -761,6 +809,8 @@ mod service {
     /// Sets the size of the billable unit of network bandwidth.
     ///
     /// This unit is also the minimum amount billed for bandwidth in a single transaction.
+    /// 0 is refused (`Billable unit must be greater than 0`): use is
+    /// divided by the unit. The service itself sends this.
     #[action]
     fn net_min_unit(bits: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -814,6 +864,11 @@ mod service {
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
     /// * `halving_time_sec` - Time it takes to halve the price when idle
+    ///
+    /// Each is over 0 and at most 1,386,294 seconds (some 16 days). A
+    /// rate is kept in whole parts per million a second: a longer time
+    /// would make a rate of 0, with which the price would never move
+    /// that way, and is refused.
     #[action]
     fn cpu_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -833,10 +888,34 @@ mod service {
     /// Sets the size of the billable unit of CPU time.
     ///
     /// This unit is also the minimum amount billed for CPU in a single transaction.
+    /// 0 is refused (`Billable unit must be greater than 0`): use is
+    /// divided by the unit. A unit over a block's CPU capacity is
+    /// refused (`CPU billable unit must not be more than the block CPU
+    /// capacity`): a transaction's time limit counts the whole units
+    /// that fit a block, and none would (`NetworkSpecs::check_cpu_unit`).
+    /// A unit of exactly the capacity is taken. The service itself sends
+    /// this.
     #[action]
     fn cpu_min_unit(ns: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
-        RateLimitPricing::get_assert(Cpu).set_billable_unit(ns);
+        let mut pricing = RateLimitPricing::get_assert(Cpu);
+        // (The capacity is there wherever the pricing row is: `init`
+        // writes both.)
+        NetworkSpecs::check_cpu_unit(ns, NetworkSpecs::get_assert().cpu_ns);
+        pricing.set_billable_unit(ns);
+    }
+
+    /// Sets the processor time one unit of a transaction's stated proof gas
+    /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+    /// proofs. The service itself sends this, as it sends the other
+    /// settings of CPU pricing.
+    ///
+    /// Until it is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`,
+    /// which `init` writes.
+    #[action]
+    fn cpu_proof_rate(ps_per_unit: u64) {
+        assert_eq!(get_sender(), get_service(), "Unauthorized");
+        RateLimitPricing::get_assert(Cpu).set_proof_ps_per_unit(ps_per_unit);
     }
 
     /// Returns the current cost (in billing tokens) of consuming the specified amount of
@@ -994,15 +1073,43 @@ mod service {
     /// Called by the system to indicate that the specified user has consumed a
     /// given amount of CPU.
     ///
+    /// `amount_ns` is the time the transaction's own run took. `proof_gas`
+    /// is the gas the transaction STATES for the checks of its claims, in
+    /// the units a run is counted in, whatever the checks used; 0 for a
+    /// transaction with no claim (doc/consensus/claims-build.md, 4.7). The
+    /// node checks proofs outside the transaction's run, so their time is
+    /// in no `amount_ns`: the stated gas is billed for it, as processor
+    /// time at the rate of the CPU pricing row (`cpu_proof_rate`), ADDED
+    /// to `amount_ns` and priced with it (`claim_gas::billed_time`: the
+    /// product in 128 bits, up to a nanosecond). The sum counts as the
+    /// block's use of CPU and is what the payer's billing event says. No
+    /// row is read or written and no call made that a transaction with no
+    /// claim does not cause.
+    ///
+    /// NOTHING IS BILLED AT A CAP AND NO SUM WRAPS. This action fails, and
+    /// the transaction with it:
+    /// * with `Consumed CPU overflow` for a sum above 2^63 - 1 ns: the
+    ///   service refuses a time that does not fit a signed 64-bit number;
+    /// * with `CPU usage overflow` where the price of the sum does not fit
+    ///   64 bits: its billable units, rounded up, times the price of now;
+    /// * with `CPU usage of the block overflow` where the sum would take
+    ///   the time billed in the block past 2^64 - 1 ns.
+    ///
+    /// Only a chain's own settings reach any of the three: no stated gas
+    /// does at the default rate.
+    ///
     /// If billing is enabled, the user will be billed for the consumption of
     /// this resource.
     #[action]
-    fn useCpuSys(user: AccountNumber, amount_ns: u64) {
+    fn useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64) {
         assert_eq!(get_sender(), Transact::SERVICE, "[useCpuSys] Unauthorized");
 
         let sub = tx_cache::billable::get_sub(user);
-        let raw_cost = RateLimitPricing::get_assert(Cpu).consume(amount_ns);
-        let amount = to_i64(amount_ns, "Consumed CPU");
+        let mut pricing = RateLimitPricing::get_assert(Cpu);
+        let billed_ns =
+            psibase::claim_gas::billed_time(amount_ns, proof_gas, pricing.proof_ps_per_unit);
+        let raw_cost = pricing.consume(billed_ns);
+        let amount = to_i64(billed_ns, "Consumed CPU");
         bill_rate_limited(Cpu, user, sub, amount, raw_cost);
     }
 
@@ -1083,10 +1190,14 @@ mod service {
     fn notifyBlock(block_num: BlockNum) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
 
+        // THE BLOCK'S TIME, READ ONCE (the node's status row; no call):
+        // the three price adjusters are moved by it, and the figures of
+        // the block's start carry it.
+        let now = crate::db::block_time();
         let mut net = RateLimitPricing::get_assert(Net);
-        let (net_usage, net_price) = net.new_block();
+        let (net_usage, net_price) = net.new_block(now);
         let mut cpu = RateLimitPricing::get_assert(Cpu);
-        let (cpu_usage, cpu_price) = cpu.new_block();
+        let (cpu_usage, cpu_price) = cpu.new_block(now);
         let Some(mut pricing) = CapacityPricing::get(Disk) else {
             return;
         };
@@ -1094,7 +1205,7 @@ mod service {
         // disk, and the spot price joins the index's running sum. (The
         // surge figures and the pool are in the pricing row: one write.)
         let spot = pricing.spot();
-        let index = DiskSurge::new_block(&mut pricing, block_num, spot);
+        let index = DiskSurge::new_block(&mut pricing, block_num, spot, now);
         pricing.put();
         let surge = &pricing.surge;
 
@@ -1105,7 +1216,9 @@ mod service {
         let pool_bytes = pricing.pool.bytes;
         let summary = Summary {
             block_num,
-            time_sec: crate::db::current_time_sec(),
+            // (A block's time is 32 bits of seconds, here widened to
+            // 64 for the adjusters: nothing is dropped going back.)
+            time_sec: now.ticks() as u32,
             spot_price: spot,
             surge_fee: disk::network_surge(spot, surge.multiplier),
             surge_ppm: disk::network_surge_ppm(surge.multiplier),
@@ -1218,7 +1331,10 @@ mod service {
         let ns_per_unit = cpu_pricing.billable_unit;
 
         let block_cpu_ns = NetworkSpecs::get_assert().cpu_ns;
-        let full_block_units = block_cpu_ns / ns_per_unit; // rounded down
+        // (Rounded down, and at least 1: every place that moves the unit
+        // or the capacity refuses a unit over the capacity,
+        // `NetworkSpecs::check_cpu_unit`. Nothing is corrected here.)
+        let full_block_units = block_cpu_ns / ns_per_unit;
         balance_cache::prepare(
             config,
             &payer,
@@ -1227,6 +1343,8 @@ mod service {
         let res_balance = balance_cache::get_available(&payer);
         let affordable_units = res_balance / price_per_unit;
         let limit_units = min(full_block_units, affordable_units);
+        // (At most `block_cpu_ns`: no more units than a block holds, each
+        // of `ns_per_unit`.)
         let mut limit_ns = limit_units * ns_per_unit;
 
         // The purpose of adding "leeway" is to allow for some additional cpu time in which the

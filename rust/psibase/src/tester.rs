@@ -132,6 +132,9 @@ impl Chain {
     pub fn start_block(&self) {
         unimplemented!();
     }
+    fn claim_gas_record(&self) -> crate::claim_gas::Record {
+        unimplemented!();
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -560,7 +563,13 @@ impl Chain {
                     producers[0].name
                 },
                 status.current.term,
-                status.head.as_ref().map_or(0, |head| head.header.blockNum),
+                // What the block names as committed: the block before the
+                // head it is built on, which is the block before the one
+                // this status was read in (zero where that was a chain's
+                // first). Not the cached `head`: `finish_block` moves that
+                // one on, and the number a test's blocks carry must not
+                // depend on whether the test finished them itself.
+                crate::get_block_num(&status.current.previous),
             )
         } else {
             (account!("firstprod"), 0, 0)
@@ -621,9 +630,24 @@ impl Chain {
     /// Finish a block
     ///
     /// This does nothing if a block isn't currently being produced.
+    ///
+    /// The block finished is the chain's head from here on, and what a
+    /// test signs for ([`Chain::signing_head`], [`Chain::fill_tapos`]) is
+    /// that head. Only the head is read again: the time the next block is
+    /// counted from and the number it names as committed stay what they
+    /// were when the block was started, so the next block is the one it
+    /// would have been had `start_block` finished this one.
     pub fn finish_block(&self) {
         unsafe { tester_raw::finishBlock(self.chain_handle) }
         self.producing.replace(false);
+        if let Some(cached) = &mut *self.status.borrow_mut() {
+            if let Some(now) = self
+                .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+                .unwrap()
+            {
+                cached.head = now.head;
+            }
+        }
     }
 
     /// Pushes a block given as the row a block log stores it in: what
@@ -654,6 +678,17 @@ impl Chain {
             return None;
         }
         Some(psio::from_pssz(&get_result_bytes(size)).expect("a packed StateDeltaRef"))
+    }
+
+    /// Keeps what the test wrote in the chain's state while no block was
+    /// being built (`kv_put` after `finish_block`): it becomes the head's
+    /// state, and the chain's next block starts on it. What is written and
+    /// not kept is gone when the next block starts, which starts from the
+    /// head. THE ROWS ARE WRITTEN RAW: no rule of the node holds them and
+    /// nothing is counted for them, so a test can see a state no block
+    /// makes.
+    pub fn commit_state(&self) {
+        unsafe { tester_raw::commitState(self.chain_handle) }
     }
 
     /// Writes what the test changed in the chain's state outside a block
@@ -764,6 +799,17 @@ impl Chain {
             .kv_get::<CodeRow, _>(CodeRow::DB, &crate::code_key(account))
             .expect("a code row the chain wrote")?;
         (code.codeHash != Checksum256::default()).then(|| crate::code_id(&code.codeHash))
+    }
+
+    /// This chain's claim gas record as its state holds it
+    /// ([`crate::ClaimGasRow`], native table 32): the pair in force, the
+    /// pair before it and the block that changed it. The default record
+    /// where the chain never wrote the row.
+    fn claim_gas_record(&self) -> crate::claim_gas::Record {
+        self.kv_get::<crate::ClaimGasRow, _>(crate::ClaimGasRow::DB, &crate::claim_gas_key())
+            .expect("a claim gas row the chain wrote")
+            .unwrap_or_default()
+            .record()
     }
 
     /// THE CLAIM A TRANSACTION CARRIES FOR A PUBLIC KEY, as whoever signs
@@ -1426,8 +1472,25 @@ impl Chain {
         result
     }
 
+    /// THE PAIR A TRANSACTION THAT NAMES THIS CHAIN'S HEAD IS HELD TO: the
+    /// one in force at the head by the chain's own claim gas record, read
+    /// from its state each time ([`crate::ClaimGasRow`],
+    /// [`crate::claim_gas::in_force`]). The default pair on a chain that
+    /// never wrote a pair, which is every chain whose test did not write
+    /// one.
+    fn claim_gas_pair(&self) -> crate::claim_gas::Pair {
+        let status = self.status.borrow();
+        let head = status.as_ref().and_then(|status| status.head.as_ref());
+        crate::claim_gas::in_force(
+            &self.claim_gas_record(),
+            head.map(|head| head.header.blockNum),
+        )
+    }
+
     /// What a signer reads of this chain ([`crate::SigningHead`]): the head
-    /// names itself, with its whole id. `None` before the chain has a
+    /// names itself, with its whole id, and carries the pair a transaction
+    /// that names it is held to (this chain's own, where a test wrote one;
+    /// the default pair otherwise). `None` before the chain has a
     /// block. A test that signs a transaction signs for this
     /// ([`crate::sign_transaction`]); the header [`Chain::fill_tapos`]
     /// fills names the same block.
@@ -1438,7 +1501,7 @@ impl Chain {
             head.header.blockNum,
             &head.blockId,
             crate::seconds_of(head.header.time),
-            crate::claim_gas::DEFAULT_PAIR,
+            self.claim_gas_pair(),
         ))
     }
 
@@ -1446,11 +1509,14 @@ impl Chain {
     /// check, one for each claim in the claims' order, counted in this
     /// chain's pair: what a test that signs states in `tapos.claimBudget`
     /// before it packs its transaction ([`crate::signature_budget`]: what
-    /// a check by each verifier needs). A verifier with no need stated,
-    /// or more claims than the limit covers, fails the test with the
-    /// reason.
+    /// a check by each verifier needs under that pair, its pages at that
+    /// pair's price). THE PAIR IS THE CHAIN'S, read from its claim gas
+    /// record: the one a transaction that names the head is held to, and
+    /// the default pair on a chain that never wrote one. A verifier with
+    /// no need stated, or more claims than the limit covers, fails the
+    /// test with the reason.
     pub fn signature_budget(&self, verifiers: &[AccountNumber]) -> u16 {
-        crate::signature_budget(crate::claim_gas::DEFAULT_PAIR, verifiers)
+        crate::signature_budget(self.claim_gas_pair(), verifiers)
             .unwrap_or_else(|why| panic!("{why}"))
     }
 

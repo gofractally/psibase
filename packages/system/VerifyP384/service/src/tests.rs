@@ -252,6 +252,19 @@ fn transact_signed(
     key: &KeySpec,
     sign: impl Fn(&[u8; 32]) -> Vec<u8>,
 ) -> Option<String> {
+    transact_stating(chain, account, key, None, sign)
+}
+
+/// [`transact_signed`] with the header's budget as given: `None` is the
+/// tester's own statement for the key's verifier, under the pair of the
+/// chain ([`Chain::signature_budget`]).
+fn transact_stating(
+    chain: &Chain,
+    account: AccountNumber,
+    key: &KeySpec,
+    budget: Option<u16>,
+    sign: impl Fn(&[u8; 32]) -> Vec<u8>,
+) -> Option<String> {
     chain.start_block();
     let mut transaction = Transaction {
         tapos: Default::default(),
@@ -260,7 +273,7 @@ fn transact_signed(
     };
     chain.fill_tapos(&mut transaction, 2);
     let verifier = psibase::verifier_for(&key.key.0).expect("a key of a known type");
-    transaction.tapos.claimBudget = chain.signature_budget(&[verifier]);
+    transaction.tapos.claimBudget = budget.unwrap_or_else(|| chain.signature_budget(&[verifier]));
     let transaction = psio::to_pssz(&transaction);
     let signed = chain.signed_hash(&transaction);
     chain
@@ -346,6 +359,126 @@ fn a_minimal_chain_has_no_verify_384_and_auth_sig_takes_no_p384_key_there() {
     );
     let (other, _) = r1_key(8);
     assert!(transact_signed(&chain, USER, &r1, |hash| sign_r1(&other, hash)).is_some());
+}
+
+// A TEST SIGNS UNDER THE PAIR ITS CHAIN WROTE
+// (doc/consensus/claims-build.md, 4.2). The tester's head
+// (`Chain::signing_head`) and its budget (`Chain::signature_budget`) read
+// the chain's own claim gas record, and the tester holds a transaction to
+// the pair in force at the block it names, as a node does. The pair
+// written here is a sixteenth of the default limit and half the default
+// setup: what the same check states under the default pair is a sixteenth
+// of the gas on this chain, less than any check of a signature uses.
+// (In this crate because its tests sign as an account with a key the
+// chain's own packages check; the key here is a P-256 one.)
+// FAULT: the tester stated every budget under the default pair, so a test
+// on a chain that wrote a pair signed what no node takes.
+//
+// NOT HELD HERE: the pair of the chain's own answer to a signer
+// (`transact::signingHead`). The Transact of the packages is the C++
+// build, which answers the default pair whatever the row says (4.2, NOT
+// BUILT there; the Rust build's answer is held by the Rust node's test
+// `transact_answers_a_signer_the_pair_in_force_for_the_block_it_names`).
+// What the two heads name is compared; the pair is to be, with a
+// transaction signed for the chain's own answer, when that build reads
+// the row.
+#[test]
+fn a_test_signs_under_the_pair_its_chain_wrote() {
+    use p256::ecdsa::signature::hazmat::PrehashSigner;
+    use psibase::claim_gas::{self, Pair, Record, DEFAULT_PAIR};
+    const WRITTEN: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 16,
+        setup: DEFAULT_PAIR.setup / 2,
+    };
+    let mut chain = booted(&["Minimal"]);
+    chain.new_account(ALICE).unwrap();
+    let (signing, key) = r1_key(7);
+    let auth = || auth_sig::Wrapper::push_from(&chain, ALICE);
+    auth().setKeys(key.clone(), key.clone()).get().unwrap();
+    auth()
+        .newAccount(USER, key.clone(), key.clone(), None)
+        .get()
+        .unwrap();
+    let sign = |hash: &[u8; 32]| {
+        let signature: p256::ecdsa::Signature = signing.sign_prehash(hash).unwrap();
+        signature
+            .normalize_s()
+            .unwrap_or(signature)
+            .to_bytes()
+            .to_vec()
+    };
+    let verifier = psibase::verifier_for(&key.key.0).unwrap();
+    let by_default = psibase::signature_budget(DEFAULT_PAIR, &[verifier]).unwrap();
+
+    // No row: the default pair, and the budget stated under it is taken.
+    assert_eq!(chain.signing_head().unwrap().pair(), DEFAULT_PAIR);
+    assert_eq!(chain.signature_budget(&[verifier]), by_default);
+    assert_eq!(transact_signed(&chain, USER, &key, sign), None);
+
+    // THE CHAIN WRITES A PAIR. The row is the record a put the node
+    // accepted in block `change` leaves (4.2, G5); the test writes it
+    // after that block and before the next (the tester takes no write of
+    // `native` while a block is being built), and the next starts on it.
+    chain.start_block();
+    let change = chain.signing_head().unwrap().headNum + 1;
+    chain.finish_block();
+    chain.kv_put(
+        psibase::ClaimGasRow::DB,
+        &psibase::claim_gas_key(),
+        &psibase::ClaimGasRow::of_record(&Record {
+            current: WRITTEN,
+            previous: DEFAULT_PAIR,
+            change_block: change,
+        }),
+    );
+    // (a row written between blocks is dropped when the next block starts,
+    // unless the tester is told to keep it as the chain's state)
+    chain.commit_state();
+    chain.start_block();
+    let head = chain.signing_head().unwrap();
+    assert_eq!((head.headNum, head.refBlockNum), (change, change));
+    assert_eq!(head.pair(), WRITTEN);
+    let stated = chain.signature_budget(&[verifier]);
+    assert_eq!(
+        stated,
+        psibase::signature_budget(WRITTEN, &[verifier]).unwrap()
+    );
+    assert_ne!(stated, by_default);
+
+    // The chain's own answer to a signer names what the tester's head
+    // names. (Its pair: see above.)
+    let own = psibase::services::transact::Wrapper::push(&chain)
+        .signingHead()
+        .get()
+        .unwrap();
+    assert_eq!(
+        (
+            own.headNum,
+            own.headTime,
+            own.refBlockIndex,
+            own.refBlockNum,
+            own.refBlockId
+        ),
+        (
+            head.headNum,
+            head.headTime,
+            head.refBlockIndex,
+            head.refBlockNum,
+            head.refBlockId
+        )
+    );
+
+    // Signed as the tester states: taken.
+    assert_eq!(transact_signed(&chain, USER, &key, sign), None);
+    // With the budget of the default pair: what it leaves one run on this
+    // chain is under what a check of a signature uses, and the
+    // transaction is refused for it.
+    let left = claim_gas::run_limit(WRITTEN, by_default, 1).unwrap();
+    assert!(left < 1_000_000, "{left} is left for the run");
+    refused(
+        transact_stating(&chain, USER, &key, Some(by_default), sign),
+        "a run is over the budget",
+    );
 }
 
 /// On a chain booted with `packages`: verify-384 is a verify service, and

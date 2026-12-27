@@ -354,3 +354,86 @@ fn a_block_is_noted_when_the_newest_noted_is_getting_old() {
     );
     assert_eq!(*chain.notes.borrow(), 2);
 }
+
+/// The DER SubjectPublicKeyInfo of a key with a compressed point: the
+/// curve's fixed AlgorithmIdentifier, then the point as a BIT STRING.
+fn public_key(algorithm: &[u8], point: usize) -> Vec<u8> {
+    let mut key = vec![0x30, (algorithm.len() + 3 + point) as u8];
+    key.extend_from_slice(algorithm);
+    key.extend_from_slice(&[0x03, point as u8 + 1, 0x00]);
+    key.extend_from_slice(&vec![2; point]);
+    key
+}
+
+/// THE PROXY STATES ITS BUDGET BY THE TYPE OF ITS KEY, UNDER THE PAIR OF
+/// THE HEAD IT READ: what the head states for the key its one claim is
+/// for (`SigningHead::key_signature_budget`), which is what the library
+/// states for the verifier of the key's type under that pair. With no key
+/// there is no claim and the budget is 0. (The faults: one figure for a
+/// claim whatever key signs, under which the check of a P-384 signature
+/// does not fit; the pages of the check at the default price on a chain
+/// whose `setup` is another.)
+#[test]
+fn the_header_states_the_budget_by_the_type_of_the_key() {
+    use psibase::claim_gas::{Pair, DEFAULT_LIMIT, DEFAULT_PAIR};
+    use psibase::{KeyType, SigningHead, Tapos, TimePointSec};
+    const EC: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    let algorithm =
+        |curve: &[u8]| [&[0x30, (EC.len() + curve.len()) as u8], &EC[..], curve].concat();
+    let k1 = public_key(&algorithm(&[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a]), 33);
+    let r1 = public_key(
+        &algorithm(&[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+        33,
+    );
+    let p384 = public_key(&algorithm(&[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]), 49);
+    let keys = [
+        (&k1, KeyType::Secp256k1, psibase::VERIFY_K1),
+        (&r1, KeyType::Secp256r1, psibase::VERIFY_R1),
+        (&p384, KeyType::Secp384r1, psibase::VERIFY_384),
+    ];
+    for (key, key_type, _) in keys {
+        assert_eq!(psibase::key_type(key), Some(key_type));
+    }
+    // (the id of the code that checks the key: read from the node, and
+    // nothing of the budget goes by it)
+    let id = [0x4f, 0x11, 0xd2, 0x07, 0xa8, 0x30, 0x6c, 0xe5];
+    let larger = Pair {
+        limit: DEFAULT_LIMIT,
+        setup: 16_000_000,
+    };
+    for pair in [DEFAULT_PAIR, larger] {
+        let head =
+            SigningHead::of_block(77, &[7; 32], TimePointSec::from_ticks(1_700_000_000), pair);
+        // No key: no claim, and nothing is stated.
+        assert_eq!(crate::header(&head, &[]).unwrap(), head.hash_tapos());
+        for (key, _, verifier) in keys {
+            let tapos = crate::header(&head, &[psibase::key_claim(id, key)]).unwrap();
+            assert_eq!(Ok(tapos.claimBudget), head.key_signature_budget([key]));
+            assert_eq!(
+                Ok(tapos.claimBudget),
+                psibase::signature_budget(pair, &[verifier])
+            );
+            // The head's own header, with that budget and nothing else.
+            assert_eq!(
+                tapos,
+                Tapos {
+                    claimBudget: tapos.claimBudget,
+                    ..head.hash_tapos()
+                }
+            );
+            // (not the one figure by count)
+            assert_ne!(
+                Some(tapos.claimBudget),
+                head.signature_budget(1),
+                "{verifier}"
+            );
+        }
+        // A claim that is for no key of a known type: no header, so
+        // nothing is signed, and the refusal is in the library's words.
+        let refused = crate::header(&head, &[psibase::key_claim(id, b"no key")]).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "no budget is stated for the key's check: no verify service takes this kind of key"
+        );
+    }
+}

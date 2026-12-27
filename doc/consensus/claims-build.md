@@ -114,7 +114,9 @@ signatures) are unchanged: they hand over what they hand over today.
   one change decided on 24 Dec: a SEQUENCED transaction may use the old form (index 128 or
   more); its life is then the slot's, and the 120-block rule applies to the short form only.
 - `headTapos` goes; in its place the action `signingHead` answers the head a signer reads
-  (2.5), from the status row and the record. `BlockSummary` loses its suffixes: it stays as
+  (2.5): the block from the status row and the record, and the pair as 4.2 has it ("The
+  head a signer reads": the Rust build from the claim gas record, the C++ build the
+  default pair). `BlockSummary` loses its suffixes: it stays as
   `{blockNum}`, which `startBlock` puts and `checkTapos` reads to know that `startBlock` ran
   in this block (and, absent, that the chain is in its first block).
 
@@ -126,7 +128,10 @@ signatures) are unchanged: they hand over what they hand over today.
   made two sign-ins in one second differ moves from the 4 bytes into the sign-in's own data:
   `LoginData` = `rootHost`, `nonce` (u32).
 - CommonApi: `GET /common/tapos/head` answers `SigningHead`, packed, as
-  `application/octet-stream`. Until step 4 the pair is the node's default pair.
+  `application/octet-stream`. It is what `Transact::signingHead` answers, the pair with
+  it (4.2, "The head a signer reads"): in the Rust build the pair in force for the block
+  the answer names; in the C++ build, the one in the packages, the default pair whatever
+  the chain's row holds, until that build reads the row (4.9).
 - `XAdmin/src/Handover.cpp` and `XKeys/.../VaultSign.hpp` sign `signedHash`.
 
 ### 2.6 Signers and testers
@@ -700,17 +705,38 @@ build of a system service). Of the library
 (`rust/psibase`) those tests run `checker_code` and `hold_checker_code` (through
 `auth-sig` and `auth-multi`), `checker_id` and `is_current_checker` (through
 `get_active` and `auth-multi`) and `claimed_code_id`.
-Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) and
-`verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a credential
-(`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which moves with
-the other node's half. The tests of `verify-384` and of `auth-recover` that sign a
-transaction form its claim with the id of the checker's code (`Chain::key_claim` of the
-tester library, which reads the id from the test's chain); they are not run yet either.
+Changed and compiled, NOT run by those tests: the checkers `verify-384`, `verify-fn5`
+(Falcon) and `verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a
+credential (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which
+moves with the other node's half. The tests of `verify-384` and of `auth-recover` that
+sign a transaction form its claim with the id of the checker's code (`Chain::key_claim`
+of the tester library, which reads the id from the test's chain); those of
+`auth-recover` are not run yet, those of `verify-384` are (below).
 The tests of `verify-384`, `verify-fn5` and `verify-mld` that run `verifySys` by itself
 name the id of the checker's code too, in the action and in the claim they hand it
 (`Chain::code_id_of`, `psibase::key_claim`): the tester runs such an action as the node
 runs a claim's code, by id, and an account's number there is refused (V2) before any
-code runs. Of `auth-multi` the service is
+code runs. THE TESTER COUNTS THAT RUN AS A NODE COUNTS ITS OWN PRE-CHECK OF A CLAIM
+(4.5), in the tester program written in Rust: a claim's action by itself has no
+transaction, so no budget and no pair, and the run is given one more than the larger
+limit of the record's two pairs, with nothing drawn for a code or a page
+(`run_action`, `rust/node/psitest/src/host.rs`, by `count_pre_check`); a run over that
+fails with `a run is over the budget`, and no other run mode is counted. Held by
+`rust/node/psitest/tests/run_action.rs`, a test for each of the three (the run counted;
+the limit, to the unit and with the larger limit in either pair; the three other modes
+not counted), whose chains are checkers written as text and need no package. Until
+then the run was not counted: it had no gas and ended at
+its first operator (`wasm trap: all fuel consumed by WebAssembly`). That was seen in
+the test of `verify-384`; by reading it was so in the other two, and for every claim of
+a transaction pushed through the C++ tester library, which asks each claim's code this
+way before it pushes (`verifySignatures`, `libraries/psibase/tester/src/tester.cpp`).
+RUN SINCE, under that tester, the package under test built from this tree and every
+other package taken from a set built earlier: the 6 tests of `verify-384`, against the
+set of `06c997bae7` (one commit after `4edc6fa192`, where this work began) and against
+the set of `2073d56ad5` (240 commits before `4edc6fa192`); the 2 of `verify-fn5` and
+the 2 of `verify-mld`, against the older set only, which holds neither package. All
+pass. No package's tests have run against a set built from the tree this was written
+at. Of `auth-multi` the service is
 built, and what else of its package forms or shows a member's key has moved (below):
 its client plugin and terminal side, run by their own tests with a
 played host; its plugin (the component the browser's host calls), whose rules are run by
@@ -2374,6 +2400,168 @@ code is refused, for today's code and for code a key was once stored with; evide
 an account with no flag is taken; no interface of rows 1 and 2 carries a checker as text;
 the three readers of an id give the vector's bytes.
 
+**Signers that state their budget by a count of claims** (step 4; LISTED HERE. One tool,
+the mining proxy, has moved; the others are not mended here: each is its owner's). A
+transaction's header states a budget for the checks of its
+claims (4.1, "The numbers", 1). The signers below state ONE FIGURE FOR EVERY CLAIM,
+50,000,000, whatever key signs: `claim_gas::SIGNATURE_CHECK` of the Rust library, with
+`SigningHead::signature_budget(count)` and `hash_tapos_for(count)` (the three are marked
+GOING); `SIGNATURE_CHECK_GAS` of the TypeScript and of the Python library;
+`claim_gas::signatureCheck` of the C++ library. Under the default pair the figure covers
+the check of a K1 signature by `verify-k1` (by its type a signer states 18,000,000) and of
+an R1 one by `verify-r1` (36,500,000). IT IS UNDER WHAT THE CHECK OF A P-384 SIGNATURE
+NEEDS (167,000,000) AND OF A BLS ONE (1,127,500,000). A transaction whose one claim is such
+a check uses more than the budget it states, and a node that holds transactions to their
+budgets (4.3) refuses it with `a run is over the budget`. Among more claims it is taken
+only where the others leave it room: the runs together may use what the whole budget
+leaves after the setups, and no more.
+
+BUILT in the Rust library, beside the two entry points by count: two BY THE TYPES OF THE
+KEYS, `SigningHead::key_signature_budget(keys)` and `SigningHead::hash_tapos_for_keys(keys)`.
+They take the keys the transaction's claims are for, each as its claim holds it (a DER
+SubjectPublicKeyInfo), in the claims' order, ONE KEY FOR EACH CLAIM AND NO OTHER CLAIM, and
+state for each claim one `setup` and what the check of a key of its type needs, under the
+head's pair (`key_signature_budget(pair, keys)` of `rust/psibase/src/verifier.rs`). The
+need of a type is the need of its default verifier (`KeyType::check_need_parts`), never of
+the id a claim names (4.1, "By the type of the key, never by the id").
+
+WHAT HOLDS UNDER A HEAD'S PAIR. A need has two parts (`CheckNeed`): counted units, which
+are the same on every chain and carry the room of the rule the needs are made by, and the
+pages of the checker's instance, as a count. A node charges a page the chain's own `setup`
+divided by the divisor of a page (4 today: 4.1, "Memory"), so the need under a pair is the
+units and each page at that pair's price (`CheckNeed::under`):
+
+| Type of key | Units | Pages | Under the default pair (a page: 250,000) |
+| --- | --- | --- | --- |
+| K1 | 17,750,000 | 1 | 18,000,000 |
+| R1 | 36,250,000 | 1 | 36,500,000 |
+| P-384 | 166,750,000 | 1 | 167,000,000 |
+
+(`verify-bls`, which checks no account's key: 1,127,250,000 and 1 page, 1,127,500,000.)
+Under the default pair the two parts make the one number of the rule (the last column). A
+head whose `setup` is larger states more, by its pages, and that covers what the node
+charges the costliest
+check measured under that pair (`claim_gas::Run::used`). The functions that take a pair
+state under it (`signature_budget`, `key_signature_budget`, `check_needs_under`,
+`key_check_needs_under`); those that take none state under the default pair
+(`check_need`, `key_check_need`, their plurals).
+
+THE LIBRARY'S OWN SIGNER STATES UNDER THE PAIR IT IS GIVEN. `sign_transaction` (the pair
+of the head it signs for) and `sign_login` (the pair it is handed) take each key's need in
+its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
+`rust/psibase/src/crypto.rs`): what the head states for the same keys. BEFORE, they asked
+`key_check_need` and so stated the pages at the default price whatever the pair, which was
+wrong in two directions. Under a `setup` LARGER than the default it was under what the
+check is charged, and a node refuses such a transaction: under the default limit, first at
+a `setup` of 19,140,682 for a K1 key, 35,068,364 for an R1 key and 156,240,304 for a P-384
+key (the pattern's rounding lets some later values through; from 19,153,790, 35,094,580
+and 156,345,168 on, every one is over). Under a `setup` SMALLER than the default it was
+over what the check needs: nothing was refused, and the sender stated room that no check
+uses (at a `setup` of 300,000 a K1 key's need is 17,825,000, not 18,000,000). (The setups
+are of the figures measured under the weights, 4.1; with the figures of before them, and
+17 pages for P-384, they were 7,795,308, 14,047,216 and 8,157,052.) Under the default
+pair the two are one number, and what the signer signed there did not move by a byte when
+it began to ask the parts. The
+library's test `a_head_states_the_pages_of_a_check_at_its_own_setup` has the numbers, and
+`the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup` holds the signer to
+the head's statement past them and pins a header, an id and a proof under the default
+pair. A caller that states its needs itself (`sign_transaction_stating`) is taken at its
+word under every pair. (Which pair a head carries is 4.2, "The head a signer reads": the
+Rust build of `Transact` answers the pair in force for the block the head names; the C++
+build, the one in the packages, still answers the default pair.)
+
+Refused by the two entry points, and no header is made to sign:
+
+- bytes that are no key of a type the table names: `no verify service takes this kind of
+  key`;
+- a key of a type whose check is not measured, in words that NAME THE TYPE: `what the
+  check of a key of type R1 needs is not measured yet`. No type is without a need today
+  (K1, R1 and P-384 each have one), so no key meets this refusal yet;
+- more checks than the chain's whole limit holds, counted BY THE NEED, which has the
+  rule's room, and not by the use measured: under the default pair the 26th P-384 key is
+  refused, where the limit would hold 33 checks by the largest use measured. By design.
+
+A claim that is for no such key has no need there: a piece of an app's evidence, a proof a
+relay carries, a BLS key (it is no SubjectPublicKeyInfo; `check_need_parts(VERIFY_BLS)` is
+the need of its verifier). Whoever signs with one states the needs of its claims itself:
+`key_check_needs_under(pair, keys)` for its keys, a need for each other claim, and
+`claim_gas::budget(pair, needs)`. The two entry points by count STAY until the signers
+below have moved. Tests of the library (`rust/psibase/src/verifier.rs`), each seen failing
+first: `a_signer_states_by_the_types_of_its_keys_what_their_checks_need`,
+`a_type_of_key_whose_check_is_not_measured_is_refused_by_its_name` and
+`a_need_is_held_in_two_parts_its_units_and_its_pages` (they did not compile);
+`a_head_states_the_pages_of_a_check_at_its_own_setup` (it failed by its assertion, at a
+`setup` of 7,795,308); `the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup`
+(by its assertion, at a `setup` of 8,000,000, the first it tried then).
+`under_the_default_pair_every_need_is_pinned_to_the_unit` pins the needs of the default
+pair, and
+`the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_p384_or_bls_one` what is said
+of the figure here.
+
+WHO HAS TO MOVE. What the figure holds is known for the four checkers that are measured,
+under the default pair: the check of a K1 or of an R1 signature BY THE DEFAULT VERIFIER OF
+ITS TYPE (`verify-k1`, `verify-r1`) is within it (the costliest K1 check measured 3.7
+times over, the costliest R1 check 1.8 times), and the check of a P-384 or of a BLS
+signature is over it. It is NOT KNOWN for a check that is not measured:
+one by `verify-br1` (an R1 key an account stored with that verifier's code, which the
+terminal signs for: `ForClaim::claim_checker`, `rust/clpsi/src/checker.rs:326`), and one
+of a claim that is for no key (an app's evidence, a carried proof, a witness). So a signer
+by count makes a transaction a node refuses where one of its claims is for a P-384 key,
+and may make one where a claim is checked by code that is not measured. A signer whose
+every claim is for a K1 or an R1 key checked by its type's default verifier is taken by a
+node, and its senders state more than their checks use. Each row is read from the signer's
+own code (nothing was run for it); lines are of this tree.
+
+| Signer | Where it states by count | The keys it can sign with, from its code | A P-384 key or a BLS claim? |
+| --- | --- | --- | --- |
+| the terminal (`rust/clpsi`) | `rust/clpsi/src/vaultd.rs:1486` (`to_sign`: the figure for each claim of the transaction). Its tests go by the same figure: `vaultd.rs:4260`, `:4445`, `:4457`, `driver.rs:6819` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/clpsi/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/clpsi/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
+| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:31` (hash mode) and `:33` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:87` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
+| the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
+| the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
+| the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key`. OPEN: `header` goes by the bytes of the key alone (`main.rs:209`), so for an R1 key it states the need of `verify-r1` WHICHEVER CODE THE CLAIM NAMES, and the claim names the code stored with the key in the sender's record where there is one (`main.rs:126`). Under the default pair what it states for one R1 key went from 51,000,000 (one `setup` and the figure by count) to 14,000,000 (one `setup` and the need of `verify-r1` as it was then; 37,500,000 with the need measured under the weights, 4.1): an account whose R1 key is stored with the code of `verify-br1`, which is not measured (4.1), may be refused where it was taken before. The library's own signer states the same way (`key_check_need_parts`, `rust/psibase/src/verifier.rs:686`). No code is changed for it now: when `verify-br1` is measured, the table by verifier gains it and both go by the code the claim names |
+| the node's admin page (its wasm) | `packages/local/XAdmin/ui/wasm/src/lib.rs:373`; its tests: `:743`, `:766`, `:785` | K1 or R1: one claim, the key of the producer's account. The proof is the node's vault's, and the page takes a signature of 64 bytes and no other (`packages/local/XAdmin/ui/src/lib/producer-send.ts:83`). The Rust node's vault makes P-256 keys (`rust/node/psinode-vault/src/lib.rs:850`) | No. NO MOVE NEEDED |
+| the TypeScript library | the figure, `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts:340`; `signatureBudget(limit, setup, count)`, `:360`; `budgetFor`, `tapos.ts:86`, which `hashTapos` (`:96`; no page calls it) and `sequencedTapos` (`:123`) state | It signs nothing: its callers are the three pages below | By its callers |
+| the Vault page | `packages/user/Vault/ui/src/passkey/signing.ts:48` (`oneSignatureBudget`), for a sign-up (`signup.ts:114`) and for an invite's first transaction (`invite.ts:172`) | K1 only: an account's key as the page makes it (`signing.ts:69`, `invite.ts:173`) | No. NO MOVE NEEDED |
+| the Supervisor page | `packages/user/Supervisor/ui/src/host/publish-roots.ts:153`; `packages/user/Supervisor/ui/src/sign-in/owner-tx.ts:185` (through `sequencedTapos`) | K1 or R1. The first: the account's active key, signed by the Vault, and a signature of 64 bytes and no other is taken (`publish-roots.ts:163`). The second: the owner key the Vault signs with, a secp256k1 key (`packages/user/Vault/ui/src/passkey/account-keys.ts:30`), or a key a person pasted, on secp256k1 or P-256 (`sign-in/imported-key.ts:17`) | No. NO MOVE NEEDED |
+| the Invite page | `packages/user/Invite/ui/src/create.ts:342` | R1 only: the invite's key, a P-256 key (`create.ts:77`) | No. NO MOVE NEEDED |
+| the pages' scripts | `packages/user/Supervisor/ui/e2e/replay-modes.mjs:219`; `packages/local/XAdmin/ui/test/producer-send.test.mjs:48`; and the tests beside each page above | Tests and walks: they state what the pages state | With the pages |
+| the Python test library | the figure, `programs/psinode/tests/psibase.py:163`; `programs/psinode/tests/psinode.py:677` (`sign_transaction`: the figure for each claim) | K1 or R1: any other key is refused where it is read (`psinode.py:424`). And the claims a transaction came with | No. NO MOVE NEEDED for its keys |
+| the C++ library and its tester | the figure, `libraries/psibase/common/include/psibase/claims.hpp:259` (held by `libraries/psibase/common/tests/claims_vectors.cpp:448`); `libraries/psibase/tester/src/tester.cpp:621` (`signTransaction`) and `:655` (`signLogin`) | K1 or R1: a signature that is not 64 bytes ends the signing (`packages/system/AuthSig/src/PrivateKeyInfo.cpp:53`). And the claims a transaction came with | No. NO MOVE NEEDED for its keys |
+| a test of Transact (C++) | `packages/system/Transact/test/Transact-test.cpp:451` (in no earlier list) | It signs nothing: a sign-in with the claims the test hands it | No |
+| the two node-local signers (C++) | `packages/local/XAdmin/src/Handover.cpp:489`; `packages/local/XKeys/include/services/local/VaultSign.hpp:73` | R1 only: the key of the node's vault, a P-256 key (`packages/local/XAdmin/include/services/local/NodeVault.hpp:48`) | No. NO MOVE NEEDED |
+
+WHAT THE TABLE COMES TO:
+
+- MOVED: the mining proxy. It has one claim, its key's, and the head's entry points take
+  one key for each claim.
+- STAY BY COUNT FOR NOW: the relay's carrier and the two bridge relayers. Each has claims
+  that are for no key beside its keys': the carrier one for each relay proof, before its
+  key's; a relayer one for each witness, after its keys'. Called with the keys alone, the
+  head's entry points would state a budget with nothing in it for those claims, neither
+  their `setup` nor their checks. What these three need is `key_check_needs_under(pair,
+  keys)` and a number for each other claim. THAT NUMBER IS OPEN: what the checker of a
+  relay proof and of a witness uses is not measured, and it belongs to the relay's own
+  step.
+- THE FIGURE IS NOT WHAT STOPS A P-384 KEY IN THESE FOUR TODAY. None of them can load a
+  P-384 key from a file (no signer module); the relayers on Unix take keys from files
+  only; and what a token's P-384 key signs is refused for a reason of its own
+  (gofractally/psibase#3360). When that is mended, the carrier with a token's P-384 key
+  states the figure for a check that needs more: with one carried proof that check alone
+  is over the budget, and with more it is taken only where the proofs' checks leave it
+  room.
+- NO SIGNER ON THE LIST CAN SIGN WITH A BLS KEY.
+- NO MOVE NEEDED to be taken by a node, for a key checked by its type's default verifier:
+  every other row signs with K1 or R1 only. They move when the figure goes, so that their
+  senders state what their checks need.
+- CLAIMS THAT ARE FOR NO KEY are given the same figure by count: an app's evidence in the
+  terminal and in Transact's plugins, the proofs the carrier carries, the relayers'
+  witnesses. What their checkers use is not measured, and nothing here says the figure
+  covers them; the same holds for a check by `verify-br1`. One such checker can be
+  `verify-bls`: the browser's host lets an app prove a BLS signature as evidence
+  (`packages/user/Supervisor/ui/src/host/consent.ts:368`), and its check needs
+  1,127,500,000. OPEN, for the owners of those signers: who states what a claim that is for
+  no key needs (`claims.md`, section 9: "how a wallet learns what a proof needs").
+
 ### 3.5 A service has a claim checked: `call` in the run mode `verify`
 
 BUILT IN RUST: in the Rust node, the flag value, the rules below and the tests at the end
@@ -2763,19 +2951,29 @@ request that nobody paid for, and anybody can form one that an account's auth se
 passes. A person signs in with one key, an account of several holders with a few.
 
 Beneath that cap, a sign-in that has claims is held to its header's budget by the
-library's rule for a transaction's proofs (claims.md, section 7, which holds a sign-in to
-the current pair): the setups of all its claims are within the gas the header states
-under the pair in force now, or the request is refused before anything is asked (`the
-budget is under the setup of its claims`). `RTransact` reads the pair from `transact`
-(`signingHead`), which answers the default pair until the chain keeps one of its own;
-where it answers no head, or a pair whose setup is 0 (under which the rule would hold
-nothing), the door refuses with 503, `this chain has no limit for proofs yet`, and never
-takes that for "no bound". Two things the door does NOT do. It reads the budget of a
-sign-in with no claim not at all (the library's rule refuses a transaction with no claim
-that states a budget other than 0; no node applies the library's rule to a transaction
-in this tree, that is step 4, so there is nothing here to be the same as). And it works
-out no limit for a run: nothing meters a run in the mode `verify` yet, so each run is in
-the request's own time.
+library's rule for a transaction's proofs (claims.md, section 7): the setups of all its
+claims are within the gas the header states, or the request is refused before anything
+is asked (`the budget is under the setup of its claims`). THE PAIR IS THE ONE
+`signingHead` ANSWERS ON THE NODE THAT CHECKS THE SIGN-IN, AT THE MOMENT IT CHECKS:
+`RTransact` reads it from `transact` then. That is the pair a signer who asked that node
+for its head was told, so the two agree also between a change of the pair and the
+change being final, when the answer still names a block before the change and carries
+the pair before it (4.2); held to the record's current pair, a sign-in would be held
+in that stretch to a pair its signer was not told. A sign-in names no block and is
+never in one, so this is a node's own door and NO RULE BETWEEN NODES: no node checks
+what another's door took. What `signingHead` answers hangs on the build of `Transact`
+(4.2): the Rust build answers the pair in force for the block it names; the C++ build,
+the one in the packages, answers the default pair whatever the chain's row holds, so
+on a chain booted from the packages the door goes by the default pair until that build
+reads the row (4.9). Where the answer has no head, or a pair whose setup is 0 (under
+which the rule would hold nothing), the door refuses with 503, `this chain has no limit
+for proofs yet`, and never takes that for "no bound". Two things the door does NOT do.
+It reads the budget of a sign-in with no claim not at all (the library's rule, and the
+Rust node's check of a transaction, refuse one with no claim that states a budget other
+than 0: B1 of 4.3). And it works out no limit for a run from the sign-in's budget, and
+sums no runs (B3 and B4 are not made for a sign-in): each run is in the request's own
+time, and is counted by the node's own rule for a service's question where the node
+counts one (4.3; the Rust node does, under another pair than the door's: 4.6).
 
 An account whose auth service takes every claim (`auth-any`) asks for no key: a request
 is signed in as it with no claim at all, and with claims unless code that one of them
@@ -2866,7 +3064,9 @@ would be taken if the check were "holds code" alone (`checkerCode`).
 where it answers true" and "x-keys asks only under a claim that names the code a checker
 of the key's type holds now".
 
-Not held by a test: the 503 (a tester's chain has a head and the default pair always).
+Not held by a test: the 503. A tester's chain has a head, and whatever pair its row
+holds (a test can write one), the `Transact` of the packages, the C++ build, answers the
+default pair: the door is never answered no head or a setup of 0 there.
 
 `XRun::verify` posts a run in the mode `verify` already: its action's `service` becomes
 the id, as the node's pre-check has it (3.2).
@@ -3121,7 +3321,8 @@ rather than copied: every abort writes that record before anything reads it.
 
 ## Step 4: the budget, metered and billed
 
-WRITTEN OUT, AND BUILT IN THE RUST NODE BUT FOR BILLING (4.7): the engine's setting of 4.1
+WRITTEN OUT, AND BUILT IN THE RUST NODE (billing, 4.7, is no part of a node: below): the
+engine's setting of 4.1
 with its vectors (the engine crate); what the node draws from a check for its calls to the
 node, for the codes it calls and for the memory its instances hold (4.1); the measurement
 of the standard checkers under all of it (4.1, "Measured"); the order in which a counted
@@ -3133,6 +3334,9 @@ budget (4.5). EVERY TRANSACTION THE RUST NODE CHECKS THE PROOFS OF IS HELD TO TH
 STATES. Each part below says BUILT or NOT BUILT. NOTHING OF THIS STEP IS IN THE NATIVE NODE
 PROGRAM WRITTEN IN C++, which accepts any `claimBudget` (4.9): the two do not agree on a
 block until it follows.
+BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Transact` and
+`VirtualServer`, and NOT in the C++ build of `Transact`, which is the one in the packages,
+so no chain booted from the packages bills a transaction for its proofs yet.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -3195,8 +3399,8 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 |---|---|
 | any operator but those below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `br`; `loop` is one each time it is entered from above, not each turn) | 1 |
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
-| a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
-| a store of any width and kind, the same | 16 |
+| a load of any width and kind: of an integer, a float or a vector, and the 7 atomic loads (`i32.atomic.load` to `i64.atomic.load32_u`) | 16 |
+| a store of any width and kind: the same, and the 7 atomic stores (`i32.atomic.store` to `i64.atomic.store32`) | 16 |
 | an integer `div` or `rem` (32 or 64 bits, signed or not) | 4 |
 | an integer `popcnt` (32 or 64 bits; the vector operator `i8x16.popcnt` is 1) | 4 |
 | `call` (and `return_call`) | 64 |
@@ -3235,11 +3439,13 @@ counts another total for the same run, and accepts a transaction the others refu
 THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. The count is not there to say what
 a checker usually takes. With weights `w` and worst times `t`, what a budget of `B`
 units bounds is `B` times the largest `t / w`. Weights that follow the worst row make
-that factor a nanosecond; any flatter table makes it the largest `t` there is (a call
-through a table, 57 ns), and so lets a hostile checker run that much longer against the
-count of the same honest one. So the counts of the honest checkers rising several times
-is no loss: a budget is set from their new counts, and what shrinks is the room a
-hostile checker has over an honest one.
+that factor a nanosecond; a flatter table makes it more, and a table of 1 for every
+operator makes it the largest `t` there is (of the rows measured, a `memory.fill` of
+nothing in memory that was never written: about 120 ns on the x86-64 server; a call
+through a table is 58 ns there), and so lets a hostile checker run that much longer
+against the count of the same honest one. So the counts of the honest checkers rising
+several times is no loss: a budget is set from their new counts, and what shrinks is the
+room a hostile checker has over an honest one.
 
 The row that sets each weight, at the highest of the runs that count (what a round of the
 row took and so one operator of it; what a unit of the row then takes at the weight,
@@ -3248,36 +3454,90 @@ host does nothing else, which the test's plain rows show.
 
 | Operator | Weight | The row | Host | ns a round | ns an operator | ns a unit |
 |---|---|---|---|---|---|---|
-| a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 986.7 | 15.4 | 0.957 |
-| a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.830 |
+| a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 997.8 | 15.6 | 0.965 |
+| a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.826 |
 | `call` | 64 | a chain of 19,999 functions, each a call of another in no order | x86-64 | 1,002,489 | 50.1 | 0.771 |
-| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 471,310 | 57.5 | 0.872 |
+| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 477,999 | 58.3 | 0.884 |
 | `if` | 8 | 100,000 `if`, each over 2 stores of an `else` that never runs | x86-64 | 615,624 | 6.2 | 0.684 |
-| `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.911 |
-| `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 316,859 | 10.6 | 0.959 |
+| `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.910 |
+| `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 328,692 | 11.0 | 0.995 |
 | `memory.copy` | 32 | 128 copies of 2 bytes from across the end of a 16 KiB page to across another | arm64 | 3,259.1 | 25.5 | 0.687 |
-| `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.741 |
-| `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.778 |
-| `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 876.7 | 6.8 | 0.852 |
+| `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.740 |
+| `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.775 |
+| `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 904.6 | 7.1 | 0.877 |
 
 (`div` and `rem` 4, `popcnt` 4, `elem.drop` 8, `table.grow` 16, `memory.grow` 32 and
 `memory.fill` 128 stand as they were, by their rows.) Two things to read the table with:
 
 - THE BOUND IS FOR THE TWO HOSTS MEASURED, BY THESE ROWS, AND IT IS MEASURED AND NOT
-  PROVEN. The two highest rows stand at 0.957 and 0.959 of a nanosecond a unit: another
-  machine of the same kinds may pass 1. The rows are the code thought of, and no proof
-  over all code. Where a weight sat near a step, the highest of the runs stands: the
-  chain of calls measured 949,805 to 1,002,489 ns a round over nine runs on the x86-64
-  server (47.5 to 50.1 ns a function), and the 50.1 is what the 64 is held to; the
-  `memory.init` row gave about 997 ns in six of its runs and 1,154 and 1,237 in two,
-  and is 8 by the two. THE ARM64 HOST: six runs, and the `br_table` rows not yet run
-  there while it did nothing else. A row found later that passes 1 is a failure of
-  that test and an issue: the table is frozen for this set of rows.
+  PROVEN. The two highest rows stand at 0.965 and 0.995 of a nanosecond a unit: another
+  machine of the same kinds may pass 1, and so may another run of these two. The rows
+  are the code thought of, and no proof over all code. Where a weight sat near a step,
+  the highest of the runs stands: the chain of calls measured 949,805 to 1,002,489 ns a
+  round over fifteen runs on the x86-64 server (47.5 to 50.1 ns a function), and the
+  50.1 is what the 64 is held to; the `memory.init` row gave about 997 ns in twelve of
+  its runs and 1,154 and 1,237 in two, and is 8 by the two. `br_table` IS THE ROW THAT
+  IS NEAREST. In four runs on that server before these weights were compiled in it gave
+  310,700 to 316,859 ns a round. In six runs with them it gave 328,692, 327,116,
+  327,661, 325,261, 318,787 and 325,564. The fourth and the fifth of these are two runs
+  of one compiled program, so 2% is the row's own spread from run to run, and the step
+  from the four runs before is the table as it is compiled. THE ROW STANDS AT THE
+  HIGHEST OF THE SIX, 328,692 ns, 0.995 ns a unit: WITHIN 0.6% OF THE BOUND ON THAT
+  HOST. A run of it over 330,404 ns makes `br_table` 16. THE ARM64 HOST: nine runs, the
+  last three with these weights compiled in and of every row, the `br_table` rows among
+  them (0.691 at the highest of the three; the load of the table above is of these). A
+  row found later that passes 1 is a failure of that test and an issue: the table is
+  frozen for this set of rows.
 - `if` AT 8 AND `br_if` AT 4 ARE WHAT A JUMP COSTS THAT THE PROCESSOR COULD NOT FORESEE
   (5 to 6 ns on the x86-64 server), and honest code pays it on every jump, foreseen
   or not. The same holds of a load, which is 16 for one across the end of a page while
   an honest checker's are from memory at hand, and of a call. That is the price of a
   bound: an honest checker's count is several times what its time is.
+
+AT 1, AND NAMED HERE BECAUSE A CLAIM'S CODE MAY HOLD EACH OF THEM and no row of the
+table above is theirs: both `select`s; `memory.size` (where `memory.grow` is 32);
+`table.get`, `table.set`, `table.size` and `table.fill` (its elements count 1 each
+besides); `ref.null`, `ref.is_null` and `ref.func`; `data.drop` (where `elem.drop` is 8);
+and the wide arithmetic, `i64.add128`, `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u`
+(0xFC 19 to 22). What each is held to, by its row of the same test where it has one (ns a
+unit at 1, the other operators of the row counted in; each host at the highest of its runs
+with these weights compiled in, six on the x86-64 server and three on the arm64 host):
+
+| Operator | The row | x86-64 | arm64 |
+|---|---|---|---|
+| `i64.mul_wide_u` | a line of 1,024 with nothing between, each multiplying the two halves the last gave: a unit a multiplication | 0.899 | 0.723 |
+| `i64.mul_wide_s` | the same | 0.900 | 0.722 |
+| either, by a number that stays | 64, the two halves made one by `i64.xor` for the next: 3 units a multiplication | 0.360 | 0.307 |
+| `table.set` | 128, each of one element in every 512 of the table, with its index and a `ref.func` | 0.610 | 0.109 |
+| `table.fill` | 128, each of one element in every 512 | 0.391 | 0.145 |
+| `table.get` and `ref.is_null` | 128 `table.get`, each of one element in every 512 and asked whether it is null | 0.147 | 0.067 |
+| `table.get` | 8 of one element, each dropped | 0.079 | 0.061 |
+| `memory.size` | 16, added up | 0.041 | 0.043 |
+| `ref.func` | 8, each dropped | 0.038 | 0.020 |
+| `data.drop` | 8 | 0.028 | 0.029 |
+
+THE WIDE MULTIPLICATION IS THE ONE THAT IS NEAR: on the x86-64 server only `br_table`,
+`memory.grow`, `memory.fill` and `br_if` have a row above it, each at its weight. It
+takes two values and gives two, so code can be a line of it and nothing else, and a unit
+is then one multiplication of 64 bits by 64 that the next waits for: 0.91 ns there, four
+cycles where the plain `i64.mul` takes three. (In such a line the halves run to nothing
+within the first round. The row "by a number that stays" is the same operator on values
+that do not, and takes the same for a multiplication and the one cycle of its `i64.xor`
+more: nothing times nothing is no quicker.) It matters for the counts: the stored
+`verify-r1` holds 307 operators of the wide arithmetic, and a weight for them would move
+its figure. NOT MEASURED, BY RECKONING FAR UNDER:
+`i64.add128` and `i64.sub128` (an addition with its carry, and four values to fetch for
+two given, so at least three units each in a line that waits); both `select`s (a move
+on a condition, with three values to fetch); `table.size` (a number the instance
+holds); `ref.null` (a constant). Rows for a `select` and for the wide additions are to
+be added to the measuring test.
+
+OF THE ATOMIC OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16, as the loads and the
+stores they are. The 49 that read, change and write (those with `rmw` in their names, the
+7 `cmpxchg` among them), `memory.atomic.wait32`, `memory.atomic.wait64`,
+`memory.atomic.notify` and `atomic.fence` are at 1, and none has a row. No claim's code
+holds any atomic operator, weighed or not: every operator of the prefix 0xFE is refused
+in code named by its id (`claims.md`, section 7; 4.3, line 18a of the list).
 
 NO CODE A CLAIM NAMES HAS A TAIL CALL OR A CALL THROUGH A REFERENCE: verify code is stored
 without tail calls, and the node admits no code with `call_ref`. The four entries
@@ -3296,8 +3556,8 @@ cost by its size or one unit would buy a fill of the whole memory. Counting the 
 alone was possible with two corrections made by the node (the call operators at 0, 1
 added for a call to the node and for each export the node enters); two implementations
 would have to make them alike, which is where they drift. (The engine's own table, which
-the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
-`unreachable`. It is NOT used for claims.)
+the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return`,
+`unreachable`, `else` and `end`. It is NOT used for claims.)
 
 **The vectors of the unit** are `vectors/claim-gas-unit.json`: 40 modules small enough to
 count by hand, each with the bytes of the module, the argument its export `run` is
@@ -3736,6 +3996,23 @@ the eight of the verifier's own vector file (`packages/system/VerifyP384/listing
 signer-vectors.json`: a key, the 32 bytes signed and the proof of each), so the node's
 tests depend on nothing more for them.
 
+EVERY NUMBER FROM HERE TO "THE NUMBERS" IS OF BEFORE THE WEIGHTS, AND IS TO BE WRITTEN
+AGAIN ON THE JOINED TREE: the counts are of the runs made while every operator counted 1,
+on the modules as they were stored then (`verify-384` with 17 pages), and every time
+"for each unit" is of those counts. UNDER THE WEIGHTS ("The weights", above), with the
+modules as the tree stores them now, each linked with the stack its manifest names and so
+declaring ONE page, the test measured on 26 December on an x86-64 Linux host, twice, by
+two builders from two trees with the engine compiled from each, and on the arm64 Mac
+from one of the trees: an accepted check counts 13,043,687 (K1), 27,611,120 (R1),
+866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
+module's `start` 6,603, and the most the node drew for one check is 13,464,847,
+27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. Those
+four are what the library records and what "The numbers", 1, is made from. On the
+x86-64 host a unit of a checker took 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
+(P-384), the node's own code not optimized; the checks themselves took what they take
+below, within a twentieth, and an instance 36 to 42 µs to make, start and end. The Mac's
+times under the weights are of a loaded machine and are owed.
+
 | Check | Module, bytes | Accepted | The same on its instance | Refused | The module's `start` | Pages of its instance |
 |---|---|---|---|---|---|---|
 | K1 `verifySys` | 108,902 | 4,994,109 | 4,992,522 | 4,992,408 | 1,587 | 1 |
@@ -3808,15 +4085,28 @@ tests depend on nothing more for them.
 - A BUILD MEASURES THE MODULES OF ITS OWN PACKAGES by naming them to the test in the
   environment: `CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS` and `_384` are each the path of a
   module that takes the stored one's place, and `CLAIM_GAS_VERIFY_BR1` is the module of
-  `verify-br1`, which is then measured with the keys and the signatures of R1. Nothing
+  `verify-br1`, which is given the keys and the signatures of R1. A NAMED MODULE IS HELD
+  TO THE RULE FOR A CLAIM'S CODE LIKE ANY OTHER, and of `verify-br1` both have been seen:
+  a module that holds a vector type or operator, as the C++ build of services makes it
+  while it asks for vector instructions, is refused before anything of it runs, and the
+  test fails at its first check with the rule's words (`the type v128: a claim's code may
+  hold none`); a module that holds none, built from the same sources without asking for
+  them, is admitted and its checks are measured as those of the others are. Nothing
   is pinned for a module that was named. WHAT A SIGNER STATES MUST COVER IT ALL THE
   SAME, or the test fails; for `verify-br1`, which has no number, the test prints the
   largest seen and what the rule of the numbers makes of it. A package is a zip archive
-  that holds its module as `service/<account>.wasm`. The one line, in `rust/node`, with
+  that holds its module as `service/<account>.wasm`. The one command, in `rust/node`, with
   `B` the folder of a whole build (NOT RUN HERE: this machine has no whole build):
 
   ```
-  for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm > /tmp/verify-${v#*:}.wasm; done; CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
+  for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do \
+    unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm \
+      > /tmp/verify-${v#*:}.wasm; \
+  done; \
+  CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm \
+  CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm \
+  CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm \
+  cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
   ```
 - THE MOST THE NODE DREW FOR ONE CHECK of each checker, over all of the above: the
   largest count (with the one call to the node an accepted check makes, 501) and the
@@ -3907,10 +4197,10 @@ before: 4.9). Each can change as is said with it.
 
    | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 5,301,522 | 7,000,000 |
-   | `verify-r1` | 9,738,520 | 13,000,000 |
-   | `verify-bls` (`verifySys`, one key) | 299,790,819 | 390,000,000 |
-   | `verify-384` | 100,583,284 | 131,000,000 |
+   | `verify-k1` | 13,464,847 | 18,000,000 |
+   | `verify-r1` | 27,984,226 | 36,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 867,199,969 | 1,127,500,000 |
+   | `verify-384` | 128,192,902 | 167,000,000 |
 
    **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
    ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
@@ -3929,36 +4219,52 @@ before: 4.9). Each can change as is said with it.
    node's measurement holds each figure to what the node draws for the stored module, to
    the unit. A verifier that is not measured gets its number by the same rule when it is.
 
-   THE FOUR FIGURES ARE MEASURED ON TWO HOSTS AND ARE THE SAME ON BOTH, TO THE UNIT: an
-   arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine with 4 KiB pages.
-   The same test (`what_the_stored_checkers_use`), which fails where a figure differs by
-   one unit, passed on both from the same sources: the most drawn for one check was
-   5,301,522 (K1), 9,738,520 (R1), 299,790,819 (BLS) and 100,583,284 (P-384, with its 17
-   pages) on each, and so was every count of "Measured", above. That is what the rule
-   says should be: a count hangs on no machine (4.1) and a page is 64 KiB on every host,
-   so what is drawn is arithmetic every node does alike. IT WAS SEEN, NOT ONLY
-   PREDICTED. What differs between the hosts is time, and time is in no figure
-   ("Measured" has the times of both).
+   THE FOUR FIGURES ARE MEASURED UNDER THE WEIGHTS ON TWO HOSTS AND ARE THE SAME ON BOTH,
+   TO THE UNIT: an arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine
+   with 4 KiB pages, there twice, by two builders from two trees, each run with the
+   engine compiled from its own tree. The same test (`what_the_stored_checkers_use`),
+   which fails where a figure differs by one unit, printed 13,464,847 (K1), 27,984,226
+   (R1), 867,199,969 (BLS) and 128,192,902 (P-384) as the most drawn for one check in
+   each of the three runs, and the same counts of an accepted and of a refused check.
+   (The three runs were of trees whose library still held the figures of before the
+   weights, 5,301,522, 9,738,520, 299,790,819 and 100,583,284: each passed every pin of
+   a count and failed at the comparison with the library's figure, and nowhere else.
+   With the figures here the test passes on the x86_64 host; it is not run again on the
+   Mac with them.) That is what the rule says should be: a count hangs on no machine
+   (4.1) and a page is 64 KiB on every host, so what is drawn is arithmetic every node
+   does alike. IT WAS SEEN, NOT ONLY PREDICTED. What differs between the hosts is time,
+   and time is in no figure ("Measured" has the times of before the weights; the Mac's
+   under them are of a loaded machine and are owed).
 
    STILL OWED, by the same rule and from a build that has them: `verify-br1`,
    `verify-fn5` and `verify-mld` ("Not measured, and given no number", below).
 
    THE FIGURES HOLD THE PAGES AT THE DEFAULT `setup` (250,000 a page). On a chain that
-   has written a larger `setup` a page costs more, and a check by `verify-384`, which
-   holds 17, draws more than was measured: at a `setup` of 8,000,000 its pages alone are
-   34,000,000 and its check 130,333,284, which 131,000,000 just covers, and beyond that it
-   does not. The library's table has one number for a verifier, not one for each pair; a
-   signer on such a chain states its needs itself (`sign_transaction_stating`). OPEN with
-   the point "how a wallet learns what a proof needs", below.
+   has written a larger `setup` a page costs more, and a check draws more than was
+   measured: at a `setup` of 20,000,000 the one page of a check by `verify-k1` is
+   5,000,000 and the check 18,214,847, which 18,000,000 does not cover (the first such
+   `setup` for each type of key: 3.4, "The library's own signer states under the pair it
+   is given"). SO THE LIBRARY'S TABLE HOLDS A NEED IN TWO PARTS (`CheckNeed`): the units,
+   which hang on no pair, and the pages, as a count. Under a pair the need is the units
+   and each page at that pair's price, and the functions that take a pair, a head's among
+   them, state that (3.4, "What holds under a head's pair", with the numbers). The
+   functions that take no pair state the need under the default pair: they are for a
+   chain with the default pair and for the numbers of this text, and no signer of the
+   library asks them. Its own signer takes each key's need under the pair it is given
+   (3.4, "The library's own signer states under the pair it is given"). A signer can
+   state its needs itself (`sign_transaction_stating`).
 
-   `check_need(verifier)` is the number; `key_check_need(key)`, the number of the default
-   verifier of a key's type, which is what the library's signer states for each key it
-   signs with; `check_needs`, those of several verifiers in their order;
-   `signature_budget(pair, verifiers)`, the budget that covers them. One
-   figure for every check (50,000,000, as it was) covers K1 nine times over and R1 five
-   times AND DOES NOT COVER BLS, which draws six times it, nor P-384, which draws twice
-   it; one figure that covered BLS would have every K1 signer state, and be billed for,
-   more than fifty times what its check uses.
+   `check_need(verifier)` is the number under the default pair, and
+   `check_need_parts(verifier)` its two parts; `key_check_need(key)`, the number of the
+   default verifier of a key's type under the default pair, and
+   `key_check_need_parts(key)` its two parts, which the library's signer takes under its
+   pair for each key it signs with; `check_needs`, those of several verifiers in their
+   order;
+   `signature_budget(pair, verifiers)`, the budget that covers them under that pair. One
+   figure for every check (50,000,000, as it was) covers K1 3.7 times over and R1 1.8
+   times AND DOES NOT COVER BLS, which draws seventeen times it, nor P-384, which draws
+   two and a half times it; one figure that covered BLS would have every K1 signer state,
+   and be billed for, more than sixty times what its check uses.
 
    - **A signer's statement, not consensus.** A node holds a transaction to the budget
      its header states, whatever its signer went by. These numbers change with the
@@ -4014,48 +4320,107 @@ before: 4.9). Each can change as is said with it.
      `what_the_stored_checkers_use`. Those two tests are NOT RUN HERE: they need a whole
      build.
    - **Who asks the table** (BUILT): the library's signer (`sign_transaction`,
-     `sign_login`, by the type of each key, and with them the `psibase` command line and
-     the load tools), the library's tester (`Chain::signature_budget(verifiers)`) and the
-     six package tests that state a budget for the keys they sign with (five by the
-     account their claims still name; `auth-multi`'s, whose claims name ids, by the
+     `sign_login`, by the type of each key and under the pair it is given, and with them
+     the `psibase` command line and the load tools), the mining proxy (by the type of its
+     key, through the head it read: `hash_tapos_for_keys`), the library's tester
+     (`Chain::signature_budget(verifiers)`, under the pair of the chain's own record)
+     and the six package tests that state a budget for the keys they sign with (five by
+     the account their claims still name; `auth-multi`'s, whose claims name ids, by the
      verifier of each key's type).
-   - **Who does not yet.** These state one figure for every claim
+     THE TESTER'S PATH UNDER A WRITTEN PAIR IS RUN by one test,
+     `a_test_signs_under_the_pair_its_chain_wrote` (among the tests of the P-384
+     checker's package, `rs-test-VerifyP384`, which sign as an account with a key): the
+     chain's row is written, the tester's head (`Chain::signing_head`) carries the pair
+     written, what the tester states under it is taken, and the budget of the default
+     pair is refused there. (Seen failing with the tester as it was before it read the
+     row: its head carried the default pair.) WHAT RAN AGAINST WHAT: the package under
+     test was built from this tree, and every other package, the C++ `Transact` among
+     them, came from a set built earlier. The test passed against the set of
+     `06c997bae7` (one commit after `4edc6fa192`, where this work began) and against
+     the set of `2073d56ad5` (240 commits before `4edc6fa192`); it was seen failing
+     against the older set only. It has not run against a set built from the tree this
+     was written at. THAT TEST PASSES WHERE A REAL SIGNER DOES NOT: a signer reads the
+     head from the chain, the chain's answer is `Transact`'s,
+     and the `Transact` of the packages is the C++ build, which answers the default
+     pair whatever the row says (4.2, "The head a signer reads"). The test compares
+     what the chain's own answer and the tester's head NAME and not their pairs; it is
+     to compare the pairs, and sign for the chain's own answer, when that build reads
+     the row.
+   - **Who does not yet.** Some signers still state one figure for every claim
      (`claim_gas::SIGNATURE_CHECK`, 50,000,000, by `SigningHead::signature_budget(count)`
-     and `hash_tapos_for(count)`; the three are marked GOING in the library):
-     - the terminal (`rust/clpsi`: its vault and its driver). Several of its flows sign
-       for `verify-br1`, which has no number: asking the table would refuse them;
-     - Transact's browser plugins (`packages/system/Transact/plugin`: `shared`, `admin`,
-       `query-auth`), the relay's carrier and the bridge relayer. They state a budget for
-       a count of claims, among them claims that are no signature of a key in the table
-       (an app's evidence, a carried proof);
-     - the mining proxy (`rust/psibase_mining_proxy`) and the node's admin page
-       (`packages/local/XAdmin/ui/wasm`), which sign with one key and state the figure
-       for it;
-     - the TypeScript library (`SIGNATURE_CHECK_GAS`), the Python test library, and the
-       C++ library (`claim_gas::signatureCheck`) with its tester and the two node-local
-       signers: each has a copy of the figure.
+     and `hash_tapos_for(count)`; the three are marked GOING in the library). THE LIST
+     IS IN ONE PLACE: 3.4, "Signers that state their budget by a count of claims", each
+     with the place where it does so, the types of key it can sign with, and whether it
+     has to move. What a signer whose claims are all its keys' moves to is there too: the
+     library's two entry points by the types of the keys
+     (`SigningHead::key_signature_budget(keys)`, `hash_tapos_for_keys(keys)`). Of the four
+     tools that load a key through the library that fits one, the mining proxy, which has
+     moved; the other three have claims that are for no key, and 3.4 says what they need.
 
-     What they state covers a check by `verify-k1` or `verify-r1` several times over, so
-     their senders are billed for more than their checks use. IT COVERS NO BLS CLAIM AND
-     NO P-384 CLAIM, and whether it covers a check by `verify-br1` is not known, since
-     that is not measured. This counts from now on: a node that holds transactions to
+     What they state covers a check by `verify-k1` 3.7 times over and one by `verify-r1`
+     1.8 times, so their senders are billed for more than their checks use. IT COVERS NO
+     BLS CLAIM AND NO P-384 CLAIM, and whether it covers a check by `verify-br1` is not
+     known, since that is not measured. This counts from now on: a node that holds
+     transactions to
      their budgets (4.3) refuses a transaction of these signers whose check does not fit
      the figure, with `a run is over the budget`.
-2. **`setup`: 1,000,000** (`DEFAULT_SETUP`; it was 100,000). 100,000 units run in 2 to 4
-   µs here; making and ending an instance took 11 to 33 µs (release) and up to 75 µs
-   (the node's code not optimized). 1,000,000 units run in 26 to 44 µs at the rates
-   measured: about what the most costly of the three instances took, and two to three
-   times what K1's and R1's took. (On the x86_64 Linux machine: 36 to 52 µs for an
-   instance, the node's code not optimized, and 28 to 80 µs for 1,000,000 units. The
-   same reading.) `setup` is a flat charge and no bound: what an instance
+2. **`setup`: 1,000,000** (`DEFAULT_SETUP`; it was 100,000). AS IT WAS SET, BEFORE THE
+   WEIGHTS: 100,000 units ran in 2 to 4 µs here; making and ending an instance took 11 to
+   33 µs (release) and up to 75 µs (the node's code not optimized). 1,000,000 units ran
+   in 26 to 44 µs at the rates measured then: about what the most costly of the three
+   instances took, and two to three times what K1's and R1's took. (On the x86_64 Linux
+   machine: 36 to 52 µs for an instance, the node's code not optimized, and 28 to 80 µs
+   for 1,000,000 units. The same reading.)
+
+   UNDER THE WEIGHTS IT STAYS. RULED 26 December by the conductor. The weights raised
+   the counts of the checkers and not their times, so 1,000,000 units of a checker now
+   run in 10 to 58 µs on the second host (0.010 to 0.058 ns a unit: "Measured"), where
+   an instance takes 36 to 42 µs as it did. By the way it was derived, the units of a
+   checker that take as long as an instance, `setup` would now be two to three times as
+   much (the counts of K1, R1 and BLS rose 2.6 to 2.9 times). IT IS NOT MOVED, BECAUSE
+   NOTHING IS UNDER-CHARGED BY IT: since the weights a budget is read at a nanosecond a
+   unit, the most any code that was thought of takes ("The weights", above), and at that
+   rate 1,000,000 units stand for a millisecond: six times the most an instance of
+   these checkers was seen to take to make, start and end (154 µs, for the module of 17
+   pages of then, the node's code not optimized, on a busy host; 42 µs at the most in
+   the run under the weights). To move it would move the page with it, a quarter, and
+   so every count that has a page in it, and would bound nothing more.
+
+   `setup` is a flat charge and no bound: what an instance
    costs to make grows with its module's memory and data, which the limits for proofs
-   bound, not `setup`. It does not cover compiling a module the node has not run before
-   (23 to 39 ms here, what a billion units take): that is once for each code a chain
-   stores, and storing code is paid for by its size (`claims.md`, section 5).
+   bound, not `setup`. It does not cover compiling a module the node does not hold
+   compiled (23 to 39 ms here, what a billion units take). THAT IS NOT ONCE FOR EACH CODE
+   A CHAIN STORES: it is for each node PROCESS, for each KEY a code is compiled under, and
+   again after every restart. The key is the code's hash with the limits and the version
+   it runs under (`CodeKey` of `rust/node/psizam/src/engine/cache.rs`), so the same bytes
+   under other limits are compiled again; and it is not once at most, since two threads
+   that need the same new module at the same time both compile it (the comment above
+   `obtain` there). In the Rust node the cache of the claims' engines has no store on disk
+   (`WasmCache::claims` of `rust/node/psinode-native/src/vm_engine.rs`: the store a node
+   was given is the other cache's); a thread keeps 64 compiled modules (`CLAIM_MODULES`)
+   and finds what another thread compiled in a map of the process, which starts over,
+   empty, when it holds 4,096 (`LOADED_MAX`). THE NODE BEARS A COMPILE ITSELF, OUTSIDE
+   THE GAS AND OUTSIDE THE TIME LIMIT: nothing is drawn from the run for it, and the
+   run's time limit is stopped while it lasts (`ExecutionContext::new`, under
+   `unbilled`). Storing code is paid for by its size (`claims.md`, section 5), once: that
+   pays for the bytes a chain keeps, and for no compile that a claim causes later.
+
+   OPEN: A NODE CAN BE MADE TO COMPILE THE SAME CODE AGAIN AND AGAIN, UNPAID. With more
+   than 4,096 codes stored and named in turn (by claims, or called by the codes claims
+   name), the process's map has started over before a code comes round again and the
+   thread's 64 no longer hold it, so every naming is a compile: 23 to 39 ms of the node's
+   time for a claim that pays `setup` and what its run counts. Storing the codes is paid
+   once, and nothing bounds how often they are named afterwards. WHAT CLOSES IT: a kept
+   store of compiled modules for claims, a node's own matter and no rule between nodes
+   (the engine already keys a claim engine's code by a digest of the cost table where it
+   is given a store: "The table, whole", above), so that a node compiles a code once and
+   the storage charge of the upload is what pays for that one compile. NOT BUILT, and to
+   be filed as an issue of its own.
 
    **What the largest instance the limits for proofs allow takes. MEASURED, and from it
    the charge for a page (4.1, "Memory").** The three instances `setup` was taken from are
-   small: their modules ask for 1 page of memory (K1, R1, BLS; 17 for P-384), 21 KB of
+   small: their modules ask for 1 page of memory (K1, R1, BLS; P-384's asked for 17 then
+   and asks for 1 now), 21 KB of
    data and a table of about 130. The default limits a claim's code is held to allow 512
    pages, a table of 8,192, and a module and a data segment of 8 MiB. On an engine that
    counts a claim's gas, with a pool as the node has it (the engine crate's
@@ -4131,9 +4496,9 @@ before: 4.9). Each can change as is said with it.
       6 µs a page, which is what 130,000 to 300,000 units take to run there. On the
       second: 5.4 ms, 10.5 µs a page, what 130,000 to 375,000 units take to run there.
       (What the figure is held to: "What the charge is held to", below.) With it a check
-      by K1, R1 or BLS draws 250,000 more than it counts and one by P-384 4,250,000 more
-      (3.2% of what
-      its signer states); an instance of 512 pages draws 128,000,000 beside its `setup`,
+      by any of the four standard checkers draws 250,000 more than it counts (one by
+      P-384 drew 4,250,000 more while its module declared 17 pages); an instance of 512
+      pages draws 128,000,000 beside its `setup`,
       so that the default limit holds 33 of them IN ALL THE RUNS OF ONE TRANSACTION'S
       CHECK TOGETHER (4.3, "What a check costs a node": a run is given what the runs
       before it left). Writing them all is then 0.1 s on the first host and 0.18 s on
@@ -4149,6 +4514,26 @@ before: 4.9). Each can change as is said with it.
       limits may allow, and no longer what the default allows: under the default an
       instance holds 8 pages at the most and draws 2,000,000 for them. NOT TAKEN: the
       size of a module (8 MiB by default).
+
+   THE RATES OF THIS PART ARE OF BEFORE THE WEIGHTS: every "ns a unit" of a checker from
+   "What the largest instance the limits for proofs allow takes" to "More than one fault
+   for one charge", every number of units a time is said to be worth, and what the limit
+   is said to be worth in time. No rule and no number of the part is changed for the
+   weights here. Two facts, by the part's own times and the units of "Measured" under
+   the weights:
+   - THE ROW "512 PAGES, EVERY 4 KiB READ AND THEN WRITTEN" IS NO LONGER UNDER THE
+     COSTLIEST CHECKER'S UNIT on the second host. The weights raised the checkers' counts
+     and not their times: P-384's unit there is 0.058 ns where it was 0.080, and the row
+     takes 0.068 ns for each charged unit (0.0679 by its count of then; the weights add
+     to what such a run counts a few hundred thousand units in 129 million). 33 such
+     instances take 0.29 s, and the limit is worth 0.25 s at that unit. The pages that
+     are written without being read (0.0407 to 0.0420 ns) are still under it, 1.4 times.
+   - BY THE WEIGHTS' OWN BOUND, a nanosecond a unit, THE PAGE IS COVERED MANY TIMES: a
+     page is charged 250,000 units and took 10.3 to 17.1 µs there to be had, written and
+     given back, so its charge stands for 15 to 24 times that at the bound.
+
+   What a charge is held to is to be said again in terms of that bound where this part
+   is measured again.
 
    WHAT THE CHARGE IS HELD TO. DECIDED 26 December by the conductor. THE BUDGET BOUNDS
    THE NODE'S TIME BY THE COSTLIEST TIME A CHARGED UNIT CAN BUY, NOT BY THE CHEAPEST. A
@@ -4252,18 +4637,34 @@ before: 4.9). Each can change as is said with it.
      given the gas. That run now maps no page by growing: one page costs 250,000. What
      is left open is there too: a run can still map, unpaid, at most as many pages as
      the gas it was given would have paid for.
-3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
-   numbers above one BLS claim is 391,000,000 (what its signer states and its `setup`),
-   9.1% of the limit, and one transaction's limit holds 10 BLS claims, 32 P-384, 306 R1 or
-   536 K1 (`the_default_limit_holds_this_many_claims_of_each_verifier`). (It held 12 BLS
-   claims while a signer stated 330,000,000; the limit is a default a chain can set.) The
-   least limit that holds one BLS claim at all is 391,000,000. The whole limit runs in a
-   tenth to a fifth of a second of one core on the first host and in 0.12 to 0.34 s on
-   the second (0.028 to 0.080 ns a unit). The smallest step a budget can state is
-   `limit / 1,048,512`, 4,096 units: under a thousandth of a K1 check. Nothing measured
-   asks for another number; what would is a wish that no one transaction's proofs take
-   more than some time on the slowest producer. A quarter of it (2^30) still holds 2 BLS
-   claims or 134 K1.
+3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). WHAT IT HOLDS UNDER
+   THE WEIGHTS: with the numbers above one BLS claim is 1,128,500,000 (what its signer
+   states and its `setup`), 26.3% of the limit, and one transaction's limit holds 3 BLS
+   claims, 25 P-384, 114 R1 or 226 K1
+   (`the_default_limit_holds_this_many_claims_of_each_verifier`). THAT IS COUNTED BY THE
+   NEED, as a signer states it, with the rule's room: by the largest use measured the
+   same limit would hold 33 checks of a P-384 signature, and the 26th P-384 key is
+   refused all the same (3.4; the two numbers are of two things and do not contradict).
+   (While every operator counted 1 the limit held 10 BLS claims, 32 P-384, 306 R1 or 536
+   K1, and 12 BLS claims while a signer stated 330,000,000.) The least limit that holds
+   one BLS claim at all is 1,128,500,000: a quarter of the default (2^30) holds none, and
+   56 K1. The smallest step a budget can state is `limit / 1,048,512`, 4,096 units:
+   under a thousandth of a K1 check.
+
+   IT STAYS, AND `setup` WITH IT. RULED 26 December by the conductor, with the weights.
+   UNDER THE WEIGHTS THE LIMIT IS FOR THE FIRST TIME A BOUND IN TIME: a unit is at most a
+   nanosecond of one core in any code that was thought of ("The weights", above), so one
+   transaction's proofs take about 4.3 s of one core at the worst. (Before, the limit
+   bounded no time: it ran in a tenth to a fifth of a second in the checkers, and by the
+   rows measured since, a call through a table takes 57 ns and counted 1 then, which
+   makes the same limit minutes.) In the four checkers the whole limit runs in 0.04 to
+   0.25 s on
+   the second host (0.010 to 0.058 ns a unit: "Measured"); it ran in 0.12 to 0.34 s
+   there before the weights. TO HOLD TEN BLS CLAIMS AGAIN the limit would have to be
+   2.63 times larger (11,285,000,000): a second change of consensus, with a worst case
+   of 11 s or more for one transaction's proofs. So THREE BLS CLAIMS IS WHAT THE DEFAULT
+   HOLDS, and a chain that wants more writes its own pair in table 32 (4.2), and its own
+   worst case with it. `setup` stays because nothing is under-charged by it (2, above).
 
 The pair of 2 and 3 is the DEFAULT: the pair of a chain that has not written one, and a
 chain changes it by writing table 32 (4.2). The default itself is a rule between nodes
@@ -4455,8 +4856,29 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
   (`in_force`). The block that changes the pair has number `changeBlock`: transactions in
   it name earlier blocks and are held to the pair their signers read.
 - **The head a signer reads** (2.1, `SigningHead`) carries the pair in force for the
-  block it names, from this row. NOT BUILT: `Transact` answers the default pair until
-  its `signingHead` reads the row (three lines of `signing_head` in its Rust build).
+  block it names, from this row: the pair before the change where that block is before
+  `changeBlock`, as a transaction that names it is held. The block named is not always
+  the head (the newest final block is named while the record of recent blocks holds it:
+  `claims.md`, section 8), so the pair is chosen after the block is, by the number the
+  answer carries.
+  - BUILT IN THE RUST BUILD of `Transact` (`signing_head` of its
+    `service-rs/src/state.rs`), and held by two tests of the Rust node's test of the
+    stored services. `transact_answers_a_signer_the_pair_in_force_for_the_block_it_names`:
+    with one producer and with two, the pair before in the block that changes the pair
+    and for as long as the block named is before it, whatever the head is; the pair
+    written once the block named is the one that changed it. (Seen failing with the
+    default pair answered, and with the pair chosen by the head's number: the head is
+    the block that changed the pair and the block named is before it.)
+    `a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_changed`:
+    the library's signer signs for the answer and the node takes the transaction; with
+    the default pair in the answer's place the node refuses it, `a run is over the
+    budget`.
+  - NOT BUILT IN THE C++ BUILD of `Transact` (`signingHead` of `Transact.hpp` hands the
+    library its `defaultPair`), AND THAT IS THE BUILD IN THE PACKAGES: the Rust build is
+    in no package and runs as the stored module of the Rust node's test only. So every
+    chain booted from the packages, a tester's chain among them, still answers the
+    default pair whatever its row says, and a signer that reads its head there states
+    under a pair no node holds it to once the row is written.
 - NOT BUILT, and not the node's: an action of a system service by which the producers
   write the row. A test writes it with a privileged test service. Such an action is
   given the new pair alone and makes the rest of the row itself: the previous pair from
@@ -5756,48 +6178,414 @@ it is not among the stored modules a test of the node can load.
   proofs; of the budget a transaction with no proof states it asks nothing, so it takes
   such a first block: what it lacks is not this door but the checks of 4.3 themselves,
   which are not built there (4.9).
-- **A sign-in** names no block and is held to the pair in force (`in_force` with no
-  block): B1, B0a and B2 to B4 as for any transaction (B2a to B2d among them: its
-  claims' code is loaded under the limits for proofs like any other; not B0, for it names
-  no block), the hash signed over 32 zero bytes
-  (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
-  it cannot be built in the node alone: a sign-in is checked by a node-local service
-  (`RTransact`), which today calls a checker's account itself and by id asks the node
-  (3.5, built in the Rust node; the service has not moved to it). What the
-  node's part can show until then: the pair in force for no block is the current pair
-  after a change (the library's `in_force`, held to the vector file's `inForce`).
+- **A sign-in** names no block and is never in one: its hash is signed over 32 zero
+  bytes (`claims.md`, section 3), nobody is billed, and NO RULE BETWEEN NODES HOLDS IT.
+  What holds it is the door of the node that checks it, a node-local service
+  (`RTransact`, 3.5), and the pair is the one `signingHead` answers on that node at
+  that moment: the pair a signer who asked that node was told (3.5 says why that and
+  not the record's current pair). BUILT IN THE DOOR: at most 16 claims, and the setups
+  of the claims within the gas the header states under that pair (B2's comparison). NOT
+  BUILT: B3 and B4 for a sign-in; the door works out no limit for a run and sums no
+  runs. WHAT THE RUST NODE DOES OF ITS OWN, UNDER ANOTHER PAIR: the door has each
+  claim's code asked by its id (`checkerAccepts`, 3.5), and the node counts each such
+  run as a service's question (4.3): under the record's CURRENT pair (`in_force` with
+  no block; `exec_verify_call`, `rust/node/psinode-native/src/transaction_context.rs`),
+  given that pair's limit less one setup, whatever the sign-in stated. THAT IS NOT ALWAYS
+  THE PAIR THE DOOR WENT BY, and how often hangs on the build of `Transact` that answers
+  `signingHead` (3.5, 4.2). Where the Rust build answers, the two differ between a change
+  of the pair and the change being final. Where the C++ build answers, the one in the
+  packages, the door goes by the default pair ALWAYS: on a chain booted from the packages
+  that wrote another pair the two differ at all times, until that build reads the row
+  (4.9). OPEN: nothing is changed for it here. The code of such a run is loaded under the
+  limits for proofs like any other, so what refuses on those limits there is what B2a to
+  B2d name (4.3); B0 is asked of no sign-in, for it names no block.
 
-### 4.7 Billing: where the stated gas goes (NOT BUILT)
+### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; NOT BUILT in the C++ Transact)
 
-How processor time is billed today: the node pushes nothing. `Transact`'s
-`processTransaction`, after the actions and the callbacks and only where resource
-monitoring is on and authority is enforced, reads the time (`CpuLimit::getCpuTime`) and
-calls `VirtualServer::useCpuSys(sender, nanoseconds)`, then `finishTx`.
+How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
+after the actions and the callbacks and only where resource monitoring is on and authority
+is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
+`VirtualServer::useCpuSys(sender, nanoseconds, proofGas)`, then `finishTx`.
 
-The stated gas needs nothing of the node either: `Transact` has the transaction (its
-`claimBudget`), reads table 32 and the record of recent blocks from `native`, and
-computes `gas = claim_gas::gas(in_force(record, named block).limit, claimBudget)` with
-the library's functions, the ones the node's check used. It reads the row in the middle
-of the block and the node read it at the block's start; the change rule (4.2, G4) makes
-the two agree: a transaction of the block that changed the pair names an earlier block
-and is held to the previous pair by both.
+THE HAND-OFF IS THE THIRD ARGUMENT OF THAT CALL, a plain 64-bit number: the gas the
+transaction STATES for the checks of its claims, in the units a run is counted in. It is
+the whole stated amount: not the 16 bits of the header, and not what the runs used. 0 for
+a transaction with no claim. A transaction that was refused for its proofs never reaches
+`Transact`, so nothing is billed for it.
 
-The hand-off is the call `Transact` already makes: `useCpuSys(sender, nanoseconds,
-proofGas)`, the gas as a third argument, the whole stated amount and not what the runs
-used. A transaction that was refused for its proofs never reaches `Transact`, so nothing
-is billed for it.
+The argument is not optional. No chain exists, so the interface is written once as it is
+meant to stay. A Rust caller through the library's view that does not hand it does not
+compile. A C++ caller through the header is stopped by the serialization library's static
+check, `psio::method_args_to_pssz: too few arguments passed to the method`: BY READING, in
+`cpp/include/psio/pssz.hpp` of the PSIO source the build fetches, which is no file of this
+tree; no C++ was compiled where this was written. And the library does not read two packed
+arguments as these three (`pssz: required record field missing`, which is what the node's
+test below failed with before the service handed three).
 
-What is missing, exactly:
+THE GAS NEEDS NOTHING OF THE NODE. `Transact` has the transaction (its `claimBudget` and
+its `refBlockIndex`), the head's number in the status row and the claim gas record (table
+32) in `native`, and computes `gas = claim_gas::gas(in_force(record, named block).limit,
+claimBudget)` with the library's functions, the ones the node's check used. The number of
+the named block is `named_block(head, refBlockIndex)`, which reads no row: the record of
+recent blocks is not read for this (WHICH block it is, by its whole id, is in what the keys
+signed, and the node has checked that). `Transact` reads table 32 at the end of the
+transaction and the node read it before the transaction ran; the change rule (4.2, G4)
+makes the two agree: a transaction of the block that changed the pair names an earlier
+block and is held to the previous pair by both (held by the third test of item 2 below:
+the transaction that makes the change, and one after it in the same block). For a
+transaction with no claim no row is read.
 
-1. `Transact` (Rust build): the computation above and the third argument (about ten
-   lines of `process_transaction` in `service-rs/src/state.rs`); its stored test module
-   rebuilt.
-2. `VirtualServer`: the action's third argument, and A PRICE for the second processor
-   resource. It prices nanoseconds today (`RateLimitPricing` for `Cpu`); what a unit of
-   proof gas costs, whether it shares the processor's price curve or has one, its
-   settings and its line in a billing event are the billing service's rule and its
-   owner's decision. Nothing here invents one.
-3. The same in the C++ builds of both services.
+THE PRICE. `VirtualServer` bills the stated gas AS PROCESSOR TIME: `proofGas` times a rate
+in picoseconds a unit, rounded UP to a nanosecond, ADDED to `nanoseconds`. The sum is
+priced as the transaction's time was before (the CPU row of `RateLimitPricing`: its
+billable unit and its price curve), counts as the block's use of CPU, and is the CPU time
+the payer's billing event says. There is no event, call or row more than a transaction
+with no claim causes: the rate is a field of the CPU pricing row (`proof_ps_per_unit`),
+which `useCpuSys` read and wrote already. The arithmetic is ONE function of the library,
+`claim_gas::billed_time`: the product in 128 bits, a sum that does not fit 64 bits held at
+the largest 64-bit number.
+
+THAT CAP IS THE FUNCTION'S; THE SERVICE BILLS NOTHING AT IT. The service refuses a time
+that does not fit a signed 64-bit number of nanoseconds: a sum above 2^63 - 1 ns (some 292
+years) makes `useCpuSys` fail, and the transaction with it, at its end, with `Consumed CPU
+overflow`. ONLY A CHAIN'S OWN SETTINGS REACH IT: under the default pair the most a
+transaction can state is billed as 343,597,384 ns, at the default rate no limit reaches
+it, and a limit of 2^64 - 1 does at a rate of 500 ps a unit or more.
+
+TWO MORE REFUSALS OF `useCpuSys` HAVE BOUNDS OF THEIR OWN, and each is met before that one.
+`CPU usage overflow`: the price of the sum does not fit 64 bits, the price being the sum in
+billable units, rounded up, times the price of a unit now; a sum of any size meets it where
+a unit's price is high enough. `CPU usage of the block overflow`: the sum would take the
+time billed in its block past 2^64 - 1 ns. The block's time is a sum that never wraps.
+
+NO BILLED QUANTITY OF THE SERVICE WRAPS OR DROPS BITS SILENTLY. The packages' release
+build does not check arithmetic, so the rule is in the service's code, line by line: a
+sum, a product, a difference or a narrowing of billed quantities either cannot pass its
+type, and the line says by what bound, or it fails the transaction in words. No build
+profile is changed for it. The words it added, and the words that were there and now have
+more cases:
+
+- `CPU usage of the block overflow`, above, and `Net usage of the block overflow`, the same
+  for the bandwidth billed in a block (NEW);
+- `billed cost overflow`: as before, what a transaction cost a payer in all, or its disk
+  cost, does not fit a signed 64-bit number; now also what one payer is charged for
+  bandwidth, or for processor time, in one transaction passes 64 bits, or the discount on
+  the two does; or what it is charged for disk, summed over the transaction's root
+  actions, does; or the price of bytes taken from the disk market does, the curve's price
+  and the two surge fees together (the last two were held at the largest 64-bit number);
+- `commission overflow`: as before, what a payer owes its inviter passes 64 bits; now also
+  a commission that does not fit them before it is added;
+- `fees owed overflow`: as before, what the fee receiver is owed passes 64 bits; now also
+  what one transaction adds to it, added up in 128 bits and narrowed once, and what a
+  transaction's disk movements collect for it (that sum was held at the largest number);
+- `fuel overflow`: as before, fuel taken from an escrow passes 64 bits; now also what a
+  payer can spend, or the fuel written back at settlement, after a refund;
+- `buffer capacity overflow` (NEW): a price so high that what a simple action costs, or a
+  buffer capacity counted from it, does not fit 64 bits;
+- `disk accounting overflow` and `disk accounting underflow` (NEW): a figure of the disk
+  accounts that has no bound of its own would pass 64 bits, or go below zero: the bytes
+  reserved, in all and for an account; an account's cost basis and its cost in use, which
+  are money (a give-back pays from the basis); the bytes of the pool of freed bytes; an
+  account's bytes paid for and the sum of all accounts'; what a transaction's payer is
+  told it moved; the count of what is stored when billing starts. Each fails so wherever
+  it changes, and a line that cannot fail says by what bound. Most of them were held at
+  0 or at the largest number instead. THAT IS FOR WHAT A TRANSACTION ASKS FOR: `buy_disk`,
+  `sell_disk`, and the settlement of the bytes its own actions stored or removed. ONE
+  MOVEMENT NO TRANSACTION ASKS FOR MAY NOT FAIL, AND IS NOT HELD AT A BOUND EITHER: the
+  redemption at the start of every billed transaction, where what the pool has accrued to
+  the payer becomes its reserved bytes. It moves the pool's bytes, the payer's bytes paid
+  for and the sum of all accounts', the payer's reserved bytes, and its cost basis by
+  their share of its cost in use; and where more is still accrued to the payer than it
+  has bytes paid for, and no other account has paid for a byte, the excess returns to
+  the curve, out of the pool and out of the bytes reserved in all. A failure there, on
+  books that disagree, would refuse
+  every transaction of every account with a claim, the one that mends the books among
+  them. So the service first tests what those lines would check, changing nothing
+  (`redemption_moves_exactly`), and WHERE A FIGURE COULD NOT MOVE EXACTLY NOTHING IS
+  REDEEMED in that transaction: nothing of the books is written, the claim stays, and the
+  transaction goes on. The return of an excess claim to the curve is held back the same
+  way where a settlement reaches it (after the account's bytes paid for changed): the pool
+  or the bytes reserved in all do not hold the excess, nothing of it moves, and the rest
+  of the settlement is done. A MOVEMENT HELD BACK IS NOT SILENT. The first one is kept,
+  the account and the block, in one row of the service's own (`HeldRedemption`, its table
+  14), written by the first and by no later one, and the service's query answers it
+  (`heldRedemption`; nothing while none was held back). No action removes the row. A
+  transaction whose redemption is made reads and writes nothing for it. BY READING, no
+  sequence of actions makes the books disagree; the tests make them disagree by writing
+  the pool's figures in the chain's state directly (`service/src/tests/redeem_held.rs`:
+  a billed transaction of the account goes through, its claim and the books are what
+  they were, the row is there and the query answers it, a second held redemption writes
+  nothing more; and once the books are set right the claim is redeemed). In the test of
+  the excess claim the row is the start's, written before the settlement held the excess
+  back: NO TEST HOLDS THE WRITE OF THE ROW AT A SETTLEMENT. By reading, that write is
+  the first only for an account row with a claim and no bytes paid for, which the
+  service leaves only after a hold.
+  STILL HELD AT A BOUND, each saying so where it is:
+  the surge measure and an account's average of bytes taken (measures and no money;
+  the first is what moves the surge multiplier at a block's start, and at the cap of the
+  second an account pays the most surge there is); the bytes accrued to an account from
+  the pool (no more is ever redeemed than its bytes paid for); a transaction's storage in
+  all and the count of unpaid bytes (figures to show, and the count runs at every block's
+  start); and the two surge fees where they are worked out (no fee so held is charged:
+  its total fails);
+- `Billable unit must be greater than 0` (NEW): `cpu_min_unit` and `net_min_unit`, which
+  the service's own account sends as it sends its other prices, refuse 0. Use is divided
+  by the unit. Before the refusal a unit of 0 for bandwidth was taken, and every
+  transaction after it failed at its start, by a division by zero, the one that could set
+  the unit back among them; for processor time the transaction that set it failed at its
+  own end, by the same division and in no words of the service.
+
+THE SETTINGS A BLOCK'S CAPACITIES ARE DERIVED FROM ARE HELD THE SAME WAY. Every block's
+start divides the use of the block before by the block's capacity, so a capacity of 0
+stops the chain: no block after that one starts, and no transaction can set it back. The
+settings are the network's variables and the server's specs, each set by an action the
+service's own account sends (`set_network_variables`, `set_specs`), as it sends its prices:
+
+- `per_block_sys_cpu_ns leaves the network no CPU time` (NEW): `set_network_variables`
+  refuses a share of the second for the system that leaves a block less than 1 ns of CPU
+  after the division by the replay factor. Before the refusal a share above the second
+  was taken and the capacity wrapped to a huge figure; at the second, or under it by less
+  than the factor, it was taken, the capacity was 0 and the start of the next block
+  failed, by a division by zero. And where the capacity is derived (`init`, `set_specs`,
+  `set_network_variables`), for a stored row no setter wrote: `CPU capacity underflow`
+  for a share above the second, and `CPU capacity must be greater than 0` for one that
+  leaves nothing (both NEW);
+- `Block CPU capacity must be at least 50000000 ns` (NEW): A BLOCK'S CPU CAPACITY HAS A
+  LEAST, 50 ms (`NetworkSpecs::MIN_BLOCK_CPU_NS`). `set_network_variables` holds the
+  share and the replay factor it is handed to it, and the same figure is held in the same
+  words where the capacity is derived. THE REASON IS A CHAIN THAT BILLS. With billing on,
+  a transaction's time limit is what its payer's fuel affords and never more than the
+  block's CPU capacity (`cpu_limit` in the service), and a node that makes blocks stops a
+  transaction at its limit, with `transaction timed out` (`set_max_cpu_time` in
+  `rust/node/psinode-native/src/native_functions.rs`; a node that only applies blocks
+  sets no limit). So under a capacity that is less than a transaction takes, no billed
+  transaction runs on a node that makes blocks, the one that would set the capacity
+  again among them: from the next transaction on, and whatever the price of CPU does,
+  while blocks go on being made. Before the refusal a capacity down to 1 ns was taken.
+  EVERY WRITER OF THE CAPACITY CHECKS IT, AND NOTHING READS IT AGAINST THE LEAST AGAIN.
+  One function writes the capacity, `NetworkSpecs::update`, by its `derive_cpu`, which
+  checks it; `init`, `set_specs` and `set_network_variables` call that function. And
+  `NetworkVariables::set`, which `set_network_variables` calls first, checks the share
+  and the factor it is handed before it keeps them. Where the capacity is read
+  (`cpu_limit`, a block's start) it is taken as it is stored: no chain exists whose
+  capacity was stored before the least, so no code holds a stored one to it.
+  WHY 50 ms. The figure is to be many times what the transaction that sets the variables
+  takes, on a slow producer too. The tree's own notes record a billed transaction
+  stopped by the clock at a limit a few milliseconds over 5 ms, on a busy machine
+  (`service/src/tests/chain.rs`, at the test of a named reserve), and the transaction
+  that sets the variables is heavier than that one: a staged proposal that runs the
+  setter, which calls the producers' service. 50 ms is some six times that limit. It
+  refuses nothing that is set today (the default settings derive 196 ms), and it leaves
+  the replay factor room up to 19 at the default share of the second.
+  WHAT WAS MEASURED, AND WHAT WAS NOT. No test asserts a ratio of times. The test that
+  runs billed transactions at exactly the least capacity is on the clock only in that
+  each of its transactions must fit the least once; it prints the time the service was
+  told each took, in nanoseconds. Four runs printed these lines, all on one arm64 Mac
+  with the release build of the tester and wasmtime. At `46e2ac96f8`, where the test's
+  least was 10 ms and the service held none yet:
+  "the setter's transaction 429750 and 456875 at a capacity of 196000000, and
+  405042 at the least capacity, 10000000; another payer's transaction at the least
+  capacity 125709". At `f5fb2de3ff`, a least of 10 ms: "the setter's transaction 485084
+  and 470333 at a capacity of 196000000, and 473125 at the least capacity, 10000000;
+  another payer's transaction at the least capacity 134958". At `7375642349`, where
+  the least is 50 ms: "the setter's transaction 512833 and 732709 at a capacity of
+  196000000, and 667666 at the least capacity, 50000000; another payer's transaction at
+  the least capacity 153833". At `871d60a41d`, the same least: "the setter's
+  transaction 543166 and 864250 at a capacity of 196000000, and 579500 at the least
+  capacity, 50000000; another payer's transaction at the least capacity 165875". So the
+  setter's transaction took 0.41 to 0.86 ms there, and the least is 57 times the
+  largest of those. (Other builds ran on the machine at the same time; how many is not
+  recorded.)
+  WHAT THESE FIGURES DO NOT COVER: more than one sample of each in a run; any
+  other machine, x86-64 Linux among them; a debug build of the node, or an engine that
+  does not compile; the C++ build of `Transact`, which is the one in the packages (these
+  chains ran the Rust build, put into a copy of the package set); and all that the
+  node's clock counts against the limit, which runs to the transaction's end: the
+  figures are the time `Transact` read before it called `useCpuSys`, and the settlement
+  comes after that. So that a transaction fits the least on every producer is not
+  shown. Nor is the least a sensible capacity: use over a small capacity still raises
+  the price of CPU at every block's start;
+- `CPU billable unit must not be more than the block CPU capacity` (NEW): THE OTHER ROAD
+  TO A TIME LIMIT NO TRANSACTION FITS. A transaction's limit counts the WHOLE billable
+  units of CPU that fit a block's capacity (`cpu_limit`). With a unit over the capacity
+  none fits, and every payer's limit was the 5 ms of leeway, whatever fuel it had. It is
+  refused, in these words, at every place that moves either figure: by `cpu_min_unit`,
+  for a unit over the capacity as it is stored; by `set_network_variables`, for a share
+  or a replay factor that leaves a block less than the unit as it is stored
+  (`NetworkVariables::set`); and where the capacity is derived (`derive_cpu`, reached
+  from `init`, `set_specs` and `set_network_variables`), which holds for a stored row no
+  setter wrote. The replay factor has one setter, `set_network_variables`. A unit of
+  exactly the capacity is taken: one unit fits a block. NOTHING IS CORRECTED QUIETLY: the
+  limit is counted as it was, and a setting that would leave no unit in a block fails
+  the transaction that asks for it, which keeps nothing. Before the refusal each was
+  taken. A unit already stored over the capacity is not looked for where the limit is
+  counted: no chain exists that has one;
+- `Total storage allocation must not exceed available server storage`: as before, the
+  objective and the subjective storage allotment that `set_network_variables` is handed
+  are together more than the server's storage; now also two allotments whose sum passes
+  64 bits, which wrapped and was taken as the small figure left. And the same sum where
+  `set_specs` holds the server's storage to what is allotted (`Storage space cannot be
+  decreased below what has already been allocated to the network`): a stored sum that
+  passes 64 bits is refused in those words, where it wrapped and was read as small;
+- `Block replay factor must be greater than 0` (NEW): `set_network_variables` refuses a
+  factor of 0. Both of a block's capacities are divided by the factor. Before the refusal
+  the transaction that set 0 failed by that division, in no words of the service, and
+  nothing of it was kept. (A stored factor of 0 that no setter wrote still fails that
+  way, where the capacities are derived.)
+
+KNOWN, AND NOT MENDED HERE: two settings still fail the transaction that derives the
+capacities by a division by zero, in no words of the service, and keep nothing of it.
+One is a stored replay factor of 0 that no setter wrote, just above. The other is
+`setMaxProds` of the producers' service, which takes 0 (read in its Rust build): a
+block's bandwidth is divided by the most producers there may be, so with 0 there
+`set_specs` and `set_network_variables` fail until it is set again. Neither stops a
+block's start or any other transaction: the capacities a block's start divides by are
+the stored ones.
+
+The rate is set as that service's other prices are, by the service's own account: the
+action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
+is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`, 80, which the service's `init`
+writes. THAT FIGURE IS THE PRICE RECOMMENDED TO THE OWNER, NOT A SETTLED ONE, AND IT MAY
+CHANGE; the constant's own comment says it is set again after the weights of a run's count
+change. (80 ps is what a unit took in the costliest standard checker on the slower of the
+two measured hosts BEFORE THE WEIGHTS, 4.1: 0.080 ns. Under the weights the same unit
+measured 0.058 ns there, and a checker's count is 1.3 to 2.9 times what it was: THE FIGURE
+IS NOT MOVED HERE, and is the owner's to set again.) At that rate the whole default limit,
+stated, is billed
+as 343.6 ms, and the one figure a signer by count states for a check (50,000,000) as 4 ms.
+No page and no plugin sets the rate: the action is all there is.
+
+BUILT, and what holds it:
+
+1. The arithmetic: the library's test
+   `stated_proof_gas_is_billed_as_time_rounded_up_and_clamped` (native; every expected
+   figure written out).
+2. `Transact`, THE RUST BUILD (`service-rs/src/state.rs`, `stated_proof_gas`; the stored
+   module of the node's tests rebuilt): the node's tests
+   `transact_hands_the_billing_service_the_gas_a_transaction_states` (the stated budget in
+   units, equal to the node's own figure for it; two budgets for the same check give two
+   figures, each above what the run drew; 0 with no claim),
+   `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` (the record put
+   by the test, both transactions in a later block) and
+   `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
+   (the pair changed in the block by a service's put of the row, which the node holds to
+   G1 to G6; the transaction that makes the put and a second one after it in that block
+   are billed under the pair before, and one that names that block, a block later, under
+   the changed pair) (`rust/node/psinode-native/tests/system_services.rs`). Their chain
+   has resource monitoring on and, at `vserver`, a module that takes every call and does
+   nothing; the arguments are read from the transaction's trace. They show nothing of
+   what a billing service does with the argument.
+3. `VirtualServer` (one build, in Rust: `packages/system/VirtualServer/service`): the
+   third argument, the rate's field and its action, and the service's view in the library
+   (`rust/psibase/src/services/virtual_server.rs`). Its tests are the package's
+   (`service/src/tests/proof_gas.rs`):
+   `stated_proof_gas_is_billed_as_cpu_time_at_the_rate_kept`,
+   `the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing` and
+   `a_time_over_the_largest_the_service_bills_fails_the_transaction` (2^64 - 1 units: at
+   499 ps a unit the charge reaches the payer, at 500 it fails for its size); and, of the
+   arithmetic the billed time goes through, with no proof gas in them,
+   `the_time_billed_in_a_block_never_wraps` and `a_billable_unit_of_0_is_refused`; and, of
+   the settings the capacities are derived from (`service/src/tests/network_settings.rs`),
+   `the_systems_share_of_the_second_leaves_a_block_cpu_time` (the setter),
+   `a_stored_share_no_setter_wrote_fails_where_the_capacity_is_derived` (a row the test
+   writes in the chain's state directly, then `set_specs`),
+   `allotments_whose_sum_passes_64_bits_are_over_the_servers_storage` (both roads),
+   `a_replay_factor_of_0_is_refused`, the three of the least CPU capacity on a chain
+   that bills: `at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again`
+   (ON THE CLOCK, and meant to be: red with `transaction timed out` on a machine where one
+   of its transactions takes longer than the least capacity; it prints the times the
+   service was told),
+   `a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived` and
+   `after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run`, and the three
+   of the CPU billable unit against the capacity, on a chain that bills, each reading
+   from a billed transaction's trace the time limit the service gave it:
+   `a_cpu_unit_over_the_block_cpu_capacity_is_refused_by_its_setter`,
+   `a_cpu_capacity_under_the_billable_unit_is_refused_where_it_is_set` (the replay
+   factor, then the share) and
+   `a_stored_capacity_under_the_billable_unit_fails_where_it_is_derived`; and, of the sums
+   of money that pass 64 bits (`service/src/tests/price_sums.rs`),
+   `a_disk_price_that_passes_64_bits_is_refused_not_told_as_the_largest_number` and
+   `the_fees_of_one_transaction_that_pass_64_bits_fail_it_and_nothing_is_kept`; and, of a
+   redemption the books cannot carry (`service/src/tests/redeem_held.rs`),
+   `a_redemption_the_books_cannot_carry_is_held_back_and_shows`,
+   `an_excess_claim_that_cannot_return_to_the_curve_stays_and_the_free_goes_through` and
+   `a_redemption_is_held_back_exactly_where_a_figure_could_not_move` (the look itself,
+   figure by figure, and the row's shape).
+   WHAT RAN, AND WHERE. These twenty ran, all green, at `871d60a41d`, the last commit
+   that changes the package, on one arm64 Mac: the tester built from this tree in its
+   release build, services under wasmtime, the tests run as the package's own
+   (`cargo psibase test`). THE CHAIN OF THOSE RUNS RAN THE RUST BUILD OF `Transact`, NOT
+   THE C++ BUILD THAT IS IN THE PACKAGES. Its packages were a set built on Linux at an
+   earlier commit, with `VirtualServer` and `TestStorage` built from this tree in
+   their place; and in a copy of that set the Rust build of `Transact` (the stored
+   module of the node's tests) was put where the set's own was, because the set's C++
+   `Transact` calls `useCpuSys` with two arguments and this service takes three. Nine
+   of the twenty were seen red there before they were green, each as it was predicted:
+   `the_systems_share_of_the_second_leaves_a_block_cpu_time`,
+   `a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived`
+   and `after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run` (of the
+   least capacity; not the one on the clock), the three of the billable
+   unit and two of the held redemption, each at the commit that holds the test without
+   the change it tests; and the third of the held redemption by a fault planted in the
+   look and taken out again. THE OTHER ELEVEN WERE NOT SEEN RED BY ANY RUN: they were
+   written where the package's tests could not run. NOT SHOWN BY THESE RUNS: anything
+   on x86-64 Linux, or against a set built whole from this tree. Of the package's other
+   tests only the 22 of `service/src/tests/disk.rs` and the test of a named reserve in
+   `chain.rs` ran at that commit, green, in the same way. The other refusals of the first
+   list above have no test of their own. The first three call `useCpuSys` AS `transact`
+   THEMSELVES, with a third argument that is not 0, for the reason below; so they do not
+   show that a real transaction with a claim is billed on a packaged chain. The library's
+   own `services::virtual_server::verify_schema` holds the view to the packaged service,
+   and fails against any set built before this change (`the number of fields differs
+   (2 / 3)`): it too waits for such a set.
+
+NOT BUILT: THE C++ BUILD OF `Transact`, WHICH IS THE ONE IN THE PACKAGES
+(`packages/system/Transact/src/Transact.cpp`; the Rust build is in no package and runs as
+the stored module of the Rust node's test only). It passes 0 for the third argument: it
+bills no proof gas yet. So on a chain booted from the packages no transaction is billed
+for its proofs, whatever it states. THAT A REAL TRANSACTION WITH A CLAIM IS BILLED ON A
+PACKAGED CHAIN IS NOT BUILT UNTIL THE C++ TRANSACT READS THE BUDGET. What it needs is its
+own reading of the budget, with what the C++ library has already (`psibase/claims.hpp`:
+`namedBlock`, `claim_gas::inForce`, `claim_gas::gas`): the claim gas record read from
+`native` (this build reads it nowhere yet: its `signingHead` answers the default pair,
+4.2), the pair in force at the block the transaction names, the gas of its `claimBudget`
+under that pair's limit, 0 with no claim; and a test of its own that holds the argument,
+as the tests of item 2 hold the Rust build's.
+
+THE THIRD ARGUMENT COULD NOT BE ADDED IN THE RUST BUILDS ALONE. `VirtualServer` has one
+build, but in C++ there is the header that declares its actions for C++ callers
+(`service/cpp/include/services/system/VirtualServer.hpp`), and two checks hold the actions
+of the Rust service and that header to each other:
+
+- the C++ test `VirtualServer-test` (`CHECK_SCHEMA(VirtualServer)`) compares the actions
+  of the built service with the header's: an action more, an action less, or other
+  parameter types fail it;
+- `libraries/psibase/common/tests/rust-twins.json` is written from the C++ declarations
+  (the C++ test that writes it fails when the file is not what they give), and the
+  library's test `rust_views_name_parameters_as_the_implementation_does` holds the
+  parameter names of each Rust view to that file.
+
+So the third parameter of `useCpuSys` and the new action `cpu_proof_rate` are one change
+in these places, all of them changed together:
+
+- the Rust service: the two actions (`service/src/lib.rs`) and the rate's field and
+  setter (`service/src/tables.rs`, `service/src/tables/rate_limit_pricing.rs`);
+- the service's own tests that call `useCpuSys` (`service/src/tests/chain.rs` and
+  `service/src/tests/differential.rs`, which hand 0 now; `proof_gas.rs` is new);
+- the service's view in the library (`rust/psibase/src/services/virtual_server.rs`);
+- the Rust `Transact`'s own call (`packages/system/Transact/service-rs/src/state.rs`),
+  which goes through that view, and the stored module built from it;
+- the header: the two declarations and their two lines of the reflection list;
+- the twin file: the line of `vserver`;
+- the call in `Transact.cpp`, which hands as many arguments as the header declares.
+
+THE C++ LINES OF THIS CHANGE WERE WRITTEN AND NOT COMPILED WHERE THEY WERE WRITTEN: the
+header's two declarations and two reflection lines, the one call in `Transact.cpp` (a
+zero of the parameter's type, with a line that says this build bills no proof gas yet),
+and the twin file's line, edited by hand in its generator's form. Nothing else in C++ was
+changed. What holds them, none of it run there: the build of `Transact`, the C++ test
+`VirtualServer-test`, and the C++ test that writes the twin file, which must leave the
+file as it is.
 
 ### 4.8 Tests
 
@@ -5927,10 +6715,10 @@ BUILT, what a signer states (4.1, "The numbers"). The library:
     verifier, each refused with its text; a number for the default verifier of every
     type of key; by a key, the number of the default verifier of its type, and bytes
     that are no key refused; the needs of several verifiers in their order; the budget,
-    which is the smallest that covers them; 10 BLS claims within the default limit and
-    11 not.
-4a''. `the_default_limit_holds_this_many_claims_of_each_verifier` (the same file): 536 by
-    `verify-k1`, 306 by `verify-r1`, 10 by `verify-bls`, 32 by `verify-384`, each with its
+    which is the smallest that covers them; 3 BLS claims within the default limit and
+    4 not.
+4a''. `the_default_limit_holds_this_many_claims_of_each_verifier` (the same file): 226 by
+    `verify-k1`, 114 by `verify-r1`, 3 by `verify-bls`, 25 by `verify-384`, each with its
     `setup`, and one more of each is beyond the whole limit. (Seen failing with the needs
     of before the pages: 318 for R1.)
 4a'. `every_need_is_made_by_the_one_rule_from_its_measured_figure` (the same file): the
@@ -6329,7 +7117,35 @@ pages of an instance not drawn, made with and grown by).
     With the queue alone asking first: one call there for that transaction. With the
     failure of the question made the transaction's verdict: answered as a refusal of
     the transaction.)
-26. Not built: that an accepted transaction's whole stated gas reaches `useCpuSys` (4.7).
+26. `transact_hands_the_billing_service_the_gas_a_transaction_states`,
+    `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` and
+    `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
+    (4.7): an accepted transaction's whole stated gas reaches `useCpuSys` FROM THE RUST
+    BUILD OF `Transact`, on a chain with resource monitoring on and a module at `vserver`
+    that takes every call and does nothing; the third holds the pair it is stated under in
+    the block that changes the pair. (Seen failing with the service handing two arguments;
+    with the header's 16 bits handed as they are; with 0 handed; and, the second test and
+    the third, with the gas worked out under the record's current pair whatever block is
+    named.) NOT BUILT: the same from the C++ build of `Transact`, the one in the packages,
+    which hands 0.
+
+THE BILLING SERVICE'S PACKAGE TESTS, AND WHAT A RUN OF THEM ON A BUILT SET OF PACKAGES
+SHOULD SHOW (none ran where it was written: 4.7, item 3). At a tree before the tests of
+the disk invariant were mended (`code_over_count`, in the service's tests/chain.rs), 29
+tests fail, by one cause: the node counts code stored after the boot at the larger of its
+length and 4 times what it inflates to, and the tests' scan counted the stored row. SEEN,
+in a run on a set of packages built from such a tree: the 29 failing, and for one of them
+(`free`) its difference, -270,509, at tests/disk.rs:385 there. BY READING: 28 of the 29
+install TestStorage (18 in tests/disk.rs, 7 in tests/disk_market.rs, 3 in
+tests/storage.rs) and fail at that line with that figure, which is its one module's; the
+29th, `invites`, installs Invite and Credentials and fails at its last check ("end of
+invites", the assert at tests/chain.rs:1403 there) with -12,010,755. THAT FIGURE IS
+COMPUTED, from the ten modules those two packages and what they need store in that set,
+AND WAS NOT READ FROM A RUN. From the mend on, the 29 are to pass.
+The name of the action `cpu_proof_rate` (4.7) was checked for a clash with another
+method's number by the tree's Python codec alone: it packs to 458511655904772096, reads
+back as itself and is no hash name. The checker of the four ports
+(`tools/methods/README.md`) was NOT RUN.
 
 BUILT, G6 in the node (4.2):
 
@@ -6400,18 +7216,27 @@ list):
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
       both for every code, under each of its four rules. It is what the rule rests on
       where it says neither, and it fails if admission ever admits one.
-    - `admission_for_a_claim_follows_the_vectors`: the 50 modules of
+    - `admission_for_a_claim_follows_the_vectors`: the 71 modules of
       `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
       refused in the file's words as the file says of it. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
       each verdict from the numbers of `claims.md`, so it is a reading of the rule that
       is not the Rust node program's. Each of f32, f64 and v128 as a parameter, a
-      result, a local, a global and the result of a block (15); the operator at each end
+      result, a local, a global, the result of a block, of a loop and of an `if`, the
+      type of a `select` that states one, and a parameter of a function type that no
+      function has (27: in each of the last four the type is written nowhere else in the
+      module, and the module holds no operator of the rule); the operator at each end
       of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
       (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
-      number is written in two bytes; 0xFE 3 and 0xFE 16; and a module of integers alone
-      with a value type in each of the five places. The test names every case that
-      differs, and fails on a line of the file that it cannot read.
+      number is written in two bytes; 0xFE 3 and 0xFE 16; a module of integers alone with
+      an integer type as a parameter, a result, a local, a global and the result of a
+      block; each of i32 and i64 in each of the other four places (8, accepted: the
+      modules of the refused types in those places with the type alone changed, so what is
+      refused there is the type that is written and not the place); and a module whose
+      custom section `target_features` names `simd128` and that holds no vector operator
+      and no vector type, which is accepted (`claims.md`, section 7: the section is not
+      read). The test names every case that differs, and fails on a line of the file that
+      it cannot read.
 
     (Seen failing: the first five with the rule not built, each finding nothing. With
     one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
@@ -6419,7 +7244,17 @@ list):
     shared memory: the last. The test of the vectors: with no file; and, in one run,
     with 0xA7 among the rule's numbers, with the words of one case of the file changed
     and with the verdict of another turned round: it named those cases, four of them,
-    the module of integers alone being one, which holds 0xA7.)
+    the module of integers alone being one, which holds 0xA7. And with the rule made to
+    see no type: it named all 27 cases of a type, the 12 of the four places that were
+    added later among them. And with admission made to refuse a module whose
+    `target_features` names `simd128`: it named that one case and no other. And with
+    the rule made to refuse whatever type is written in one of the last four places, a
+    run for each place (a loop that states a type; an `if` that does; a `select` that
+    does; a parameter of any function type after the first): each run named the two
+    accepted cases of its place, of i32 and of i64, and no refused case. The last two
+    runs failed `the_first_found_is_said_and_code_with_none_is_admitted` as well, whose
+    module of integers has such a `select` and a second function type; of the tests of
+    this item the file's cases alone hold a loop or an `if` that gives an integer.)
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -6445,7 +7280,11 @@ list):
 NOT SHOWN by a test: a vector operator or an atomic one for each of their numbers (the
 rule is of the prefix, and fourteen and eight of them are run); the three checkers of
 this chain that the node's tests store no module of, under the rule (`claims.md`,
-section 7: read, not run).
+section 7: `VerifyFalcon` and `VerifyMlDsa` read, and run by hand: admitted; `VerifyBr1`
+as it is built today REFUSED, at the type of the three v128 locals the C++ compiler put
+into one function of it, which is read before any operator; the 78 vector operators it put
+in would be refused too, gofractally/psibase#3410. CORRECTED: this said "read, not run" of
+all three, which was wrong of `VerifyBr1`: another file had been read for it).
 
 BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase#3399):
 
@@ -6521,7 +7360,7 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 50 of them by their bytes, for that program's test to
+  `vectors/claim-code.json` has 71 of them by their bytes, for that program's test to
   read as the Rust one does: every module of the file is admitted as code, and is then
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
@@ -6555,20 +7394,23 @@ step, from this text and the vector files:
   | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
 
   The Rust library's four figures, from which what a signer states is made (4.1, "The
-  numbers"), are older than both columns: they were measured while every operator
-  counted 1, on the modules as they were stored then (5,051,522, 9,488,520, 299,540,819
-  and 96,333,284). The first weights fitted under what a signer states from them, by
-  the 30% of the rule. These do not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
-  NOW PASSES IS REFUSED (`a run is over the budget`), on every node that counts, until
-  the figure is measured again under these weights: every transaction the Rust
-  library's signers sign for `verify-k1` (they state 7,000,000; the node draws
-  13,464,847 with the page), `verify-r1` (13,000,000; 27,984,226) or `verify-bls`
-  (390,000,000; 867,199,969). For `verify-384` what they state (131,000,000) still
-  covers the module of one page that the node's tests store (128,192,902), by 2%, and
-  not a module of 17 pages (132,192,902). Two tests of the Rust node program are red
-  until the figures follow:
+  numbers"), WERE older than both columns: they were measured while every operator
+  counted 1, on the modules as they were stored then (5,301,522, 9,738,520, 299,790,819
+  and 100,583,284: the largest counts of then, 5,051,522, 9,488,520, 299,540,819 and
+  96,333,284, each with its pages). The first weights fitted under what a signer stated
+  from them, by
+  the 30% of the rule. These did not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
+  PASSES IS REFUSED (`a run is over the budget`), on every node that counts. THE
+  FIGURES HAVE FOLLOWED: the library records the right column with the one page of each
+  (the node draws 13,464,847, 27,984,226, 867,199,969 and 128,192,902), and its signers
+  state 18,000,000, 36,500,000, 1,127,500,000 and 167,000,000 (4.1, "The numbers", 1).
+  The two tests of the Rust node program that were red until then pass:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
-  and `what_the_stored_checkers_use`. The one figure that the C++ library's signers
+  and `what_the_stored_checkers_use`. A SIGNER BUILT WITH THE FIGURES OF BEFORE IS STILL
+  REFUSED for `verify-k1` (it states 7,000,000), `verify-r1` (13,000,000) and
+  `verify-bls` (390,000,000). What it states for `verify-384` (131,000,000) covers the
+  module of one page that the node's tests store, by 2%, and not a module of 17 pages
+  (132,192,902). The one figure that the C++ library's signers
   and the browser's library state for every check (`signatureCheck`,
   `SIGNATURE_CHECK_GAS`: 50,000,000) still covers a check by `verify-k1` (by the rule a
   signer would state 18,000,000) and by `verify-r1` (36,500,000, so what that figure
@@ -6643,7 +7485,18 @@ step, from this text and the vector files:
   of the six recorded lines that were set by hand to the Rust admission's word (4.3,
   "Where limits are held"). Until then those six lines are confirmed by nothing of the
   C++ side;
-- `Transact` and `VirtualServer` (4.7);
+- `Transact::signingHead` (4.2, "The head a signer reads"): the C++ build reads the row
+  (no row: the default record) and answers the pair in force for the block its answer
+  names, chosen after the block is, as the Rust build does. The tester's test
+  `a_test_signs_under_the_pair_its_chain_wrote` then compares the pairs of the two heads
+  and signs for the chain's own answer (4.1, "Who asks the table"). The door for a
+  sign-in (`RTransact`, 3.5) needs no change of its own for it: it takes its pair from
+  this answer, and with the row read a sign-in is held to the pair in force for the
+  block the node's answer names, which is what a signer who asked that node was told;
+- `Transact` (4.7): the C++ build reads the budget and hands `useCpuSys` the gas the
+  transaction states, where it hands 0 now, with a test of its own that holds the argument.
+  (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
+  declares the third parameter and the rate's action already);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
@@ -6653,6 +7506,25 @@ step, from this text and the vector files:
   (`signatureCheck`) where they are to state the need of each claim's verifier: the four
   figures of 4.1 and the one rule that makes a need of each (13/10 of the figure, up to a
   multiple of 500,000), so that both libraries state the same.
+
+- COMPILED CODE STORED BEFORE THE RULE OF WHAT CODE NAMED BY ITS ID MAY HOLD IS KEPT OUT
+  (the first bullet of this list is the rule). A module found in a store of compiled code
+  is loaded without being judged again, so a store filled before the rule can hand a node
+  the compiled code of a module the rule refuses. The Rust node program keeps it out by a
+  number in the key of everything it stores, moved where what is admitted changes
+  (`ARTIFACT_REVISION` of `rust/node/psizam/src/engine/config.rs`: 2 with the rule). NOT
+  BUILT in the native node program written in C++: where it builds the rule, it is to
+  move the part of its own key that says what it admits, or begin with an empty store, so
+  that nothing compiled before the rule is loaded after it.
+- `verify-br1` AS THE C++ SERVICES BUILD IT TODAY IS REFUSED BY THAT RULE (`claims.md`,
+  section 7): the module holds three locals of the type v128 and 78 vector operators, the
+  compiler's own, because the C++ build of services asks for vector instructions. It is
+  refused at the type of the locals, which is read before any operator; the operators
+  would be refused too. THE RULE IS UNCHANGED; the build stops asking for them
+  (gofractally/psibase#3410). So with the rule built, the native node program written in
+  C++ refuses every claim that names `verify-br1` from a set of packages built before that
+  change, as the Rust node program does: that is the rule and no fault of it, and a check
+  by `verify-br1` under the rule needs the module built after the change.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

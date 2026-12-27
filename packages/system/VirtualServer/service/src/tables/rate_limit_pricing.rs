@@ -1,12 +1,11 @@
+use crate::adjuster::Adjuster;
 use crate::math_utils::*;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
-use psibase::services::diff_adjust::Wrapper as DiffAdjust;
-use psibase::services::nft::Wrapper as Nft;
 use psibase::*;
 
-// In DiffAdjust, we use the discrete compounding equation to relate total change to a rate of change
-//   over some interval.
+// The price adjuster (`adjuster.rs`) uses the discrete compounding equation to relate total change
+//   to a rate of change over some interval.
 //   ```
 //   F = (1 + r)^t
 //   ```
@@ -40,7 +39,38 @@ pub fn time_to_rate_ppm(t: u32) -> u32 {
     (LN2_PPM + t / 2) / t
 }
 
-fn create_diff_adjust(doubling_time_sec: u32, halving_time_sec: u32) -> u32 {
+/// THE LONGEST DOUBLING OR HALVING TIME THERE IS, in seconds: 1,386,294,
+/// some 16 days. It is the longest `time_to_rate_ppm` still makes a rate
+/// of 1 part per million from, and any longer makes 0. A price with a
+/// rate of 0 for its fall, once risen, stays where it is for good, and
+/// one with a rate of 0 for its rise never answers congestion: so every
+/// setter of such a time refuses a longer one (`too_long`), and the
+/// lowest rate there is on a chain is 1 part per million
+/// (gofractally/psibase#3403). The bound on the rounds of a fall rests
+/// on that (`Adjuster::apply_decrease`).
+///
+/// (A rate is a whole number of parts per million, so the steps are
+/// coarse up here: every time from 462,099 seconds to this one makes the
+/// same 1, which doubles or halves a price in some 8 days whatever was
+/// asked.)
+pub const LONGEST_RATE_TIME_SEC: u32 = 2 * LN2_PPM;
+
+/// The words a setter refuses a doubling or halving time with where it
+/// is longer than the longest there is; nothing: it is not. `name` is
+/// the setting as the setter calls it, and `never` what the price would
+/// never do at the rate such a time makes (`raise the price`).
+pub fn too_long(name: &str, never: &str, seconds: u32) -> Option<String> {
+    (seconds > LONGEST_RATE_TIME_SEC).then(|| {
+        format!(
+            "{name} must be at most {LONGEST_RATE_TIME_SEC} seconds: \
+             a longer one would never {never}"
+        )
+    })
+}
+
+/// The adjuster of a price as `init` makes it, from `now`: the price at 1,
+/// which is also its floor, and windows of a second.
+fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec) -> Adjuster {
     const DEFAULT_INITIAL_DIFFICULTY: u64 = 1;
     const DEFAULT_FLOOR_DIFFICULTY: u64 = DEFAULT_INITIAL_DIFFICULTY;
     const DEFAULT_WINDOW_SECONDS: u32 = 1;
@@ -49,7 +79,7 @@ fn create_diff_adjust(doubling_time_sec: u32, halving_time_sec: u32) -> u32 {
     const DEFAULT_TARGET_MIN: u32 = 45_0000;
     const DEFAULT_TARGET_MAX: u32 = 55_0000;
 
-    let diff_adjust_id = DiffAdjust::call().create(
+    Adjuster::new(
         DEFAULT_INITIAL_DIFFICULTY,
         DEFAULT_WINDOW_SECONDS,
         DEFAULT_TARGET_MIN,
@@ -57,19 +87,20 @@ fn create_diff_adjust(doubling_time_sec: u32, halving_time_sec: u32) -> u32 {
         DEFAULT_FLOOR_DIFFICULTY,
         time_to_rate_ppm(doubling_time_sec),
         time_to_rate_ppm(halving_time_sec),
-    );
-    Nft::call().debit(diff_adjust_id, "".into());
-    diff_adjust_id
+        now,
+    )
+    .unwrap_or_else(|words| abort_message(words))
 }
 
 // Updates avg_usage with an exponentially-weighted average, then zeroes out current_usage.
-// Increments the specified diff_adjust by the amount of the average usage in PPM (of total capacity).
+// Counts the average usage, in PPM of total capacity, into the adjuster, as of `now`.
 fn update_average_usage(
     avg_usage: &mut u64,
     last_block_usage: &mut u64,
     num_blocks_to_average: u8,
     capacity: u64,
-    diff_adjust_id: u32,
+    adjuster: &mut Adjuster,
+    now: TimePointSec,
 ) -> (u32, u64) {
     let n = num_blocks_to_average as u128;
 
@@ -77,18 +108,22 @@ fn update_average_usage(
     //   avg = α * sample + (1 − α) * avg_prev
     // Setting α = 1/N and multiplying through by N to keep everything in integer arithmetic:
     //   avg = (sample + (N − 1) * avg_prev) / N
+    // (In 128 bits, and nothing is dropped where it is narrowed: `n` is at
+    // least 1, the setters and `init` giving no 0, and at most 255, so the
+    // sum is under 2^72 and the quotient is at most the larger of the two
+    // 64-bit figures it is the mean of.)
     *avg_usage = ((*last_block_usage as u128 + (n - 1) * *avg_usage as u128) / n) as u64;
 
     let ppm = ratio_to_ppm(*avg_usage, capacity);
 
-    // We need to clamp this to fit in u32 which is a DiffAdjust constraint.
+    // We need to clamp this to fit in u32, which is what the adjuster counts use in.
     // This clamps it at u32 max, which means that if the usage is more than 4,294x over capacity,
     //   then we lose the real multiple.
     let ppm = ppm.min(u32::MAX as u128) as u32;
 
-    // (The controller answers its value before it takes this figure in:
+    // (The adjuster answers its value before it takes this figure in:
     // the price the block before was charged at.)
-    let price = DiffAdjust::call().increment(diff_adjust_id, ppm);
+    let price = adjuster.increment(ppm, now);
 
     *last_block_usage = 0;
 
@@ -111,16 +146,18 @@ impl RateLimitPricing {
         doubling_time_sec: u32,
         halving_time_sec: u32,
         billable_unit: u64,
+        proof_ps_per_unit: u64,
     ) {
         let row = RateLimitPricing {
             resource_id: resource.as_id(),
             num_blocks_to_average,
             avg_usage: 0,
             current_usage: 0,
-            diff_adjust_id: create_diff_adjust(doubling_time_sec, halving_time_sec),
+            adjuster: new_adjuster(doubling_time_sec, halving_time_sec, crate::db::block_time()),
             doubling_time_sec,
             halving_time_sec,
             billable_unit,
+            proof_ps_per_unit,
         };
         crate::db::write::<RateLimitPricingTable, _>()
             .put(&row)
@@ -138,8 +175,9 @@ impl RateLimitPricing {
     /// write of this service's whose size changes (the node reports such a
     /// write through `useDiskSys`, which updates pricing rows: that nested
     /// update would be overwritten here).
-    /// `consume` and `new_block` call `diff-adj` in that span, as `update`
-    /// did between its own read and write: `diff-adj` does not call back.
+    /// (`consume`, `new_block` and the setters call no service in that
+    /// span: the price's adjuster is in the row, and the block's time is
+    /// read from the node.)
     fn save(&self) {
         crate::db::write::<RateLimitPricingTable, _>()
             .put(self)
@@ -166,10 +204,20 @@ impl RateLimitPricing {
         self.save();
     }
 
+    /// `amount` joins the block's use, and its price is returned: the
+    /// amount in billable units, rounded up, at the price of now.
+    ///
+    /// THE BLOCK'S USE IS A SUM THAT NEVER WRAPS: an amount that would
+    /// take it past 64 bits fails the transaction (`CPU usage of the
+    /// block overflow`, `Net usage of the block overflow`), as a price
+    /// that does not fit 64 bits does (`CPU usage overflow`, `Net usage
+    /// overflow`).
     pub fn consume(&mut self, amount: u64) -> u64 {
         let resource = self.resource();
 
-        self.current_usage += amount;
+        self.current_usage = self.current_usage.checked_add(amount).unwrap_or_else(|| {
+            abort_message(&format!("{} usage of the block overflow", resource.name()))
+        });
         let price = self.price();
         let billable_unit = self.billable_unit;
         self.save();
@@ -182,9 +230,10 @@ impl RateLimitPricing {
             .expect(&format!("{} usage overflow", resource.name()))
     }
 
-    /// Once a block, at its start. Returns the block before's use, in
-    /// parts per million of the capacity, and the price it was charged at.
-    pub fn new_block(&mut self) -> (u32, u64) {
+    /// Once a block, at its start; `now` is the block's time. Returns the
+    /// block before's use, in parts per million of the capacity, and the
+    /// price it was charged at.
+    pub fn new_block(&mut self, now: TimePointSec) -> (u32, u64) {
         let resource = self.resource();
 
         let last_block = update_average_usage(
@@ -192,18 +241,22 @@ impl RateLimitPricing {
             &mut self.current_usage,
             self.num_blocks_to_average,
             capacity(resource),
-            self.diff_adjust_id,
+            &mut self.adjuster,
+            now,
         );
         self.save();
 
         last_block
     }
 
+    /// The price of a billable unit now: the adjuster's value at the time
+    /// of the block this run is in (one read of the node's status row, no
+    /// call). The row is not changed.
     pub fn price(&self) -> u64 {
-        DiffAdjust::call().get_diff(self.diff_adjust_id)
+        self.adjuster.value(crate::db::block_time())
     }
 
-    pub fn set_thresholds(&self, idle_ppm: u32, congested_ppm: u32) {
+    pub fn set_thresholds(&mut self, idle_ppm: u32, congested_ppm: u32) {
         assert!(
             idle_ppm < congested_ppm,
             "idle ppm must be less than congested ppm",
@@ -214,7 +267,10 @@ impl RateLimitPricing {
             "congested ppm must be less than 100%",
         );
 
-        DiffAdjust::call().set_targets(self.diff_adjust_id, idle_ppm, congested_ppm);
+        self.adjuster
+            .set_targets(idle_ppm, congested_ppm, crate::db::block_time())
+            .unwrap_or_else(|words| abort_message(words));
+        self.save();
     }
 
     pub fn set_change_rates(&mut self, doubling_time_sec: u32, halving_time_sec: u32) {
@@ -223,25 +279,45 @@ impl RateLimitPricing {
             "doubling time must be greater than 0",
         );
         assert!(halving_time_sec > 0, "halving time must be greater than 0");
+        for (name, never, seconds) in [
+            ("doubling time", "raise the price", doubling_time_sec),
+            ("halving time", "lower the price", halving_time_sec),
+        ] {
+            if let Some(words) = too_long(name, never, seconds) {
+                abort_message(&words);
+            }
+        }
 
         self.doubling_time_sec = doubling_time_sec;
         self.halving_time_sec = halving_time_sec;
+        self.adjuster
+            .set_ppm(
+                time_to_rate_ppm(doubling_time_sec),
+                time_to_rate_ppm(halving_time_sec),
+                crate::db::block_time(),
+            )
+            .unwrap_or_else(|words| abort_message(words));
         self.save();
-
-        DiffAdjust::call().set_ppm(
-            self.diff_adjust_id,
-            time_to_rate_ppm(doubling_time_sec),
-            time_to_rate_ppm(halving_time_sec),
-        );
     }
 
+    /// The unit use is rounded up to and priced in. NEVER 0: it divides
+    /// (`consume`, `get_cpu_cost`, `get_net_cost`, `cpu_limit`, the units
+    /// a query says are available), and `init` writes none that is 0.
+    /// (The unit of CPU is also never more than a block's CPU capacity:
+    /// `cpu_min_unit` holds it to that before it comes here.)
     pub fn set_billable_unit(&mut self, unit: u64) {
+        assert!(unit > 0, "Billable unit must be greater than 0");
         self.billable_unit = unit;
         self.save();
     }
 
     pub fn get_billable_unit(&self) -> u64 {
         self.billable_unit
+    }
+
+    pub fn set_proof_ps_per_unit(&mut self, ps_per_unit: u64) {
+        self.proof_ps_per_unit = ps_per_unit;
+        self.save();
     }
 
     pub fn is_full(&self) -> bool {
@@ -270,7 +346,7 @@ impl RateLimitPricing {
 
     /// The threshold percentages below/above which the price will decrease/increase
     pub fn thresholds(&self) -> Thresholds {
-        let (target_min, target_max) = DiffAdjust::call().get_targets(self.diff_adjust_id);
+        let (target_min, target_max) = self.adjuster.targets();
         Thresholds {
             idle_pct: ppm_to_pct(target_min as u64).to_string(),
             congested_pct: ppm_to_pct(target_max as u64).to_string(),

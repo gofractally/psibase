@@ -693,8 +693,8 @@ budget does not depend on a machine's speed. A run of a checker counts:
   | Operator | Weight |
   |---|---|
   | `else`, `end` (they mark where a block, a loop, an `if` or a function ends) | 0 |
-  | a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
-  | a store of any width and kind, the same | 16 |
+  | a load of any width and kind: of an integer, a float or a vector, and the 7 atomic loads (`i32.atomic.load` to `i64.atomic.load32_u`) | 16 |
+  | a store of any width and kind: the same, and the 7 atomic stores (`i32.atomic.store` to `i64.atomic.store32`) | 16 |
   | an integer `div` or `rem`, of 32 or 64 bits, signed or not | 4 |
   | an integer `popcnt`, of 32 or 64 bits (the vector operator `i8x16.popcnt` is 1) | 4 |
   | `call` (and `return_call`) | 64 |
@@ -712,11 +712,25 @@ budget does not depend on a machine's speed. A run of a checker counts:
   | `memory.fill` | 128 |
 
   `nop`, `drop`, `block`, `loop`, `return`, `unreachable` and `br` are operators like any
-  other, at 1; `loop` is one each time it is entered from above and not each turn. A
-  weight is not what its operator usually costs a node: it is set so that no code found
-  takes more than a nanosecond for a counted unit on either of two reference hosts, and
-  so follows the costliest use of the operator (`claims-build.md`, 4.1, "The weights",
-  which has the measurements and says what the bound rests on);
+  other, at 1; `loop` is one each time it is entered from above and not each turn. AT 1
+  AS WELL, named here because a checker's code may hold each of them and a reader could
+  look for it in the table: `select`, with a type and without; `memory.size` (where
+  `memory.grow` is 32); `table.get`, `table.set`, `table.size` and `table.fill` (its
+  elements are counted besides, below); `ref.null`, `ref.is_null` and `ref.func`;
+  `data.drop` (where `elem.drop` is 8); and the wide arithmetic, `i64.add128`,
+  `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19 to 22). OF THE ATOMIC
+  OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16: the 49 that read, change and write
+  (those with `rmw` in their names, the 7 `cmpxchg` among them), `memory.atomic.wait32`,
+  `memory.atomic.wait64`, `memory.atomic.notify` and `atomic.fence` are at 1. No checker's
+  code holds any atomic operator, weighed or not: every operator of the prefix 0xFE is
+  refused in code named by its id (below). (The engine knows 35 atomic operators more, of
+  globals (9), of tables (4), of structs (11) and of arrays (11), and its table has each
+  at 1. Admission admits none of them in any code, a service's or a claim's, so no run
+  counts one: they are no part of this rule.) A weight is not what its operator usually
+  costs a node: it is set so that no code found takes more than a nanosecond for a counted
+  unit on either of two reference hosts, and so follows the costliest use of the operator
+  (`claims-build.md`, 4.1, "The weights", which has the measurements and says what the
+  bound rests on);
 - 1 more for each function of its module that begins to run, whether the module called it
   (`call`, `call_indirect`) or the node entered it;
 - 1 more for each byte of a `memory.fill`, `memory.copy` or `memory.init`;
@@ -752,6 +766,15 @@ these, reachable or not:
 - any operator of the prefix 0xFD (the vectors, the relaxed ones among them) or of the
   prefix 0xFE (the atomic ones).
 
+THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS. What a module says of itself
+is not read: the custom section `target_features`, in which a toolchain lists the
+features a module was built to use, refuses nothing, like every custom section but the
+branch hints (which admission reads for their form, and this rule not at all). So a
+module whose list names `simd128` and that holds no vector operator and no vector type
+is admitted. A linker writes the name where any part it linked was built with the
+feature on, whether or not an instruction of it is left, and an implementation that
+went by the list would part from this one on such a module.
+
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
 may store such code and run it as a service; what is refused is running it by its id. The
@@ -760,23 +783,49 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 50 modules by their bytes, each
-admitted as code, and what the rule says of each: the three types in each of five places,
-the operators at the ends of each range above and those just outside them, two of each
-prefix, and a module of integers alone.) With this rule nothing that code named by its id
-may hold can tell the engine's float profiles apart (section 6). A shared memory needs no
-word here: it is in no code at all, a claim's or another's, and nor is a global or a
-memory that a module imports; admission refuses them wherever code is stored or loaded.
+between nodes, the refusal is. (`vectors/claim-code.json`: 71 modules by their bytes, each
+admitted as code, and what the rule says of each: the three types in each of nine places
+(a parameter, a result, a local, a global, the result of a block, of a loop and of an
+`if`, the type of a `select` that states one, a parameter of a function type that no
+function has), the operators at the ends of each range above and those just outside them,
+two of each prefix, a module of integers alone (an integer type as a parameter, a result,
+a local, a global and the result of a block), each of i32 and i64 in each of the other
+four places, admitted, and a module whose feature list names `simd128` and that holds no
+vector operator and no vector type, which is admitted.) With this rule nothing that code
+named by its id may hold can tell the engine's float profiles apart (section 6). A shared
+memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
+global or a memory that a module imports; admission refuses them wherever code is stored
+or loaded.
 The table is of every operator the engine knows, so it has entries that no counted run
-reaches: the loads and the stores of floats and of vectors and the atomic ones at 16,
-the tail calls and the calls through a reference at 64 (code named by its id has neither),
-like `i8x16.popcnt` at 1, are there for the table to be whole.
+reaches: the loads and the stores of floats and of vectors and the 7 atomic loads and
+the 7 atomic stores at 16, the tail calls and the calls through a reference at 64 (code
+named by its id has neither), like `i8x16.popcnt` and every other atomic operator at 1,
+are there for the table to be whole.
 
 Of this chain's own checkers, the four whose modules are stored with the node's tests
 (`VerifyK1`, `VerifyR1`, `VerifyBls`, `VerifyP384`) are run under the rule by those
-tests. The modules of the other three, as their packages build them (`VerifyBr1`,
-`VerifyFalcon`, `VerifyMlDsa`), were read for it by their disassembly, every operator and
-every type: they hold none of it, and were not run under the rule here.
+tests. Of the other three, the modules of `VerifyFalcon` and `VerifyMlDsa`, as their
+packages build them, hold none of it (read by their disassembly, every operator and every
+type) and were run under the rule by hand, by the node's measuring test of the checkers
+given their modules: admitted, and their checks answered as their cases say.
+
+`VerifyBr1` IS REFUSED UNDER THE RULE AS IT IS BUILT TODAY. Its module as the packages of
+a Linux build hold it (`verify-br1`, 46,173 bytes) names the vector feature (`simd128`)
+and holds 78 vector operators, and three locals of the type v128 in one function. None is
+written in its source: the C++ build of services asks the compiler for vector
+instructions, and the compiler made these, most of them for copies
+(`v128.store` 24, `v128.load` 16, `v128.const` 10, `i32x4.extract_lane` 9,
+`i32x4.replace_lane` 6, `i32x4.add` 4, `i32x4.splat` and `i8x16.shuffle` 2 each, and one
+each of `v128.load32_zero`, `v128.and`, `i32x4.shr_u`, `i16x8.extend_low_i8x16_u` and
+`i32x4.extend_low_i16x8_u`). It holds no float and no atomic operator. A node with the
+rule refuses it where its code is admitted for a claim, before anything of it runs: AT THE
+TYPE OF THOSE LOCALS, which is read before any operator (`the type v128: a claim's code
+may hold none`); the 78 operators would be refused too. THE RULE IS UNCHANGED, and no
+vector operator is admitted: the C++ build of services stops asking for vector
+instructions (gofractally/psibase#3410), and until a set of packages is built so,
+`verify-br1` cannot check a claim on a node with the rule. (CORRECTED: this paragraph said
+before that the modules of all three had been read and held none of it. Of `VerifyBr1`
+that was wrong: another file had been read for it.)
 
 The count begins with the first operator the checker's code executes for the claim, and
 holds everything it executes: the function its start section names, its `start` export,
@@ -824,16 +873,18 @@ instance of a checker ready:
   each run what the runs before it left, and the first that cannot end in it refuses the
   transaction. So what a transaction's proofs cost a node is within what the transaction
   states.
-- Accepted, the sender is billed `gas`, the whole stated amount, as a second processor
-  resource. State what the proofs need, not more.
+- Accepted, the sender is billed `gas`, the whole stated amount, as processor time at the
+  billing service's rate for a unit. State what the proofs need, not more.
 
 `L` and `setup` are settings of the chain. A transaction is held to the pair in force at the
 block it names, which is the pair its signer read: the node keeps the current pair, the
 previous one and the number of the block where they changed. They may change again only once
 the last change is 1,048,576 blocks back, so that no transaction can name a block under a
 pair the node has forgotten; while the current and the previous pair are equal (a chain that
-never changed them) nothing can be forgotten and they may change in any block. A sign-in is
-held to the current pair.
+never changed them) nothing can be forgotten and they may change in any block. A sign-in
+names no block and is never in one, so no rule between nodes holds it: the node that checks
+it holds it to the pair its own signing head (section 8) carries at that moment, which is the
+pair a signer who asked that node was told.
 (`vectors/claim-gas.json`: the patterns, the pair in force, the change rule, the sums.)
 
 What the lines above leave open, as step 4 writes it out (`claims-build.md`, "Step 4", has
@@ -882,10 +933,11 @@ each point with its exact refusal texts and says what of it is built):
 - A run is over where it used more than `gas - n * setup`: exactly, although the engine does
   not stop a run at the operator that passes a limit. It looks at the gas left where a
   function begins, at the head of each turn of a loop and after a bulk operator (a fill, a
-  copy or an init, of memory or of a table; not a grow), and stops a run that has by then
-  used as much as it was given, or more. So the node gives a run its limit and 1 more, and
-  the run is over exactly where the engine stopped it for gas, or a charge of the node was
-  more than it had left, or it ended with nothing left.
+  copy or an init, of memory or of a table, whose size is not a constant of at most 128;
+  not a grow), and stops a run that has by then used as much as it was given, or more. So
+  the node gives a run its limit and 1 more, and the run is over exactly where the engine
+  stopped it for gas, or a charge of the node was more than it had left, or it ended with
+  nothing left.
 - A run that goes over its limit and then fails by a trap, before the engine has looked
   again, is refused with the trap's text and not with the budget's. It is refused either
   way, and the text of a refusal is no rule between nodes.
@@ -912,14 +964,18 @@ each point with its exact refusal texts and says what of it is built):
   writes: it has a claim, and its own claims are accepted under both, or it fails and the
   write with it. Under the pair it writes its runs are not made again: each is counted as
   what it used, with the new `setup` for each checker it called and the new quarter of it
-  for each page its instances held, against the same `claimBudget` under the new `L`. So whoever changes the pair has shown, in the same
-  transaction, that the same signers can change it again; a transaction with no claim
-  shows nothing, and changes no pair. A chain whose pair none of its signers can meet has
-  no way out and is given none: this rule is what keeps a chain from getting there.
+  for each page its instances held, against the same `claimBudget` under the new `L`. So
+  whoever changes the pair has shown, in the same transaction, that the same signers can
+  change it again; a transaction with no claim shows nothing, and changes no pair. A chain
+  whose pair none of its signers can meet has no way out and is given none: this rule is
+  what keeps a chain from getting there.
   (BUILT in the Rust node, which asks it at the put. `table.changedBy` of the same file.)
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
   processor time. What a unit of gas costs is the billing service's rule.
+  (BUILT in the Rust builds of both services. The C++ build of Transact, the one in the
+  packages, hands 0, so a chain booted from the packages bills nothing for proofs yet:
+  `claims-build.md`, 4.7.)
 
 ## 8. What a signer does, in order
 
@@ -964,8 +1020,12 @@ SigningHead   1 byte    66: the size of the members that follow (the record may 
 67 bytes, `application/octet-stream`. The node names the newest final block while its record
 still holds it (the head is less than 128 blocks past it), otherwise the head itself, with
 `isFinal` 0 unless the head is that final block: a signature for a block that is not final is
-no signature on a fork without it. The service Transact answers it (action `signingHead`) from
-the status row and the record; the cases `headNamed` of the vector file pin which block.
+no signature on a fork without it. The service Transact answers it (action `signingHead`): the
+block from the status row and the record of recent blocks (the cases `headNamed` of the vector
+file pin which block), and the pair from the claim gas record (native table 32), the one in
+force for the block the answer names (section 7). That is the Rust build of Transact. The C++
+build, the one in the packages, does not read the claim gas record yet and answers the default
+pair whatever the chain's row holds (`claims-build.md`, 4.2).
 It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` only.
 
 ## 9. Fixed, and what may still move
@@ -1032,13 +1092,17 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 50 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 71 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
-node's code: a third reading of the rules. Both nodes' tests and the browser library read the
+node's code: a third reading of the rules. The script is held to its five files by its own
+check, `python3 -I vectors/claim_vectors.py --check`: it writes nothing, makes the five in
+memory, compares each byte for byte with the file beside it, names every one that differs
+and ends with status 1 where there is one. It is run by hand, with the checks of a commit:
+no test and no build runs it. Both nodes' tests and the browser library read the
 files (the last, which states no rule, is read by the tests of the tools' compressor only:
 `rust/psibase_code_c/tests/c_interface.rs`). `claim-gas-unit.json` alone is written by the
 Rust node's engine crate, from counts made by hand: it is the engine's count, which no third

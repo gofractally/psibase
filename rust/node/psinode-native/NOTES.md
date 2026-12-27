@@ -454,9 +454,11 @@ abandoned section). Which head that is: the run is posted, and a thread of
 the run queue executes it on the head the node has when it takes the run
 (`RunQueue.cpp`, `WasmThreadPool::Impl::run`; here
 `run_queue::RunQueue::run_one`), which can be a block after the head the
-capture read before it pushed. Every such trace holds the block it ran in
+capture read before it pushed. Every such trace held the block it ran in
 (`virtual-server::useNetSys` → `diff-adj::getQDiff` →
-`transact::currentBlock`), so one block's difference is a trace difference.
+`transact::currentBlock`: the road of a price before the adjuster moved into
+billing, which now reads the block's time from the status row and calls no
+service for it), so one block's difference was a trace difference.
 The capture records the head before the push and after the answer; the
 replay compares on the first and, if that differs, on each later one up to
 the second, and reports how many were equal on a later head (first seen on

@@ -1931,8 +1931,10 @@ fn measure_what_a_counted_unit_buys() {
         prepare: fn(&mut [u8]),
         rounds: u64,
     }
-    // A function `run` that makes `rounds` rounds of `body`: 6 units a
-    // round beside the body's (the loop, and the five of its counter).
+    // A function `run` that makes `rounds` rounds of `body`: 8 units a
+    // round beside the body's (the four that count the rounds down and the
+    // `br_if` at its weight of 4; the `loop` counts once, where it is
+    // entered).
     let run = |locals: &str, before: &str, body: &str, after: &str, rounds: u64| {
         format!(
             r#"(func (export "run") (local $n i32) {locals}
@@ -2680,6 +2682,53 @@ fn measure_what_a_counted_unit_buys() {
             )
         )
     };
+    // The wide multiplication takes two values and gives two, so a line
+    // of them needs no operator between: each multiplies the two halves
+    // the last gave and waits for both. A unit a multiplication, and 12 a
+    // round beside (the loop's 8, the two halves fetched and kept). The
+    // halves run to nothing within the first round, so the row is of a
+    // multiplication of nothing by nothing; `wide_kept` is the same
+    // operator on values that stay.
+    let wide = |operator: &str, line: usize, rounds: u64| {
+        format!(
+            r#"(module
+                 (global $other (mut i64) (i64.const 0x9e3779b97f4a7c15))
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $low i64) (local $high i64)",
+                "(local.set $low (global.get $other)) (local.set $high (global.get $other))",
+                &format!(
+                    "(local.get $low) (local.get $high) {} (local.set $high) (local.set $low)",
+                    format!("{operator} ").repeat(line)
+                ),
+                "(global.set $out (i64.xor (local.get $low) (local.get $high)))",
+                rounds
+            )
+        )
+    };
+    // The wide multiplication by a number that stays, 64 times over, its
+    // two halves made one for the next (`i64.xor`): 3 units a
+    // multiplication, each waiting for the last, on values that do not
+    // run to nothing.
+    let wide_kept = |operator: &str, rounds: u64| {
+        format!(
+            r#"(module
+                 (global $other (mut i64) (i64.const 0x9e3779b97f4a7c15))
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $v i64) (local $other i64)",
+                "(local.set $other (global.get $other)) (local.set $v (global.get $other))",
+                &format!(
+                    "(local.get $v) {} (local.set $v)",
+                    format!("(local.get $other) {operator} i64.xor ").repeat(64)
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
     // A function with `locals` locals of 8 bytes that it does not use,
     // called 16 times a round: what its frame costs a call. (Parameters
     // and locals together are held to `max_function_locals`; a local of a
@@ -3243,6 +3292,34 @@ fn measure_what_a_counted_unit_buys() {
         row(
             "i64.mul, each waiting for the last, 64 a round",
             waiting("i64.mul", 200_000),
+            DEFAULT_PAGES,
+            nothing,
+            200_000,
+        ),
+        row(
+            "i64.mul_wide_u, each of the two halves the last gave, 1024 a round",
+            wide("i64.mul_wide_u", 1024, 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+        row(
+            "i64.mul_wide_s, each of the two halves the last gave, 1024 a round",
+            wide("i64.mul_wide_s", 1024, 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+        row(
+            "i64.mul_wide_u by a number that stays, its halves made one, 64 a round",
+            wide_kept("i64.mul_wide_u", 200_000),
+            DEFAULT_PAGES,
+            nothing,
+            200_000,
+        ),
+        row(
+            "i64.mul_wide_s by a number that stays, its halves made one, 64 a round",
+            wide_kept("i64.mul_wide_s", 200_000),
             DEFAULT_PAGES,
             nothing,
             200_000,

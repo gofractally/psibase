@@ -29,6 +29,8 @@ I32, I64, F32, F64, V128 = 0x7F, 0x7E, 0x7D, 0x7C, 0x7B
 
 # The value types that code named by its id holds nowhere a value type is written.
 REFUSED_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
+# The two integer types, in which the rule finds nothing wherever they are written.
+INTEGER_TYPES = {I32: "i32", I64: "i64"}
 
 # The one-byte operators of floats: the loads, the stores, the constants, the comparisons, the
 # arithmetic, and the conversions from a float and to one (0xA7, 0xAC and 0xAD between them
@@ -103,6 +105,7 @@ def said_of(held):
 # ---------------------------------------------------------------------------------------------
 
 UNREACHABLE = b"\x00"
+ELSE = b"\x05"
 END = b"\x0b"
 DROP = b"\x1a"
 
@@ -132,10 +135,27 @@ def module(*sections):
     return b"\x00asm" + bytes([1, 0, 0, 0]) + b"".join(sections)
 
 
+def name(text):
+    """A name: its length and its bytes."""
+    return leb(len(text)) + text.encode("ascii")
+
+
+def features_section(*features):
+    """The custom section `target_features`, in which a toolchain lists the features the
+    module was built to use: each as `+` and its name."""
+    return section(0, name("target_features") + vector([b"+" + name(f) for f in features]))
+
+
+def types_section(*types):
+    """Function types, each given as its parameters and its results."""
+    return section(1, vector([b"\x60" + vector([bytes([t]) for t in parameters])
+                              + vector([bytes([t]) for t in results])
+                              for parameters, results in types]))
+
+
 def type_section(parameters, results):
     """One function type."""
-    return section(1, vector([b"\x60" + vector([bytes([t]) for t in parameters])
-                              + vector([bytes([t]) for t in results])]))
+    return types_section((parameters, results))
 
 
 # One function, of type 0.
@@ -191,6 +211,32 @@ PLACES = [
                       code_section([], UNREACHABLE + bytes([0x02, t]) + UNREACHABLE + END + DROP)),
      lambda t: [("operator", UNREACHABLE), ("operator", b"\x02"), ("operator", UNREACHABLE),
                 ("operator", END), ("operator", DROP)]),
+    # (the same with a loop in place of the block)
+    ("the result of a loop",
+     lambda t: module(type_section([], []), ONE_FUNCTION,
+                      code_section([], UNREACHABLE + bytes([0x03, t]) + UNREACHABLE + END + DROP)),
+     lambda t: [("operator", UNREACHABLE), ("operator", b"\x03"), ("operator", UNREACHABLE),
+                ("operator", END), ("operator", DROP)]),
+    # (`unreachable`, an `if` that gives the type and whose two arms each hold `unreachable`,
+    # `drop`: an `if` that gives a value has an `else`)
+    ("the result of an if",
+     lambda t: module(type_section([], []), ONE_FUNCTION,
+                      code_section([], UNREACHABLE + bytes([0x04, t]) + UNREACHABLE + ELSE
+                                   + UNREACHABLE + END + DROP)),
+     lambda t: [("operator", UNREACHABLE), ("operator", b"\x04"), ("operator", UNREACHABLE),
+                ("operator", ELSE), ("operator", UNREACHABLE), ("operator", END),
+                ("operator", DROP)]),
+    # (`unreachable`, a `select` that states its one type, `drop`: the type is written
+    # nowhere else in the module, and no operator of the module is one of the rule's)
+    ("the type of a select that states one",
+     lambda t: module(type_section([], []), ONE_FUNCTION,
+                      code_section([], UNREACHABLE + bytes([0x1C, 1, t]) + DROP)),
+     lambda t: [("operator", UNREACHABLE), ("operator", b"\x1c"), ("operator", DROP)]),
+    # (two function types: the first takes and gives nothing and is the one function's; the
+    # second takes the type, and nothing of the module names it)
+    ("a parameter of a function type that no function has",
+     lambda t: module(types_section(([], []), ([t], [])), ONE_FUNCTION, code_section([], b"")),
+     lambda t: []),
 ]
 
 # A load or a store is written with its alignment and its offset, a constant with its value.
@@ -242,7 +288,7 @@ def cases():
             entry["text"] = said
         out.append(entry)
 
-    # Each of the three types in each of five places.
+    # Each of the three types in each of nine places.
     for value_type in (F32, F64, V128):
         for place, built, besides in PLACES:
             case("the type %s as %s" % (REFUSED_TYPES[value_type], place), built(value_type),
@@ -283,7 +329,8 @@ def cases():
         case("the operator 0xfe %d (%s)" % (number, name), around(operator),
              [("operator", operator)])
 
-    # A module with none of it, which has a value type in each of the five places:
+    # A module with none of it, which has an integer type in each of five of the nine
+    # places: as a parameter, a result, a local, a global and the result of a block:
     #
     #   (module
     #     (type (func (param i32 i64) (result i64)))
@@ -308,7 +355,8 @@ def cases():
         bytes([0x24, 0]),    # global.set 0
         bytes([0x23, 0]),    # global.get 0
     ]
-    case("no float, no vector and no atomic operator: integers in each of the five places",
+    case("no float, no vector and no atomic operator: integers as a parameter, a result, "
+         "a local, a global and the result of a block",
          module(type_section([I32, I64], [I64]), ONE_FUNCTION, ONE_MEMORY,
                 section(6, vector([bytes([I64, 0x01]) + ZERO[I64] + END])),
                 code_section([I32], b"".join(operators))),
@@ -316,6 +364,31 @@ def cases():
          [("type", I32), ("type", I64), ("type", I64), ("type", I64),
           ("operator", ZERO[I64]), ("type", I32), ("type", I64)]
          + [("operator", operator) for operator in operators])
+
+    # THE INTEGER TYPES IN THE OTHER FOUR PLACES, where the module above has no type: each
+    # of i32 and i64 as the result of a loop, the result of an `if`, the type of a `select`
+    # that states one, and a parameter of a function type that no function has. Each module
+    # is the one of a refused type in the same place with the type alone changed, so what
+    # is refused there is the type that is written and not the place.
+    others = [place for place in PLACES if place[0] in (
+        "the result of a loop", "the result of an if",
+        "the type of a select that states one",
+        "a parameter of a function type that no function has")]
+    assert len(others) == 4
+    for value_type in (I32, I64):
+        for place, built, besides in others:
+            case("the type %s as %s" % (INTEGER_TYPES[value_type], place), built(value_type),
+                 [("type", value_type)] + besides(value_type))
+
+    # THE RULE GOES BY WHAT A MODULE HOLDS, NOT BY WHAT IT SAYS IT MAY USE. A module whose
+    # custom section `target_features` names `simd128`, and that holds no vector operator
+    # and no vector type anywhere: one function of no parameter, no result, no local and no
+    # operator. (A toolchain writes the name where any part it linked was built with the
+    # feature on, whether or not an instruction of it is left.) The section is not read.
+    case("a feature list that names simd128 and no vector operator or type anywhere",
+         module(type_section([], []), ONE_FUNCTION, code_section([], b""),
+                features_section("simd128")),
+         [])
     return out
 
 
@@ -332,7 +405,8 @@ WHAT = (
     "and under code version 0, so a refusal is this rule's. The text says the first thing found "
     "in the order a module is read (its types, its globals, the locals of every function, then "
     "the operators of every function); it is the Rust node program's and no rule between "
-    "nodes, the refusal is. One value, with every case on a line of its own."
+    "nodes, the refusal is. A custom section is not read: what a module's `target_features` "
+    "names refuses nothing. One value, with every case on a line of its own."
 )
 
 

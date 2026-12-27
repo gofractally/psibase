@@ -9,7 +9,10 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Accrual {
-    pub fee: u64,
+    /// What the transaction's charges for the resource come to. (A sum of
+    /// 64-bit costs, in 128 bits: it cannot wrap. `billing::reconcile`
+    /// narrows what the fee receiver is owed.)
+    pub fee: u128,
 }
 
 thread_local! {
@@ -31,7 +34,9 @@ pub fn consume(
         psibase::abort_message("System user consumes rate-limited resources!");
     }
     balance_cache::charge_rate(token, resource, user, sub, cost);
-    with_cache(&STATE, |m| m.entry(resource).or_default().fee += cost);
+    with_cache(&STATE, |m| {
+        m.entry(resource).or_default().fee += cost as u128
+    });
 }
 
 pub fn drain() -> Vec<(ResourceType, Accrual)> {
