@@ -1513,7 +1513,8 @@ const pushedByFirst = [];
  * THE SIGN OF A TOKEN THE NODE PASSED OVER: what the node puts into the header `WWW-Authenticate` of its answer to a
  * request whose token it did not take (packages/local/XHttp/src/XHttp.cpp, `passedOverHeader` and `passedOverValue`;
  * where the answer has a challenge of its own the node adds this one to it). Of an answer's headers the walk reads
- * WHETHER THIS IS THERE, and writes nothing else of any header.
+ * WHETHER THIS IS THERE, and writes nothing else of any header. (Of the walk's ONE request of its own across hosts,
+ * `acrossHostsSaid`, it says a little more, by kind and never by value: see there.)
  */
 const PASSED_OVER = 'Bearer error="invalid_token"';
 /** The cookie that says who is billed for a request (the same file): its NAME. The walk looks whether it is there, and never writes its value. */
@@ -1564,7 +1565,8 @@ const markOfFirst = async () => {
  * The answers from one mark's count to another's (to the last one, where no second is given), as a told line: those
  * with status 401, how many and each in its order with whether it carried the sign; and those that carried the sign
  * with another status, how many and each in its order with its status. One that came several times running is
- * written once, with how often.
+ * written once, with how often. The answer to the walk's own request across hosts (`own`, set by `acrossHostsSaid`)
+ * is left out: these are the answers to what the pages asked.
  */
 const answersSaid = (from, to = answersOfFirst.length) => {
     const inRuns = (list) => {
@@ -1575,7 +1577,7 @@ const answersSaid = (from, to = answersOfFirst.length) => {
         }
         return `${list.length}${runs.length ? ` (${runs.map((run) => `${run.what}${run.times > 1 ? `, ${run.times} times running` : ""}`).join("; ")})` : ""}`;
     };
-    const these = answersOfFirst.slice(from, to);
+    const these = answersOfFirst.slice(from, to).filter((one) => !one.own);
     const refused = these.filter((one) => one.status === 401).map((one) => `${one.what} ${one.sign ? "with the sign" : "without the sign"}`);
     const passedOver = these.filter((one) => one.status !== 401 && one.sign).map((one) => `${one.what} answered ${one.status}`);
     return `with status 401, ${inRuns(refused)}; with the sign and another status, ${inRuns(passedOver)}`;
@@ -1600,6 +1602,101 @@ const callsFailedSaid = (log) => {
 };
 /** A told line, printed as it is found: a step that cannot go on after it loses nothing told before. */
 const tell = (line) => console.log(`     told: ${line}`);
+/**
+ * ACROSS HOSTS, TOLD AND HELD BY NOTHING: whether a PAGE of the supervisor's is handed the node's sign of a token it
+ * passed over (`PASSED_OVER`, in the header `WWW-Authenticate`) on an answer from ANOTHER host of the network. From
+ * `page`, which stands at a page of the supervisor's, ONE request is made as a page makes it: a GET of
+ * /common/chainid with the browser's own cookies and past its cache (the walk hands it no token and no header), at
+ * Home's host where the first browser holds a session cookie there, else at the wallet's. Gives the told line, which
+ * begins with `when`:
+ *   - WHAT THE NODE ANSWERED, by the browser library's reading of the wire: its status, with or without the sign;
+ *     whether the request carried a cookie header and whether the answer set a cookie (that one is there; never a
+ *     value); and how the answer stands for a page of another origin, by kind and never by value: whom its
+ *     Access-Control-Allow-Origin names, whether its Access-Control-Allow-Credentials says true, and whether its
+ *     Access-Control-Expose-Headers names WWW-Authenticate (the node adds that name where it adds the sign:
+ *     packages/local/XHttp/src/XHttp.cpp `signPassedOver`). Where the library heard no answer, that is said, with
+ *     the browser's own word for the request's end where it has one: an answer the browser keeps from a page of
+ *     another origin is not given to the library either, and what the node answered is then not told.
+ *   - WHAT THE PAGE WAS HANDED: `read: <the sign's words>` where the page's own reading of the header has the sign;
+ *     `not readable by the page` where the wire had the sign and the page was handed no reply (its request ended in
+ *     an error, whose name is said) or a reply without it; `no sign on the reply` where the wire had none.
+ *   - whose session cookie that host has after the request.
+ * The answer is marked `own`, and `answersSaid` leaves it out of a step's count of the node's answers (one that came
+ * later than it was waited for, 3 s from the end of the page's request, is not marked, and is said as not heard).
+ * NOTHING HERE ENDS A STEP: what could not be done is said as that.
+ */
+const acrossHostsSaid = async (page, when) => {
+    const begun = `ACROSS HOSTS, ${when}, the walk's own request (held by nothing, and left out of the count of the node's answers)`;
+    try {
+        const host = (await sessionSub(c, "home")) ? "home" : (await sessionSub(c, wallet)) ? wallet : "";
+        if (!host) return `${begun}: NOT MADE: the first browser holds a session cookie neither at Home's host nor at the wallet's`;
+        const whose = await sessionSub(c, host);
+        const address = `${S}://${host}.${root}/common/chainid`;
+        const origin = new URL(page.url()).origin;
+        const made = `${begun}: from the supervisor's page at ${placeSaid(page.url())} a GET of ${host}/common/chainid, as a page makes it, with the browser's own cookies and past its cache; that host had ${whose}'s session cookie`;
+        const mark = answersOfFirst.length;
+        /** `promise`, waited for `ms` at the most: null where it has not come by then. */
+        const within = (promise, ms) => {
+            let bound;
+            return Promise.race([promise, new Promise((over) => (bound = setTimeout(() => over(null), ms)))]).finally(() => clearTimeout(bound));
+        };
+        const heard = page.waitForResponse((answer) => answer.url() === address && answer.request().method() === "GET", { timeout: 15000 }).catch(() => null);
+        // (The browser's own word for a request it ended itself, where it did.)
+        const ended = page.waitForEvent("requestfailed", { predicate: (request) => request.url() === address, timeout: 15000 }).then(
+            (request) => request.failure()?.errorText ?? "",
+            () => "",
+        );
+        const handed = await page.evaluate(async (to) => {
+            try {
+                const reply = await fetch(to, { credentials: "include", cache: "no-store" });
+                return { status: reply.status, sign: reply.headers.get("www-authenticate") };
+            } catch (err) {
+                return { failed: String(err?.name ?? "an error") };
+            }
+        }, address);
+        // (The answer on the wire: there at once where the page was handed a reply; 3 s more where its request ended in an error.)
+        const answer = await within(heard, 3000);
+        const mine = answersOfFirst.slice(mark).find((one) => one.what === `GET ${host}/common/chainid`);
+        if (mine) mine.own = true;
+        // WHAT THE NODE ANSWERED, on the wire. `signed`: with the sign; null where no answer was heard. (An answer that
+        // the browser itself keeps from the page, for being of another origin, is not given to the library either.)
+        let signed = null;
+        let wire = "";
+        if (!answer) {
+            const browserSaid = await within(ended, 1000);
+            wire = `NO ANSWER OF THE NODE TO IT WAS HEARD by the browser library within 3 s of the end of the page's request${browserSaid ? `, and the browser's own word for the request's end is ${browserSaid.slice(0, 80)}` : ""}: an answer the browser keeps from a page of another origin is not given to the library either, so whether the node answered, and with what, is not told here`;
+        } else {
+            const got = await answer.allHeaders().catch(() => answer.headers());
+            const sent = await answer
+                .request()
+                .allHeaders()
+                .catch(() => null);
+            signed = (got["www-authenticate"] ?? "").includes(PASSED_OVER);
+            const [allow, credentials, exposed] = [got["access-control-allow-origin"], got["access-control-allow-credentials"], got["access-control-expose-headers"]];
+            const allowSaid = allow === undefined ? "is not there" : allow.trim() === origin ? "names this page's origin" : allow.trim() === "*" ? "is *" : "names another origin";
+            const credentialsSaid = credentials === undefined ? "is not there" : credentials.trim().toLowerCase() === "true" ? "says true" : "says something else";
+            const exposedSaid = exposed === undefined ? "is not there" : exposed.split(/[,\n]/).some((name) => name.trim().toLowerCase() === "www-authenticate") ? "names WWW-Authenticate" : "is there and does not name WWW-Authenticate";
+            wire = `THE NODE ANSWERED ${answer.status()} ${signed ? "with the sign" : "without the sign"}; ${!sent ? "the request's headers could not be read" : "cookie" in sent ? "the request carried a cookie header" : "the request carried no cookie header"}; the answer ${"set-cookie" in got ? "set a cookie" : "set no cookie"}; for a page of another origin its Access-Control-Allow-Origin ${allowSaid}, its Access-Control-Allow-Credentials ${credentialsSaid}, and its Access-Control-Expose-Headers ${exposedSaid}`;
+        }
+        // WHAT THE PAGE WAS HANDED.
+        const reads = !handed.failed && (handed.sign ?? "").includes(PASSED_OVER);
+        const pageSaid = handed.failed ? `THE PAGE WAS HANDED NO REPLY: its request ended in ${handed.failed}` : `THE PAGE WAS HANDED THE REPLY, status ${handed.status}`;
+        const verdict = reads
+            ? `read: ${PASSED_OVER}`
+            : signed
+              ? `not readable by the page (${handed.failed ? "it was handed no reply at all" : handed.sign ? "it reads a header of that name, which has not the sign" : "it was handed the reply, and no header of that name with it"})`
+              : signed === false
+                ? `no sign on the reply${!handed.failed && handed.sign ? " (the page reads a header of that name, which has not the sign)" : ""}`
+                : handed.failed
+                  ? "not readable by the page (it was handed no reply at all; whether the node's answer had the sign was not heard)"
+                  : "not told by this run (the page was handed a reply in which it reads no sign, and the library heard no answer to say whether it had one)";
+        const after = (await sessionSub(c, host)) ?? "nobody";
+        return `${made}. ${wire}. ${pageSaid}. THE HEADER WWW-Authenticate OF THAT REPLY, FOR THE PAGE: ${verdict}. AFTER IT that host has ${after}'s session cookie`;
+    } catch (err) {
+        // (Of what could not be done: its first line, with nothing an address asks.)
+        return `${begun}: COULD NOT BE TOLD: ${String(err?.message ?? err).split("\n")[0].replace(/\?\S*/g, "").slice(0, 240)}`;
+    }
+};
 await step(c, `THE FIRST BROWSER IS SIGNED OUT by the other device's "Sign out other devices": Home's address of the wallet's Send page is typed into its tab, a fresh load. The tab is taken to the sign-in page with nobody's press and stands there 20 s later; that page shows its first screen with ${C}'s name filled in, the sentence that ${C}'s keys were replaced on another device, and "Log in"; and the wallet's Send form does not come in those 20 s. What the tab went by and what the sign-in page's address asks are told as found`, async (tab) => {
     c.context.on("request", (r) => {
         if (r.method() === "POST" && new URL(r.url()).pathname.endsWith("/push_transaction")) pushedByFirst.push(new URL(r.url()).host.split(".")[0]);
@@ -2032,6 +2129,11 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
 //   another status; at the step's start, at the press and at the first reading, whether this browser holds the
 //   cookie named `__Secure-VISITOR` (that it is there; never its value); and the console's lines that say a call
 //   failed, by the call's name alone.
+//   AND ONE LINE BEFORE THE PRESS, of the walk's own request across hosts (`acrossHostsSaid`): from this page of the
+//   supervisor's a GET with the browser's own cookies to another host of the network where this browser holds a
+//   session cookie (Home's, where the road left one), and whether THE PAGE is handed the header `WWW-Authenticate`
+//   of the answer: "read: <the sign's words>", "not readable by the page" or "no sign on the reply". The walk hands
+//   that request no token; its answer is not among the answers counted above.
 // ONE STEP MORE IS IN THIS BROWSER, the log-in told after this one, which holds nothing. NO STEP AFTER THAT LEANS ON
 // THIS BROWSER: they are in ${A}'s, which nobody signed out.
 /** How long the sign-in page is given to show its first screen after "Sign out of this browser". */
@@ -2046,6 +2148,10 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
     check(before.length === 1 && xOf(before[0].id) !== xOf(now.key), `the first browser's vault keeps ${JSON.stringify(before)}`);
     await page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
     await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+    // (TOLD HERE, BEFORE THE PRESS, and held by nothing: whether this page of the supervisor's is handed the node's
+    // sign of a token it passed over on an answer from ANOTHER host where this browser holds a session cookie. The
+    // walk's own request, `acrossHostsSaid`; its answer is not in the counts of the node's answers below.)
+    tell(await acrossHostsSaid(page, `BEFORE THE PRESS of "Sign out of this browser"`));
     const press = page.locator("#btn-forget");
     const pressSays = (await press.innerText()).replace(/\s+/g, " ").trim();
     /** How often the console has said that the plugins' forgetting of an account failed, and that the node answered them 401. */
