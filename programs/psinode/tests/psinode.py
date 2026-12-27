@@ -902,12 +902,37 @@ class API:
         return {'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence)), 'flags': flags | API.SEQUENCED,
                 'refBlockIndex': head['refBlockIndex'], 'claimBudget': 0}
 
-    def get_producers(self):
-        '''Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.'''
-        def flatten(producers):
-            return [p['name'] for p in producers]
-        result = self.graphql('producers', 'query { producers { name } nextProducers { name } }')
-        return (flatten(result['producers']), flatten(result['nextProducers']))
+    def get_producers(self, token=None):
+        '''
+        Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.
+
+        The producers' query service answers only an account that is
+        signed in. `token` is the login token of any account
+        (services.Transact.login). Without one this signs in as the
+        account that made the head block, which on a test chain is an
+        open account (auth-any) whatever its block key, and keeps the
+        token for the next call; a token that is refused is replaced once.
+        A chain whose producers' accounts answer to keys needs `token`.
+
+        The query is GraphQL text to the service's `/graphql`, which
+        `http` answers for a service that publishes a pql schema.
+        '''
+        def ask(token):
+            network = self.graphql('producers', '{ network { producers { account } pending { producers { account } } } }', token=token)['network']
+            seats = lambda consensus: [seat['account'] for seat in consensus['producers']]
+            return (seats(network), seats(network['pending']) if network['pending'] else [])
+        if token is not None:
+            return ask(token)
+        kept = getattr(self, '_producers_reader', None)
+        if kept is not None:
+            try:
+                return ask(kept)
+            except (GraphQLError, requests.exceptions.HTTPError):
+                self._producers_reader = None
+        # (services imports this module: imported here, when it is used)
+        from services import Transact
+        self._producers_reader = Transact(self).login(self.get_block_header()['producer'])
+        return ask(self._producers_reader)
 
     def get_block_header(self, num=-1):
         '''Returns the header for a given blocknum. A negative num will return blocks from the end of the chain. -1 is the head block.'''
