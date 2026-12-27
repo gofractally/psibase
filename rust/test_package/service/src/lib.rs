@@ -45,7 +45,9 @@ pub mod tables {
 }
 
 // Recursive, so that an action can call the service it runs in: the handles
-// kept for a dispatch are shared with a nested one (gofractally/psibase#2366).
+// kept for a dispatch are shared with a nested one (gofractally/psibase#2366),
+// and so are the handles of the service's own range, which are kept for the
+// whole transaction (gofractally/psibase#3345).
 #[psibase::service(tables = "tables", recursive = true)]
 #[allow(non_snake_case)]
 mod service {
@@ -278,7 +280,8 @@ fn a_table_opened_in_a_nested_call(chain: psibase::Chain) -> Result<(), psibase:
 }
 
 // Two actions of one transaction run in the same instance, one dispatch
-// after the other: the second opens its tables anew.
+// after the other: the second finds the handle of the service's own range
+// kept (gofractally/psibase#3345), and the db service is asked once.
 #[psibase::test_case(packages("TestPackage"))]
 fn a_table_opened_by_two_actions_of_a_transaction(
     chain: psibase::Chain,
@@ -301,7 +304,7 @@ fn a_table_opened_by_two_actions_of_a_transaction(
         })
         .ok()?;
     chain.start_block();
-    assert_eq!(tx_db_opens(&trace), 2);
+    assert_eq!(tx_db_opens(&trace), 1);
     assert_eq!(
         Wrapper::push(&chain).backward(300, true, 309).get()?,
         (300..310).rev().collect::<Vec<u32>>()
