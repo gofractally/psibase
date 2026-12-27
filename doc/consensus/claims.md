@@ -766,14 +766,30 @@ these, reachable or not:
 - any operator of the prefix 0xFD (the vectors, the relaxed ones among them) or of the
   prefix 0xFE (the atomic ones).
 
-THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS. What a module says of itself
-is not read: the custom section `target_features`, in which a toolchain lists the
-features a module was built to use, refuses nothing, like every custom section but the
-branch hints (which admission reads for their form, and this rule not at all). So a
-module whose list names `simd128` and that holds no vector operator and no vector type
-is admitted. A linker writes the name where any part it linked was built with the
-feature on, whether or not an instruction of it is left, and an implementation that
-went by the list would part from this one on such a module.
+THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS, AND TAKES NOTHING FROM A
+CUSTOM SECTION. Of the value types that admission admits it refuses those three and no
+other: i32, i64 and the two reference types, funcref (the byte 0x70) and externref
+(0x6F), are written wherever a value type is. And no name of a feature is read anywhere,
+by this rule or by admission: of the custom section `target_features`, in which a
+toolchain lists the features a module was built to use, admission reads the section's
+name and passes over the rest. So a module whose list names `simd128` and that holds no
+vector operator and no vector type is admitted. A linker writes the name where any part
+it linked was built with the feature on, whether or not an instruction of it is left,
+and an implementation that went by the list would part from this one on such a module.
+
+That is said of this rule and of that list, and not of admission, which a module passes
+before the rule is asked of it and which does read custom sections. It reads the NAME of
+each: the name is UTF-8 and no longer than the limit `max_symbol_bytes`, or the module
+is refused. It reads the branch hints, `metadata.code.branch_hint`, for their form
+alone. And it reads ONE section in which a module says of itself what it is built for:
+`psizam.execution`, the profile the module is to be run under. A module with a section
+of that name is refused unless the content of every such section is one or more copies
+of one profile that the node knows, and it is then held to more than a module without
+one: exactly one memory, of one page and stated never to be more, and no load or store
+at an offset above 65,535. These are admission's rules for every code, a service's and a
+claim's alike, and this document does not state them:
+`rust/node/psizam/NOTES-admission.md`, 3.3 and 4.2, does, and `NOTES-engine.md` beside
+it, 8.2, says how the engine runs such a module.
 
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
@@ -783,15 +799,16 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 71 modules by their bytes, each
+between nodes, the refusal is. (`vectors/claim-code.json`: 89 modules by their bytes, each
 admitted as code, and what the rule says of each: the three types in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
 function has), the operators at the ends of each range above and those just outside them,
 two of each prefix, a module of integers alone (an integer type as a parameter, a result,
 a local, a global and the result of a block), each of i32 and i64 in each of the other
-four places, admitted, and a module whose feature list names `simd128` and that holds no
-vector operator and no vector type, which is admitted.) With this rule nothing that code
+four places, admitted, each of funcref and externref in each of the nine, admitted, and a
+module whose feature list names `simd128` and that holds no vector operator and no
+vector type, which is admitted.) With this rule nothing that code
 named by its id may hold can tell the engine's float profiles apart (section 6). A shared
 memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
 global or a memory that a module imports; admission refuses them wherever code is stored
@@ -1082,7 +1099,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 71 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its id may hold: 89 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
