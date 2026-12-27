@@ -190,15 +190,18 @@ fn the_names_a_boot_gives_the_producer_are_never_reserved() {
     assert!(generated.reserved.iter().any(|r| r == "pr0d"));
 }
 
-/// A name that code of this tree answers to while no package of the tree
-/// makes the account: the accounts service takes `preapproveAcc` from
-/// `namemarket`. The tool's other seeds are the accounts that packages
-/// declare, so for this name the names file is the only seed. (The names
-/// that plugins and pages answer to are the accounts of the package
-/// BaseNames, whose file the build gives the tool with the others: they
-/// need no line here.)
+/// A name that no package of the tree makes and that a network built on
+/// this one will want for its market of names: `namemarket`. Nothing in
+/// the tree answers to it: the accounts service takes `preapproveAcc`
+/// from no name but its own (it took it from an account of this name
+/// until gofractally/psibase#3441, and this test keeps the name it had
+/// then). The tool's other seeds are the accounts that packages declare,
+/// so for this name the names file is the only seed. (The names that
+/// plugins and pages answer to are the accounts of the package BaseNames,
+/// whose file the build gives the tool with the others: they need no
+/// line here.)
 /// The fault this catches: the line leaving generic-names.txt, or never
-/// entering it, while the code that answers to the name stays.
+/// entering it.
 #[test]
 fn names_answered_to_without_a_package_are_reserved() {
     // `narnemarket`: the look-alike spellings are taken with the name
