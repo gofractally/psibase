@@ -426,6 +426,13 @@ export const openOn = (listed) => {
     open = openLines(listed);
     listedOpen = Object.keys(listed);
 };
+/**
+ * ONE listed check is taken off this run's list: the run did not come to it (it was stopped before, or the press the
+ * check is of could not be made), which the walk says in a line of its own. What was judged of the others stands.
+ */
+export const openOff = (id) => {
+    listedOpen = listedOpen.filter((listed) => listed !== id);
+};
 /** `check`, for a check that may be on the walk's list of open ones (`id`). */
 export const held = (id, ok, what) => {
     const judged = open.judge(id, ok ? [] : [what]);
