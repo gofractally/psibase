@@ -78,6 +78,10 @@ int main(int argc, const char* const* argv)
        chain.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.producer;
    // A producer's key is one it has registered with a proof
    // (gofractally/psibase#2484). This verify service takes the empty proof.
+   // The producer in force then takes the key it registered, alone
+   // (`takeKey`, which takes no argument). The C++ declaration of
+   // Producers does not have that action yet (doc/consensus/cpp-follows.md),
+   // so it is sent by its name.
    Claim claim{.service = VerifyWithCall::service};
    expect(chain.from(prod)
               .to<Producers>()
@@ -89,7 +93,11 @@ int main(int argc, const char* const* argv)
    // (Asked for in one block, the node announces the configuration only
    // after the change of the producers, and the block signed below would
    // be verified under the one before.)
-   expect(chain.to<Producers>().setProducers(std::vector{Producer{prod, claim}}).trace());
+   expect(chain.pushTransaction(
+       chain.makeTransaction({Action{.sender  = prod,
+                                     .service = Producers::service,
+                                     .method  = MethodNumber{"takeKey"},
+                                     .rawData = psio::to_pssz(std::tuple())}})));
    settle();
    auto wasmConfig =
        chain.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable))
