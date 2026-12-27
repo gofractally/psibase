@@ -5259,13 +5259,15 @@ node asks them is below ("What a check costs a node").
     OTHER, as `a service does not write the consensus in office: it asks for a change
     of it` (`native_functions::verify_status_change`;
     `a_service_does_not_write_the_consensus_in_office`, and for a first block
-    `a_first_blocks_service_does_not_write_the_consensus_in_office`). What a service
-    asks is a change (`consensus.next`), and a change a service asks for is of the
-    producers' side alone: its verify services and its limits are those in office
-    (`header-v2.md`, L5, which the same check of the put asks). BUILT in the Rust node
-    program; the native node program written in C++ takes such a put until it asks the
-    same (4.9), so a block with one is refused by the one program and taken by the
-    other.
+    `a_first_blocks_service_does_not_write_the_consensus_in_office`). The put is held
+    to the row as it was before the put, which the node wrote: so a service does not
+    remove the status row, and a put that finds none is refused ("The row before is
+    always there", below). What a service asks is a change (`consensus.next`), and a
+    change a service asks for is of the producers' side alone: its verify services and
+    its limits are those in office (`header-v2.md`, L5, which the same check of the put
+    asks). BUILT in the Rust node program; the native node program written in C++ takes
+    such a put, and the removal, until it asks the same (4.9), so a block with one is
+    refused by the one program and taken by the other.
     - THIS PUT WAS NOT HELD WHEN THE THREE PLACES ABOVE WERE FIRST WRITTEN. The check
       of the put held the row's form, its key and the change it asked for, and asked
       nothing of `consensus.current`: a privileged service could put limits into the
@@ -5337,15 +5339,59 @@ node asks them is below ("What a check costs a node").
       producers of the test above are both under keys of `verify-k1`, which the
       genesis transaction stores, and `Producers` hands the services' side of the
       change back as it is in office.
-    - No service of the repository makes such a put, in any block. `Producers` writes
+    - THE ROW BEFORE IS ALWAYS THERE (gofractally/psibase#3430). Everything above
+      holds a put to the row as it was before the put, and a service could take that
+      row away. The removal of a row of `native` was asked whether a service writes
+      the row's table, which for the status row it does, and nothing more. A put
+      after the removal found no row, and with none it was held to nothing: what it
+      wrote as in office was compared with nothing, and the change it asked for with
+      the put's own `consensus.current`. So the road of the two points above was open
+      again, by a removal and then a put; and in a block that is not a chain's first
+      it had been open since the put was first held. By reading, and not run: a
+      verify flag taken, or a code row removed, in a state with no status row was
+      passed in the same way where it is asked whether a claim names the service.
+      SEEN BY A RUN before the rule: in a first block the removal alone was taken and
+      the state then had no status row; the removal and then a put that named an
+      account with no code as a verify service, in office and in the change, were
+      taken, and the row then had that account in office; in a later block the
+      removal and then a put with 513 pages as the limit for proofs in office (the
+      ceiling is 512) were taken, and the row then had them.
+      THE RULE, in every block, a chain's first too:
+      (1) A service's removal of the status row is refused, as `a service does not
+      remove the status row` (`native_functions::verify_remove_constrained`; a
+      removal of a range is asked row by row). The row is the node's: the node
+      writes it before any service of a block runs and where the block ends, so its
+      removal never has a meaning.
+      (2) A write that is held to the status row and finds none is refused, as `the
+      state has no status row: the node writes one before any service runs`: a put
+      of the row (`verify_status_change`), and outside a first block the verify flag
+      taken from a verify service or its code row removed (`check_no_claim_names`).
+      This is no second rule: it ends a silent pass on a state the node never makes,
+      and with (1) no service makes it either.
+      Tests: `a_service_does_not_remove_the_status_row` (the removal alone; and the
+      removal followed by a put of the row as it was, of the account with no code
+      and of the 513 pages; each in a first block and in a later one) and
+      `a_write_that_finds_no_status_row_is_refused` (the row taken away by the
+      test's own hand, since no service can; with the row put back the same writes
+      are taken). No test of `psizam` or of `psinode-native`, and no chain their
+      tests boot, makes a write that (1) or (2) refuses: seen by a run of both with
+      the refusals in. A key of the status row's table other than the row's own is
+      not the status row: no put makes a row there (`StatusRow has incorrect key`),
+      and of its removal nothing more is asked than before. The native node program
+      written in C++ has neither refusal (4.9).
+    - No service of the repository makes such a put, in any block, and none removes
+      the row. `Producers` writes
       the change (`consensus.next`), `Transact` the root of events of the header being
       built (`current.eventMerkleRoot`, which is the row's block header and not its
       consensus), and both hand `consensus.current` back as they read it; so does the
-      test service `MockTransact`.
+      test service `MockTransact`. (One test of a service takes the row away to see
+      what the service says without it: by the tester program's own write between
+      two blocks, which is no service's removal and is asked nothing.)
     - WHAT A NODE THAT LOADS A STATE HOLDS AS IN OFFICE
       (`BlockAuthState::load_current`, which takes `consensus.current` and asks
       nothing of it) is therefore what a node that followed the chain's headers
-      holds: no put of any block changes it. Before, this was the one place where two
+      holds: no put of any block changes it, and no service takes the row away to put
+      another. Before, this was the one place where two
       Rust nodes could hold different limits as in force. It is this rule that keeps
       it so, not a check where the state is loaded; each of the two tests above
       asserts the two equal for the block its puts were tried in (a later block, and
@@ -7602,7 +7648,13 @@ step, from this text and the vector files:
   and IN A CHAIN'S FIRST BLOCK TOO, with one thing more asked there and nothing else:
   that the put's change has the verify services and their limits as in office, in the
   first block's own words (4.3; that program's check of the put returns at once in a
-  first block, as the Rust one did);
+  first block, as the Rust one did); and, in every block, A SERVICE'S REMOVAL OF THE
+  STATUS ROW REFUSED, and a put of the row, a verify flag taken and a code row removed
+  REFUSED WHERE THE STATE HAS NO STATUS ROW, in the words of 4.3 ("The row before is
+  always there"): that program's check of a removal asks nothing of the status row
+  (`verifyRemoveConstrained`), its check of the put passes with no row before it
+  (`verifyStatusChange`) and its check of a claim's verify service returns with no
+  status row (`checkNoClaimNames`);
 - the limits (4.3, "B2a to B2d" and "Where limits are held"). THE FLOOR OF THE STACK AT
   THE WRITE of a row of limits is WRITTEN in the native node program written in C++ and
   NOT COMPILED (`verifyWasmConfigRow`, `checkStackFloor`, the two floors as the numbers

@@ -40,6 +40,18 @@ pub const CURRENT_NOT_WRITTEN: &str =
 /// and the node writes this one.
 pub const SERVICES_NOT_WRITTEN: &str =
     "a service does not write the verify services of a change: the node announces them from the state";
+/// A service removes the status row. The row is the node's: the node
+/// writes it before any service of a block runs and where the block
+/// ends, so its removal never has a meaning
+/// (doc/consensus/claims-build.md, 4.3, "The status row is not a way
+/// in").
+pub const STATUS_ROW_NOT_REMOVED: &str = "a service does not remove the status row";
+/// A service's write is one that is held to the status row (a put of the
+/// row itself; the verify flag taken from a verify service, or its code
+/// row removed), and the state has no status row. The node never makes
+/// such a state, and nothing is passed on it.
+pub const NO_STATUS_ROW: &str =
+    "the state has no status row: the node writes one before any service runs";
 /// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).
 pub const SERVICE_OF_A_CLAIM: &str = "a producer's claim names this verify service";
 

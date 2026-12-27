@@ -267,6 +267,13 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// nothing is asked here: they name verify services the consensus in
 /// office does not have yet.
 ///
+/// THE ROW BEFORE IS ALWAYS THERE. The node writes the status row before
+/// any service of a block runs, a first block's too, and no service
+/// removes it ([`verify_remove_constrained`]). A put that finds no row
+/// before it, or one that is not a status row, is a put on a state the
+/// node never makes: it is refused, not passed. What is in office is
+/// held to the row before, and with none it would be held to nothing.
+///
 /// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
 /// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). A put
 /// whose `consensus.current` is not the row's as it was is refused,
@@ -301,16 +308,21 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN, SERVICES_NOT_WRITTEN,
+        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN, NO_STATUS_ROW,
+        SERVICES_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
     let status: StatusRow = psio::from_pssz_trusted(value);
-    let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    // The row before, which the node wrote
+    let Some(old) =
+        old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok())
+    else {
+        return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
+    };
     // What is in office stays as the row before has it
     let in_office_as_it_was = || {
         check_as(
-            old.as_ref()
-                .is_none_or(|old| old.consensus.current == status.consensus.current),
+            old.consensus.current == status.consensus.current,
             Cause::Argument,
             CURRENT_NOT_WRITTEN,
         )
@@ -336,13 +348,12 @@ fn verify_status_change(
     }
     // The chain's debug status is the genesis record's for good
     check_as(
-        old.as_ref()
-            .is_none_or(|old| old.is_debug() == status.is_debug()),
+        old.is_debug() == status.is_debug(),
         Cause::Argument,
         "the chain's debug status does not change",
     )?;
     in_office_as_it_was()?;
-    let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
+    let old_next = old.consensus.next.as_ref();
     if old_next == status.consensus.next.as_ref() {
         return Ok(());
     }
@@ -382,9 +393,12 @@ fn verify_status_change(
 }
 
 /// A verify service that a producer's claim names, of the consensus or of
-/// the change that is pending, stays one (header-v2.md, L5).
+/// the change that is pending, stays one (header-v2.md, L5). The claims
+/// are read from the status row, which the node wrote before any service
+/// ran and no service removes: a state without the row is one the node
+/// never makes, and the write is refused there, not passed.
 fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
-    use crate::header_validation::{claimed_services, SERVICE_OF_A_CLAIM};
+    use crate::header_validation::{claimed_services, NO_STATUS_ROW, SERVICE_OF_A_CLAIM};
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
@@ -393,7 +407,7 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
         .db
         .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?
     else {
-        return Ok(());
+        return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
     };
     let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
     check_as(
@@ -1507,7 +1521,8 @@ fn verify_write_session(
 /// deployment tree, 33) or is not a table of this database: a service
 /// neither puts nor removes there.
 /// The one row of the claim gas record (32) is put by a service and
-/// removed by nobody ([`verify_remove_constrained`]). An account's row of
+/// removed by nobody ([`verify_remove_constrained`]); so is the status
+/// row, which the node writes too. An account's row of
 /// code entries (34) is put and removed by a service: an account with no
 /// entry has no row.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
@@ -1541,6 +1556,18 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
         service_written_native_table(table),
         Cause::Argument,
         "Unrecognized key in nativeConstrained",
+    )?;
+    // The status row is the node's: it writes the row before any service
+    // of a block runs and where the block ends, so a removal has no
+    // meaning; and a put is held to the row before it
+    // (`verify_status_change`), which a removal would take away. (The
+    // row is the one at the status key. No put makes a row at another key
+    // of its table, `verify_status_row`; of such a key nothing more is
+    // asked here than before.)
+    check_as(
+        key != psio::to_key(&nt::status_key()).as_slice(),
+        Cause::Argument,
+        crate::header_validation::STATUS_ROW_NOT_REMOVED,
     )?;
     // A chain that has set its pair does not fall back to the default
     // record (doc/consensus/claims-build.md, 4.2).
