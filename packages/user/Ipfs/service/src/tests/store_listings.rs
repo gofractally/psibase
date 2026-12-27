@@ -60,20 +60,13 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
-/// `forum`: the app a network made by Create has from its boot (top-level
-/// CMakeLists.txt, ProdDefault), listed by its own package's postboot.
 /// `verify-384`: the P-384 key type, listed by a package of its own beside
 /// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
-const PRODUCTION: [(&str, &str); 12] = [
+const PRODUCTION: [(&str, &str); 7] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
     ("config", "Config"),
-    ("contacts", "Contacts"),
-    ("favor", "Favor"),
-    ("forum", "Forum"),
-    ("invite", "Invite"),
     ("ipfs", "Files"),
-    ("mining", "Mining"),
     ("tokens", "Wallet"),
     ("verify-384", "P-384 keys"),
     ("vserver", "Resources"),
@@ -267,7 +260,8 @@ fn package_file(name: &str) -> PackagedService<Cursor<Vec<u8>>> {
 // installed and never listed. Also: a postinstall that is sent before the
 // site is named, where `listIfReady` answers false.
 //
-// The chain is booted WITHOUT Contacts; the package of the build is then
+// The chain is booted WITHOUT the Bridge, an app no set of a boot has (and
+// whose packages the chain has all of); the package of the build is then
 // installed with the actions `psibase install` sends.
 #[psibase::test_case(packages("AppStore", "Packages", "SetCode", "AuthDelegate"))]
 fn an_app_installed_on_a_running_chain_is_listed_by_its_postinstall(
@@ -278,12 +272,15 @@ fn an_app_installed_on_a_running_chain_is_listed_by_its_postinstall(
     // sent before its site was named (not as `psibase install` does it).
     assert_eq!(store(&chain), cards(&[]));
 
-    let mut contacts = package_file("Contacts");
+    let mut bridge = package_file("Bridge");
     // (`psibase install` asks the chain for the schema of a service of
-    // another package that a script sends to: here, the store's.)
+    // another package that a script sends to: here, the store's, and
+    // `http`'s, which the Bridge's postinstall tells that its queries are
+    // public.)
     let mut schemas = SchemaMap::new();
     package_file("AppStore").get_all_schemas(&mut schemas);
-    let install = plan_with(&chain, &mut contacts, None, 1, schemas);
+    package_file("HttpServer").get_all_schemas(&mut schemas);
+    let install = plan_with(&chain, &mut bridge, None, 1, schemas);
     for actions in install
         .uploads
         .into_iter()
@@ -293,6 +290,6 @@ fn an_app_installed_on_a_running_chain_is_listed_by_its_postinstall(
         send(&chain, actions);
     }
 
-    assert_eq!(store(&chain), cards(&[("contacts", "Contacts")]));
+    assert_eq!(store(&chain), cards(&[("bridge", "Token Bridge")]));
     Ok(())
 }
