@@ -1634,7 +1634,10 @@ impl BlockContext {
         let block_id = head.blockId;
         if self.is_genesis_block.get() {
             status.chainId = block_id;
-            // (the genesis block's services write the row unchecked)
+            // (A service of the genesis block that puts the row is asked
+            // the row's debug status at the put, as in any block
+            // (`native_functions::verify_status_change`), and here the
+            // row the block ends with is held to the genesis record's.)
             check(
                 status.is_debug() == (self.genesis_debug.get() == Some(true)),
                 "the status row's debug is not the genesis record's",

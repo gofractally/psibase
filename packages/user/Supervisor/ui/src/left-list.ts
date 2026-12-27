@@ -207,13 +207,25 @@ export const takeKeyStands = (): string[] => {
 // "this browser left the dock": no account, nothing secret.
 // THE ONE DIFFERENCE: NOTHING TAKES IT ONCE. The other three are for the sign-in pages, and the first of those to
 // start takes them away. This one is for the probe, which is asked at every start: IT STANDS UNTIL IT IS DROPPED BY
-// NAME, and it is dropped in one place, the frame under the asker's own page where it finds the asker entered as an
-// account again (host/frame.ts `enter`, by host/entered-as.ts `askerEntered`).
+// NAME, and it is dropped in two kinds of place (gofractally/psibase#3452):
+//   - THE FRAME under the asker's own page, where it finds the asker entered as an account again (host/frame.ts
+//     `enter`, by host/entered-as.ts `askerEntered`): by whichever road the person came back.
+//   - THE PERSON'S OWN DOING, before any frame has entered (by host/entered-as.ts `askerEnteredByPerson`): on a sign-in
+//     page, where the person chose an account for the asker (a log-in they pressed for; an account made, recovered or
+//     brought in; a row pressed: sign-in/passkey.ts `personChose`), and in the arriving frame, where a sign-up ends in
+//     the asker and its host has its session (arrive.ts `finish`). The dock's page names the account from the node's
+//     word before the frame under it enters: a tab that left the dock then, or a browser that ended, never reached the
+//     frame's drop, and the note stood over somebody who had logged in.
 // WHO SAYS IT: the dock's sign-out that the frame does (host/sign-out.ts `signOutOf`, wired in
 // host/sign-out-frame.ts), and the sign-in page where it ends the dock's session at the person's press
 // (`noteLeftByPress`).
 // THE LIMIT: A NOTE THAT IS LOST (thirty days; sooner in a browser that shortens what a script writes) is a yes of
 // the probe again, once a tab: the tab goes through the sign-in page and comes back, as before this note was kept.
+// AND THE LIMIT THE OTHER WAY, WHICH STAYS: the dock entered BY ITSELF as another account of this browser that is in
+// front (the person pressed the dock's own "Sign in", and nothing on a sign-in page). There is no press on a sign-in
+// page, so nothing is dropped there. If that tab leaves the dock before the frame under it has entered, the note
+// stands, and the next start does not bring that account in by itself: the dock shows its signed-out page once more,
+// with its press to sign in.
 const ASKER = secure ? "__Host-ASKERLEFT" : "ASKERLEFT";
 
 const readAskers = (): string[] => {
@@ -246,7 +258,7 @@ export const noteAskerLeft = (asker: string): void => {
 /** For the signed-in page: whether `asker` is noted as left. Asking takes nothing away. */
 export const askerLeft = (asker: string): boolean => readAskers().includes(asker);
 
-/** For the frame under an asker's own page: `asker` is entered as an account again, and its note is dropped. None named: nothing is done. */
+/** For the frame under an asker's own page, and for the places of a person's own doing (the header above): `asker` is entered as an account again, and its note is dropped. None named: nothing is done. */
 export const forgetAskerLeft = (asker: string | undefined): void => {
     const askers = readAskers();
     if (asker !== undefined && askers.includes(asker)) writeAskers(askers.filter((each) => each !== asker));
@@ -267,6 +279,8 @@ export const noteLeftByPress = (app: string): void => {
 // dock's sign-out is the person's (host/sign-out.ts), and the frame that did it, kept apart from this record, could
 // not know which apps those are. An app entered as another account is not touched. Answers the apps whose sessions
 // the page then ends (its key store's part and the host's cookie), each once: those noted, then those found so.
+// AND EACH ACCOUNT WHOSE KEY THE VAULT DID NOT SAY IT FORGOT IS NAMED SO IN THE RECORD (`stands`), the third note taken
+// once, by a page that has that door.
 export type TakeUpDoors = {
     /** The apps the sign-in pages' record says are entered as `account` (sign-in/device.ts `appsEnteredAs`). */
     entered(account: string): string[];
@@ -274,6 +288,12 @@ export type TakeUpDoors = {
     leave(app: string): void;
     /** The record marks `account` as signed out (sign-in/device.ts `markSignedOut`). */
     mark(account: string): void;
+    /**
+     * The record names `account` as one whose key the vault did not say it forgot (sign-in/device.ts `markKeyStands`;
+     * gofractally/psibase#3400): the page then asks the vault again (sign-in/key-stands.ts). WHERE THIS DOOR IS NOT
+     * GIVEN THE THIRD NOTE IS NOT TAKEN: it stays for a page that has the door.
+     */
+    stands?(account: string): void;
 };
 
 export const takeUpLeft = (doors: TakeUpDoors): string[] => {
@@ -287,6 +307,12 @@ export const takeUpLeft = (doors: TakeUpDoors): string[] => {
         }
         doors.mark(account);
     }
+    // EACH STAYS NOTED UNTIL ITS SESSION WAS ENDED (`endLeft` forgets it then): a page that leaves before it ends
+    // them (back from the vault's page, sent on to it, a key round) hands them to the next sign-in page. Those the
+    // record named for an account with the rest: the record names them no longer. (The note holds the last sixteen.)
+    for (const app of apps) noteLeft(app);
+    // (The third note names accounts and nothing else: no app is left for it, and none is among those answered.)
+    if (doors.stands) for (const account of takeKeyStands()) doors.stands(account);
     return apps;
 };
 
@@ -311,6 +337,8 @@ export const endLeft = async (apps: string[], doors: EndLeftDoors): Promise<stri
         if (doors.logout) await doors.logout(app).catch((e) => console.warn(e));
         try {
             await doors.drop(app);
+            // (Ended: no longer noted. `takeUpLeft` noted it until now.)
+            forgetLeft(app);
         } catch (e) {
             console.warn(`sign-in: the session at the app ${app} was not ended:`, e);
             standing.push(app);

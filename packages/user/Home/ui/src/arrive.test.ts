@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, framing, isNetworksOwn, networksOwnKnown, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -36,6 +36,91 @@ describe("only an app the person has installed is framed", () => {
         // Still not: the auth service of an account that is not on the stack, nor any other unlisted app.
         expect(mayFrame({ app: "auth-other", inDock: false, sessionAuth: "union-vote", stackAuth })).toBe(false);
         expect(mayFrame({ app: "evil", inDock: false, stackAuth: [] })).toBe(false);
+    });
+});
+
+describe("\"not known yet\" is not \"no\": what the dock knows of whether it may frame an app, in three states (framing; gofractally/psibase#3428)", () => {
+    // (Everything known, and none of it a reason: the accounts service answered `auth-sig` for the account in use, no
+    // role is in use, and the app is not one of the network's own.)
+    const no = { inDock: false, sessionAuth: { answer: "auth-sig" as string | undefined }, stackAuth: [] as readonly string[], networksOwn: false as boolean | undefined };
+    /** Nothing known at all. */
+    const nothing = { inDock: false, sessionAuth: undefined, stackAuth: undefined, networksOwn: undefined };
+    it("may: the app is in the account's list", () => {
+        expect(framing({ ...no, app: "forum", inDock: true })).toBe("may");
+    });
+    it("may: one of the dock's own two", () => {
+        expect(framing({ ...no, app: "appstore" })).toBe("may");
+    });
+    it("may: the auth service of the account in use, as the accounts service answered", () => {
+        expect(framing({ ...no, app: "auth-sig" })).toBe("may");
+    });
+    it("may: an auth service of the stack in use, as the frame confirmed it", () => {
+        expect(framing({ ...no, app: "auth-multi", stackAuth: ["auth-sig", "auth-multi"] })).toBe("may");
+    });
+    it("may: one of the network's own, as the chain answered", () => {
+        expect(framing({ ...no, app: "accounts", networksOwn: true })).toBe("may");
+    });
+    it("a reason that is known to hold decides, whatever else is not known", () => {
+        expect([framing({ ...nothing, app: "forum", inDock: true }), framing({ ...nothing, app: "appstore" }), framing({ ...nothing, app: "accounts", networksOwn: true })]).toEqual(["may", "may", "may"]);
+    });
+    it("not known: the accounts service has not answered, and nothing else is a reason", () => {
+        expect(framing({ ...no, app: "auth-sig", sessionAuth: undefined })).toBe("not-known");
+    });
+    it("not known: the stack in use is not confirmed, and nothing else is a reason", () => {
+        expect(framing({ ...no, app: "auth-multi", stackAuth: undefined })).toBe("not-known");
+    });
+    it("not known: the chain has not said where its account stands, and nothing else is a reason", () => {
+        expect(framing({ ...no, app: "accounts", networksOwn: undefined })).toBe("not-known");
+    });
+    it("may not: only where every reason is known not to hold", () => {
+        expect(framing({ ...no, app: "evil" })).toBe("may-not");
+    });
+    it("may not: the accounts service ANSWERED that the account has no auth service; that is not \"not known\"", () => {
+        expect(framing({ ...no, app: "evil", sessionAuth: { answer: undefined } })).toBe("may-not");
+    });
+    it("GIVING IS UNCHANGED: it says \"may\" exactly where `mayFrame` says yes, with what is not known read as before", () => {
+        for (const app of ["forum", "appstore", "auth-sig", "auth-multi", "accounts", "evil"])
+            for (const inDock of [app === "forum", false])
+                for (const sessionAuth of [undefined, { answer: undefined }, { answer: "auth-sig" }])
+                    for (const stackAuth of [undefined, [], ["auth-sig", "auth-multi"]])
+                        for (const networksOwn of [undefined, false, app === "accounts"]) {
+                            const yes = mayFrame({ app, inDock, sessionAuth: sessionAuth?.answer, stackAuth: stackAuth ?? [], networksOwn: networksOwn === true });
+                            expect([app, inDock, sessionAuth, stackAuth, networksOwn, framing({ app, inDock, sessionAuth, stackAuth, networksOwn }) === "may"]).toEqual([app, inDock, sessionAuth, stackAuth, networksOwn, yes]);
+                        }
+    });
+});
+
+describe("whether an app is one of the network's own pages, as far as the dock knows (networksOwnKnown)", () => {
+    const theirs = { there: true, producers: true };
+    it("known \"no\" with no answer of the chain: the store has named the app, and no row of the dock's menu offers it", () => {
+        expect(networksOwnKnown({ listed: true, offered: false, standing: undefined })).toBe(false);
+    });
+    it("known \"no\" with no answer of the chain: its page did not come up in the dock's frame", () => {
+        expect(networksOwnKnown({ listed: false, standing: undefined, silent: true })).toBe(false);
+    });
+    it("known \"no\": the name can be no account's", () => {
+        expect(networksOwnKnown({ listed: false, standing: undefined, account: false })).toBe(false);
+    });
+    it("NOT KNOWN: the store has not named it, and the chain has not said where its account stands", () => {
+        expect(networksOwnKnown({ listed: false, standing: undefined })).toBeUndefined();
+    });
+    it("NOT KNOWN: the store lists it and a row of the dock's menu offers it, until its standing is kept", () => {
+        expect(networksOwnKnown({ listed: true, offered: true, standing: undefined })).toBeUndefined();
+    });
+    it("known by the chain's answer: the producers speak for its account", () => {
+        expect(networksOwnKnown({ listed: false, standing: theirs })).toBe(true);
+    });
+    it("known by the chain's answer: they do not, or there is no such account", () => {
+        expect([networksOwnKnown({ listed: false, standing: { there: true, producers: false } }), networksOwnKnown({ listed: false, standing: { there: false, producers: false } })]).toEqual([false, false]);
+    });
+    it("WHERE IT IS KNOWN IT SAYS WHAT `isNetworksOwn` SAYS, and where it is not known that one says no: nothing is given by it", () => {
+        for (const listed of [true, false])
+            for (const offered of [true, false])
+                for (const silent of [true, false])
+                    for (const standing of [undefined, theirs, { there: true, producers: false }, { there: false, producers: false }]) {
+                        const known = networksOwnKnown({ listed, offered, standing, silent });
+                        expect([listed, offered, silent, standing, known ?? false]).toEqual([listed, offered, silent, standing, isNetworksOwn({ listed, offered, standing, silent })]);
+                    }
     });
 });
 

@@ -2,7 +2,8 @@
 // approved, and what an app, a service or a page supplied is set apart as its own. Each test names what it holds.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerBody, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_WORDS, MAX_REASON, approvalBody, barPlace, blockOffer, hostQuestion, layerBody, layerWords, notAsked, outsideQuestion, putBar, refusalSaid, refusedBy, refusedLine, refusedPlainly } from "./approvals";
+import { blockWords, outsideWords, refusedWords } from "./arrive";
 import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import { type Entered, type Relay, approvalOf, relayStart } from "./roles-core";
@@ -191,5 +192,92 @@ describe("a send in a role that was refused", () => {
         expect(main).toContain('if (typeof said === "string") return refuse(notAsked(roles.nameOf(account), said));');
         expect(main).toContain('if ("refused" in heard) return refuse(refusedBy(roles.nameOf(account), heard.refused, "page"));');
         expect(main).toContain('if ("refused" in answer) return refuse(refusedBy(roles.nameOf(account), answer.refused, "service"));');
+    });
+});
+
+// THE BAR'S OTHER LINES (issue 3421): what the page's bar is filled with where it is not the question about a host.
+// The page and the dummy-hooks page's pictures both make them by these builders, so that a picture is never a copy
+// of its own. What a press does is known by what it is pressed by (`data-do`: the page's one listener reads it;
+// `data-open` and `data-path`: an app's page is opened as any is).
+describe("the dock's bar, its other lines: who asks by the account first, and each answer by what it does", () => {
+    const asker = { app: "psitube", name: "PsiTube Video" };
+    const made = (nodes: Node[]) => nodes as unknown as Made[];
+
+    it("a window of another network: who wants to open which host, what that means behind its press, and Open and Not now", () => {
+        expect(made(outsideQuestion(el, outsideWords({ ...asker, host: "bridge.example.org" }), "bridge.example.org"))).toEqual([
+            { tag: "span", attrs: { class: "grow" }, kids: [{ tag: "b", attrs: {}, kids: ['@psitube ("PsiTube Video")'] }, " wants to open ", { tag: "b", attrs: {}, kids: ["bridge.example.org"] }, " in a new window."] },
+            { tag: "button", attrs: { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }, kids: [] },
+            { tag: "button", attrs: { class: "press", "data-do": "outside-open" }, kids: ["Open"] },
+            { tag: "button", attrs: { class: "press quiet", "data-do": "outside-no" }, kids: ["Not now"] },
+        ]);
+    });
+    it("the offer to block an app that asked again at once: the dock's sentence, Block, and Not now; on a phone the short sentence, and Not now is a close control", () => {
+        expect(made(blockOffer(el, blockWords(asker), false))).toEqual([
+            { tag: "span", attrs: { class: "grow", id: "block-offer" }, kids: [{ tag: "b", attrs: {}, kids: ['Block @psitube ("PsiTube Video") from making requests?'] }, " ", "You can re-enable it in Settings."] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "block-yes" }, kids: ["Block"] },
+            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "block-no" }, kids: ["Not now"] },
+        ]);
+        expect(made(blockOffer(el, blockWords(asker, true), true))).toEqual([
+            { tag: "span", attrs: { class: "grow", id: "block-offer" }, kids: [{ tag: "b", attrs: {}, kids: ["Block @psitube?"] }, " ", "Re-enable in Settings."] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "block-yes" }, kids: ["Block"] },
+            { tag: "button", attrs: { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": "Not now", title: "Not now" }, kids: ["×"] },
+        ]);
+    });
+    it("an approval that was refused: the dock's two sentences and OK; the press to the app's page in the store ONLY where the words have one", () => {
+        const at = { app: "wallet", name: "Token Wallet", asker };
+        const said = (then: string) => ({ tag: "span", attrs: { class: "grow", id: "refused" }, kids: [{ tag: "b", attrs: {}, kids: ['@psitube ("PsiTube Video") asked @wallet ("Token Wallet") for something that needs your answer.'] }, " ", then] });
+        const ok = { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "refused-ok" }, kids: ["OK"] };
+        const store = { app: "the-store", path: "/app/wallet" };
+        expect(made(refusedLine(el, refusedWords({ ...at, listed: true }), store))).toEqual([
+            said("@wallet is not one of your apps, so it was not asked and nothing was done."),
+            { tag: "button", attrs: { class: "press", type: "button", "data-open": "the-store", "data-path": "/app/wallet" }, kids: ["See it in the App Store"] },
+            ok,
+        ]);
+        // (HOME COULD NOT CHECK: nothing was concluded, and there is no press to the store, also for an app it lists.)
+        expect(made(refusedLine(el, refusedWords({ ...at, listed: true, unchecked: true }), store))).toEqual([said("Home could not check @wallet just now, so it was not asked and nothing was done."), ok]);
+    });
+});
+
+// WHERE THE BAR STANDS (issue 3421): fixed under the dock's own bar it lay over the head of a request window that
+// was up under it: who asks, why, and the "×". While a window is up it stands in the window's own column instead.
+describe("where the dock's bar stands: in a request window's own column while one is up, and moved only where its place differs", () => {
+    type Stood = { name: string; parentNode: unknown };
+    /** The bar in the page's body, as the page starts; the two places it can stand in; and every time it was put somewhere. */
+    const page = () => {
+        const moves: string[] = [];
+        const holder = (name: string) => {
+            const self = { insertBefore: (node: Stood, before: Stood | null) => void (moves.push(`${node.name} into ${name}, before ${before?.name ?? "nothing"}`), (node.parentNode = self)) };
+            return self;
+        };
+        const [column, body] = [holder("the window's column"), holder("the body")];
+        const bar: Stood = { name: "the bar", parentNode: body };
+        const stands = { window: { in: column, before: { name: "the window's head", parentNode: column } }, body: { in: body, before: { name: "the line under it", parentNode: body } } };
+        return { moves, bar, stands };
+    };
+
+    it("which place: the window's column while a window is up, the page's body while none is", () => {
+        expect(barPlace(true)).toBe("window");
+        expect(barPlace(false)).toBe("body");
+    });
+    it("a window comes up: the bar is put in its column, BEFORE ITS HEAD", () => {
+        const { moves, bar, stands } = page();
+        putBar(bar, "window", stands);
+        expect(moves).toEqual(["the bar into the window's column, before the window's head"]);
+    });
+    it("IT IS NOT PUT AGAIN WHERE IT STANDS, however often it is drawn: a press or the caret in it is not lost to a draw", () => {
+        const { moves, bar, stands } = page();
+        putBar(bar, "body", stands);
+        putBar(bar, "body", stands);
+        expect(moves).toEqual([]);
+        putBar(bar, "window", stands);
+        putBar(bar, "window", stands);
+        putBar(bar, "window", stands);
+        expect(moves).toEqual(["the bar into the window's column, before the window's head"]);
+    });
+    it("the window goes: the bar is back in the page's body, where it stood", () => {
+        const { moves, bar, stands } = page();
+        putBar(bar, "window", stands);
+        putBar(bar, "body", stands);
+        expect(moves.slice(1)).toEqual(["the bar into the body, before the line under it"]);
     });
 });
