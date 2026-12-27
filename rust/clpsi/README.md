@@ -228,7 +228,10 @@ tty each time and would not have this; it brings a dependency (`filedescriptor`)
 
 F1 (or Ctrl-G) is the way home: from any app to the landing page, and from
 the landing page back to the app you came from. It is clpsi's own key: no
-view is sent it. Esc is the view's: back one level, and at an app's top
+view is sent it. clpsi's bar names the app in front, and the corner at the
+foot the app F1 goes back to, as the home screen's list names it: by the
+name a person reads, not by its account's. Esc is the view's: back one
+level, and at an app's top
 level out to the landing page (a view that does nothing with Esc twice is
 left by clpsi). The pointer works too: on clpsi's bar, `clpsi` is the home
 key and the account opens the sign-in screen; in a view, what the view
@@ -483,10 +486,9 @@ apps yet), and the accounts whose keys the vault holds. Any other app is
 opened by naming it (`clpsi <app>`), or listed where it is named with
 `--dev`: that is the road meanwhile. A row reads the name a person knows
 the app by, where the one list of names has one
-(`rust/psibase_client_plugin/apps.txt`: Wallet, Files, Resources, Accounts,
-Sign-in & security), and its account's name where it has none. An app is
-opened by its row or its number; `F1` comes back to the home screen. Every
-app that was opened
+(`rust/psibase_client_plugin/apps.txt`), and its account's name where it
+has none. An app is opened by its row or its number; `F1` comes back to the
+home screen. Every app that was opened
 stays live behind the one in front: its plugin keeps its tables current,
 its view keeps its place. When a plugin in the background emits the event
 `notice(text)` (the convention for "the user would want to know": the

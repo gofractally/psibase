@@ -1300,11 +1300,12 @@ impl App {
         self.told.front().filter(|_| self.signin.is_none())
     }
 
-    /// What the bar calls what is in front.
+    /// What the bar calls what is in front: an app by the name the list
+    /// reads it by.
     fn bar_name(&self) -> String {
         match (&self.signin, &self.front) {
             (Some(_), _) => "sign in".to_string(),
-            (None, Some(service)) => service.clone(),
+            (None, Some(service)) => psibase_client_plugin::apps::name_of(service).to_string(),
             (None, None) => "home".to_string(),
         }
     }
@@ -1432,7 +1433,10 @@ impl App {
             "Ctrl-C leaves".to_string()
         } else if self.at_home() {
             match &self.back {
-                Some(back) => format!("F1 back to {back}  Ctrl-C leaves"),
+                Some(back) => format!(
+                    "F1 back to {}  Ctrl-C leaves",
+                    psibase_client_plugin::apps::name_of(back)
+                ),
                 None => "Ctrl-C leaves".to_string(),
             }
         } else {
@@ -1459,7 +1463,7 @@ impl App {
             }
             (None, front) => match front {
                 Some(service) => (
-                    service.as_str(),
+                    psibase_client_plugin::apps::name_of(service),
                     driver.term(self.seat).frames.get(service),
                     driver
                         .term(self.seat)
@@ -3107,6 +3111,78 @@ mod tests {
                     "  ▸ 3  Sign-in & security",
                 ],
             ]
+        );
+    }
+
+    /// THE CLIENT'S BAR NAMES THE APP IN FRONT AS THE LIST DOES: the sign-in
+    /// app (the account `auth-sig`) reads "Sign-in & security" on its row,
+    /// and on the bar when it is in front. THE FAULT: the bar by the
+    /// account's name.
+    #[test]
+    fn the_bar_names_the_app_in_front_as_the_list_does() {
+        let listed = ["auth-sig"];
+        let (mut driver, _home, mut app) = at_a_list_of("tui-bar-named", &listed, &listed);
+        let rows = rows_read(&app, &driver);
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(
+            (rows, bar(&app, &driver)),
+            (
+                vec!["  ▸ 1  Sign-in & security  open, live in the background".to_string()],
+                "clpsi  Sign-in & security │ alice".to_string()
+            )
+        );
+    }
+
+    /// THE WAY-BACK CORNER NAMES THE APP AS THE LIST DOES: at the list, come
+    /// to from the sign-in app, the corner reads "F1 back to Sign-in &
+    /// security", and at 100 columns the home screen's keys stand whole
+    /// beside it. THE FAULT: the corner by the account's name.
+    #[test]
+    fn the_way_back_corner_names_the_app_as_the_list_does() {
+        let listed = ["auth-sig"];
+        let (driver, _home, app) = at_a_list_of("tui-corner-named", &listed, &listed);
+        assert_eq!(
+            keys_named(
+                &app,
+                &driver,
+                "F1 back to Sign-in & security  Ctrl-C leaves"
+            ),
+            "↑↓ Enter: open   s account   o sign out   q quit"
+        );
+    }
+
+    /// A PRESS ON THE BAR LANDS ON WHAT IS DRAWN THERE: with the sign-in app
+    /// in front, a press on the last letter of its name as the bar draws it
+    /// brings nothing up, and a press on the last cell of the account brings
+    /// up the client's sign-in screen. THE FAULT: the bar's regions counted
+    /// by the account's name while the bar draws the list's.
+    #[test]
+    fn a_press_on_the_bar_lands_on_the_name_as_the_bar_draws_it() {
+        let listed = ["auth-sig"];
+        let (mut driver, _home, mut app) = at_a_list_of("tui-bar-press", &listed, &listed);
+        press(&mut app, &mut driver, &["F1"]);
+        let text = app.grid(&driver).to_text();
+        let drawn = text.lines().next().unwrap_or_default().to_string();
+        let cells: Vec<char> = drawn.chars().collect();
+        let last_cell_of = |what: &str| {
+            let what: Vec<char> = what.chars().collect();
+            cells
+                .windows(what.len())
+                .position(|at| at == what.as_slice())
+                .map(|from| (from + what.len() - 1) as u16)
+        };
+        let name = last_cell_of("Sign-in & security");
+        if let Some(x) = name {
+            app.mouse(&mut driver, "down", x, 0);
+        }
+        let on_the_name = app.signin.is_some();
+        if let Some(x) = last_cell_of("│ alice @ psibase.test") {
+            app.mouse(&mut driver, "down", x, 0);
+        }
+        assert_eq!(
+            (name.is_some(), on_the_name, app.signin.is_some()),
+            (true, false, true),
+            "{drawn}"
         );
     }
 

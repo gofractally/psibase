@@ -19,7 +19,9 @@
 # room for. At this script's own width (headless, 100 columns, no way back
 # named in the corner) the bar reads "s another account" with somebody
 # signed in, whether or not the vault has an account to switch to; at 80
-# columns it reads "s account".
+# columns it reads "s account". And clpsi's way-back corner names an app as
+# the list does, by the name a person reads, where this script waits for
+# the wallet's account's name (`F1 back to tokens`).
 """clpsi against a real node, with nobody at the keyboard.
 
 Boots a chain from a built tree's runtime pieces, makes and funds two
