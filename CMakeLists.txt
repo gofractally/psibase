@@ -2391,8 +2391,13 @@ psibase_package(
     NAME Minimal
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
+    # NO BILLING SERVICE AND NO WALLET: neither this set nor any package it
+    # names, itself or through what that names, installs VirtualServer,
+    # Tokens or Nft. A chain of this set bills nothing: the transaction
+    # service calls a billing service only where its own row says to, and
+    # nothing here sets that row. A network that bills adds the packages.
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
-                    SetCode Transact VirtualServer BaseNames
+                    SetCode Transact BaseNames
 )
 
 psibase_package(
@@ -2400,7 +2405,12 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
+    # VirtualServer, Tokens, Nft: not of the smallest set, and named here
+    # one by one. Tests of what a launched network adds are still booted
+    # with this set and use them (the wallet's own tests and Relay's use
+    # the account `vserver`). VirtualServer was here through Minimal until
+    # Minimal stopped naming it: this set installs what it did before.
+    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens VirtualServer
 )
 
 psibase_package(

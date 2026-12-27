@@ -64,3 +64,5 @@ psibase
 namemarket
 contacts
 cli
+vserver
+tokens

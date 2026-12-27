@@ -112,6 +112,10 @@ packages/user/Cli/
 # hold none of the 40, and no crate that stays depends on them. Those not yet sorted
 # (BrotliCodec, Identity, SimpleService, WebCrypto) go to psinet with the rest.
 # (41 packages since BaseNames joined Minimal: a package of the build list, with no folder.)
+# (The set Minimal itself names none of billing, the token service and NFTs any more: with
+# what its packages name in turn it is 37 packages, the 41 less the four signature checkers
+# it does not name. tools/basesdk/ties-to-billing-and-wallet.txt lists what was cut and
+# what still asks one of them by name.)
 # The last tree of next that holds them: ca1951cb05.
 packages/system/AuthRecover/
 packages/system/WsAuth/
