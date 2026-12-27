@@ -1,5 +1,5 @@
 // WHICH OF ITS ASKERS THE PROBE ANSWERS (./probe.ts). The answer ("this browser is signed in", a yes or no) is for
-// the page that framed the probe, and only if that page is one of the askers (the front page, the dock). It is
+// the page that framed the probe, and only if that page is one of the askers (./probe.ts lists them: the dock). It is
 // always posted to ONE exact origin at a time, so the browser hands it to nobody else.
 //
 // Where the browser says who the parent is (`location.ancestorOrigins`: its first entry is the framing page's

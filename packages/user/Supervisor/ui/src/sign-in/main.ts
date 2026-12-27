@@ -51,6 +51,7 @@ import {
     noteMaking,
     readHandoverRequest,
 } from "./handover-request";
+import { arrivedFrom } from "./arrived-from";
 import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt } from "./destination";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
@@ -168,8 +169,10 @@ if (mentionsHandover(query)) {
 
 const destination = readDestination(query);
 
-// The host the app's pages are at, which is the name the visitor sees. It
-// differs from `destination.app` for the home page (see `start`).
+// The host the app's pages are at, which is the name the visitor sees: set
+// with `destination.app` once `start` has asked which host serves the app.
+// (In a tab back from the vault's own page `destination.app` is first the
+// name that tab's record of the round has: `resumeHandOver`.)
 let servedAt = destination.app;
 
 // "step=account": choose, create or recover an account.
@@ -880,8 +883,8 @@ const resumeHandOver = async (): Promise<boolean> => {
     kept = ours;
     // THE APP IS THE ONE THE ROUND SIGNED THE ACCOUNT IN TO, BY THE NAME THE RECORD HAS. This page has read the app's
     // name out of its address and nothing more yet; the name the app is signed in under is found further on in
-    // `start` (a name whose host the node redirects to another app's; the network's own name, which is `www` for the
-    // plugins). What follows takes a login back, makes one, or posts the session: each for the app of the round.
+    // `start` (a name whose host the node redirects to another app's). What follows takes a login back, makes one, or
+    // posts the session: each for the app of the round.
     if (typeof kept.app === "string" && APP_NAME.test(kept.app)) destination.app = kept.app;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
@@ -980,35 +983,6 @@ const sessionAccepted = async (session: GuestSession): Promise<boolean> => {
         return res.status !== 401;
     } catch {
         return true;
-    }
-};
-
-/**
- * The name the supervisor's plugins know the destination by. For them the
- * app served at the host named after the network is `www` (supervisor.ts
- * setParentOrigination), so an account is signed in to it under that name.
- * The network's name is asked of the node, as the supervisor asks it, which
- * needs a session; where the bare name redirects says nothing about it (the
- * network may have chosen another front page). Until it is known the
- * destination stands as the host that serves it.
- */
-const nameForPlugins = async (session: GuestSession) => {
-    if (!destination.explicit) return;
-    try {
-        const res = await fetch(`${siblingOrigin("branding")}/graphql`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/graphql",
-                Authorization: `Bearer ${session.token}`,
-            },
-            body: "{ networkName }",
-        });
-        if (!res.ok) return;
-        const network = ((await res.json()) as { data?: { networkName?: string } }).data
-            ?.networkName;
-        if (network) destination.app = servedAt === network ? "www" : servedAt;
-    } catch {
-        // Not known; the destination stays as it is.
     }
 };
 
@@ -1359,7 +1333,7 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // account's passkey puts that right, so it is asked for, as when
         // the name is typed on the first screen. By itself only once for
         // one key (`keyAgain`); if that did not help, the failure is said.
-        // "quiet": an app that serves visitors (the network's front page)
+        // "quiet": an app that serves visitors (the dock)
         // sent a signed-in browser here by itself, to be entered with no
         // question. Nobody asked for anything, so nothing is asked: the
         // visitor goes back to the page they opened, as a visitor.
@@ -1582,7 +1556,6 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         const putBack = () => (before ? saveGuestSession(before) : clearGuestSession());
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
-        await nameForPlugins(session);
         // Which passkey this browser last used is noted only once it has
         // opened an account or is about to make one: a passkey that turns
         // out not to be the account's leaves nothing behind.
@@ -1859,7 +1832,6 @@ const takeOverWith = async (
         working("Signing you in", "Checking your keys with the network.");
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
-        await nameForPlugins(session);
         // (Which passkey this browser last used; nothing for a secret key typed in a passkey's place: passkey-hint.ts.)
         notePasskeyUsed(window.localStorage, { credentialId: session.credentialId, byKey: unlocked.byKey });
         // (THE ADMIN PAGE'S REQUEST: what the passkey unlocked at this press stays with the vault for the step that
@@ -2150,8 +2122,8 @@ const begin = async () => {
     // (Not on a load that is the tab's way back from the vault's page with a passkey: what was begun there goes on.)
     let noKey: string | undefined;
     if (query.has("refresh") && !query.has("pk_state")) {
-        const app = query.get("app") ?? "";
-        const path = query.get("path") ?? "/";
+        // (The page the visitor was on: with no app in the address, the dock's, as the rest of this page reads it.)
+        const { app, path } = arrivedFrom(query, destination);
         const pathOk = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
         const origin = app === "supervisor" ? window.location.origin : APP_NAME.test(app) ? siblingOrigin(app) : "";
         const round = await keyRound({
@@ -2277,7 +2249,6 @@ const begin = async () => {
     }
 
     let session = loadGuestSession();
-    if (session) await nameForPlugins(session);
     // (Apps that were logged out of on their own pages, where this page's key store did not hear of it: left-list.ts.)
     // (And each one's host is told to drop its session whatever this page's key store knew of it, as on the press
     // of "Log out" below: an app the dock's sign-out left for this page to end, or could not end itself. One whose

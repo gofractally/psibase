@@ -28,6 +28,7 @@ import { CONFIRM_TITLE, accountsLede, notTheOwner, signedOutOthers } from "./man
 import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
+import { waysOut } from "./ways-out";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -663,17 +664,10 @@ export const runManageStep = async (ctx: PageContext) => {
         // The way out comes first: back to the app this page was opened
         // from, and home to the network.
         const home = `${window.location.protocol}//${window.location.host.split(".").slice(1).join(".")}/`;
-        const toApp = () => window.location.assign(net.siblingOrigin(ctx.app) + ctx.path);
+        const leads = { app: () => window.location.assign(net.siblingOrigin(ctx.app) + ctx.path), home: () => window.location.assign(home) };
         setLinks($("mg-below"), [
-            // (In the dock's frame the dock's bar is the way back and the way home: nothing of it is drawn here.)
-            ...(inDock
-                ? []
-                : ctx.app === "www"
-                ? [{ label: `Home (${ctx.rootName})`, run: toApp }]
-                : [
-                      { label: `Return to ${ctx.app}`, run: toApp },
-                      { label: `Home (${ctx.rootName})`, run: () => window.location.assign(home) },
-                  ]),
+            // (Which of the two are shown, and in what words: ways-out.ts.)
+            ...waysOut(ctx.app, ctx.rootName, inDock).map((way) => ({ label: way.label, run: leads[way.to] })),
             { label: "Choose an account", run: () => ctx.go("account") },
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
         ]);

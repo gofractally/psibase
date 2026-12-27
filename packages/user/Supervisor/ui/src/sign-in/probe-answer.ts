@@ -15,7 +15,7 @@ export type Seen = {
 type Device = { current?: unknown; accounts?: { name?: string; held?: boolean }[]; apps?: Record<string, string> };
 
 /**
- * Whether `asker` (the front page, the dock) is told that this browser is signed in.
+ * Whether `asker` (the dock) is told that this browser is signed in.
  *
  * SOMEONE WHO LOGGED OUT OF THE ASKER IS NOT BROUGHT BACK IN TO IT, and that is read FIRST, from whatever record is
  * kept here. Under the dock in a browser that keeps a framed page's storage apart (Safari, gofractally/psibase#2376)

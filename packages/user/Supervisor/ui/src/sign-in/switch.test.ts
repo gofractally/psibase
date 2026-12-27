@@ -26,7 +26,8 @@ const BODY = readFileSync(resolve(import.meta.dirname, "../../switch.html"), "ut
 
 /** THE DEVICE'S RECORD AND THE PLUGINS: shop is entered as alice; bob is held here and shop was entered as bob before. */
 /** (AND THE SAME IS RECORDED OF `x-events`, one of the node's own services, as a browser has it that entered one before that was refused.) */
-const ENTERED = vi.hoisted(() => ["shop", "x-events"]);
+/** (AND OF THE DOCK, `home`.) */
+const ENTERED = vi.hoisted(() => ["shop", "x-events", "home"]);
 const device = vi.hoisted(() => ({ token: undefined as string | undefined, logins: [] as [string, string][] }));
 vi.mock("./device", () => ({
     accountFor: (app: string) => (ENTERED.includes(app) ? "alice" : undefined),
@@ -59,9 +60,13 @@ const anOpener = () => {
     return opener;
 };
 
-/** Loads the page at the address of a switch of shop (or `app`) to bob with the one-use value `n` (`more`: the rest of the address); answers how its round ended. */
-const load = async (n: string, more = "", app = "shop") => {
-    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/switch.html?app=${app}&account=bob&path=%2Finbox&n=${n}${more}`);
+/**
+ * Loads the page at the address of a switch of shop (or `app`) to bob with the one-use value `n` (`more`: the rest of
+ * the address); answers how its round ended. `named` false: the address names NO app and no path, and `app` is the
+ * one the frame's note and "Don't ask again" are set for.
+ */
+const load = async (n: string, more = "", app = "shop", named = true) => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/switch.html?${named ? `app=${app}&` : ""}account=bob${named ? "&path=%2Finbox" : ""}&n=${n}${more}`);
     document.body.innerHTML = BODY;
     Object.defineProperty(window, "opener", { configurable: true, value: more.includes("popup=1") ? anOpener() : null });
     vi.resetModules();
@@ -145,6 +150,19 @@ describe("THE ADDRESS NAMES ONE OF THE NODE'S OWN SERVICES FOR THE APP (node-own
         // FAULT (the name the address gave taken for an app, destination.ts `readDestination`): red here: bob is logged in to `x-events` and the session posted to its host.
         // FAULT (the switching page leaves for the sign-in page without the name): red here: the address has no `app`, and the sign-in page says nothing.
         expect({ end, logins: device.logins, posts: posts() }).toEqual({ end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=x-events" }, logins: [], posts: [] });
+    });
+});
+
+describe("THE ADDRESS NAMES NO APP (destination.ts: it is the dock's address, exactly as `app=home&path=/`)", () => {
+    it("NO APP: THE DOCK IS WHAT IS SWITCHED, by the dock's own rules: bob is logged in to the dock and his session posted to the dock's host", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        const end = await load("no-app-in-the-address", "", "home", false);
+        // FAULT (an address with no app not taken for the dock's, destination.ts `readDestination`): red here: nobody is logged in, nothing is posted, and the round is the sign-in page's with no app named.
+        expect({ end, logins: device.logins, posts: posts() }).toEqual({
+            end: { kind: "posted", fields: { token: device.token, path: "/common/rootdomain", maxAge: "3600", mode: "switch" } },
+            logins: [["home", "bob"]],
+            posts: [`https://home.${NETWORK}/common/enter`],
+        });
     });
 });
 

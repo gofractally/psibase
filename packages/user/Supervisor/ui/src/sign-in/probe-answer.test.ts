@@ -17,7 +17,7 @@ describe("the signed-in page's answer: someone who logged out of the asker is no
         expect(answerFor("www", { apart: false, guest: true, record: record({ current: "alice", accounts: [{ name: "alice" }], apps: { www: "" } }) })).toBe(false);
     });
 
-    it("answers the other asker by the rest of the rule: the dock that was left says nothing of the front page", () => {
+    it("answers another asker by the rest of the rule: the dock that was left says nothing of it", () => {
         expect(answerFor("www", { apart: true, guest: false, record: dockLeft })).toBe(true);
         expect(answerFor("www", { apart: false, guest: true, record: dockLeft })).toBe(true);
     });

@@ -41,8 +41,9 @@ export const forNodeOwn = (kept: { app?: unknown; action?: unknown }): boolean =
  * THE NAME A SIGN-IN PAGE REFUSES, where it refuses one: the name its address gave (`refused`: destination.ts
  * `readDestination`), and the node is then asked nothing; or, for a name taken from the address as an app's, the
  * node's own service that ANSWERS for it (`answers`: destination.ts `nodeOwnAnswers`). The page names the host it
- * refuses: on the second road that is the answering one, which the person sees nowhere else. Nothing: the
- * destination is an app's, or the front door (no name was given, and the node is not asked about one).
+ * refuses: on the second road that is the answering one, which the person sees nowhere else. Nothing: an app's host
+ * answers for the destination. (An address that names no app is the dock's, and the node is asked who answers for
+ * the dock as for any name.)
  */
 export const refusedName = async (destination: { app: string; explicit: boolean; refused?: string }, answers: (app: string) => Promise<string | undefined>): Promise<string | undefined> =>
     destination.refused ?? (destination.explicit ? await answers(destination.app) : undefined);

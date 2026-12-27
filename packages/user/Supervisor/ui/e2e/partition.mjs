@@ -1621,10 +1621,14 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
 
 // AN APP NAMED BY ANOTHER NAME THAN THE ONE IT IS SIGNED IN UNDER. The sign-in page reads the app's name out of its
 // address; the name the account is signed in under is found after that, and is not always the same: a name whose
-// host the node answers from another app's is signed in under the app that serves it (and the network's own name is
-// the front page's, `www`, for the plugins). The tab's record of the round has the second name, the address the
-// first: a return is the round's by its address (sign-in/enter.ts `returnsTo`), and what follows it is done for the
-// app of the record (main.ts `resumeHandOver`).
+// host the node answers from another app's is signed in under the app that serves it (by the node's answer alone:
+// the sign-in pages give no name another's standing). The tab's record of the round has the second name, the address
+// the first: a return is the round's by its address (sign-in/enter.ts `returnsTo`), and what follows it is done for
+// the app of the record (main.ts `resumeHandOver`).
+// (`www` IS ENTERED AS NOBODY UNTIL THE VISITOR CHOOSES, as any app is: sign-in/device.ts `accountFor`. So the step
+// below comes to the accounts first, where the page's own address has the name of the app that serves, and the
+// visitor presses. A RETURN AT AN ADDRESS WHOSE NAME IS NOT THE RECORD'S IS NO LONGER WALKED HERE: that needs a name
+// the node answers from an app that is entered with no question. sign-in/enter.test.ts holds the rule itself.)
 /** A document of the sign-in pages' host that is no page of theirs: for what only that host can read or ask. */
 const underSignIn = async (p, fn, arg) => {
     const tab = await p.context.newPage();
@@ -1650,7 +1654,7 @@ const networkName = (p) =>
 const answeredFrom = (p, name) => underSignIn(p, async (address) => new URL((await fetch(address)).url).host.split(".")[0], `${S}://${name}.${root}/common/rootdomain`);
 /** Which account the sign-in pages' record has each app entered as (for a line of the run). */
 const enteredAs = async (p) => (await underSignIn(p, () => JSON.parse(localStorage.getItem("psibase.accounts.v1") ?? "null")))?.apps ?? {};
-await step(b, `THE SIGN-IN PAGE'S ADDRESS NAMES THE APP BY A NAME WHOSE HOST THE NODE ANSWERS FROM ANOTHER'S: the network's own name, answered from the front page's (www). The front page's entering page sends the visitor to the sign-in page, and the name in that address is changed on the way; no key is kept under the sign-in pages (deleted, as when the browser drops what a framed page stored). The sign-in page takes the app for www, owes its login, and its frame's request goes with the visitor, so the page itself finishes the return from the vault's own page. That return is taken for the round's, by its address: the vault's own page is come by once, the login is made, and the visitor arrives at the front page signed in as ${B}`, async () => {
+await step(b, `THE SIGN-IN PAGE'S ADDRESS NAMES THE APP BY A NAME WHOSE HOST THE NODE ANSWERS FROM ANOTHER'S: the network's own name, answered from the front page's (www). The front page's entering page sends the visitor to the sign-in page, and the name in that address is changed on the way; no key is kept under the sign-in pages (deleted, as when the browser drops what a framed page stored). The sign-in page takes the app for www and asks which account, as for any app nobody chose one for; the visitor presses "Continue as ${B}". The page owes www's login, and its frame's request goes with the visitor, so the page itself finishes the return from the vault's own page: the vault's own page is come by once, the login is made, and the visitor arrives at the front page signed in as ${B}`, async () => {
     const network = await networkName(b);
     check(typeof network === "string" && /^[a-z][a-z0-9-]*$/.test(network) && network !== "www", `the network's name, as the node says it: ${JSON.stringify(network)}`);
     const from = await answeredFrom(b, network);
@@ -1671,12 +1675,22 @@ await step(b, `THE SIGN-IN PAGE'S ADDRESS NAMES THE APP BY A NAME WHOSE HOST THE
         return r.fulfill({ status: 302, headers: { location: url.href } });
     });
     const stop = atGrantPage(b);
+    let asked;
+    let named;
     let rest;
     try {
         await b.page.goto(`${S}://www.${root}/common/enter?path=%2F`);
+        // NOBODY CHOSE AN ACCOUNT FOR www: the round comes to the accounts, and goes on at the visitor's press.
         // (A round that does not come to rest is said below.)
-        rest = await cameToRest(b.page, "www", 30000).catch(() => STILL_GOING);
-        await b.page.waitForTimeout(500);
+        asked = await cameToRest(b.page, "www", 30000).catch(() => STILL_GOING);
+        if (asked === "the accounts") {
+            named = new URL(b.page.url()).searchParams.get("app");
+            await b.page.locator(`#view-account:not([hidden]) #acct-list button:has-text("Continue as ${B}")`).first().click({ timeout: T });
+            // (Away from the accounts first: where the round comes to rest is asked once it is under way.)
+            await b.page.waitForURL((u) => u.host !== `supervisor.${root}`, { timeout: T });
+            rest = await cameToRest(b.page, "www", 30000).catch(() => STILL_GOING);
+            await b.page.waitForTimeout(500);
+        }
     } finally {
         stop();
         await b.context.unroute(fromFront);
@@ -1684,8 +1698,9 @@ await step(b, `THE SIGN-IN PAGE'S ADDRESS NAMES THE APP BY A NAME WHOSE HOST THE
     const underName = b.visited.filter((u) => pageOf(u) === "supervisor/sign-in.html" && new URL(u).searchParams.get("app") === network).length;
     const byVault = b.visited.filter((u) => pageOf(u) === "vault/grant.html").length;
     const after = await enteredAs(b);
-    const saw = `the network's name is "${network}", answered from ${from}'s; the name was changed ${renamed} time(s), and the sign-in page was at an address that says "${network}" ${underName} time(s); the round came to rest at ${rest}, by the vault's own page ${byVault} time(s): ${route(b).slice(0, 400)}; the sign-in pages' record has www entered as ${JSON.stringify(after.www)} and "${network}" as ${JSON.stringify(after[network])}; the passkey: ${JSON.stringify(prompts(b))}`;
-    check(renamed >= 1 && underName >= 2, `the sign-in page was not opened, and come back to, at an address that names the app "${network}": ${saw}`);
+    const saw = `the network's name is "${network}", answered from ${from}'s; the name was changed ${renamed} time(s), and the sign-in page was at an address that says "${network}" ${underName} time(s); with no press the round came to ${asked}, where the page's address names ${JSON.stringify(named)}; after the press it came to rest at ${rest}, by the vault's own page ${byVault} time(s): ${route(b).slice(0, 400)}; the sign-in pages' record has www entered as ${JSON.stringify(after.www)} and "${network}" as ${JSON.stringify(after[network])}; the passkey: ${JSON.stringify(prompts(b))}`;
+    check(renamed >= 1 && underName >= 1, `the sign-in page was not opened at an address that names the app "${network}": ${saw}`);
+    check(asked === "the accounts", `www was entered, or the round went elsewhere, before anybody chose an account for it: ${saw}`);
     check(askedForKey(b).length >= 1, `the vault's own page was opened with the sign-in frame's request ${askedForKey(b).length} time(s): the round was not one the page finishes itself`);
     check(rest === "www" && byVault === 1, `named "${network}" in the address, the round did not come to rest at the front page by the vault's own page once: ${saw}`);
     check((await sessionSub(b, "www")) === B, `the front page's session is ${await sessionSub(b, "www")}`);

@@ -5,7 +5,7 @@
 // the same way, here.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { rootHost } from "../guest-session";
-import { SUPERVISOR_APP } from "../host/origin";
+import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { nodeOwn } from "./node-own";
 
 // The app and path come from the URL, so they are checked here and nothing
@@ -19,11 +19,14 @@ export const APP_NAME = appNamePattern;
 export interface Destination {
     app: string;
     path: string;
-    /** False when the visitor came straight to the front door. */
+    /**
+     * Whether this is a destination the page acts for. False in ONE case: the address named one of the node's own
+     * services (`refused`). An address that names no app is the dock's address, exactly as `app=home&path=/` is.
+     */
     explicit: boolean;
     /**
      * The name the address gave, where it is one of the node's own services (node-own.ts; gofractally/psibase#3386):
-     * it is taken for no app, the destination is the front door, and the page says that it is no app.
+     * it is taken for no app, nothing of the link goes on, and the page says that it is no app.
      */
     refused?: string;
 }
@@ -35,10 +38,11 @@ export const readDestination = (query: URLSearchParams): Destination => {
         path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
     if (app && APP_NAME.test(app) && app !== "supervisor") {
         // (Nothing of the link's goes on with it: not the name, and not the path it wrote for that host.)
-        if (nodeOwn(app)) return { app: "www", path: "/", explicit: false, refused: app };
+        if (nodeOwn(app)) return { app: DOCK_APP, path: "/", explicit: false, refused: app };
         return { app, path: pathOk ? path : "/", explicit: true };
     }
-    return { app: "www", path: "/", explicit: false };
+    // (No app named, a text that is no name, this host's own name: the dock, as if the address had named it.)
+    return { app: DOCK_APP, path: "/", explicit: true };
 };
 
 export const siblingOrigin = (service: string) =>
