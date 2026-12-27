@@ -81,6 +81,11 @@ struct Host {
     accounts_fails: Option<String>,
     /// What it was asked.
     entry_asks: Vec<accounts_client_api::api::args::set_entry>,
+    /// The person is being asked (the host put the Accounts app's question
+    /// over the page): a request to Accounts is held, not answered ...
+    accounts_holds: bool,
+    /// ... and this is the request that is held.
+    held: Option<u64>,
 }
 
 /// The files of the device as the host has them: what the user would
@@ -158,6 +163,8 @@ impl Host {
             dropped: 0,
             accounts_fails: None,
             entry_asks: Vec::new(),
+            accounts_holds: false,
+            held: None,
         };
         broker::login(plugin, user, "ipfs", "c0ffee");
         host.serve(None);
@@ -580,29 +587,16 @@ impl Host {
                     && envelope.request != 0
                 {
                     assert_eq!(envelope.method, "set_entry");
-                    let asked: accounts_client_api::api::args::set_entry =
-                        psio::from_pssz(&envelope.body).unwrap();
-                    match &self.accounts_fails {
-                        None => {
-                            self.open
-                                .get_mut(&asked.tx.expect("a transaction is handed over"))
-                                .expect("the transaction is open")
-                                .push(psibase_client_plugin::host::Action {
-                                    method: "setcode.setEntry".to_string(),
-                                    data: asked.hash.clone(),
-                                });
-                            broker::reply(
-                                plugin,
-                                envelope.request,
-                                OK,
-                                psio::to_pssz(&Option::<String>::None),
-                            );
-                        }
-                        Some(words) => {
-                            broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(words))
-                        }
+                    self.entry_asks
+                        .push(psio::from_pssz(&envelope.body).unwrap());
+                    if self.accounts_holds {
+                        assert!(
+                            self.held.replace(envelope.request).is_none(),
+                            "one question at a time"
+                        );
+                    } else {
+                        self.accounts_replies(envelope.request);
                     }
-                    self.entry_asks.push(asked);
                     continue;
                 }
                 if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
@@ -810,6 +804,66 @@ impl Host {
             }
         }
         panic!("the plugin never came to rest");
+    }
+
+    /// The Accounts app's plugin answers `request`, the newest it was asked:
+    /// it adds the entry's action to the transaction it was handed, which
+    /// must be open still, or fails in its words (`accounts_fails`).
+    fn accounts_replies(&mut self, request: u64) {
+        let asked = self.entry_asks.last().expect("Accounts was asked");
+        match &self.accounts_fails {
+            None => {
+                self.open
+                    .get_mut(&asked.tx.expect("a transaction is handed over"))
+                    .expect("the transaction is open")
+                    .push(psibase_client_plugin::host::Action {
+                        method: "setcode.setEntry".to_string(),
+                        data: asked.hash.clone(),
+                    });
+                broker::reply(plugin, request, OK, psio::to_pssz(&Option::<String>::None));
+            }
+            Some(words) => broker::reply(plugin, request, ERROR, psio::to_pssz(words)),
+        }
+    }
+
+    /// A request of the app's own view that the plugin does not answer
+    /// before it comes to rest (it waits for another app's answer): the
+    /// request, for [`Host::accounts_answers`].
+    fn begin(&mut self, method: &str, body: Vec<u8>) -> u64 {
+        self.next += 1;
+        let request = self.next;
+        let envelope = Envelope {
+            instance: rt::instance(),
+            request,
+            from: VIEW.to_string(),
+            origin: Some("ipfs".to_string()),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        rt::deliver(envelope, plugin);
+        if let Some(reply) = self.serve(Some(request)) {
+            panic!(
+                "{method} was answered before the answer it waits for came: {} {}",
+                reply.method,
+                String::from_utf8_lossy(&reply.body)
+            );
+        }
+        request
+    }
+
+    /// The person answered the Accounts app's question: its plugin answers
+    /// the request that was held, and the plugin's own call `call` (begun
+    /// with [`Host::begin`]) ends: its answer, or the failure's text.
+    fn accounts_answers(&mut self, call: u64) -> Result<Vec<u8>, String> {
+        let held = self.held.take().expect("Accounts holds a request");
+        self.accounts_replies(held);
+        let reply = self.serve(Some(call)).expect("an answer");
+        if reply.method == OK {
+            Ok(reply.body)
+        } else {
+            Err(String::from_utf8_lossy(&reply.body).to_string())
+        }
     }
 
     /// A request of the app's own view: its answer, or the failure's text.
@@ -2726,6 +2780,100 @@ fn publish_site_answers_only_the_files_apps_own_view() {
     // Its own view, on its own page: published.
     publish_site(&mut host, &kept).unwrap();
     assert!(host.published.is_some());
+}
+
+/// IN THE DOCK ONE PRESS PUBLISHES. Where the host puts the Accounts app's
+/// question over the page, the plugin's request to Accounts is held while
+/// the person decides, and is answered afterwards. This call waits for
+/// that answer however long the person takes, with its transaction open
+/// and empty: its view has no answer yet, nothing is sent and nothing is
+/// dropped. When Accounts answers that it added the entry, THE SAME CALL
+/// adds the store's follow and submits the one transaction. Accounts was
+/// asked once. An answer that comes late and is no (the question was
+/// closed) ends the call as an early one does: nothing is sent.
+// FAULT: the plugin puts a time limit of its own on the question, or
+// answers its view before Accounts answered, so that the person allows it
+// and nothing is published until Publish is pressed a second time; or the
+// follow is in the transaction before the entry is.
+#[test]
+fn a_question_the_person_takes_time_over_is_waited_for_and_the_same_call_publishes() {
+    let mut host = Host::start("alice");
+    let kept = keep_site(&mut host, "one");
+    open(&mut host, "/site");
+    // (The node answered the plugin's subscription to the store's events,
+    // as it does at once, here with a block that has none: that wait is
+    // not timed from here on, and the clock below wakes no other.)
+    host.events(41, Vec::new());
+    let start = seen(&host);
+    let waiting = (start.0 + 1, start.1 + 1, start.2, start.3 + 1, start.4);
+
+    // The person is being asked: Accounts has the request and no answer yet.
+    host.accounts_holds = true;
+    let call = host.begin("publish_site", psio::to_pssz(&(kept.clone(),)));
+    assert_eq!(
+        seen(&host),
+        waiting,
+        "read, opened, asked once; nothing dropped, nothing submitted"
+    );
+    assert_eq!(
+        host.open.values().map(Vec::len).collect::<Vec<_>>(),
+        [0],
+        "the one transaction is open, and nothing is in it before the entry"
+    );
+    // The person takes half an hour over it: the call still waits, as it was.
+    broker::advance(30 * 60 * 1000);
+    broker::tick();
+    if let Some(reply) = host.serve(Some(call)) {
+        panic!(
+            "the call gave up on the question: {} {}",
+            reply.method,
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
+    assert_eq!(seen(&host), waiting);
+    assert_eq!((host.entry, host.published), (None, None));
+
+    // Allowed: Accounts adds its action and answers the request it held.
+    // The call that waited publishes, and its answer is the transaction's.
+    let sent = host.submitted.len();
+    let id: String = psio::from_pssz(&host.accounts_answers(call).unwrap()).unwrap();
+    assert_eq!(
+        host.submitted[sent..],
+        [vec![
+            "setcode.setEntry".to_string(),
+            "followEntry".to_string()
+        ]],
+        "one transaction: the entry, then the follow"
+    );
+    assert_eq!(id, format!("tx{}", host.submitted.len()));
+    let now = seen(&host);
+    assert_eq!(
+        (now.1, now.2, now.3, now.4),
+        (waiting.1, waiting.2, waiting.3, waiting.4 + 1),
+        "the transaction that was open, not dropped; Accounts not asked again; one sent"
+    );
+    assert!(host.open.is_empty());
+    let digest = Some(Cid::parse(&kept).unwrap().digest);
+    assert_eq!((host.entry, host.published), (digest, digest));
+    let after: Opened = host.ok("folder", psio::to_pssz(&()));
+    assert_eq!(after.site_shown, kept);
+
+    // Another folder is kept, and this time the question is closed without
+    // an answer: what Accounts says then is this call's answer, late as it
+    // is, and nothing is sent.
+    let two = keep_site(&mut host, "two");
+    let start = seen(&host);
+    let call = host.begin("publish_site", psio::to_pssz(&(two.clone(),)));
+    let words = "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?";
+    host.accounts_fails = Some(words.to_string());
+    assert_eq!(host.accounts_answers(call), Err(words.to_string()));
+    assert_eq!(
+        seen(&host),
+        (start.0 + 1, start.1 + 1, start.2 + 1, start.3 + 1, start.4),
+        "opened, asked once, dropped; nothing submitted"
+    );
+    assert!(host.open.is_empty());
+    assert_eq!((host.entry, host.published), (digest, digest));
 }
 
 /// AN ACCOUNT WHOSE NAME IS HASHED PUBLISHES ITS WEBSITE AS ANY OTHER
