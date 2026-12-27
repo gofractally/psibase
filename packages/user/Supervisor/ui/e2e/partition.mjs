@@ -52,7 +52,7 @@ import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
 // BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
 // here, with the reason (outside-page.mjs).
 const OUTSIDE_PAGE = outsidePageOrEnd("partition.mjs");
-const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, held, openOn, person, prompts, rand, readableName, root, scriptsAskedAgain, sessionSub, signOutEverywhere, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
+const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, held, openOn, person, prompts, rand, readableName, root, scriptsAskedAgain, sessionSub, signOutEverywhere, snap, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const VAULT = `${S}://vault.${root}`;
@@ -3069,6 +3069,22 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
                 waits.length
                     ? `NOTHING A PERSON COULD PRESS WAS FOUND in those 90 s, and ${waits.length} request(s) of this window's own were unanswered at their end: ${waits.slice(0, 6).map((one) => `${one.what}, for ${one.ms} ms (${one.state})`).join(" | ")}${waits.length > 6 ? ` | and ${waits.length - 6} more, each asked later` : ""}`
                     : "NOTHING A PERSON COULD PRESS WAS FOUND in those 90 s, and no request of this window's own was unanswered at their end",
+            );
+            // (AND WHAT THIS WINDOW SHOWED A PERSON THEN, so that a walk that did not press what is offered is told from a
+            // page that offers nothing: Home's note as `homeNote` reads it; the bar's account control (Home ui main.ts
+            // `#me`: the call for nobody, an account's menu, or no words and no press while the dock does not know who is
+            // there); whether, by the walk's own record of the tab's addresses, this place has had the dock's round to
+            // the sign-in page since the sign-out; and a picture of the window as it stands. It fails nothing.)
+            const note = await homeNote(tab).catch(() => undefined);
+            const bar = await tab
+                .evaluate(() => {
+                    const me = document.getElementById("me");
+                    return me && { says: me.textContent.trim(), call: me.dataset.call === "1", off: me.disabled, seen: me.getClientRects().length > 0 };
+                })
+                .catch(() => undefined);
+            const barSaid = bar ? `${bar.seen ? "" : "NOT SHOWN, "}${bar.call ? "the call" : "an account's menu,"} "${bar.says}"${bar.off ? ", which takes no press" : ""}` : "not found in this window";
+            told.push(
+                `WHAT THIS WINDOW SHOWED A PERSON THEN: Home's note: ${note ? `"${note.said}", with ${note.presses.map((b) => `"${b.says}"`).join(", ") || "no press of its own"}` : "none"}; the bar's account control: ${barSaid}; since the sign-out the tab was at ${round.asked ? "the sign-in page" : "no sign-in page: this place has had no round of the dock's own in this tab since"}; the picture: ${await snap(e, "after-sign-out-nothing-pressed", { fullPage: false })}`,
             );
             // (AND OF EACH OF THEM THAT IS OF KIND SCRIPT, the frame that asked for it fetches the same address itself, with
             // 10 s to be answered: whether that frame has a way to the host while the script's own request stands, and
