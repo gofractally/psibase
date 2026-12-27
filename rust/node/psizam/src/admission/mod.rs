@@ -170,6 +170,12 @@ impl std::error::Error for Refusal {}
 /// refusal of the parser is.
 pub(crate) const TAIL_CALLS_NOT_ENABLED: &str = "tail calls not enabled";
 
+/// The words for the reference type `externref` in a module
+/// ([`module::no_externref`]). The reason of that refusal is these words
+/// twice, as every refusal of the parser is. They are this node program's
+/// and no words of psizam: the rule is the node's own.
+pub(crate) const EXTERNREF_NOT_ENABLED: &str = "externref not enabled";
+
 impl Refusal {
     /// Whether the module was refused for a tail-call instruction
     /// (`return_call`, `return_call_indirect`) under a version that has

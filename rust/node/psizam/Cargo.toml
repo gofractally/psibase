@@ -96,6 +96,11 @@ required-features = ["engine"]
 name = "tail_calls"
 required-features = ["engine"]
 
+# An inquiry: the custom sections the engine reads when it compiles.
+[[test]]
+name = "sections_the_engine_reads"
+required-features = ["engine"]
+
 # A process of its own: which thread gets a signal sent to the process
 # depends on the masks of all its threads.
 [[test]]

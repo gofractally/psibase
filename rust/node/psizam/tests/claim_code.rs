@@ -414,20 +414,31 @@ fn a_shared_memory_and_an_imported_global_are_in_no_code_at_all() {
     }
 }
 
-/// WHERE A REFERENCE TYPE AND NO OTHER IS WRITTEN, ADMISSION IS NARROWER
-/// THAN THE RULE, FOR EVERY CODE. The rule finds nothing in funcref or in
-/// externref wherever a VALUE type is written. Admission, by rules of its
-/// own that are asked of a service's code too, refuses a table of externref
-/// (a table is of funcref), an element segment of externref that is put
-/// into a table, and a `select` that states no type and is given
-/// references. Each is refused in admission's words under each of its four
-/// rules, as code and for a claim alike. The document says so
-/// (`claims.md`, section 7), and none of the three is a case of the vector
-/// file, whose every module admission admits: this test is where they are
-/// held.
+/// THE BOUND ON REFERENCES IS ADMISSION'S, FOR EVERY CODE. The rule for a
+/// claim's code finds nothing in a reference type. Admission, by rules of
+/// its own that are asked of a service's code too, refuses the type
+/// externref wherever a module writes it (the vector file has it in the
+/// nine places of a value type, as a segment's type and as what `ref.null`
+/// is the null of), and of funcref a `select` that states no type and is
+/// given references. Here: a table of externref, which is refused where
+/// admission reads what a module declares, as any table that is not of
+/// funcref; an element segment of externref that is put into a table of
+/// funcref, refused for its type before the two types are compared; the
+/// null of externref as the value of a global of funcref and as an item of
+/// a segment of funcref, each refused for the null's type before that is
+/// compared with the other; and that `select`. Each is refused in
+/// admission's words under each of its four rules, as code and for a claim
+/// alike (`claims.md`, section 7).
+///
+/// THE WORDS HELD HERE ARE THIS NODE PROGRAM'S OWN, and no rule between
+/// nodes: what two node programs must agree on is whether code is taken or
+/// refused. That is why the two modules with the null of externref are in
+/// no vector file. A module that holds one is refused with the bound and
+/// without it, the null of one reference type being no value of the other;
+/// the bound is asked first, and decides the words alone.
 #[test]
 fn a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code_at_all() {
-    let cases: [(&str, Stage, &str); 3] = [
+    let cases: [(&str, Stage, &str); 5] = [
         (
             "(module (table 1 externref))",
             Stage::Declarations,
@@ -436,7 +447,17 @@ fn a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code
         (
             "(module (table 1 funcref) (elem (table 0) (i32.const 0) externref (ref.null extern)))",
             Stage::Parser,
-            "type mismatch: type mismatch",
+            "externref not enabled: externref not enabled",
+        ),
+        (
+            "(module (global funcref (ref.null extern)))",
+            Stage::Parser,
+            "externref not enabled: externref not enabled",
+        ),
+        (
+            "(module (table 1 funcref) (elem (table 0) (i32.const 0) funcref (ref.null extern)))",
+            Stage::Parser,
+            "externref not enabled: externref not enabled",
         ),
         (
             "(module (func (drop (select (ref.null func) (ref.null func) (i32.const 0)))))",
@@ -457,10 +478,12 @@ fn a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code
         }
     }
     // (and what each is beside: the table of funcref, the same segment of
-    // funcref, the same `select` with its type stated, each admitted as
-    // code and for a claim)
+    // funcref, the same global with the null of its own type, the same
+    // `select` with its type stated, each admitted as code and for a
+    // claim)
     for text in [
         "(module (table 1 funcref))",
+        "(module (global funcref (ref.null func)))",
         "(module (table 1 funcref) (elem (table 0) (i32.const 0) funcref (ref.null func)))",
         "(module (func (drop (select (result funcref) (ref.null func) (ref.null func) (i32.const 0)))))",
     ] {
@@ -503,11 +526,13 @@ fn what_admission_refuses_is_refused_in_its_own_words() {
 // crate's.
 
 /// One case of the file: a module, and the words it is refused with for a
-/// claim, or `None` where it is accepted.
+/// claim, or `None` where it is accepted; and whether the refusal is
+/// admission's, for every code, and not the rule's.
 struct Case {
     name: String,
     wasm: Vec<u8>,
     refused: Option<String>,
+    by_admission: bool,
 }
 
 /// The string `rest` begins with, and what follows it. The file's strings
@@ -594,6 +619,7 @@ fn vector_cases() -> Vec<Case> {
                     name: name.clone(),
                     wasm: bytes_of(wasm),
                     refused: None,
+                    by_admission: false,
                 }
             }
             [(n, name), (w, wasm), (v, verdict), (t, text)]
@@ -604,6 +630,26 @@ fn vector_cases() -> Vec<Case> {
                     name: name.clone(),
                     wasm: bytes_of(wasm),
                     refused: Some(text.clone()),
+                    by_admission: false,
+                }
+            }
+            [(n, name), (w, wasm), (v, verdict), (t, text), (b, by)]
+                if (&**n, &**w, &**v, &**verdict, &**t, &**b, &**by)
+                    == (
+                        "name",
+                        "wasm",
+                        "verdict",
+                        "refuse",
+                        "text",
+                        "refused_by",
+                        "admission",
+                    ) =>
+            {
+                Case {
+                    name: name.clone(),
+                    wasm: bytes_of(wasm),
+                    refused: Some(text.clone()),
+                    by_admission: true,
                 }
             }
             other => panic!("no case: {other:?}"),
@@ -615,10 +661,14 @@ fn vector_cases() -> Vec<Case> {
     cases
 }
 
-/// ADMISSION FOR A CLAIM IS AS THE VECTORS SAY. Every module of
-/// `doc/consensus/vectors/claim-code.json` is admitted as code, and for a
-/// claim it is accepted where the file says so and refused in the file's
-/// words where the file says that: each of the three types as a parameter,
+/// ADMISSION FOR A CLAIM IS AS THE VECTORS SAY. A module of
+/// `doc/consensus/vectors/claim-code.json` that the file does not say
+/// admission refuses is admitted as code, and for a claim it is accepted
+/// where the file says so and refused in the file's words where the file
+/// says that. A module that the file says ADMISSION refuses is refused as
+/// code, in the file's words, and for a claim in the same words and as the
+/// same refusal: it is no refusal of the rule's. The cases: each of the
+/// three types as a parameter,
 /// a result, a local, a global, the result of a block, of a loop and of an
 /// `if`, the type of a `select` that states one, and a parameter of a
 /// function type that no function has; each of the three as the type of a
@@ -629,9 +679,12 @@ fn vector_cases() -> Vec<Case> {
 /// prefix 0xFE; a module of integers alone, with an integer type as a
 /// parameter, a result, a local, a global and the result of a block; each
 /// of i32 and i64 in each of the other four places, accepted, so what is
-/// refused there is the type and not the place; each of funcref and
-/// externref in each of the nine places, accepted, so the types that code
-/// named by its id may write are not the two integer types alone; funcref
+/// refused there is the type and not the place; funcref in each of the
+/// nine places, accepted, so the types that code named by its id may write
+/// are not the two integer types alone; externref in each of the nine,
+/// refused by admission, and where a reference type and no other is
+/// written (a table of externref, an element segment that writes the type,
+/// `ref.null` of it), refused by admission too; funcref
 /// where no value type is written (a table of funcref, an element segment
 /// that writes that type, with the flags 5, 6 and 7) and the operators of
 /// references (`ref.null` of funcref, `ref.is_null`, `ref.func`,
@@ -649,8 +702,22 @@ fn vector_cases() -> Vec<Case> {
 fn admission_for_a_claim_follows_the_vectors() {
     let cases = vector_cases();
     let mut differ = Vec::new();
+    let options = VmOptions::default();
     for case in &cases {
-        let said = found_in(&case.name, &case.wasm).map(|found| format!("{found}{NONE}"));
+        let said = if case.by_admission {
+            // Refused as code, and for a claim as the same refusal.
+            let as_code = admit_with(&case.wasm, &options, 0, Scope::Module).err();
+            let for_a_claim = admit_for_a_claim(&case.wasm, &options, 0, Scope::Module).err();
+            if as_code != for_a_claim {
+                differ.push(format!(
+                    "{}: as code {as_code:?} and for a claim {for_a_claim:?}",
+                    case.name
+                ));
+            }
+            as_code.map(|refusal| refusal.reason)
+        } else {
+            found_in(&case.name, &case.wasm).map(|found| format!("{found}{NONE}"))
+        };
         if said != case.refused {
             differ.push(format!(
                 "{}: the file has {:?} and admission says {said:?}",
@@ -660,7 +727,10 @@ fn admission_for_a_claim_follows_the_vectors() {
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
     // (a file of one verdict alone would hold admission to half of the
-    // rule)
+    // rule, and one with no refusal of admission's to none of the bound on
+    // references)
     let refused = cases.iter().filter(|case| case.refused.is_some()).count();
     assert!(0 < refused && refused < cases.len(), "{refused}");
+    let by_admission = cases.iter().filter(|case| case.by_admission).count();
+    assert!(0 < by_admission && by_admission < refused, "{by_admission}");
 }
