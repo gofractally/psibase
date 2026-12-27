@@ -65,14 +65,20 @@ vi.mock("./in-dock", () => ({
     leave: (href: string) => gone(href),
     topAddress: () => new URL("https://supervisor.net.test/sign-in.html?app=tokens"),
 }));
-/** The plugins take whatever they are told. */
+/** The plugins take whatever they are told; but for the one method a test has them refuse (`refused`), with these words. */
+let refused: { method: string; words: string } | undefined;
 vi.mock("@psibase/common-lib", async (original) => ({
     ...(await original<typeof import("@psibase/common-lib")>()),
-    getSupervisor: () => ({ functionCall: async (call: { method: string; params: unknown[] }) => void pluginCalls.push([call.method, ...call.params].join(" ")) }),
+    getSupervisor: () => ({
+        functionCall: async (call: { method: string; params: unknown[] }) => {
+            pluginCalls.push([call.method, ...call.params].join(" "));
+            if (call.method === refused?.method) throw new Error(refused.words);
+        },
+    }),
 }));
 
 import { recordRequest, requestsRequest } from "../auth-record";
-import { noteSignedOut, takeSignedOut } from "../left-list";
+import { noteLeft, noteSignedOut, takeLeft, takeSignedOut } from "../left-list";
 import { chooserRow } from "./chooser-row";
 import {
     type Network,
@@ -83,6 +89,7 @@ import {
     inHere,
     keptKeyReplaced,
     loadDevice,
+    loginFor,
     openedHereBy,
     recheckDevice,
     rememberOnDevice,
@@ -155,6 +162,8 @@ beforeEach(() => {
     window.sessionStorage.clear();
     leaveWayToVault();
     takeSignedOut();
+    takeLeft();
+    refused = undefined;
     strays = [];
     onList = [];
     vaultOps = [];
@@ -404,6 +413,29 @@ describe("THE PASSKEY'S LIST (`syncAccounts`) and an account the dock signed out
         await syncAccounts(net, { ...used(PASSKEY, false), notes: { accounts: ["zed@00ff"] } });
         const stored = JSON.parse(window.localStorage.getItem(DEVICE)!) as { current?: string; notedElsewhere?: string[] };
         expect({ front: signedInAs(), stored: stored.current, elsewhere: stored.notedElsewhere }).toEqual({ front: undefined, stored: undefined, elsewhere: ["zed@00ff"] });
+    });
+});
+
+// A STALE NOTE DOES NOT END A FRESH SESSION (gofractally/psibase#3409). The note that an app was left stands until the
+// app's session was ended (../left-list.ts), which may be a later page's doing. A log-in made for the app meanwhile is
+// newer than the note: the next sign-in page would take the app up, leave it in the record and end the session just
+// made, a log-out nobody asked for. So the one function that logs an account in to an app drops the app's note.
+describe("A LOG-IN MADE FOR AN APP (`loginFor`) and the note that the app was left", () => {
+    it("THE APP'S NOTE IS DROPPED BY THE LOG-IN, and no other app's: the next sign-in page takes the other up, not this one", async () => {
+        noteLeft("chat");
+        noteLeft("files");
+        await loginFor("chat", SIGNED);
+        expect({ plugins: pluginCalls, noted: takeLeft() }).toEqual({ plugins: [`loginFor chat ${SIGNED}`], noted: ["files"] });
+    });
+
+    it("A LOG-IN THAT WAS NOT MADE DROPS NOTHING: the app stays noted, and its session is still to be ended", async () => {
+        noteLeft("chat");
+        refused = { method: "loginFor", words: "the network refused" };
+        const answer = await loginFor("chat", SIGNED).then(
+            () => "made",
+            (e: Error) => e.message,
+        );
+        expect({ answer, noted: takeLeft() }).toEqual({ answer: "the network refused", noted: ["chat"] });
     });
 });
 

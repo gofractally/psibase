@@ -140,9 +140,15 @@ export const keepBroughtInVault = (account: string, privateKey: string): Promise
 export const dropBroughtInVault = (account: string, publicKey: string): Promise<void> => ask<unknown>({ op: "pk/drop-brought", account, publicKey }).then(() => undefined);
 
 /**
- * Whether the vault's frame in this page sees the vault's own storage. Where
- * it does not (or does not answer), the visitor goes through the vault's
- * own page on the way into an app (main.ts `handOver`).
+ * Whether the vault's frame in this page sees the vault's own storage, BY THE FRAME'S OWN WORD (`pk/place`, Vault ui
+ * passkey/ops.ts). `false`, kept apart, ONLY WHERE THE FRAME ANSWERS AND DOES NOT SAY "shared": the visitor then goes
+ * through the vault's own page on the way into an app (main.ts `submitSession`).
+ * WHERE THE FRAME CANNOT BE ASKED IT IS TAKEN FOR SHARED, the ordinary road: it did not load or answer within its bound
+ * (../vault-client.ts answers "unavailable" then), or it refused (this page is itself in a frame, where the vault
+ * answers no `pk/` request: Vault ui frame.ts). So a frame that was only slow sends nobody to the vault's own page for
+ * nothing, and "this browser keeps apps from seeing it" is said only on the frame's word (key-again.ts `refreshed`).
+ * What that costs where storage IS kept apart and the frame gave no answer: that round places no keys for the app's
+ * pages. (vault-shares-storage.test.ts.)
  */
 export const vaultSharesStorage = (): Promise<boolean> =>
     ask<{ shared?: boolean }>({ op: "pk/place" }).then(
