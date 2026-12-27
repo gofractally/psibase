@@ -156,7 +156,7 @@ impl KeyVault for AuthSig {
     fn import_key(private_key: Pem) -> Result<Pem, HostTypes::Error> {
         assert_authorized_with_whitelist(
             FunctionName::import_key,
-            vec!["host".into(), "x-admin".into(), "invite".into()],
+            vec!["host".into(), "x-admin".into()],
         )?;
         HostCrypto::import_key(&private_key)
     }
