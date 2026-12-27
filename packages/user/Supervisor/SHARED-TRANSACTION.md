@@ -180,19 +180,6 @@ the tree. Neither says the word, so neither is signed unasked.
 | sites `store`, `remove` | `storeSys`, `remove` | that the path is the caller's own |
 | relay `prove_into` | evidence only, no action | that the message is for the caller |
 
-Bridge's plugin calls `deposit_into`, `withdraw_from` and `accept_into`.
-Until that caller moves to `request_payment`, its transactions are refused
-in a browser exactly as before this change.
-
-**Open, with the owner:** whether a movement INTO the user's own balance out of
-what an app holds for them needs no question, and whether accepting a token is
-asked once per token. If either is "no question", that is the third `Allowed`
-value, said by the wallet at a named line with the rule written beside it.
-
-**To bring to the pattern, not part of this change:** nft `offer` asks with
-`host::ask`, a question the client draws about `O`'s action. The skill rules
-that out; `O`'s own view asks.
-
 ## STANDING and CONFIRMED afterwards
 
 - There is no `host::vouch`: a standing permission is a row of `O`'s plugin's
