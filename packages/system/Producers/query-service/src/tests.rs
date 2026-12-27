@@ -859,3 +859,83 @@ fn me_is_about_the_asker(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(me(X), (json!(true), json!(true)));
     Ok(())
 }
+
+/// Q10. A SCRIPT ASKS IN TEXT. A script has no host that compiles its
+/// question: it posts GraphQL text to the service's `/graphql`, which
+/// the node's HTTP service answers, as JSON, for a service that
+/// publishes a pql schema. The questions the tree's scripts ask are
+/// answered so to an account that is signed in, in the shape each
+/// script reads; nobody is refused each, with the field as null and the
+/// reason, which no script may take for "no producers" or "no change
+/// pending".
+///
+/// The texts are the scripts' own: when one changes there, it changes
+/// here.
+///
+/// Fault it catches: a field of the schema renamed under the scripts,
+/// which nothing compiles (a seat's `account` answered under another
+/// name).
+#[psibase::test_case(packages("Producers"))]
+fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // programs/psinode/tests/psinode.py, `get_producers`; and
+    // rust/node/psinode-http/live/http_diff.py
+    const SETS: &str = "{ network { producers { account } pending { producers { account } } } }";
+    // rust/node/psinode/live/sync_live.py
+    const KEYS: &str = "{ network { producers { account keyService } } }";
+    // packages/user/Bridge/live/demo.sh
+    const PENDING: &str = "query { network { pending { sinceBlock } } }";
+
+    settle(&chain);
+    let claim = keyed_candidate(&chain, B, &key(2));
+    let text = |query: &str, user: Option<AccountNumber>| -> Value {
+        let login = user
+            .map(|user| chain.login(user, PRODUCERS).unwrap())
+            .unwrap_or_default();
+        let reply = chain
+            .post_auth(PRODUCERS, "/graphql", HttpBody::graphql(query), &login)
+            .unwrap();
+        let body = String::from_utf8_lossy(&reply.body).to_string();
+        assert_eq!(reply.status, 200, "{query}: {body}");
+        serde_json::from_str(&body).unwrap_or_else(|error| panic!("{query}: {error}: {body}"))
+    };
+    let seat = |account: AccountNumber| json!({"account": account.to_string()});
+
+    assert_eq!(
+        text(SETS, Some(A))["data"],
+        json!({"network": {"producers": [seat(A)], "pending": null}})
+    );
+    assert_eq!(
+        text(PENDING, Some(A))["data"],
+        json!({"network": {"pending": null}})
+    );
+
+    let (block, _) = here(&chain);
+    propose(&chain, A, set_of(false, &[A, B]));
+    assert_eq!(
+        text(SETS, Some(A))["data"],
+        json!({"network": {
+            "producers": [seat(A)],
+            "pending": {"producers": [seat(A), seat(B)]},
+        }})
+    );
+    assert_eq!(
+        text(PENDING, Some(A))["data"],
+        json!({"network": {"pending": {"sinceBlock": block}}})
+    );
+
+    settle(&chain);
+    assert_eq!(
+        text(KEYS, Some(B))["data"]["network"]["producers"],
+        json!([
+            {"account": A.to_string(), "keyService": ""},
+            {"account": B.to_string(), "keyService": claim.service.to_string()},
+        ])
+    );
+
+    for query in [SETS, KEYS, PENDING] {
+        let reply = text(query, None);
+        assert_eq!(reply["errors"][0]["message"], SIGN_IN, "{query}: {reply}");
+        assert!(reply["data"]["network"].is_null(), "{query}: {reply}");
+    }
+    Ok(())
+}
