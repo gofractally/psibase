@@ -1,15 +1,19 @@
-//! What builds a C++ part: where its compiler comes from, and the
-//! commands that are run, every word of them.
+//! What builds a C++ part: where its compiler comes from, the commands
+//! that are run, every word of them, how one is run, and what a part may
+//! ask for.
 //!
 //! No compiler is run by these tests, and none is looked for: the
-//! commands are read, not run. The real projects are read where they lie
-//! in the tree; the others are written into a folder of their own under
-//! the build's scratch folder and removed when their test ends.
+//! commands are read, and where one is run its program is a small script
+//! the test writes (tests/real.rs runs the real one). The real projects
+//! are read where they lie in the tree; the others are written into a
+//! folder of their own under the build's scratch folder and removed when
+//! their test ends.
 
 use app_build::cpp::{
-    self, commands, shown, toolchain, Command, Does, Kit, Library, Linked, TOOLCHAIN_VARIABLE,
+    self, asks_for_the_base_only, commands, run, shown, toolchain, Command, Does, Kit, Library,
+    Linked, TOOLCHAIN_VARIABLE,
 };
-use app_build::{read, App, Language, Role};
+use app_build::{kit, read, App, Language, Role};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -132,12 +136,15 @@ source = \"src\"
 ";
 
 fn auth_any_in_cpp() -> Project {
-    let project = Project::new("auth-any", &[("app.toml", AUTH_ANY_IN_CPP)]);
+    in_cpp("auth-any", AUTH_ANY_IN_CPP, "packages/system/AuthAny")
+}
+
+/// A project of a service's C++ sources: `description`, and the real
+/// src/ and include/ of the service's folder in the tree.
+fn in_cpp(name: &str, description: &str, real: &str) -> Project {
+    let project = Project::new(name, &[("app.toml", description)]);
     for folder in ["src", "include"] {
-        copy_folder(
-            &tree().join("packages/system/AuthAny").join(folder),
-            &project.0.join(folder),
-        );
+        copy_folder(&tree().join(real).join(folder), &project.0.join(folder));
     }
     project
 }
@@ -625,5 +632,211 @@ fn a_word_a_shell_would_read_is_quoted() {
         shown(&[command]),
         "[index.2] link: '/tool chain/bin/clang++' '-I/my app/include' '-DSAID=it'\\''s' \
          -Wl,--entry,start '$HOME/a.o' ''\n"
+    );
+}
+
+// ---- running a command ---------------------------------------------------------
+
+/// A program made for one test: a script, in the test's own project.
+fn program(project: &Project, name: &str, text: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = project.0.join(name);
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Writes each word it was given on a line of the file that follows
+/// `-o`, and says a warning.
+const WRITES_ITS_WORDS: &str = "#!/bin/sh
+out=
+prev=
+for word in \"$@\"; do [ \"$prev\" = -o ] && out=$word; prev=$word; done
+printf '%s\\n' \"$@\" > \"$out\"
+echo 'warning: said by the program' >&2
+";
+
+/// A COMMAND IS RUN AS IT IS WRITTEN: the program, and each word as it
+/// is, with no shell between. The folder of what it makes is made first.
+/// What the program said is given back.
+#[test]
+fn a_command_is_run_as_it_is_written() {
+    let project = Project::new("run", &[("app.toml", "")]);
+    let made = project.0.join("built/objects/service/src/a b.cpp.o");
+    let command = Command {
+        role: Role::Service,
+        does: Does::Compile {
+            source: "src/a b.cpp".to_string(),
+        },
+        program: program(&project, "compiler", WRITES_ITS_WORDS),
+        args: vec![
+            "-DSAID=it's $HOME".to_string(),
+            "-o".to_string(),
+            made.display().to_string(),
+            "-c".to_string(),
+            "src/a b.cpp".to_string(),
+        ],
+        makes: made.clone(),
+    };
+    assert_eq!(run(&command).unwrap(), "warning: said by the program\n");
+    assert_eq!(
+        fs::read_to_string(&made).unwrap(),
+        format!(
+            "-DSAID=it's $HOME\n-o\n{}\n-c\nsrc/a b.cpp\n",
+            made.display()
+        )
+    );
+
+    // A program that ends well and leaves nothing: the file that was
+    // there from the run before does not pass for its work.
+    let nothing = Command {
+        program: program(&project, "nothing", "#!/bin/sh\nexit 0\n"),
+        ..command.clone()
+    };
+    assert_eq!(
+        run(&nothing).unwrap_err(),
+        format!(
+            "[service] src/a b.cpp failed: the command ended well and left no {}. The \
+             command:\n{nothing}",
+            made.display()
+        )
+    );
+    assert!(!made.exists());
+}
+
+/// A command that fails is the fault, with the command and what the
+/// program said. So is a program that is not there.
+#[test]
+fn a_command_that_fails_says_what_was_said() {
+    let project = Project::new("run-fails", &[("app.toml", "")]);
+    let command = Command {
+        role: Role::Query,
+        does: Does::Compile {
+            source: "src/a.cpp".to_string(),
+        },
+        program: program(
+            &project,
+            "compiler",
+            "#!/bin/sh\necho 'src/a.cpp:3:1: error: no' >&2\nexit 3\n",
+        ),
+        args: vec!["-c".to_string(), "src/a.cpp".to_string()],
+        makes: project.0.join("built/a.o"),
+    };
+    assert_eq!(
+        run(&command).unwrap_err(),
+        format!(
+            "[query] src/a.cpp failed: the command ended with exit status: 3. The command, and \
+             what it said:\n{command}\nsrc/a.cpp:3:1: error: no"
+        )
+    );
+    assert!(command.to_string().ends_with("/compiler -c src/a.cpp"));
+
+    let gone = Command {
+        does: Does::Link,
+        program: project.0.join("no-such-program"),
+        ..command.clone()
+    };
+    let said = run(&gone).unwrap_err();
+    assert!(
+        said.starts_with(&format!(
+            "[query] link: {} could not be run (",
+            gone.program.display()
+        )) && said.ends_with("). Nothing was made"),
+        "{said}"
+    );
+}
+
+// ---- what a part asks for ------------------------------------------------------
+
+/// The line of a file of the tree that is `line`, from 1.
+fn line_of(file: &str, line: &str) -> usize {
+    1 + text_of(file)
+        .lines()
+        .position(|l| l == line)
+        .unwrap_or_else(|| panic!("{file} has no line {line:?}"))
+}
+
+fn not_of_the_base(kind: &str, asked: &str, at: &str, line: usize) -> String {
+    format!(
+        "[{kind}] asks for <{asked}> ({at} line {line}), the interface of a service that is not \
+         of the base: no folder of the kit's `services` holds it (libraries/psibase/kit.toml), \
+         and the project's own headers do not. The interface of another service is given when \
+         the project has a lock (gofractally/psibase#3422, step 7)"
+    )
+}
+
+/// A PART IS GIVEN THE INTERFACES OF THE BASE SERVICES AND NO OTHER.
+/// auth-any asks for two of them (Transact's and StagedTx's) and is
+/// taken; so are auth-delg's query service and verify-br1.
+#[test]
+fn auth_any_asks_for_the_base_only() {
+    let psibase = tree();
+    let kit = kit::read(&psibase).unwrap();
+    assert!(text_of("packages/system/AuthAny/src/AuthAny.cpp")
+        .contains("#include <services/system/StagedTx.hpp>"));
+    assert!(kit
+        .services
+        .contains(&"packages/system/StagedTx/service/cpp/include".to_string()));
+
+    // (a folder of this test's own: tests run at one time)
+    let project = in_cpp("auth-any-asks", AUTH_ANY_IN_CPP, "packages/system/AuthAny");
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase),
+        Ok(())
+    );
+    for real in ["packages/system/AuthDelegate", "packages/system/VerifyBr1"] {
+        let project = psibase.join(real);
+        assert_eq!(
+            asks_for_the_base_only(&project, &read(&project).unwrap(), &kit, &psibase),
+            Ok(())
+        );
+    }
+}
+
+/// A part that asks for the interface of a service outside the base is
+/// refused in words, before any compiler is run. Two real ones:
+/// http-server's service asks for Sites' itself; Transact's asks for
+/// VirtualServer's, which is of the base and asks for Tokens', which is
+/// not.
+#[test]
+fn a_part_that_asks_for_a_service_outside_the_base() {
+    let psibase = tree();
+    let kit = kit::read(&psibase).unwrap();
+
+    let project = in_cpp(
+        "http-server",
+        "account = \"http-server\"\nname = \"http-server-cpp\"\n\
+         [service]\nsource = \"src/HttpServer.cpp\"\n",
+        "packages/system/HttpServer",
+    );
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase).unwrap_err(),
+        not_of_the_base(
+            "service",
+            "services/user/Sites.hpp",
+            "src/HttpServer.cpp",
+            line_of(
+                "packages/system/HttpServer/src/HttpServer.cpp",
+                "#include <services/user/Sites.hpp>"
+            )
+        )
+    );
+
+    let project = in_cpp(
+        "transact",
+        "account = \"transact\"\nname = \"transact-cpp\"\n\
+         [service]\nsource = \"src/Transact.cpp\"\n",
+        "packages/system/Transact",
+    );
+    let through = "packages/system/VirtualServer/service/cpp/include/services/system/\
+                   VirtualServer.hpp";
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase).unwrap_err(),
+        not_of_the_base(
+            "service",
+            "services/user/Tokens.hpp",
+            &format!("psibase's {through}"),
+            line_of(through, "#include <services/user/Tokens.hpp>")
+        )
     );
 }
