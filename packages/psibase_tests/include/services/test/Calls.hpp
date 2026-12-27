@@ -4,6 +4,7 @@
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/Table.hpp>
+#include <psibase/check.hpp>
 #include <psibase/nativeTables.hpp>
 #include <string>
 #include <vector>
@@ -60,9 +61,12 @@ namespace TestService
       void requireWrites(std::uint32_t expected);
       // The names beside `calls`, by number: callsa .. callsz for 0 .. 25,
       // then callsaa .. callsaz for 26 .. 51 (the names the package Calls
-      // of the top CMakeLists.txt goes on with after callsz)
+      // of the top CMakeLists.txt goes on with after callsz). There is no
+      // name for a number beyond those: a test that asks for one fails
+      // here, and is not handed a name it has had already.
       static psibase::AccountNumber peer(std::uint32_t index)
       {
+         psibase::check(index < 52, "Calls::peer: there is no name for a number over 51");
          std::string name = "calls";
          if (index >= 26)
             name += 'a';
