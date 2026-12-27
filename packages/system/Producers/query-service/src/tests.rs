@@ -1016,10 +1016,12 @@ fn account_release(of: &AccountRelease) -> Value {
     json!({"account": of.account.to_string(), "folder": bytes(&of.folder), "code": code})
 }
 
-/// A query argument of bytes, in text: a list of numbers.
+/// An argument of bytes in the TEXT of a query: one string of hex
+/// digits, which is how a query's text gives bytes. (An answer in text
+/// shows bytes as a list of numbers; a page gives and gets bytes.)
 fn bytes_arg(bytes: &[u8]) -> String {
-    let numbers: Vec<String> = bytes.iter().map(|byte| byte.to_string()).collect();
-    format!("[{}]", numbers.join(", "))
+    let digits: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+    format!("\"{digits}\"")
 }
 
 /// `sender` names `release`: its id.
