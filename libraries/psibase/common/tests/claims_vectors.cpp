@@ -11,6 +11,9 @@
 
 #include <psibase/block.hpp>
 #include <psibase/claims.hpp>
+#include <psibase/nativeTables.hpp>
+
+#include <psio/key.hpp>
 
 #include <catch2/catch_all.hpp>
 #include <rapidjson/document.h>
@@ -670,6 +673,43 @@ TEST_CASE("claims: the limit in force and when it may change are as the vectors 
    CHECK(claim_gas::inForce(second, std::nullopt) == claim_gas::Pair{20, 2});
    // (a block before the last change is no time for another)
    CHECK(!claim_gas::mayChange(second, 699));
+}
+
+// THE CLAIM GAS RECORD'S ROW (native table 32, psibase/nativeTables.hpp)
+// is the bytes the file says: its number, its key, the record of a chain
+// with no row, and a row whose two pairs differ. The Rust library's row is
+// held to the same members of the same file
+// (`the_claim_gas_row_is_the_bytes_the_vectors_say`,
+// rust/psibase/tests/claims_vectors.rs), so the two rows are one form.
+TEST_CASE("claims: the claim gas row is the bytes the vectors say")
+{
+   const auto  file  = load("claim-gas.json");
+   const auto& table = member(file, "table");
+   CHECK(n32(member(table, "number")) == claimGasTable);
+   const auto key = psio::to_key(ClaimGasRow::key());
+   CHECK(std::vector<char>(key.begin(), key.end()) == unhex(member(table, "key")));
+
+   // No row: the default pair as both pairs, never changed
+   const auto& first = member(table, "default");
+   CHECK(ClaimGasRow{}.record() == record(first));
+   CHECK(psio::to_pssz(ClaimGasRow{}) == unhex(member(first, "value")));
+
+   // A row: its members one after the other, 36 bytes, and back
+   const auto& example = member(table, "row");
+   const auto  held    = record(example);
+   CHECK(!(held.current == held.previous));
+   const ClaimGasRow row{.limit         = held.current.limit,
+                         .setup         = held.current.setup,
+                         .previousLimit = held.previous.limit,
+                         .previousSetup = held.previous.setup,
+                         .changeBlock   = held.changeBlock};
+   CHECK(std::vector<char>(key.begin(), key.end()) == unhex(member(example, "key")));
+   const auto value = unhex(member(example, "value"));
+   CHECK(value.size() == 36);
+   CHECK(psio::to_pssz(row) == value);
+   REQUIRE(psio::validate_pssz<ClaimGasRow>(value).ok());
+   CHECK(psio::from_pssz<ClaimGasRow>(value) == row);
+   CHECK(row.record() == held);
 }
 
 TEST_CASE("claims: the sum over a transaction's claims is as the vectors say")
