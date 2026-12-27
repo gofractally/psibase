@@ -2643,6 +2643,7 @@ fn the_node_stores_no_verify_code_under_version_2() {
 // producers
 
 use psibase::{CftConsensus, ConsensusData, Producer, StatusRow};
+use psio::pssz::BoundedList;
 
 fn pr(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
     chain.call(sender, "producers", method, args)
@@ -2737,12 +2738,23 @@ fn producers_its_rows_checks_and_texts() {
     let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
     let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("producers", result, text);
     let not_the_service = "sender must match service account";
+    let by_decisions = "the producers are changed by their own decisions";
     let key = |service: &str| Claim {
         service: account(service),
         rawData: vec![1, 2, 3],
     };
+    // What a producer packs to open a decision, and the number of the
+    // decision as `propose` returns it. The chain of the test has one
+    // producer, the name 0 that makes its blocks (sent here as ""): it
+    // is enough alone, so what it proposes is made at once.
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let set_of = |names: &[&str]| Change::Set {
+        bft: false,
+        producers: BoundedList(names.iter().map(|name| account(name)).collect()),
+    };
+    let decision = |id: u32| -> Result<Vec<u8>, String> { Ok(psio::to_pssz(&id)) };
 
-    // only the service itself changes the producers
+    // The two doors that are the service's own take no other sender.
     no(pr(&mut chain, "alice", "init", Vec::new()), not_the_service);
     no(
         pr(
@@ -2753,45 +2765,36 @@ fn producers_its_rows_checks_and_texts() {
         ),
         not_the_service,
     );
+    // THE DOORS THAT TOOK THE SERVICE'S OWN ACCOUNT AS SENDER ARE GONE
+    // (gofractally/psibase#2484): the producers decide a change by the
+    // votes of their accounts. Five are no actions of the service, for
+    // anybody and for the service itself.
+    let gone: [(&str, Vec<u8>); 5] = [
+        ("setConsensus", psio::to_pssz(&(ConsensusData::default(),))),
+        ("addProducer", psio::to_pssz(&(account("alice"),))),
+        ("removeProducer", psio::to_pssz(&(account("alice"),))),
+        ("setFinality", psio::to_pssz(&(None::<AccountNumber>,))),
+        ("setMaxProds", psio::to_pssz(&(3u8,))),
+    ];
+    for (method, args) in gone {
+        for sender in ["alice", "producers"] {
+            let error = pr(&mut chain, sender, method, args.clone()).unwrap_err();
+            assert!(
+                error.starts_with("unknown service action"),
+                "{method} sent by {sender}: {error}"
+            );
+        }
+    }
+    // `setProducers` is the first block's: this chain has a producer, so
+    // the service's own account is refused too.
     no(
         pr(
             &mut chain,
-            "alice",
-            "setConsensus",
-            psio::to_pssz(&(ConsensusData::default(),)),
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice")],)),
         ),
-        not_the_service,
-    );
-    no(
-        pr(
-            &mut chain,
-            "alice",
-            "addProducer",
-            psio::to_pssz(&(account("alice"),)),
-        ),
-        not_the_service,
-    );
-    no(
-        pr(
-            &mut chain,
-            "alice",
-            "removeProducer",
-            psio::to_pssz(&(account("alice"),)),
-        ),
-        not_the_service,
-    );
-    no(
-        pr(
-            &mut chain,
-            "alice",
-            "setFinality",
-            psio::to_pssz(&(None::<AccountNumber>,)),
-        ),
-        not_the_service,
-    );
-    no(
-        pr(&mut chain, "alice", "setMaxProds", psio::to_pssz(&(3u8,))),
-        not_the_service,
+        by_decisions,
     );
 
     // The chain of the test has one producer, the account 0 that makes
@@ -2812,44 +2815,40 @@ fn producers_its_rows_checks_and_texts() {
         ),
         Ok(psio::to_pssz(&vec![AccountNumber::new(0)]))
     );
-    for name in ["producers+2", "producers+3"] {
-        assert_eq!(
-            pr(
-                &mut chain,
-                "alice",
-                "getThreshold",
-                psio::to_pssz(&(account(name),))
-            ),
-            Ok(psio::to_pssz(&1u32))
-        );
-        assert_eq!(
-            pr(
-                &mut chain,
-                "alice",
-                "antiThreshold",
-                psio::to_pssz(&(account(name),))
-            ),
-            Ok(psio::to_pssz(&1u32))
-        );
-    }
-    no(
+    // The producers have ONE joint account, `producers+3`. (`producers+2`,
+    // which took fewer of them, is gone: it is an account like any other
+    // here.)
+    assert_eq!(
         pr(
             &mut chain,
             "alice",
             "getThreshold",
-            psio::to_pssz(&(account("alice"),)),
+            psio::to_pssz(&(account("producers+3"),))
         ),
-        "Invalid account",
+        Ok(psio::to_pssz(&1u32))
     );
-    no(
+    assert_eq!(
         pr(
             &mut chain,
             "alice",
             "antiThreshold",
-            psio::to_pssz(&(account("alice"),)),
+            psio::to_pssz(&(account("producers+3"),))
         ),
-        "Invalid account",
+        Ok(psio::to_pssz(&1u32))
     );
+    for name in ["alice", "producers+2"] {
+        for method in ["getThreshold", "antiThreshold"] {
+            no(
+                pr(
+                    &mut chain,
+                    "alice",
+                    method,
+                    psio::to_pssz(&(account(name),)),
+                ),
+                "Invalid account",
+            );
+        }
+    }
     let who = |names: &[u64]| {
         psio::to_pssz(&(
             account("producers+3"),
@@ -2902,25 +2901,27 @@ fn producers_its_rows_checks_and_texts() {
         pr(&mut chain, "alice", "checkAuthSys", auth("producers+3")),
         Ok(psio::to_pssz(&false))
     );
-    no(
-        pr(&mut chain, "alice", "checkAuthSys", auth("alice")),
-        "Invalid account",
-    );
-    no(
-        pr(
-            &mut chain,
-            "alice",
-            "canAuthUserSys",
-            psio::to_pssz(&(account("alice"),)),
-        ),
-        "Can only authorize predefined accounts",
-    );
+    for name in ["alice", "producers+2"] {
+        no(
+            pr(&mut chain, "alice", "checkAuthSys", auth(name)),
+            "Invalid account",
+        );
+        no(
+            pr(
+                &mut chain,
+                "alice",
+                "canAuthUserSys",
+                psio::to_pssz(&(account(name),)),
+            ),
+            "Can only authorize predefined accounts",
+        );
+    }
     assert_eq!(
         pr(
             &mut chain,
             "alice",
             "canAuthUserSys",
-            psio::to_pssz(&(account("producers+2"),))
+            psio::to_pssz(&(account("producers+3"),))
         ),
         nothing
     );
@@ -2930,69 +2931,31 @@ fn producers_its_rows_checks_and_texts() {
         pr(&mut chain, "alice", "getMaxProds", Vec::new()),
         Ok(psio::to_pssz(&13u8))
     );
+    // (the producers' decision, and the one producer's alone: number 1)
     assert_eq!(
-        pr(
-            &mut chain,
-            "producers",
-            "setMaxProds",
-            psio::to_pssz(&(2u8,))
-        ),
-        nothing
+        pr(&mut chain, "", "propose", asks(&Change::MaxProducers(2))),
+        decision(1)
     );
     assert_eq!(
         pr(&mut chain, "alice", "getMaxProds", Vec::new()),
         Ok(psio::to_pssz(&2u8))
     );
     no(
-        pr(
-            &mut chain,
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(Vec::<Producer>::new(),)),
-        ),
+        pr(&mut chain, "", "propose", asks(&set_of(&[]))),
         "There must be at least one producer",
     );
     no(
         pr(
             &mut chain,
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(vec![
-                producer("alice"),
-                producer("bob"),
-                producer("carolina"),
-            ],)),
+            "",
+            "propose",
+            asks(&set_of(&["alice", "bob", "carolina"])),
         ),
         "Maximum producers (2) exceeded",
     );
-    let with_key = Producer {
-        name: account("alice"),
-        auth: key("nobody"),
-        finality: None,
-    };
-    no(
-        pr(
-            &mut chain,
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(vec![with_key],)),
-        ),
-        "Unknown service account: nobody",
-    );
-    let with_key = Producer {
-        name: account("alice"),
-        auth: key("auth-any"),
-        finality: None,
-    };
-    no(
-        pr(
-            &mut chain,
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(vec![with_key],)),
-        ),
-        "Service account auth-any cannot be used for block production",
-    );
+    // (A set names accounts: a seat's key is the one in force or the one
+    // its account registered, and a key is held to its checker where it
+    // is registered, below.)
 
     // candidates
     let candidate = |endpoint: &str, claim: &Claim, proof: &[u8]| {
@@ -3092,31 +3055,23 @@ fn producers_its_rows_checks_and_texts() {
     no(
         pr(
             &mut chain,
-            "producers",
-            "addProducer",
-            psio::to_pssz(&(account("zed"),)),
+            "",
+            "propose",
+            asks(&Change::Admit(account("zed"))),
         ),
         "zed is not a registered candidate",
     );
     no(
         pr(
             &mut chain,
-            "producers",
-            "removeProducer",
-            psio::to_pssz(&(account("zed"),)),
+            "",
+            "propose",
+            asks(&Change::Remove(account("zed"))),
         ),
         "zed is not a producer",
     );
-    no(
-        pr(
-            &mut chain,
-            "producers",
-            "setFinality",
-            psio::to_pssz(&(Some(account("verify-bls")),)),
-        ),
-        "Finality by one aggregated signature cannot be chosen yet: no node proves or checks it",
-    );
-    // The first producers: asked for in the status row, for this block
+    // A set the producers decide: asked for in the status row, for this
+    // block. (alice is a candidate, registered above with no key.)
     let before = status(&chain);
     assert!(
         before.consensus.next.is_none(),
@@ -3124,13 +3079,8 @@ fn producers_its_rows_checks_and_texts() {
         before.consensus.next
     );
     assert_eq!(
-        pr(
-            &mut chain,
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(vec![producer("alice")],))
-        ),
-        nothing
+        pr(&mut chain, "", "propose", asks(&set_of(&["alice"]))),
+        decision(2)
     );
     let after = status(&chain);
     let asked = ConsensusData::CftConsensus(CftConsensus {
@@ -4530,15 +4480,7 @@ fn transact_runs_the_transactions_of_blocks() {
     // More than one producer: a header says which block is final. The
     // newest final block is named while the record holds it, with the id
     // the record has, three blocks behind the head here.
-    assert_eq!(
-        chain.call_started(
-            "producers",
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(vec![producer("alice"), producer("bob")],))
-        ),
-        Ok(Vec::new())
-    );
+    two_producers(&mut chain);
     let last_final = status(&chain).head.unwrap();
     let final_num = last_final.header.blockNum;
     for _ in 0..3 {
@@ -4675,6 +4617,40 @@ fn signing_head_under(
     (answered, expected)
 }
 
+/// Makes `alice` and `bob` the producers of a chain whose one producer
+/// is the name 0, as the producers do it (gofractally/psibase#2484): the
+/// two register as candidates, with no key, and the one producer in
+/// force proposes the set, which it decides alone. The set is pending
+/// from the block of that proposal.
+fn two_producers(chain: &mut Chain) {
+    for name in ["alice", "bob"] {
+        assert_eq!(
+            chain.call_started(
+                name,
+                "producers",
+                "regCandidate",
+                psio::to_pssz(&(String::new(), Claim::default(), Vec::<u8>::new()))
+            ),
+            Ok(Vec::new())
+        );
+    }
+    let set = Change::Set {
+        bft: false,
+        producers: BoundedList(vec![account("alice"), account("bob")]),
+    };
+    assert_eq!(
+        chain.call_started("", "producers", "propose", psio::to_pssz(&(set,))),
+        Ok(psio::to_pssz(&1u32))
+    );
+    let asked = ConsensusData::CftConsensus(CftConsensus {
+        producers: vec![producer("alice"), producer("bob")],
+    });
+    assert_eq!(
+        status(chain).consensus.next.map(|next| next.consensus.data),
+        Some(asked)
+    );
+}
+
 /// A chain of the Rust Transact past its boot, with one account, `alice`,
 /// whose auth service asks nothing (`auth-any`).
 fn chain_of_alice(name: &str) -> Chain {
@@ -4763,15 +4739,7 @@ fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
 
     // MORE THAN ONE PRODUCER: the newest final block is named.
     let mut chain = chain_of_alice("signing-pair-two");
-    assert_eq!(
-        chain.call_started(
-            "producers",
-            "producers",
-            "setProducers",
-            psio::to_pssz(&(vec![producer("alice"), producer("bob")],))
-        ),
-        Ok(Vec::new())
-    );
+    two_producers(&mut chain);
     let final_num = head_num(&chain);
     for _ in 0..2 {
         let bc = chain.block_final(final_num);
