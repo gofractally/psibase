@@ -4,13 +4,18 @@
 #include <psibase/package.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/verifier.hpp>
+#include <psio/wrappers.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Producers.hpp>
 #include <services/system/SetCode.hpp>
 #include "TestChainSchemas.hpp"
 
+#include <algorithm>
+#include <cstdint>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using namespace psibase;
@@ -266,6 +271,43 @@ namespace
       return result;
    }
 
+   // WHAT `producers.propose` TAKES: one change of the kinds the producers
+   // decide. The service's own declaration is the Rust one
+   // (rust/psibase/src/services/producers.rs, `Change`), and the C++
+   // declaration of Producers does not have the producers' decisions yet
+   // (doc/consensus/cpp-follows.md). Until it has, the kinds are declared
+   // here, in the order of their numbers, for the packing alone: this
+   // tester asks for one kind, the whole set. A set names 128 accounts
+   // at most, and that bound is part of how it is packed. The bytes of
+   // one proposal are held by the test
+   // `a_proposal_of_a_set_is_these_bytes` of packages/system/Producers/core.
+   struct ProducersSet
+   {
+      bool                              bft;
+      psio::bounded<AccountNumber, 128> producers;
+      PSIO_REFLECT(ProducersSet, bft, producers)
+   };
+   // (Kind 1 is an account too: it is declared as the number an account
+   // is, which packs the same, so that no two kinds have one C++ type.)
+   using ProducersChange = std::variant<AccountNumber,   // 0: a candidate joins
+                                        std::uint64_t,   // 1: a producer leaves
+                                        ProducersSet,    // 2: the whole set, and its form
+                                        std::uint8_t,    // 3: the most producers
+                                        std::uint32_t>;  // 4: the time between snapshots
+
+   std::vector<AccountNumber> producerNames(const ConsensusData& data)
+   {
+      return std::visit(
+          [](const auto& consensus)
+          {
+             std::vector<AccountNumber> names;
+             for (const auto& producer : consensus.producers)
+                names.push_back(producer.name);
+             return names;
+          },
+          data);
+   }
+
 }  // namespace
 
 std::string TestChain::defaultPackageDir()
@@ -514,4 +556,54 @@ AccountNumber DefaultTestChain::addService(const char* acc,
                                            bool        show /* = false */)
 {
    return addService(AccountNumber(acc), filename, show);
+}
+
+void DefaultTestChain::setProducers(const std::vector<AccountNumber>& names, bool bft)
+{
+   auto statusNow = [&] { return kvGet<StatusRow>(StatusRow::db, statusKey()).value(); };
+   // Finishes blocks until no change of the producers is waiting
+   auto settle = [&]
+   {
+      for (int i = 0; i < 20; ++i)
+      {
+         if (!statusNow().consensus.next)
+            return;
+         startBlock();
+      }
+      abortMessage("a change of the producers did not end in 20 blocks");
+   };
+
+   settle();
+   const auto inForce = producerNames(statusNow().consensus.current.data);
+   check(!inForce.empty(), "the chain has no producers");
+   for (auto name : names)
+   {
+      if (std::ranges::find(inForce, name) != inForce.end())
+         continue;
+      if (!from(name).to<Producers>().getCandidate(name).returnVal())
+         expect(from(name)
+                    .to<Producers>()
+                    .regCandidate(std::string{}, Claim{}, std::vector<char>{})
+                    .trace());
+   }
+
+   // The C++ declaration of Producers has no `propose` yet: the action
+   // is sent by its name, with its one argument packed as declared above.
+   const ProducersChange change{std::in_place_index<2>,
+                                ProducersSet{bft, psio::bounded<AccountNumber, 128>(names)}};
+   const auto            proposal = psio::to_pssz(std::tuple(change));
+   for (auto proposer : inForce)
+   {
+      if (statusNow().consensus.next)
+         break;
+      expect(pushTransaction(makeTransaction({Action{.sender  = proposer,
+                                                     .service = Producers::service,
+                                                     .method  = MethodNumber{"propose"},
+                                                     .rawData = proposal}})));
+   }
+
+   settle();
+   const auto now = statusNow().consensus.current.data;
+   check(producerNames(now) == names && std::holds_alternative<BftConsensus>(now) == bft,
+         "the producers' set was not decided");
 }
