@@ -491,6 +491,15 @@ mod refused_descriptions {
             refused("branch", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{branch}"), &[CPP]),
             "app.toml line 6: [lib.z] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `main` is not one"
         );
+        // the right length, and not all 0-9 and a-f
+        let capitals = PIN.replace(
+            "0123456789abcdef0123456789abcdef01234567\"",
+            "0123456789ABCDEF0123456789ABCDEF01234567\"",
+        );
+        assert_eq!(
+            refused("capitals", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{capitals}"), &[CPP]),
+            "app.toml line 6: [lib.z] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `0123456789ABCDEF0123456789ABCDEF01234567` is not one"
+        );
         let short = PIN.replace("sha256 = \"0123456789abcdef", "sha256 = \"");
         assert_eq!(
             refused("short-hash", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{short}"), &[CPP]),

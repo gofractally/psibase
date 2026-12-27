@@ -570,9 +570,9 @@ impl Reader<'_> {
             return fault(line, format!("{what} is a place in quotes: \"src\""));
         };
         let path = text.trim_end_matches('/');
-        let inside = !path.is_empty()
-            && !path.starts_with('/')
-            && path.split('/').all(|name| !name.is_empty() && name != "..");
+        // (a place that begins with a stroke has an empty name first)
+        let inside =
+            !path.is_empty() && path.split('/').all(|name| !name.is_empty() && name != "..");
         if !inside {
             return fault(line, format!("{what} is a place inside the app's own folder, written from that folder; `{text}` is not"));
         }
