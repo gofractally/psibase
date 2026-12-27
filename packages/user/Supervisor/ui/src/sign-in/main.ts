@@ -51,6 +51,7 @@ import {
     noteMaking,
     readHandoverRequest,
 } from "./handover-request";
+import { arrivedFrom } from "./arrived-from";
 import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt } from "./destination";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
@@ -121,7 +122,6 @@ import {
     fetchChainId,
     discardPasskey,
     fromB64Url,
-    type SealedGrant,
     makePasskey,
     chooseOtherWay,
     otherWayChosen,
@@ -172,8 +172,10 @@ if (mentionsHandover(query)) {
 
 const destination = readDestination(query);
 
-// The host the app's pages are at, which is the name the visitor sees. It
-// differs from `destination.app` for the home page (see `start`).
+// The host the app's pages are at, which is the name the visitor sees: set
+// with `destination.app` once `start` has asked which host serves the app.
+// (In a tab back from the vault's own page `destination.app` is first the
+// name that tab's record of the round has: `resumeHandOver`.)
 let servedAt = destination.app;
 
 // "step=account": choose, create or recover an account.
@@ -679,7 +681,6 @@ const submitSession = async (
     session: GuestSession,
     visitorOnly = false,
     account?: string,
-    grant?: SealedGrant,
     entry?: { round: QuietEntry; login: Login; owed?: { signer: string } },
 ) => {
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
@@ -718,21 +719,6 @@ const submitSession = async (
             }
         } else {
             window.sessionStorage.removeItem(TRIED_KEY);
-        }
-        // A NEW ACCOUNT, whose passkey was made on the way here from this
-        // app's entering page: the vault's passkey page made the app's pages
-        // their keys in that visit (signup.ts, passkey.ts `makePasskey`),
-        // sealed to the request this page was opened with. The vault's own
-        // page has nothing left to do, and the last step is made now. Only
-        // for the account and the app the grant was asked for: anything
-        // else, and the visitor goes by the vault's page as ever, where the
-        // grant is made anew. (If the sealed one-time key is no longer with
-        // the node when the frame asks, the entering page sends the visitor
-        // round once more, and that round goes by the vault's page too.)
-        // (Not where the app's login is owed: the session is not posted before the login is made.)
-        if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage() && !entry?.owed) {
-            await postSession(session, visitorOnly, grant.sealed);
-            return;
         }
         // THE APP'S PAGES HAVE THE ACCOUNT'S KEYS ALREADY (the app was
         // entered as it before in this browser, and that still stands):
@@ -908,8 +894,8 @@ const resumeHandOver = async (): Promise<boolean> => {
     kept = ours;
     // THE APP IS THE ONE THE ROUND SIGNED THE ACCOUNT IN TO, BY THE NAME THE RECORD HAS. This page has read the app's
     // name out of its address and nothing more yet; the name the app is signed in under is found further on in
-    // `start` (a name whose host the node redirects to another app's; the network's own name, which is `www` for the
-    // plugins). What follows takes a login back, makes one, or posts the session: each for the app of the round.
+    // `start` (a name whose host the node redirects to another app's). What follows takes a login back, makes one, or
+    // posts the session: each for the app of the round.
     if (typeof kept.app === "string" && APP_NAME.test(kept.app)) destination.app = kept.app;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
@@ -1030,35 +1016,6 @@ const sessionAccepted = async (session: GuestSession): Promise<boolean> => {
     }
 };
 
-/**
- * The name the supervisor's plugins know the destination by. For them the
- * app served at the host named after the network is `www` (supervisor.ts
- * setParentOrigination), so an account is signed in to it under that name.
- * The network's name is asked of the node, as the supervisor asks it, which
- * needs a session; where the bare name redirects says nothing about it (the
- * network may have chosen another front page). Until it is known the
- * destination stands as the host that serves it.
- */
-const nameForPlugins = async (session: GuestSession) => {
-    if (!destination.explicit) return;
-    try {
-        const res = await fetch(`${siblingOrigin("branding")}/graphql`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/graphql",
-                Authorization: `Bearer ${session.token}`,
-            },
-            body: "{ networkName }",
-        });
-        if (!res.ok) return;
-        const network = ((await res.json()) as { data?: { networkName?: string } }).data
-            ?.networkName;
-        if (network) destination.app = servedAt === network ? "www" : servedAt;
-    } catch {
-        // Not known; the destination stays as it is.
-    }
-};
-
 // ------------------------------------------------------------ return leg
 
 // If an app sends the visitor straight back here after we returned them, the
@@ -1147,13 +1104,7 @@ let replacedShown: string | undefined;
  * account: a visitor who has only a passkey stays on this page until they
  * have one.
  */
-const enterApp = async (
-    session: GuestSession,
-    account: string | undefined,
-    signedIn = false,
-    /** A new account's keys for the app's pages, made ready by the vault with its passkey (signup.ts). */
-    grant?: SealedGrant,
-) => {
+const enterApp = async (session: GuestSession, account: string | undefined, signedIn = false) => {
     if (!account) {
         go("account");
         return;
@@ -1223,7 +1174,7 @@ const enterApp = async (
             rememberChoice(destination.app, account);
         }
     }
-    await submitSession(session, true, account, grant, { round, login, ...(owed ? { owed } : {}) });
+    await submitSession(session, true, account, { round, login, ...(owed ? { owed } : {}) });
 };
 
 /** The key the network takes for `account` now (key-again.ts): the two numbers of its key record. Nothing: no such record. */
@@ -1438,7 +1389,7 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // - The vault holds no key for the account in this browser: the account's passkey puts that right, so it
         //   is asked for, as when the name is typed on the first screen. By itself only once for one key
         //   (`keyAgain`); if that did not help, the failure is said.
-        // - "quiet": an app that serves visitors (the network's front page) sent a signed-in browser here by
+        // - "quiet": an app that serves visitors (the dock) sent a signed-in browser here by
         //   itself, to be entered with no question. Nobody asked for anything, so nothing is asked: the visitor
         //   goes back to the page they opened, as a visitor.
         // - EXCEPT, in the dock's quiet round at an app's place, where the key kept here was replaced on another
@@ -1679,7 +1630,6 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
         const putBack = () => (before ? saveGuestSession(before) : clearGuestSession());
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
-        await nameForPlugins(session);
         // Which passkey this browser last used is noted only once it has
         // opened an account or is about to make one: a passkey that turns
         // out not to be the account's leaves nothing behind.
@@ -1961,7 +1911,6 @@ const takeOverWith = async (
         working("Signing you in", "Checking your keys with the network.");
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
-        await nameForPlugins(session);
         // (Which passkey this browser last used; nothing for a secret key typed in a passkey's place: passkey-hint.ts.)
         notePasskeyUsed(window.localStorage, { credentialId: session.credentialId, byKey: unlocked.byKey });
         // (THE ADMIN PAGE'S REQUEST: what the passkey unlocked at this press stays with the vault for the step that
@@ -2254,10 +2203,12 @@ const begin = async () => {
     /** What that rule made of this arrival; nothing: it was not asked. (Read again further down, as what the arrival says of itself: arrival-does.ts `causeOf`.) */
     let keyRoundDid: KeyRound["does"] | undefined;
     if (query.has("refresh") && !query.has("pk_state")) {
-        const app = query.get("app") ?? "";
-        const path = query.get("path") ?? "/";
+        // (The page the visitor was on: with no app in the address, or a text that is no name, the dock's, as the rest
+        // of this page reads it. So `app` is a name here whatever the link wrote, and there is always a place for the
+        // vault's unlock page to send the visitor back to: this host for its own name, the app's host for any other.)
+        const { app, path } = arrivedFrom(query, destination);
         const pathOk = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
-        const origin = app === "supervisor" ? window.location.origin : APP_NAME.test(app) ? siblingOrigin(app) : "";
+        const origin = app === "supervisor" ? window.location.origin : siblingOrigin(app);
         const round = await keyRound({
             dock: isDockRound(query, destination.app),
             why: whyOf(query),
@@ -2265,14 +2216,13 @@ const begin = async () => {
             missing: takeKeyMissing,
             isName: (name) => ANY_NAME_RULE.test(name),
             recorded: accountFor(destination.app) || undefined,
-            unlockable: !!origin,
             // IN A BROWSER THAT KEEPS THE VAULT'S STORAGE APART UNDER EACH APP, "no key" under an app's pages first
             // of all means that those pages were not given the account's keys yet (or the copy there was dropped).
             // That takes no passkey: the visitor goes to the app's entering page, which starts the way in again
             // with a request of the vault's frame there, and the vault's own page places the keys. (If the key the
             // vault has is not the one the network takes, it is the vault's own page that finds that out, from the
             // chain, and asks for the passkey there.)
-            apart: async () => APP_NAME.test(app) && app !== "supervisor" && !(await vaultSharesStorage()),
+            apart: async () => app !== "supervisor" && !(await vaultSharesStorage()),
             // (With a request already in the address — the vault's frame under the app's page made one and the
             // page passed it on — the entering page is not needed to get one: this page goes on as for anyone who
             // is signed in, and the request goes with the visitor to the vault's own page.)
@@ -2388,7 +2338,6 @@ const begin = async () => {
     }
 
     let session = loadGuestSession();
-    if (session) await nameForPlugins(session);
     // (Apps that were logged out of on their own pages, where this page's key store did not hear of it: left-list.ts.)
     // (And each one's host is told to drop its session whatever this page's key store knew of it, as on the press
     // of "Log out" below: an app the dock's sign-out left for this page to end, or could not end itself. One whose

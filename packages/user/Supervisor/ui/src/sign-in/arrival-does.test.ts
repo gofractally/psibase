@@ -66,7 +66,6 @@ const causeAt = async (address: string, tab: Tab, now: number, world: { recorded
         missing: () => world.missing,
         isName: (name) => /^[a-z][a-z0-9-]{0,17}$/.test(name),
         recorded: world.recorded,
-        unlockable: true,
         apart: async () => true,
         withRequest: query.has("enter"),
         tab,

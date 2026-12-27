@@ -38,9 +38,9 @@ describe("the host that serves an app, for a page that sends a visitor and a ses
             expect(servedBy(origin), landing).not.toBe("supervisor");
         }
         expect(asked).toEqual(Array(3).fill(`${at("evil1app")}/common/rootdomain`));
-        // (The network's own names are no exception.)
-        lands[at("www")] = `${at("supervisor")}/common/rootdomain`;
-        expect(await resolveAppOrigin("www")).toBe(at("www"));
+        // (The dock's own name is no exception.)
+        lands[at("home")] = `${at("supervisor")}/common/rootdomain`;
+        expect(await resolveAppOrigin("home")).toBe(at("home"));
     });
 
     it("ASKED `supervisor`: `supervisor`, its own origin (the host of this page; what a sign-in page ends this host's own session at)", async () => {
@@ -48,7 +48,7 @@ describe("the host that serves an app, for a page that sends a visitor and a ses
         expect(asked).toEqual([`${at("supervisor")}/common/rootdomain`]);
     });
 
-    it("A NAME WHOSE HOST ANSWERS FROM ANOTHER APP'S HOST is followed to it, as before: an old name to the new one, the network's name to its front page", async () => {
+    it("A NAME WHOSE HOST ANSWERS FROM ANOTHER APP'S HOST is followed to it, as before: an old name to the new one", async () => {
         lands[at("oldname")] = `${at("newname")}/common/rootdomain`;
         expect(await resolveAppOrigin("oldname")).toBe(at("newname"));
         expect(servedBy(await resolveAppOrigin("oldname"))).toBe("newname");
@@ -60,14 +60,11 @@ describe("the host that serves an app, for a page that sends a visitor and a ses
     it("the sign-in page takes the app from this answer and from nothing else, and the switching page takes no name but the one asked (main.ts, switch.ts)", () => {
         const main = readFileSync(resolve(import.meta.dirname, "main.ts"), "utf8");
         expect(main).toMatch(/const served = new URL\(await resolveAppOrigin\(destination\.app\)\)\.host\.split\("\."\)\[0\];\s*if \(APP_NAME\.test\(served\)\) \{\s*servedAt = served;\s*destination\.app = served;/);
-        // (Nothing else writes the destination's app but the name the plugins know the same host by; and, in a tab
-        // that is back from the vault's own page, the name its own record of that round has, which is one of these
-        // two, written when the round set out from this very address: `resumeHandOver`, enter.ts `returnsTo`.)
-        expect(main.match(/destination\.app = [^;]+;/g)).toEqual([
-            "destination.app = kept.app;",
-            "destination.app = servedAt === network ? \"www\" : servedAt;",
-            "destination.app = served;",
-        ]);
+        // (Nothing else writes the destination's app but, in a tab that is back from the vault's own page, the name
+        // its own record of that round has, written when the round set out from this very address: `resumeHandOver`,
+        // enter.ts `returnsTo`.)
+        // (THIS TEST READS THE PAGE'S SOURCE TEXT: it is no gate. sign-in/main.ts is loaded by no test; the fact is owed one.)
+        expect(main.match(/destination\.app = [^;]+;/g)).toEqual(["destination.app = kept.app;", "destination.app = served;"]);
         const page = readFileSync(resolve(import.meta.dirname, "switch.ts"), "utf8");
         expect(page).toMatch(/const appOrigin = await resolveAppOrigin\(app\);\s*if \(new URL\(appOrigin\)\.host\.split\("\."\)\[0\] !== app\) return toSignIn\(\);/);
     });

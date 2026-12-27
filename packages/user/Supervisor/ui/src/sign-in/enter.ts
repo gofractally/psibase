@@ -90,8 +90,8 @@ export const readReturn = (href: string): { here: string; sealed: string | undef
  * THE ADDRESS IS WHAT IS COMPARED, AND NOT THE APP'S NAME BESIDE IT IN THE RECORD. The address has the app and the
  * path the visitor asked for in it. The record's `app` is the name the round signed the account in under, which is
  * found after the address is read and is not always the name in it: a name whose host the node redirects to another
- * app's is signed in under that app's, and the network's own name is `www` for the plugins (main.ts `start`,
- * `nameForPlugins`). Compared with the name in the address, such a round's own return was taken for nobody's.
+ * app's is signed in under that app's (main.ts `start`). Compared with the name in the address, such a round's own
+ * return was taken for nobody's.
  *
  * AND NEVER A RECORD OF A ROUND INTO ONE OF THE NODE'S OWN SERVICES (node-own.ts `forNodeOwn`; gofractally/
  * psibase#3386): by the name it has for the app, or by where its last step posts. This page keeps none; one that is
@@ -236,17 +236,4 @@ export const vaultPageAddress = (
         ...(to.byKey ? { other: "1" } : {}),
         return: to.back,
     })}`;
-};
-
-/**
- * What the vault's passkey page is told when a NEW account's passkey is made
- * on the way into `app` from its entering page: the app and the request, as
- * it came. The vault then makes the app's pages their keys in that visit
- * (the sealed grant comes back in the fragment: passkey.ts `takeReturn`),
- * and its own page is not visited after the account is created. Nothing
- * where this page was not opened from an entering page.
- */
-export const newAccountParams = (from: URLSearchParams, app: string): Record<string, string> => {
-    const enter = from.get("enter");
-    return enter ? { app, enter } : {};
 };

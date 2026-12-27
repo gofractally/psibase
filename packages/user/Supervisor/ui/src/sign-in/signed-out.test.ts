@@ -174,7 +174,7 @@ describe("whether an account is in on this browser (`inHere`): held, and not sig
     });
 });
 
-describe("who this browser is signed in as (`signedInAs`), which is who the wallet, the network's front page and the dock are entered as while none is chosen for them (`accountFor`)", () => {
+describe("who this browser is signed in as (`signedInAs`), which is who the wallet and the dock are entered as while none is chosen for them (`accountFor`)", () => {
     beforeEach(() => {
         window.localStorage.clear();
         takeSignedOut();
@@ -189,43 +189,43 @@ describe("who this browser is signed in as (`signedInAs`), which is who the wall
         ],
         apps: {},
     });
-    const doors = () => [signedInAs(), accountFor("tokens"), accountFor("www"), accountFor("home")];
+    const doors = () => [signedInAs(), accountFor("tokens"), accountFor("home")];
 
     it("the account in front, while it is in", () => {
         keep(both());
-        expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
+        expect(doors()).toEqual(["alice1", "alice1", "alice1"]);
     });
 
     it("NOBODY ONCE THE DOCK SIGNED THAT ACCOUNT OUT: not that account, whose key the record still says is held, and not the other one, who is in", () => {
         keep(both());
         markSignedOut("alice1", true);
-        expect(doors()).toEqual([undefined, undefined, undefined, undefined]);
+        expect(doors()).toEqual([undefined, undefined, undefined]);
     });
 
     it("ANOTHER account's sign-out changes nothing for the one in front", () => {
         keep(both());
         markSignedOut("bobby2", true);
-        expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
+        expect(doors()).toEqual(["alice1", "alice1", "alice1"]);
     });
 
     it("NOBODY WHERE THE NOTE OF THAT ACCOUNT'S SIGN-OUT STANDS AND THIS RECORD HAS NO MARK (the dock's word, not yet taken up): not that account and not the other one; the note is left", () => {
         keep(both());
         noteSignedOut("alice1");
-        expect({ doors: doors(), noted: takeSignedOut() }).toEqual({ doors: [undefined, undefined, undefined, undefined], noted: ["alice1"] });
+        expect({ doors: doors(), noted: takeSignedOut() }).toEqual({ doors: [undefined, undefined, undefined], noted: ["alice1"] });
     });
 
     it("THE NOTE OF ANOTHER ACCOUNT'S SIGN-OUT changes nothing for the one in front", () => {
         keep(both());
         noteSignedOut("bobby2");
-        expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
+        expect(doors()).toEqual(["alice1", "alice1", "alice1"]);
     });
 });
 
 // WHO IS IN FRONT IS WHAT THE RECORD HAS STORED, NEVER A READER'S GUESS. Where the record stores nobody who is listed,
 // `loadDevice` answers its readers the first account (the accounts' page selects it, the foot names it). A write that
 // carried the loaded record over stored that guess, and `signedInAs` then answered it: the account in front removed
-// from this browser, one such write, and the wallet, the network's front page and the dock were entered as the next
-// account in the list, with no log-in and no switch.
+// from this browser, one such write, and the wallet and the dock were entered as the next account in the list, with
+// no log-in and no switch.
 describe("the account in front was removed from this browser (`dropFromDevice`): nobody is in front, and no later write of the record puts the next account there", () => {
     /** Three accounts with their keys, alice1 in front; no app has an account chosen for it. And alice1 removed. */
     beforeEach(() => {
@@ -242,8 +242,8 @@ describe("the account in front was removed from this browser (`dropFromDevice`):
         });
         dropFromDevice("alice1");
     });
-    const doors = () => [signedInAs(), accountFor("tokens"), accountFor("www"), accountFor("home")];
-    const NOBODY = [undefined, undefined, undefined, undefined];
+    const doors = () => [signedInAs(), accountFor("tokens"), accountFor("home")];
+    const NOBODY = [undefined, undefined, undefined];
 
     it("straight after the removal: nobody at any door and nobody stored, while the record as its readers get it names the first account left", () => {
         expect({ doors: doors(), stored: kept().current, readers: loadDevice().current }).toEqual({ doors: NOBODY, stored: undefined, readers: "bobby2" });
@@ -273,19 +273,19 @@ describe("the account in front was removed from this browser (`dropFromDevice`):
 
     it("a switch to an account puts it in front (`setCurrent`)", () => {
         setCurrent("carol3");
-        expect(doors()).toEqual(["carol3", "carol3", "carol3", "carol3"]);
+        expect(doors()).toEqual(["carol3", "carol3", "carol3"]);
     });
 
     it("so does an entry written as the one in front (`rememberOnDevice`, a log-in)", () => {
         rememberOnDevice({ name: "carol3", ownerSeq: "0", activeSeq: "0" }, true);
-        expect(doors()).toEqual(["carol3", "carol3", "carol3", "carol3"]);
+        expect(doors()).toEqual(["carol3", "carol3", "carol3"]);
     });
 
     it("and the first account brought to a browser that lists none is in front, as before, written as the one in front or not", () => {
         dropFromDevice("bobby2");
         dropFromDevice("carol3");
         rememberOnDevice({ name: "dave44", ownerSeq: "0", activeSeq: "0" }, false);
-        expect({ doors: doors(), listed: loadDevice().accounts.map((a) => a.name) }).toEqual({ doors: ["dave44", "dave44", "dave44", "dave44"], listed: ["dave44"] });
+        expect({ doors: doors(), listed: loadDevice().accounts.map((a) => a.name) }).toEqual({ doors: ["dave44", "dave44", "dave44"], listed: ["dave44"] });
     });
 });
 

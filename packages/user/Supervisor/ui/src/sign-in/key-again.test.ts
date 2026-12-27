@@ -55,7 +55,7 @@ const DOCK_LOCKED = "app=home&path=%2F%40tokens%2Fsend&refresh=1&asked=1&why=loc
  * network answers for the account's key ("down": it cannot be asked). What the page does, and what it asked the
  * network for.
  */
-const arrive = async (given: { address: string; tab: Tab; recorded?: string; key?: KeyNow | "down"; apart?: boolean; unlockable?: boolean }) => {
+const arrive = async (given: { address: string; tab: Tab; recorded?: string; key?: KeyNow | "down"; apart?: boolean }) => {
     const query = new URLSearchParams(given.address);
     const asked: string[] = [];
     const does = await keyRound({
@@ -65,7 +65,6 @@ const arrive = async (given: { address: string; tab: Tab; recorded?: string; key
         missing: takeKeyMissing,
         isName: (name) => /^[a-z][a-z0-9-]{0,17}$/.test(name),
         recorded: given.recorded,
-        unlockable: given.unlockable ?? true,
         apart: async () => given.apart ?? false,
         withRequest: query.has("enter"),
         tab: given.tab,
@@ -335,12 +334,14 @@ describe("AN ARRIVAL NOBODY PRESSED FOR: the road is chosen by the frame's notes
         expect([stale.does, stale.asked, markOf(kept, "alice"), takeVaultLocked(true), takeKeyMissing(true)]).toEqual([{ does: "ordinary" }, [], undefined, undefined, undefined]);
     });
 
-    it("A NOTE THAT NAMES NO ACCOUNT, and an address that names no place to come back to from the unlock page: no road by them", async () => {
+    it("A NOTE THAT NAMES NO ACCOUNT chooses no road, of either cause", async () => {
         noteKeyMissing("Not A Name");
-        const unnamed = await arrive({ address: BY_APP, tab: tab(), key: KEY });
-        noteVaultLocked("alice");
-        const nowhere = await arrive({ address: BY_APP, tab: tab(), key: KEY, unlockable: false });
-        expect([unnamed.does, nowhere.does]).toEqual([{ does: "ordinary" }, { does: "ordinary" }]);
+        const missing = await arrive({ address: BY_APP, tab: tab(), key: KEY });
+        noteVaultLocked("Not A Name");
+        const locked = await arrive({ address: BY_APP, tab: tab(), key: KEY });
+        // FAULT (a missing key's note taken for an account whatever it names): red here, at the first.
+        // FAULT (a locked vault's note taken for an account whatever it names): red here, at the second.
+        expect([missing.does, locked.does]).toEqual([{ does: "ordinary" }, { does: "ordinary" }]);
     });
 });
 

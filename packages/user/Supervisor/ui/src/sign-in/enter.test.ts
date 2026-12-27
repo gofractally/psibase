@@ -161,12 +161,12 @@ describe("back from the vault's own page: what its address is believed for", () 
             expect(returnsTo(kept(), here, AT + 5000), here.slice(-40)).toBe(false);
     });
 
-    it("THE NAME THE ROUND SIGNED IN UNDER NEED NOT BE THE NAME IN THE ADDRESS (the network's own name is `www` for the plugins; a name whose host is redirected is signed in under the app that serves it): the record of such a round is the round's, by its address", async () => {
+    it("THE NAME THE ROUND SIGNED IN UNDER NEED NOT BE THE NAME IN THE ADDRESS (a name whose host is redirected is signed in under the app that serves it): the record of such a round is the round's, by its address", async () => {
         const { returnsTo } = await import("./enter");
-        const asked = BACK.replace("app=tokens", "app=psibase");
-        expect(returnsTo(kept({ app: "www", back: asked }), asked, AT + 5000)).toBe(true);
+        const asked = BACK.replace("app=tokens", "app=store");
+        expect(returnsTo(kept({ app: "shop", back: asked }), asked, AT + 5000)).toBe(true);
         // (And not another address's, though it names the app the record has.)
-        expect(returnsTo(kept({ app: "www", back: asked }), BACK.replace("app=tokens", "app=www"), AT + 5000)).toBe(false);
+        expect(returnsTo(kept({ app: "shop", back: asked }), BACK.replace("app=tokens", "app=shop"), AT + 5000)).toBe(false);
     });
 
     it("nor without a record, with one that names no address, or with one older than ten minutes", async () => {

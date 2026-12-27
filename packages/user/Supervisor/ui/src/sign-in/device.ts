@@ -157,7 +157,7 @@ const storedDevice = (): DeviceAccounts => {
  * signed in (`signedInAs` reads what is stored), AND IT IS NEVER WRITTEN BACK: what is read here is not handed to
  * `saveDevice` (`storedDevice` is). Written back, the guess became the account in front: once the one in front was
  * removed from this browser, the next write of the record, whatever it was about, put the next account in the list
- * there, and the wallet, the network's front page and the dock were entered as it with no log-in and no switch.
+ * there, and the wallet and the dock were entered as it with no log-in and no switch.
  */
 export const loadDevice = (): DeviceAccounts => {
     const device = storedDevice();
@@ -477,22 +477,13 @@ export const choiceFor = (app: string): string | undefined => {
 
 /**
  * The apps that are entered without asking which account: the network's
- * own pages, which are its wallet, the app of its front page (`www`) and
- * the dock. With no account of its own
+ * own pages, which are its wallet and the dock. With no account of its own
  * yet, one of them is entered as the current user: someone signed in on
  * this browser who opens it is not asked who they are. Any other app is entered as an
  * account only after the visitor chose one for it.
- *
- * `www` TODAY (gofractally/psibase#3405): the front page is one static page. It frames no
- * supervisor, starts no round of its own, and its links are the sign-in page FOR THE DOCK. So this entry is read
- * for it only by a page of this host whose address names `www` as the app (the sign-in page, the switching page),
- * or by a frame under a page of that origin, and the front page offers neither. THIS SET SAYS WHO IS ENTERED
- * WITHOUT THE CHOOSER, NOT WHO MAY ASK whether the browser is signed in: that is ./probe-askers.ts `ASKERS`, which
- * `www` has left and which never read this set.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
     "tokens",
-    "www",
     // The dock (gofractally/psibase#2444, an experiment): the network's own page too, and the one that shows who
     // is signed in for every app it runs. Why the rule is there: an app must not learn of an account the visitor
     // uses elsewhere without the visitor's word. The dock is not an app author's code, so it learns nothing the
@@ -505,9 +496,9 @@ const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
  * switched to, if it is still an account this browser holds the key of.
  * Unlike `loadDevice().current` it is never a guess (the first account).
  *
- * NOBODY WHERE THE DOCK SIGNED THAT ACCOUNT OUT (`inHere`; gofractally/psibase#3409): the wallet, the network's front
- * page and the dock, which are entered as this account while none is chosen for them (`accountFor`), are then entered
- * as nobody, and the sign-in page shows the accounts. Never the next account in the list.
+ * NOBODY WHERE THE DOCK SIGNED THAT ACCOUNT OUT (`inHere`; gofractally/psibase#3409): the wallet and the dock, which
+ * are entered as this account while none is chosen for them (`accountFor`), are then entered as nobody, and the
+ * sign-in page shows the accounts. Never the next account in the list.
  */
 export const signedInAs = (): string | undefined => {
     try {

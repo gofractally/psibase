@@ -69,7 +69,6 @@ import {
     assert,
     chainIdPromise,
     isEmbedded,
-    networkName,
     networkNamePromise,
     serviceFromOrigin,
     setQueryToken,
@@ -114,17 +113,6 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("transact", "query-auth"),
     pluginId("clientdata", "plugin"),
 ];
-
-// The host named after the network serves the network's home, `www`: its
-//   plugins are those of the "www" service.
-const toHomeAlias = async <T extends { service: string }>(
-    id: T,
-): Promise<T> => {
-    const network = await networkNamePromise;
-    return network && id.service === network
-        ? { ...id, service: "www" }
-        : id;
-};
 
 // Control-flow signal thrown to unwind out of a plugin call.
 //
@@ -256,19 +244,11 @@ export class Supervisor implements AppInterface {
             "Redundant setting parent origination",
         );
 
-        const service = serviceFromOrigin(callerOrigin);
-
-        if (service === networkName) {
-            this.parentOrigination = {
-                app: "www",
-                origin: callerOrigin,
-            };
-        } else {
-            this.parentOrigination = {
-                app: service,
-                origin: callerOrigin,
-            };
-        }
+        // (The app is the first label of the page's host, for every host: the network's own name gives a page nothing.)
+        this.parentOrigination = {
+            app: serviceFromOrigin(callerOrigin),
+            origin: callerOrigin,
+        };
     }
 
     // This step loads the full plugin tree (downloading + parsing + JCO transpiling)
@@ -595,7 +575,8 @@ export class Supervisor implements AppInterface {
         try {
             // ASKED ONLY OF A PLUGIN THAT EXPORTS THE HOOK, known from its own list of exports and not by trying: a
             // service whose plugin has none (or has no plugin) is said in the plain line, silently.
-            const plugin = await toHomeAlias({ service: action.service, plugin: "plugin" });
+            await networkNamePromise;
+            const plugin = { service: action.service, plugin: "plugin" };
             // (In the one queue of entries, as every call is: a load never runs beside a call.)
             const look = async () => {
                 this.setParentOrigination(callerOrigin);
@@ -625,7 +606,8 @@ export class Supervisor implements AppInterface {
         try {
             const service = await this.rolesAuthService(callerOrigin, account);
             if (!service) return undefined;
-            const plugin = await toHomeAlias({ service, plugin: "plugin" });
+            await networkNamePromise;
+            const plugin = { service, plugin: "plugin" };
             // (Asked only of a plugin that exports the hook, in the one queue of entries: as `rolesRender`.)
             const look = async () => {
                 this.setParentOrigination(callerOrigin);
@@ -1021,7 +1003,6 @@ export class Supervisor implements AppInterface {
             try {
                 progressFor(callerOrigin);
                 await networkNamePromise;
-                plugin = await toHomeAlias(plugin);
                 this.setParentOrigination(callerOrigin);
                 await this.preload([plugin]);
                 const json = this.plugins.getPlugin(plugin).plugin.getJson();
@@ -1051,7 +1032,7 @@ export class Supervisor implements AppInterface {
                 progressFor(callerOrigin);
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
-                await this.preload(await Promise.all(plugins.map(toHomeAlias)));
+                await this.preload(plugins);
             } catch (e) {
                 result = e;
             } finally {
@@ -1323,8 +1304,7 @@ export class Supervisor implements AppInterface {
         const run = async () => {
             await networkNamePromise;
             // (The app as the plugins know it: `setParentOrigination`, which the call below sets for this origin itself.)
-            const service = serviceFromOrigin(callerOrigin);
-            const app = service === networkName ? "www" : service;
+            const app = serviceFromOrigin(callerOrigin);
             if (!app) throw new Error("not an app's page");
             await this.lockedEntry(
                 window.origin,
@@ -2311,7 +2291,6 @@ export class Supervisor implements AppInterface {
             // call, `seedFromVault`: no page asked for it and there is nobody to tell.)
             if (!id.startsWith(OWN_CALL)) progressFor(callerOrigin, since);
             await networkNamePromise;
-            args = await toHomeAlias(args);
             this.setParentOrigination(callerOrigin);
 
             // This is the time-intensive step. It includes: downloading, parsing, and transpiling the
