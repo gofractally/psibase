@@ -1183,8 +1183,12 @@ pub mod service {
         }
     }
 
-    // `voter`'s vote on a decision that is open: recorded, said and
-    // counted, unless it is the vote the account already has there.
+    // `voter`'s vote on a decision that is open: recorded and said,
+    // unless it is the vote the account already has there, of which
+    // nothing is written or said. The decision is counted either way: no
+    // action runs when a set takes over, so a decision may have the votes
+    // it needs of a smaller set and still be open, and then any producer
+    // in force that asks again finds it decided.
     fn cast(mut decision: Decision, voter: AccountNumber, vote: u8, now: &InForce) {
         let held = if decision.yes.contains(&voter) {
             YES
@@ -1193,26 +1197,25 @@ pub mod service {
         } else {
             NONE
         };
-        if held == vote {
-            return;
+        if held != vote {
+            decision.yes.retain(|account| *account != voter);
+            decision.no.retain(|account| *account != voter);
+            let list = match vote {
+                YES => Some(&mut decision.yes),
+                NO => Some(&mut decision.no),
+                _ => None,
+            };
+            if let Some(list) = list {
+                let at = list.partition_point(|account| account.value < voter.value);
+                list.insert(at, voter);
+            }
+            ProducersUi::Voted {
+                id: decision.id,
+                voter,
+                vote,
+            }
+            .emit(&readers(&decision.change, now));
         }
-        decision.yes.retain(|account| *account != voter);
-        decision.no.retain(|account| *account != voter);
-        let list = match vote {
-            YES => Some(&mut decision.yes),
-            NO => Some(&mut decision.no),
-            _ => None,
-        };
-        if let Some(list) = list {
-            let at = list.partition_point(|account| account.value < voter.value);
-            list.insert(at, voter);
-        }
-        ProducersUi::Voted {
-            id: decision.id,
-            voter,
-            vote,
-        }
-        .emit(&readers(&decision.change, now));
         count(decision, true, now);
     }
 
@@ -1291,7 +1294,8 @@ pub mod service {
 
     /// The sender's vote on decision `id`: `producers_core::YES`, `NO`,
     /// or `NONE` to take its vote back. The vote it already has there
-    /// changes nothing. The votes are then counted: the yes that reaches
+    /// is not cast again. The votes are then counted, of the producers
+    /// in force now, whether or not a vote changed: the yes that reaches
     /// the number needed makes the change in this transaction, and is
     /// refused whole, with the reason, where the change cannot be made
     /// now.
