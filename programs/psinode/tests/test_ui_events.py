@@ -1402,7 +1402,7 @@ class TestUiEvents(unittest.TestCase):
         #
         # A socket of such a page that has said no token: the case after
         # the next. That a refused query leaves the socket no filter, and
-        # what becomes of a `subscribe` from such a page: the three cases
+        # what becomes of a `subscribe` from such a page: the four cases
         # after that one.
         #
         # Fails if a query from a page of one app's host to another app's
@@ -1662,6 +1662,110 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(
                 (refused, none_sent, whole, kept_sent),
                 (403, [], 403, [(5, 'for alice'), (5, 'for all')]))
+
+    @testutil.psinode_test
+    async def test_a_message_that_names_an_allowed_service_and_a_refused_one_is_refused_whole(
+            self, cluster):
+        # ONE MESSAGE THAT NAMES TWO SERVICES, ONE OF WHICH THE RULE REFUSES
+        # (gofractally/psibase#3424). The rule between two apps' hosts is
+        # asked of every service a message names, in its `query` and in its
+        # `subscribe` alike, before anything of the message is done. One
+        # that is refused refuses the whole message, also where the other
+        # is the page's own service: the answer is 403 under the query's
+        # number, whichever of the two was refused, nothing of the message
+        # is applied, and the socket stays open.
+        #
+        # Two sockets of the EMITTER's own page, each with alice's token,
+        # said first and taken:
+        #
+        # 1. AN ALLOWED QUERY WITH A REFUSED SUBSCRIBE. One message asks
+        #    the emitter, the page's own service, under 6, and subscribes
+        #    to the TOKEN service. Refused: 403 under 6 in the rule's
+        #    words, and no `subscribed`. The query left no filter: of what
+        #    the emitter then emits for alice and for everybody the socket
+        #    is sent nothing. The same query ALONE, under 7, is then
+        #    answered, 200: it was the subscribe that refused the message.
+        #    (Before the mend: 200, then `subscribed`, and both events
+        #    under 6.)
+        # 2. THE MIRROR, A REFUSED QUERY WITH AN ALLOWED SUBSCRIBE. One
+        #    message asks the token service under 5, and subscribes to the
+        #    emitter. Refused: 403 under 5, and no `subscribed`. The
+        #    subscribe left no filter: nothing of the emitter is sent.
+        #    (Before the mend: 200 and alice's row, then `subscribed`, and
+        #    both events.)
+        #
+        # What each socket was sent is read up to the answer to a later
+        # query of the page's own service, which comes after the events: a
+        # socket of alice's that names no page was sent them first.
+        #
+        # Fails, in one line of four parts, if the rule is asked of the
+        # query's service alone where a message has a query (1: answered
+        # 200, and events under 6), if the subscribe is asked after the
+        # query was answered (1: 200), if a refused query leaves the
+        # message's subscribe applied (2: `subscribed`, and events), and
+        # if a refusal closes the socket (the later read ends with the
+        # close).
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        tokens, emitter = account_to_number(SERVICE), account_to_number(EMITTER)
+        page = t.page_of(EMITTER)
+        words = q.refusal(page, SERVICE)
+        def of_emitter(sub, **also):
+            # A query of the emitter under `sub`, and whatever other
+            # members are given, as one message
+            return request(query=Query(sub, emitter, target='/common/tapos/head', method='GET'),
+                           **also)
+        async def up_to_the_answer(ws, sub):
+            # What the socket is sent up to the answer under `sub`:
+            # ((status, body) of that answer, [(number, text)] of the
+            # emitter's events before it, [kind] of whatever else came
+            # before it)
+            events, others = [], []
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] == RESULT:
+                    _, fixed, got, _, status, at = struct.unpack_from('<BIIIHI', message, 0)
+                    self.assertEqual((fixed, got, at), (14, sub, 14))
+                    body = bytes(message[5 + at:]).decode(errors='replace')
+                    return (status, body), events, others
+                if message[0] != EVENTS:
+                    others.append(message[0])
+                    continue
+                _, _, _, under = struct.unpack_from('<BIII', message, 0)
+                events += [(under, data.decode()) for service, _, data in parse(message)[2]
+                           if service == emitter]
+        def refusal_of(read):
+            # (the status, whether the body is the rule's words, the rest)
+            (status, body), events, others = read
+            return status, body == words, events, others
+        def status_of(read):
+            # (the body of an answer the emitter gives is the chain's head)
+            (status, _), events, others = read
+            return status, events, others
+        async with open_socket(t.a, t.url, page) as ws_query, \
+                   open_socket(t.a, t.url, page) as ws_subscribe, \
+                   open_socket(t.a, t.url, {}) as ws_witness:
+            witness = await t.listen(ws_witness, t.alice)
+            for ws in (ws_query, ws_subscribe):
+                await ws.send(request(token=t.alice))
+            # 1: the page's own service asked, another app's subscribed to
+            await ws_query.send(of_emitter(6, subscribe=filters([{'service': SERVICE}])))
+            first = refusal_of(await up_to_the_answer(ws_query, 6))
+            # 2: another app's service asked, the page's own subscribed to
+            await ws_subscribe.send(request(query=Query(5, tokens, body=q.own_row),
+                                            subscribe=filters([{'service': EMITTER}])))
+            second = refusal_of(await up_to_the_answer(ws_subscribe, 5))
+
+            await t.emit()
+            self.assertEqual(await t.sent(witness), ['for alice', 'for all'])
+            # Each socket asks the page's own service, alone: what came before that answer
+            await ws_query.send(of_emitter(7))
+            first_after = status_of(await up_to_the_answer(ws_query, 7))
+            await ws_subscribe.send(of_emitter(8))
+            second_after = status_of(await up_to_the_answer(ws_subscribe, 8))
+            self.assertEqual(
+                (first, first_after, second, second_after),
+                ((403, True, [], []), (200, [], []), (403, True, [], []), (200, [], [])))
 
     @testutil.psinode_test
     async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
