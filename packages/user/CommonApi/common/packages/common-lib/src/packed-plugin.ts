@@ -12,7 +12,7 @@ const requestWaiting = () => new PsszSchema({
 export interface PackedPlugin {
     encode(method: string, args: object): Uint8Array;
     decode(method: string, result: Uint8Array, args?: object | boolean): unknown;
-    event(name: string, data: Uint8Array): unknown;
+    event(name: string, data: Uint8Array, binary?: boolean): unknown;
 }
 
 /** Preserve the existing TypeScript byte convention at the page boundary.
@@ -145,9 +145,9 @@ export function packedPlugin(source: Uint8Array): PackedPlugin {
             const value = method.resultFromPssz(bytes, {rejectUnknown: true});
             return method.result ? pageValue(value, typeof args === "boolean" ? args : binaryArguments(args)) : null;
         },
-        event(name, bytes) {
+        event(name, bytes, binary = false) {
             if (name === "host:request-waiting") return requestWaiting().decode(bytes, {rejectUnknown: true});
-            return pageValue(lookup(events, name).args.decode(bytes, {rejectUnknown: true}), false);
+            return pageValue(lookup(events, name).args.decode(bytes, {rejectUnknown: true}), binary);
         },
     };
 }

@@ -285,14 +285,14 @@ const fixture = () => {
     const type = {value: {type: "Type", value: {type: "File"}}};
     const fx = {name: "put", params: [{name: "file", type, attributes: []}], result: type, attributes: []};
     const schema = new PsszSchema({...ir, interfaces: [
-        {name: "files", type_names: [], funcs: [fx, {name: "stop", params: [], result: null, attributes: []}], attributes: []},
+        {name: "files", type_names: [], funcs: [fx, {...fx, name: "get", params: []}, {name: "stop", params: [], result: null, attributes: []}], attributes: []},
         {name: "files.events", type_names: [], funcs: [{...fx, result: null}], attributes: []},
     ]});
     return {schema, method: schema.interface("files").method("put")};
 };
-async function typedPage() {
+async function typedPage(options = {}) {
     const p = await page({ above: [DOCK] });
-    const plugin = p.clientPlugin({transport: "pssz"});
+    const plugin = p.clientPlugin({transport: "pssz", ...options});
     await settle();
     p.greet({...CARRIES, carries: [...CARRIES.carries, "packed"]});
     await settle();
@@ -346,6 +346,34 @@ timed("packed calls share one schema, snapshot arguments, carry exact PSSZ and n
     assert.deepEqual(replies, [{data: original.data, id}, {data: "ff02", id}]);
     assert.deepEqual(seen, [[{file: {data: "ff02", id}}, {block: 10}]]);
 });
+
+// Neither a zero-argument call nor an unsolicited event can infer the
+// page's byte convention from its inputs. Exercise both on a real channel.
+for (const binary of [true, false]) {
+    timed(`packed no-argument results and events deliver ${binary ? "binary byte views" : "legacy hex by default"}`, async () => {
+        const {schema} = fixture();
+        const {plugin, messages, state, send, reply} = await typedPage(binary ? {bytes: "binary"} : {});
+        state(1, "alice");
+        const file = {data: Uint8Array.of(0, 255, 128), id: 18446744073709551615n};
+        const expected = {data: binary ? file.data : "00ff80", id: file.id.toString()};
+        const seen = [];
+        plugin.on("put", args => seen.push(args));
+        const pending = plugin.call("get");
+        await settle();
+        reply(messages().at(-1).id, schema.encode());
+        await settle();
+        const request = messages().at(-1);
+        assert.equal(request.method, "get");
+        const get = schema.interface("files").method("get");
+        assert.deepEqual(request.args, get.args.encodeChecked({}));
+        reply(request.id, get.resultToPsszChecked(file));
+        assert.deepEqual(await pending, expected);
+
+        const packed = schema.interface("files.events").method("put").args.encodeChecked({file});
+        send({kind: "event", name: "put", session: 1, block: 7, json: "", packed});
+        assert.deepEqual(seen, [{file: expected}]);
+    });
+}
 
 timed("a packed host event arriving before the first call waits for the channel schema", async () => {
     const {schema} = fixture();

@@ -18,6 +18,7 @@
 //   - A page holds no credential and opens no connection: the token, every
 //     query, the event socket and the user's keys stay in the supervisor.
 //     A view needs no `fetch`, no GraphQL and no other plugin.
+//   - Pass { transport: "pssz", bytes: "binary" } for Uint8Array results and events, including calls without byte arguments.
 //   - Pass { transport: "pssz" } on first use to pack arguments and read
 //     results and event arguments with the current plugin's binary schema.
 //     This mode requires host support. It never retries as a text call.
@@ -474,7 +475,7 @@ const HOST_FRAME_QUIET_MS = 2000;
 /** How long the host-only frame is waited for at all. */
 const HOST_FRAME_WAIT_MS = 15000;
 
-const connect = (packed: boolean): ClientPlugin => {
+const connect = (packed: boolean, byteViews: boolean): ClientPlugin => {
     const channel =
         window.crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
     let state: ClientPluginState = {
@@ -655,7 +656,7 @@ const connect = (packed: boolean): ClientPlugin => {
                 if (!isBytes(bytes, CALL_BYTES_MAX) || payload.json) return;
                 const epoch = generation;
                 const emit = (schema: PackedPlugin) => {
-                    if (epoch === generation) deliver(schema.event(name, bytes));
+                    if (epoch === generation) deliver(schema.event(name, bytes, byteViews));
                 };
                 const ready = codec;
                 if (ready) safely(() => emit(ready));
@@ -871,7 +872,7 @@ const connect = (packed: boolean): ClientPlugin => {
             | { action: "accounts"; id: number }
             | { action: "sign-out"; id: number }
             | { action: "switch-intent"; id: number; account: string; n: string }
-            | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
+            | { action: "seal" | "unseal"; id: number; name: string; data: string | Uint8Array; as: string }
             | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
             | { action: "user-preferences"; id: number }
             | { action: "proceed"; hop: string },
@@ -927,7 +928,7 @@ const connect = (packed: boolean): ClientPlugin => {
         if (epoch !== generation) throw new ClientPluginError("host", "The plugin session ended.", "session-ended");
         let bytes: Uint8Array, binary: boolean;
         try {
-            binary = binaryArguments(snapshot);
+            binary = byteViews || binaryArguments(snapshot);
             bytes = schema.encode(method, snapshot);
             if (bytes.length > CALL_BYTES_MAX) throw Error("The packed arguments exceed 8 MiB.");
         } catch (e) {
@@ -1054,14 +1055,15 @@ const connect = (packed: boolean): ClientPlugin => {
                         answer: (payload: { ok?: unknown; data?: unknown; code?: ClientPluginErrorCode; message?: unknown } | undefined) => {
                             clearTimeout(timer);
                             try {
-                                if (payload?.ok === true && typeof payload.data === "string") resolve(fromHex(payload.data));
+                                if (payload?.ok === true && byteViews && payload.data instanceof Uint8Array) resolve(payload.data);
+                                else if (payload?.ok === true && !byteViews && typeof payload.data === "string") resolve(fromHex(payload.data));
                                 else reject(new ClientPluginError("host", typeof payload?.message === "string" ? payload.message : "not done", payload?.code ?? "unavailable"));
                             } catch (e) {
                                 reject(e as ClientPluginError);
                             }
                         },
                     });
-                    post({ action, id, name, data: toHex(bytes), as: account });
+                    post({ action, id, name, data: byteViews ? bytes : toHex(bytes), as: account });
                 }),
             (e) => {
                 throw new ClientPluginError("host", `the supervisor could not be reached: ${e?.message ?? e}`, "unavailable");
@@ -1179,6 +1181,7 @@ const connect = (packed: boolean): ClientPlugin => {
 
 let connected: ClientPlugin | undefined;
 let packedConnection = false;
+let binaryConnection = false;
 
 /**
  * This page's app's client plugin. One connection per page, made when
@@ -1187,10 +1190,14 @@ let packedConnection = false;
 export const clientPlugin = <
     M extends MethodMap = MethodMap,
     E extends EventMap = EventMap,
->(options?: { transport: "pssz" }): ClientPlugin<M, E> => {
+>(options?: { transport: "pssz"; bytes?: "binary" }): ClientPlugin<M, E> => {
     if (options?.transport === "pssz") {
         if (connected && !packedConnection) throw Error("Select PSSZ on the first clientPlugin call.");
+        if (options.bytes === "binary") {
+            if (connected && !binaryConnection) throw Error("Select binary results on the first clientPlugin call.");
+            binaryConnection = true;
+        }
         packedConnection = true;
     }
-    return (connected ??= connect(packedConnection)) as unknown as ClientPlugin<M, E>;
+    return (connected ??= connect(packedConnection, binaryConnection)) as unknown as ClientPlugin<M, E>;
 };

@@ -131,7 +131,7 @@ export type Legacy = {
      * THE VAULT'S FRAME, asked to seal or open `app`'s data of `account` (./seal.ts, which decided both): its answer
      * as it came. Asked as Supervisor's own `host`. Optional: where there is none the page is told `unavailable`.
      */
-    seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string): Promise<VaultSaid>;
+    seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string | Uint8Array): Promise<VaultSaid>;
     /** THE VAULT'S FRAME, asked to use `account`'s key in an app for that app's plugin (./app-keys.ts, which decided the app). Optional: where there is none the plugin is told the vault could not be asked. */
     appKeys?: AppKeyDoor;
     /**

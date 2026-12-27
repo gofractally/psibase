@@ -91,3 +91,16 @@ describe("the page's answer from the vault's", () => {
         expect(sealAnswer("ks/seal", { ok: false })).toMatchObject({ ok: false, code: "unavailable" });
     });
 });
+
+describe("binary Vault requests", () => {
+    it("preserves view bounds and applies origin, role, size and result checks", () => {
+        const data = new Uint8Array([100, 0, 255, 90]).subarray(1, 3);
+        const request = { ...ask(), data };
+        const channel = {app: "forum"};
+        expect(sealWhose("forum", channel, "alice", request)).toMatchObject({ok: true, data: Uint8Array.of(0, 255)});
+        expect(sealWhose("forum", channel, "alice", request, "org").ok).toBe(false);
+        expect(sealWhose("forum", channel, "alice", {...request, data: new Uint8Array(SEAL_CAP + 1)}).ok).toBe(false);
+        expect(sealAnswer("ks/open", {ok: true, value: {data}})).toEqual({ok: true, data});
+        expect(sealAnswer("ks/open", {ok: true, value: {data: [0, 255]}}).ok).toBe(false);
+    });
+});

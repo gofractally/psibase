@@ -314,8 +314,8 @@ export type ClientPluginRequest = {
      * dock's word for the frame it made); nothing here names one. `as`: the account the page means; the frame
      * does it only if that is who its host runs as. Sent only to a frame that said it answers `seal`.
      */
-    | { action: "seal"; id: number; name: string; data: string; as: string }
-    | { action: "unseal"; id: number; name: string; data: string; as: string }
+    | { action: "seal"; id: number; name: string; data: string | Uint8Array; as: string }
+    | { action: "unseal"; id: number; name: string; data: string | Uint8Array; as: string }
     /**
      * THE PERSON'S LOG OF WHAT THIS BROWSER SENT TO BE PUT IN A BLOCK, for the account `as` (the frame reads it only
      * if that is who its host runs as), and ONLY FOR AN APP THE PERSON GAVE LEAVE (the dock's settings; otherwise
@@ -409,8 +409,8 @@ export type ClientPluginPayload =
     | { kind: "sign-out"; id: number; done: boolean }
     /** The answer to `switch-intent`: whether the frame noted it. */
     | { kind: "switch-intent"; id: number; noted: boolean }
-    /** The answer to `seal` and `unseal`: the bytes (hex), or why not (`ClientPluginErrorCode`: "locked", "another-account", "refused", "unavailable"). No key, ever. */
-    | { kind: "seal"; id: number; ok: true; data: string }
+    /** The answer to `seal` and `unseal`: the bytes (Uint8Array in binary mode), or why not (`ClientPluginErrorCode`: "locked", "another-account", "refused", "unavailable"). No key, ever. */
+    | { kind: "seal"; id: number; ok: true; data: string | Uint8Array }
     | { kind: "seal"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `signed`: the rows (`SignedLogRow`) and whether there are earlier ones, or why not ("another-account", "no-leave", "refused", "unavailable"). */
     | { kind: "signed"; id: number; ok: true; rows: SignedLogRow[]; more: boolean }

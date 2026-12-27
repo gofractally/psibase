@@ -34,7 +34,7 @@ const HEX = /^(?:[0-9a-f]{2})*$/;
 export type SealCode = "locked" | "another-account" | "refused" | "unavailable";
 export type SealRequest = { action: "seal" | "unseal"; name: unknown; data: unknown; as: unknown };
 export type SealChannel = { app: string; shell?: string; terminal?: boolean };
-export type SealWhose = { ok: true; op: "ks/seal" | "ks/open"; account: string; app: string; name: string; data: string } | { ok: false; code: SealCode; message: string };
+export type SealWhose = { ok: true; op: "ks/seal" | "ks/open"; account: string; app: string; name: string; data: string | Uint8Array } | { ok: false; code: SealCode; message: string };
 
 const no = (code: SealCode, message: string): SealWhose => ({ ok: false, code, message });
 
@@ -59,16 +59,16 @@ export const sealWhose = (sessionApp: string, channel: SealChannel, user: string
     if (!user) return no("another-account", "nobody is signed in on this page");
     if (typeof request.as !== "string" || request.as !== user) return no("another-account", "this page is not signed in as that account");
     if (typeof request.name !== "string" || !NAME.test(request.name)) return no("refused", "the name is not one data is sealed under");
-    if (typeof request.data !== "string" || !HEX.test(request.data)) return no("refused", "the data is not bytes");
+    if (!(request.data instanceof Uint8Array && request.data.buffer instanceof ArrayBuffer) && !(typeof request.data === "string" && HEX.test(request.data))) return no("refused", "the data is not bytes");
     const cap = request.action === "seal" ? SEAL_CAP : SEALED_CAP;
-    if (request.data.length / 2 > cap) return no("refused", `more than ${SEAL_CAP} bytes are not sealed in one piece`);
+    if ((typeof request.data === "string" ? request.data.length / 2 : request.data.byteLength) > cap) return no("refused", `more than ${SEAL_CAP} bytes are not sealed in one piece`);
     if (request.action !== "seal" && request.action !== "unseal") return no("refused", "not a call of the vault's");
     return { ok: true, op: request.action === "seal" ? "ks/seal" : "ks/open", account: user, app, name: request.name, data: request.data };
 };
 
 /** What the vault's frame answered, as it comes (vault-client.ts `VaultAnswer`). */
 export type VaultSaid = { ok: boolean; value?: unknown; code?: string; message?: string };
-export type SealAnswer = { ok: true; data: string } | { ok: false; code: SealCode; message: string };
+export type SealAnswer = { ok: true; data: string | Uint8Array } | { ok: false; code: SealCode; message: string };
 
 /**
  * The page's answer from the vault's. The vault's reasons are reduced to four words, and its text is NOT passed on:
@@ -77,7 +77,7 @@ export type SealAnswer = { ok: true; data: string } | { ok: false; code: SealCod
 export const sealAnswer = (op: "ks/seal" | "ks/open", said: VaultSaid): SealAnswer => {
     if (said.ok) {
         const out = (said.value as { sealed?: unknown; data?: unknown } | undefined)?.[op === "ks/seal" ? "sealed" : "data"];
-        if (typeof out === "string" && HEX.test(out)) return { ok: true, data: out };
+        if ((out instanceof Uint8Array && out.buffer instanceof ArrayBuffer) || (typeof out === "string" && HEX.test(out))) return { ok: true, data: out };
         return { ok: false, code: "unavailable", message: "the vault's answer was not understood" };
     }
     // Locked: by its own word; or this browser keeps this frame's storage apart and no key of the account is under this page (it is there once the account enters the app here).

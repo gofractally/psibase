@@ -202,7 +202,7 @@ export type Payload =
     | { kind: "roles"; id: number; ok: true; value: unknown }
     // (`code`: WHY a stack is not confirmed, where the request was `roles-use`: "unread" or "refused". ./acting.ts `stackVerdict`)
     | { kind: "roles"; id: number; ok: false; code?: "unread" | "refused"; message: string }
-    | { kind: "seal"; id: number; ok: true; data: string }
+    | { kind: "seal"; id: number; ok: true; data: string | Uint8Array }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     /** The frame's answer to `signed` (./signed-reader.ts): the person's log of what this browser sent, for an app they gave leave. */
     | ({ kind: "signed"; id: number } & import("./signed-reader").SignedAnswer)

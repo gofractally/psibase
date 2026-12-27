@@ -1330,7 +1330,7 @@ export const carrier = (deps: {
             } else if (m.action === "seal" || m.action === "unseal") {
                 // (Not the terminal page's: no app's data is sealed or opened for it. The supervisor refuses it too.)
                 const s = data as { name?: unknown; data?: unknown };
-                if (terminal || typeof m.id !== "number" || typeof s.name !== "string" || s.name.length > 64 || typeof s.data !== "string" || s.data.length > SEAL_HEX || typeof m.as !== "string") return true;
+                if (terminal || typeof m.id !== "number" || typeof s.name !== "string" || s.name.length > 64 || (typeof s.data === "string" ? s.data.length > SEAL_HEX : !(s.data instanceof Uint8Array) || !(s.data.buffer instanceof ArrayBuffer) || s.data.length > SEAL_HEX / 2) || typeof m.as !== "string") return true;
                 deps.post({ type: REQUEST, channel, action: m.action, id: m.id, name: s.name, data: s.data, as: m.as });
             } else {
                 channels.delete(channel);
