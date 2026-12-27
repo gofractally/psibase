@@ -569,13 +569,26 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             expect(leftDockAs(undefined)).toBe(false);
         });
     });
-    it("the vault's sign-out drops the grant here and raises the account's epoch, both (passkey/ops.ts)", async () => {
-        const { readFileSync } = await import("node:fs");
-        const source = readFileSync(new URL("./passkey/ops.ts", import.meta.url), "utf8");
-        const forget = source.slice(source.indexOf('case "pk/forget-account"'));
-        const body = forget.slice(0, forget.indexOf("case ", 10));
-        expect(body).toMatch(/await dropGrant\(String\(request\.account\)\)/);
-        expect(body).toMatch(/raiseEpoch\(String\(request\.account\)\)/);
+    it("THE SIGN-IN PAGE'S SIGN-OUT, told to the frame that keeps the grant (passkey/ops.ts `pk/forget-account`): the grant is deleted at once and the account's epoch is raised, both", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place } = await placed(k, "home", true);
+        const jar = new Map<string, string>();
+        vi.stubGlobal("document", {
+            get cookie() {
+                return [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
+            },
+            set cookie(value: string) {
+                const [pair] = value.split(";");
+                jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+            },
+        });
+        const epoch = await import("./enter/epoch");
+        const before = epoch.presentEpoch("bob");
+        expect(grantRow(place)).toBeDefined();
+        await (await import("./passkey/ops")).passkeyOp({ op: "pk/forget-account", account: "bob" });
+        expect(grantRow(place)).toBeUndefined();
+        expect(epoch.epochs().bob).toBe(before + 1);
     });
     it("SIGNED OUT ELSEWHERE in this browser (the account's epoch moved on): nothing is answered, and the grant is deleted by the next thing asked of the frame, whatever it is", async () => {
         const k = passkey(0x2a, "bob");
