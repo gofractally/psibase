@@ -10,6 +10,12 @@
 //     in the same turn as the plugin's `query()`, handed straight to the
 //     socket and not kept. No token: no query (never as nobody, never with
 //     another app's token).
+//   - A token the node does not take costs THAT app its query and nothing
+//     else: the node answers the query 401 under its number, applies
+//     nothing of the message and keeps the socket open. Read by the status
+//     alone. The app is asked again ONCE, at once, with the token a new
+//     turn finds (no timer; not counted as a failure); a second 401 in a
+//     row ends it until the page says `retry` or subscribes anew.
 //   - An answer or events under a number that is not the app's current
 //     subscription are dropped; events that arrive before their answer are
 //     held for it; bodies of another service never reach an app's plugin.
@@ -86,6 +92,12 @@ type App = {
     attempts: number;
     /** Asked again at once after a reset, and not ready since. */
     askedAgain?: boolean;
+    /**
+     * The node did not take the token that came with its query (401 under
+     * its number) and it was asked again once since: a second 401 ends it.
+     * Unset by an answer the node gave (200) and at the page's `retry`.
+     */
+    tokenAgain?: boolean;
     retry?: ReturnType<typeof setTimeout>;
     loadMs?: number;
     calls: number;
@@ -282,14 +294,44 @@ export const createLiveApps = (env: {
         }
     };
 
+    /**
+     * The node did not take the token that came with the app's query: it
+     * answered 401 under the query's number, applied nothing of that
+     * message and kept the socket open. (A service's own 401 for a token
+     * the node took reads the same, and is treated the same.)
+     *
+     * The first: ONE new turn, at once, in this same place of the queue:
+     * the token it finds goes out with the query under a new number (the
+     * same token, if nothing changed it: sent once more, and no oftener).
+     * No timer, and not counted against the app.
+     *
+     * The second in a row: the app is ended as every failed app is, in the
+     * words for one that is not signed in to, and the node is told to send
+     * no more of it. That `unsubscribe` is needed here: a query the node
+     * refused replaced nothing there, so what an EARLIER query of the app
+     * subscribed to would go on arriving, unread. (It carries no token:
+     * the node applies an `unsubscribe` without looking at one.)
+     */
+    const tokenRefused = (app: App) => {
+        if (app.tokenAgain) return fail(app, problem("sign-in-first"));
+        app.tokenAgain = true;
+        drop(app);
+        set(app, "installing");
+        return start(app);
+    };
+
     /** querying -> ready: the answer to the app's query. */
     const answered = async (
         app: App,
         { sub, block, status, body }: Extract<SocketMessage, { type: "result" }>,
     ) => {
         if (sub !== app.sub) return;
+        // By the status alone: the words beside it are for a log.
+        if (status === 401) return tokenRefused(app);
         if (status !== 200)
             return again(app, problem("query-failed", status));
+        // The node took the token: the next 401 is a first again.
+        app.tokenAgain = false;
         try {
             await turn(app, (call) => {
                 // Replaced while this waited for the plugins: not opened.
@@ -388,6 +430,7 @@ export const createLiveApps = (env: {
             // node, so there is nothing to unsubscribe.
             drop(app);
             app.attempts = 0;
+            app.tokenAgain = false;
             set(app, "installing");
             enqueue(() => start(app));
         },

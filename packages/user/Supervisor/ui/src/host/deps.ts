@@ -9,6 +9,7 @@ import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
 import { door } from "./door";
 import { failure } from "./events";
+import { SIGN_IN_REFUSED } from "./failure";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { OWN_NAMES, createPql } from "./pql";
@@ -36,8 +37,8 @@ export type Environment = {
     sibling(app: string, path: string): string;
     /** Signs and pushes: only a document of the supervisor's origin can. */
     submit(request: SubmitRequest): Promise<Submitted>;
-    /** The node no longer takes the token. */
-    refused?(): void;
+    /** The node no longer takes the token. True: the frames were asked for it now (remote.ts `ask`). */
+    refused?(): boolean | void;
     /** A request to a host outside the network, for the plugin of `via`, made through the `/host.html` frame of `channel` (outside.ts). */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
     /** Has the vault's frame use the user's key in an app (app-keys.ts), through one of this user's `/host.html` frames: the one that has the page `channel`, where one is named. */
@@ -122,7 +123,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         );
         if (res.status === 401 || res.status === 403) {
             if (tellRefused) env.refused?.();
-            throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+            throw new Error(SIGN_IN_REFUSED);
         }
         if (!res.ok)
             throw new Error(refusedQuery(res.status, await res.text().catch(() => "")));
@@ -156,7 +157,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const notGiven = (app: string, status: number) => {
         if (status !== 401 && status !== 403) return new Error(failure("refused", `the node did not give ${app}'s client plugin (${status})`));
         env.refused?.();
-        return new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+        return new Error(SIGN_IN_REFUSED);
     };
     return {
         user,
@@ -164,6 +165,8 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         chain,
         pql,
         token: env.token,
+        // (For what the host finds out by itself: the node closed its event socket for the token. events.ts.)
+        refused: env.refused,
         session: env.session,
         broker: () => loadBroker(env.sibling("supervisor", "/supervisor.wasm")),
         loadPlugin: async (app) => {

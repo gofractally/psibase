@@ -7,8 +7,6 @@
 
 namespace LocalService
 {
-   using SystemService::PendingRequestRow;
-   using SystemService::PendingRequestTable;
    using SystemService::RegisteredServiceRow;
    using SystemService::RegServTable;
 
@@ -30,6 +28,23 @@ namespace LocalService
    };
    using ResponseHandlerTable = psibase::Table<ResponseHandlerRow, &ResponseHandlerRow::socket>;
    PSIO_REFLECT_TYPENAME(ResponseHandlerTable)
+
+   /// A request whose reply is sent later, by the service that owns its
+   /// socket (`autoClose(socket, false)`): kept here, in this service's
+   /// session tables, until that service sends the reply.
+   struct HeldRequestRow
+   {
+      std::int32_t           socket;
+      psibase::AccountNumber owner;
+      /// Set when the request carried a sign-in token that was passed
+      /// over (gofractally/psibase#2817): the reply says so when it is
+      /// sent, by a run that never saw the request. Read when the request
+      /// came, kept with it, and nothing any service gives or changes.
+      std::optional<bool> tokenPassedOver;
+   };
+   PSIO_REFLECT(HeldRequestRow, socket, owner, tokenPassedOver)
+   using HeldRequestTable = psibase::Table<HeldRequestRow, &HeldRequestRow::socket>;
+   PSIO_REFLECT_TYPENAME(HeldRequestTable)
 
    /// Node policy: when `required` is set, requests to chain services must
    /// carry a session (an account or a guest) before any app code runs.
@@ -78,7 +93,7 @@ namespace LocalService
       /// from every incoming request first.
       static constexpr auto gateHeader = "x-psibase-require-identity";
 
-      using Session = psibase::SessionTables<PendingRequestTable, ResponseHandlerTable>;
+      using Session = psibase::SessionTables<HeldRequestTable, ResponseHandlerTable>;
 
       static psibase::AccountNumber getService(std::string_view host, std::string_view rootHost)
       {
@@ -97,6 +112,13 @@ namespace LocalService
       /// Sends a message to a socket
       ///
       /// HTTP sockets should use sendReply, instead.
+      ///
+      /// With `psibase::WebSocketFlags::close` nothing is sent as a
+      /// message: `data` is the payload of the socket's close frame
+      /// (`psibase::closePayload(code, reason)`, a code of 4000 to 4999),
+      /// and the socket is closed as `asyncClose` closes one. The client
+      /// is sent what the socket had accepted, then the close frame with
+      /// that code and reason.
       void send(std::int32_t socket, psio::pssz_view<std::vector<char>> data, std::uint32_t flags);
 
       /// Sends an HTTP request and returns the new socket
@@ -149,7 +171,7 @@ namespace LocalService
       /// Sends an HTTP response
       ///
       /// The socket must have autoClose enabled
-      void sendReply(std::int32_t socket, const psibase::HttpReply& response);
+      void sendReply(std::int32_t socket, psibase::HttpReply response);
 
       /// Accepts a websocket connection
       ///
@@ -157,7 +179,7 @@ namespace LocalService
       /// valid websocket handshake for the request. Must be
       /// followed by `setCallback(socket, callback, err)`, or the
       /// socket will be closed when the current context exits.
-      void accept(std::int32_t socket, const psibase::HttpReply& reply);
+      void accept(std::int32_t socket, psibase::HttpReply reply);
 
       /// Changes the callbacks for a socket
       ///
@@ -178,7 +200,8 @@ namespace LocalService
       ///
       /// The socket should be either a websocket
       /// or a pending http request. The regular close notification
-      /// will be called.
+      /// will be called. A websocket's client is told nothing but that it
+      /// closed (code 1000); to say why, see `send`.
       void asyncClose(std::int32_t socket);
 
       /// Writes a message to the server log

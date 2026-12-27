@@ -405,6 +405,13 @@ pub mod service {
     // is what it was. Accounts acts on this only for an account whose auth
     // service this is; for any other it does nothing, and the change of the
     // keys goes on.
+    //
+    // A SIGN-IN IS KEPT THE SAME WAY (gofractally/psibase#2817): a sign-in
+    // token is the account only while the account's authSequence is what
+    // it was when the token was made. So this is also called where no key
+    // is replaced and the account stops signing anybody in: at a freeze,
+    // and where a pause begins (`pause`, and the request of any change).
+    // What makes a new sign-in refused ends the ones made before.
     fn keys_changed(account: AccountNumber) {
         accounts::Wrapper::call().incAuthSeq(account);
     }
@@ -471,15 +478,15 @@ pub mod service {
         require_owner(role);
         require_normal(&own.record);
         change.requested = own.now;
-        let new_keys = change.kind == ChangeKind::OwnerKeys;
         own.record.pending = Some(change);
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
-        // The owner key decided the change now, and no action runs when it
-        // takes effect: what was approved before ends here.
-        if new_keys {
-            keys_changed(own.record.account);
-        }
+        // The account is paused from here and signs nobody in while the
+        // pause lasts: what was given under its keys before ends here,
+        // whatever the change is. For a change of the owner key this is
+        // also the count of the new key: the owner key decided the change
+        // now, and no action runs when it takes effect.
+        keys_changed(own.record.account);
     }
 
     fn change(kind: ChangeKind) -> PendingChange {
@@ -697,6 +704,9 @@ pub mod service {
         }
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        // A paused account signs nobody in: the sign-ins made before the
+        // pause end with it, as what was approved before does.
+        keys_changed(own.record.account);
     }
 
     #[action]
@@ -712,6 +722,9 @@ pub mod service {
         r.stateSince = Some(own.now);
         r.stateUntil = None;
         own.table.put(r).unwrap();
+        // A frozen account signs nobody in: the sign-ins made before the
+        // freeze end with it, as what was approved before does.
+        keys_changed(own.record.account);
     }
 
     #[action]

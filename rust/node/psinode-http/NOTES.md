@@ -728,8 +728,53 @@ A close from the execution side goes out when the outbox is empty.
 
 **Stopping**: `Node::closing` refuses `socketOpen` from the moment the node
 begins to stop (x-peers dials a peer again in its close handler); a
-WebSocket sends a close frame (code 1000, as the C++ always does) and waits
-up to a second for the peer's, so that what the peer was writing is taken.
+WebSocket sends a close frame and waits up to a second for the peer's, so
+that what the peer was writing is taken. The stop gives the close no code
+of its own, so the frame is what any close of that socket carries, the same
+in both node programs but for (b) and (c) below: the code and reason its
+service kept for it (`socketSend` with the close flag,
+gofractally/psibase#2817), else 1000 and no reason; and where a close of
+the event hub's is already being written (1008, 1013), the hub's code and
+reason, not the service's.
+
+**Where the two node programs differ at a close**, three narrow orders of
+events (`libraries/psibase/common/include/psibase/WebSocket.hpp`, at the
+close flag): (a) the hub closes a socket AFTER its service's close was
+asked: this node's connection takes no further command once it is closing,
+so it writes what the service kept, else 1000, and sets no one-second
+limit; the C++ writes the hub's code. (b) The node stops before a
+connection has taken the hub's close: this node writes what the service
+kept, else 1000; the C++ writes the hub's code. (c) The node stops while
+messages the socket accepted wait to be written: this node writes the
+close frame at once and they are not sent; the C++ writes them first (so
+it was before a service could give a code).
+
+**Not held by a test in the C++ half**: that a close payload of the wrong
+form fails the call where the send is one the node holds for its block
+(`NativeFunctions::socketSend` checks it before `Sockets::holdForBlock`).
+This node's half holds it: `websocket.rs`,
+`a_close_payload_sent_in_a_blocks_callback_is_refused_at_the_call`.
+
+**Seen and left as they are** (gofractally/psibase#2817):
+- The sign of a token that was passed over, which `x-http` puts on a reply
+  in both node programs (`doc/src/default-apps/x-http.md`), and an upstream
+  `WWW-Authenticate` value it is joined to. A value in which a second
+  challenge follows the first with no comma between
+  (`Basic realm="up" Bearer error="x"`) is passed on whole: only the first
+  word of a list member names a scheme, so nothing there is read as a
+  challenge of the sign's form. No test holds this value.
+- The same, for a value that ends inside a quoted string that is never
+  closed (`Basic realm="up`): the sign is joined after it, and a reader
+  that holds the value to the grammar takes the sign for part of that
+  string. Whoever writes such a value can already keep the sign off its own
+  answers by the cache rule.
+- `../psinode/NOTES.md` says "code 1000" of the close frame of a peer
+  connection in two places ("Stopping", and "Close frames" under "Judgment
+  calls", where it says "always"). That holds for a peer connection
+  as things are: `x-peers` gives its sockets no close payload, and the code
+  the peer manager closes with is not passed on. It is no rule of every
+  WebSocket: one whose service gave a payload carries that (above). Those
+  two places are left as written.
 
 **Tests**: `send_request::tests` (the request's bytes, the handshake check,
 where a request goes, replies read against a small server: length, chunks,
@@ -776,7 +821,7 @@ what "a request that only reads" means (phase 2).
    subjective context whose mode has sockets, may send to *any* number; the
    result is 0 or `EBADF`. Who owns a socket is not native: `x-http` keeps
    it in its own tables (`TempPendingRequestTable` in `temporary`,
-   `PendingRequestTable` and `ResponseHandlerTable` in `session`) and
+   `HeldRequestTable` and `ResponseHandlerTable` in `session`) and
    checks the sender there (`send`, `sendReply`, `accept`, `setCallback`,
    `autoClose`, `asyncClose`, `giveSocket`, `takeSocket`, `isSecure`).
 4. **`socketSetFlags(fd, mask, value)`**: `notifyClose`, `autoClose`, `recv`
@@ -955,6 +1000,26 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   signed `loginSys` transaction (`psibase login`). Being signed in is per
   filter (per service), not per socket. On a node with the identity gate a
   socket without an account is refused, and a guest gets block events only.
+  Nothing of the request that opens the socket says who it is: no cookie and
+  no header is read there. The token is looked up when it is sent, and the
+  token the socket keeps is looked up again before each later message that
+  brings no token and asks a subscribe or a query: one that has ended (a
+  change of the account's authority, gofractally/psibase#2817) closes the
+  socket, `4401` `invalid_token`, and nothing of the message is applied. A
+  message that only unsubscribes gets no look. A message that brings a
+  token ALONE (no query, no subscribe and no unsubscribe with it) and makes
+  the socket somebody else (the empty token, or another account's) drops
+  every filter the socket has: the node is given the empty set. A token
+  that comes with a query or a subscribe drops nothing, one that comes with
+  an unsubscribe removes what the message names and nothing more, and one
+  of the same account drops nothing. **Open** (gofractally/psibase#3381):
+  a filter the socket keeps reads as the account it was made under and its
+  token is not looked at again for its sake. The filters made for a token
+  that has ended go on being served, until the socket closes or such a
+  token-alone message comes, where the socket afterwards only listens,
+  brings its tokens only with a query, a subscribe or an unsubscribe,
+  sends each query with a token of its own that has ended (answered 401,
+  the socket stays open), or only unsubscribes from other services.
 * **Who writes, and when an event becomes visible: per transaction.** The
   chain thread is the only writer of one ring (`EventStream`: one mapping,
   records of 16-byte multiples, positions are 64-bit byte counts). An emit

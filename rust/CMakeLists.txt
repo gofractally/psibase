@@ -167,6 +167,26 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# No service takes a request's session as it comes: every read of one
+# (RTransact getSession, getUser, lookupSession) in a service's source is
+# passed through sessionUser or asks sessionSpeaks (or their two twins for a
+# host of the node's own services), is of a token alone, or is a place the
+# script names with its reason (gofractally/psibase#3386). Reads the tracked
+# files, so it needs no build, and it needs git: where the sources are no git
+# checkout it FAILS and says so (nothing is checked there, and a check that
+# was skipped reads as one that passed). -unit is the rules' own cases, and
+# the check run on small checkouts it makes in a temporary folder and removes
+# again.
+add_test(
+    NAME session-readers
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME session-readers-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py --self-test
+)
+set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120)
+
 # No Rust source outside the library and the node names the node's calls
 # that give or close a database handle, or the library's ways to a bare one,
 # as code or as a link_name: a handle is opened through the library's
@@ -1240,6 +1260,10 @@ add_test(
             TestUiEvents.test_block_in_parts
             TestUiEvents.test_query_over_socket
             TestUiEvents.test_identity_gate
+            TestUiEvents.test_cookie_at_the_handshake_is_nobody
+            TestUiEvents.test_bearer_header_at_the_handshake_is_nobody
+            TestUiEvents.test_token_message_is_the_account_whatever_the_handshake_carried
+            TestUiEvents.test_guests_cookie_or_header_at_the_handshake_is_nobody
             TestUiEvents.test_limits
             TestUiEvents.test_block_without_room
 )
@@ -1283,6 +1307,30 @@ set_tests_properties(rust-node-ui-events-test_slowest_is_shed
     RUN_SERIAL TRUE
     LABELS unstable
     TIMEOUT 1800
+)
+
+# The sign-up service's roads that act for a guest, against a page of
+# another host (gofractally/psibase#3386; programs/psinode/tests/
+# test_signup.py, the C++ node's test too), with psinode-rs as the node: no
+# road takes a body a page can send without asking; a guest's cookie on a
+# request that names another origin, or that a browser labels as another
+# host's page's and that names none, is no guest; and the arrival road
+# answers the invite's page by the sign-up's own cookie. Four cases of that
+# file; its first (test_own_pages) is not among them: nobody has tried it on
+# the Rust node.
+add_test(
+    NAME rust-node-signup-guest-roads
+    COMMAND ${rust_node_python_test} --test test_signup --time-limit 900
+            TestSignup.test_guest_roads_from_another_hosts_page
+            TestSignup.test_guest_cookie_from_another_hosts_page_is_no_guest
+            TestSignup.test_guest_cookie_by_another_hosts_page_that_names_no_origin
+            TestSignup.test_arrival_goes_by_the_signups_own_cookie
+)
+set_tests_properties(rust-node-signup-guest-roads PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1000
 )
 
 # A query that names the block it wants to be answered at or after

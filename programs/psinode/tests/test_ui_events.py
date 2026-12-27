@@ -4,9 +4,14 @@
 # delivers to the WebSockets that subscribed and may see the event.
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import socket
 import struct
+import time
+import types
 from dataclasses import dataclass
 from typing import Optional
 import psio
@@ -17,8 +22,8 @@ import urllib3
 import websockets
 from name import account_to_number
 from predicates import *
-from services import Transact
-from psinode import Action, Transaction, TransactionError
+from services import AuthSig, Transact
+from psinode import Action, PrivateKey, Transaction, TransactionError
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 # The type of an event: its kind in the top 8 bits, one bit each, and which
@@ -33,11 +38,72 @@ def split(type_):
 EMITTER = 'ui-emitter'
 # Another service, which emits nothing while a test listens
 SERVICE = 'tokens'
+# How a socket is closed whose token the node does not take, or no longer
+# takes (services/local/XEvents.hpp): the close frame's code and reason
+INVALID_TOKEN = (4401, 'invalid_token')
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
     host = service + '.' + url.host if service is not None else url.host
     return urllib3.util.Url('ws', url.auth, host, url.port, path).url
+
+def token_key(node):
+    '''The node's key for sign-in tokens. An admin may read it, and a test's
+    own connection to its node is an admin's.'''
+    with node.get('/jwt_key', 'transact') as reply:
+        reply.raise_for_status()
+        return reply.content
+
+def token_like(real, key, **changes):
+    '''A sign-in token as r-transact writes one, made from `real`, a token the
+    node gave out: its header, its payload with these members changed (None:
+    the member is left out), signed with `key` as the node signs (HS256).
+    Under the node's own key it is a token of the node's.'''
+    def decoded(text):
+        return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+    def encoded(data):
+        return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+    head, payload, _ = real.split('.')
+    claims = json.loads(decoded(payload))
+    for name, value in changes.items():
+        if value is None:
+            claims.pop(name, None)
+        else:
+            # (a number stays in the form the node wrote it in)
+            claims[name] = type(claims[name])(value) if name == 'exp' else value
+    body = encoded(json.dumps(claims, separators=(',', ':')).encode())
+    mac = hmac.new(key, (head + '.' + body).encode(), hashlib.sha256).digest()
+    return head + '.' + body + '.' + encoded(mac)
+
+def guests_token(real, key, id_, seconds=600):
+    '''A guest's token, as r-transact writes one: no account, the guest's id,
+    no number of an account's row. It expires `seconds` from now.'''
+    return token_like(real, key, sub='', gst='guest-1', jti=id_, authSeq=None,
+                      exp=int(time.time()) + seconds)
+
+def open_socket(node, url, headers):
+    '''A socket to `url` whose opening request carries `headers`'''
+    # The argument is `additional_headers` in the websockets package's
+    # newer client and `extra_headers` in its older one
+    import inspect
+    from websockets import connect as ws_connect
+    name = ('additional_headers'
+            if 'additional_headers' in inspect.signature(ws_connect).parameters
+            else 'extra_headers')
+    return websockets.unix_connect(node.socketpath, url, **{name: headers})
+
+def guest_session(node):
+    '''The session of a guest: a key that has no account, signed in as a browser's passkey
+    is before its person has an account (POST /guest-login at the transaction service,
+    with what the sign-in page sends). The chain has to hold the key's verifier: the
+    AuthSig package brings it.'''
+    key = PrivateKey()
+    exp = int(time.time()) + 60
+    said = 'psibase guest login\n%s\n%d' % (node.hostname, exp)
+    proof = key.sign_prehashed(hashlib.sha256(said.encode()).digest())
+    with node.post('/guest-login', 'transact', json={'key': key.spki_der().hex(), 'exp': exp, 'sig': proof.hex()}) as reply:
+        reply.raise_for_status()
+        return reply.json()['access_token']
 
 # What a client sends: binary messages, the packed (pssz) EventSocketRequest
 # of services/local/XEvents.hpp. Nothing on this socket is JSON.
@@ -220,33 +286,25 @@ class TestUiEvents(unittest.TestCase):
         alice_token = transact.login('alice')
         bob_token = transact.login('bob')
         url = websocket_url(a, '/subscribe', service='x-events')
-        def connect(token=None):
-            if not token:
-                return websockets.unix_connect(a.socketpath, url)
-            headers = {'Authorization': 'Bearer ' + token}
-            # The argument is `additional_headers` in the websockets
-            # package's newer client and `extra_headers` in its older one
-            import inspect
-            from websockets import connect as ws_connect
-            name = ('additional_headers'
-                    if 'additional_headers' in inspect.signature(ws_connect).parameters
-                    else 'extra_headers')
-            return websockets.unix_connect(a.socketpath, url, **{name: headers})
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
         def push(method, data, sender='alice'):
             return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
 
-        async with connect() as ws_anon, connect(alice_token) as ws_alice, \
-                   connect(bob_token) as ws_bob, connect() as ws_other:
+        async with connect() as ws_anon, connect() as ws_alice, \
+                   connect() as ws_bob, connect() as ws_other:
             anon, alice, bob, other = (Listener(w) for w in (ws_anon, ws_alice, ws_bob, ws_other))
+            # Who a socket is, it says in a message: a socket opens as nobody
+            await alice.sign_in(alice_token)
+            await bob.sign_in(bob_token)
             await anon.subscribe([{'service': EMITTER}])
             await alice.subscribe([{'service': EMITTER}])
             # Only the events of type bit 1
             await bob.subscribe([{'service': EMITTER, 'mask': 2}])
             # Another service's events
             await other.subscribe([{'service': SERVICE}])
-            # What the supervisor does: a socket opened with no credential
-            # (a browser cannot send one), the token as the first message,
-            # then a subscribe message as each app is queried
+            # What the supervisor does: the token as the first message, then
+            # a subscribe message as each app is queried
             ws_tok = await connect()
             tok = Listener(ws_tok)
             await tok.sign_in(alice_token)
@@ -973,6 +1031,884 @@ class TestUiEvents(unittest.TestCase):
             await ws.send(request(token='not-a-token', subscribe=filters([{'service': EMITTER}])))
             with self.assertRaises(websockets.exceptions.ConnectionClosed):
                 await asyncio.wait_for(ws.recv(), 10)
+
+    # WHO A SOCKET IS (gofractally/psibase#3386, gofractally/psibase#2817).
+    # NOTHING OF THE OPENING REQUEST SAYS IT: x-events reads no session
+    # there, neither a cookie nor a token in the Authorization header, and
+    # every socket opens as nobody. The one road to being somebody is a
+    # `token` message on the socket. So a socket that reads as somebody
+    # holds that somebody's token, and the token is looked at again when
+    # the socket asks for more (the cases after these). And a cookie, which
+    # a browser sends with a socket that a page of any host of the same
+    # network opens (whether a cookie is sent goes by the registrable
+    # domain, so `SameSite=Strict` does not keep it back: by the
+    # specification; no browser is run here), is never the person
+    # speaking. Three cases share what follows.
+    def socket_owners(self, cluster):
+        '''A node with the emitter and x-events, and what the cases ask with: a session
+        of alice's and one of bob's, the origin of a host's page, a socket subscribed to
+        the emitter, three events, and what a socket was sent of them.'''
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        def page_of(label):
+            return {'Origin': 'https://%s.%s' % (label, a.hostname)}
+        def cookie(token):
+            return {'Cookie': '__Host-SESSION=' + token}
+        def bearer(token):
+            return {'Authorization': 'Bearer ' + token}
+        async def listen(ws, token=None):
+            # Says who it is first, if it is given a token to say it with
+            listener = Listener(ws)
+            if token is not None:
+                await listener.sign_in(token)
+            await listener.subscribe([{'service': EMITTER}])
+            return listener
+        async def emit():
+            # One event for alice, one for bob, one for everybody, in that order
+            for method, data in (('priv', {'bit': 0, 'audience': ['alice'], 'text': 'for alice'}),
+                                 ('priv', {'bit': 0, 'audience': ['bob'], 'text': 'for bob'}),
+                                 ('pub', {'bit': 0, 'text': 'for all'})):
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        async def sent(listener):
+            # Up to the public one, which every socket is sent and is the last
+            texts = []
+            while 'for all' not in texts:
+                texts += [text for text, _, _ in await listener.texts(1)]
+            return texts
+        return types.SimpleNamespace(
+            a=a, url=websocket_url(a, '/subscribe', service='x-events'),
+            alice=transact.login('alice'), bob=transact.login('bob'),
+            page_of=page_of, cookie=cookie, bearer=bearer, listen=listen, emit=emit, sent=sent)
+
+    @testutil.psinode_test
+    async def test_cookie_at_the_handshake_is_nobody(self, cluster):
+        # A session cookie on the opening request is nobody, WHATEVER ORIGIN
+        # the request names: the page of another app (the fault of
+        # gofractally/psibase#3386: a browser sends x-events' own cookie
+        # with that page's socket), a page at x-events' own host, and no
+        # origin at all (a client that is no browser). Each of the three
+        # sockets is sent what is public and nothing addressed to alice,
+        # whom the cookie names.
+        #
+        # Fails if x-events reads the opening request's session: taken as it
+        # comes, all three are sent 'for alice'; judged as other requests'
+        # sessions are (`sessionUser`), the last two are.
+        t = self.socket_owners(cluster)
+        cookie = t.cookie(t.alice)
+        async with open_socket(t.a, t.url, {}) as ws_known, \
+                   open_socket(t.a, t.url, {**cookie, **t.page_of(SERVICE)}) as ws_page, \
+                   open_socket(t.a, t.url, {**cookie, **t.page_of('x-events')}) as ws_own, \
+                   open_socket(t.a, t.url, cookie) as ws_none:
+            known = await t.listen(ws_known, t.alice)
+            others = [await t.listen(ws) for ws in (ws_page, ws_own, ws_none)]
+            await t.emit()
+            # (the event for alice was sent: a socket that is alice has it)
+            self.assertEqual(await t.sent(known), ['for alice', 'for all'])
+            for other in others:
+                self.assertEqual(await t.sent(other), ['for all'])
+
+    @testutil.psinode_test
+    async def test_origin_null_opens_no_socket(self, cluster):
+        # `Origin: null` is what a browser sends for a page that has no
+        # origin of its own to name: a frame that is sandboxed, a page
+        # opened from a file. It NAMES an origin, and not one of this
+        # network's hosts, so it is held as a page of another site is: no
+        # socket is opened for it (400), with nothing more, with a cookie
+        # of alice's, and with a token of hers in the header. It is not the
+        # client that names no origin at all, which opens a socket as
+        # nobody (the case above, and the last step here).
+        #
+        # Fails if `null` is taken for no origin (the socket opens), and if
+        # the check of the origin goes with the read of the session, which
+        # the opening request no longer gets.
+        t = self.socket_owners(cluster)
+        async def refused(headers):
+            '''The status an opening request is refused with'''
+            with self.assertRaises(websockets.exceptions.InvalidHandshake) as refusal:
+                async with open_socket(t.a, t.url, headers):
+                    pass
+            # (the exception's shape depends on the version of the module)
+            response = getattr(refusal.exception, 'response', None)
+            return response.status_code if response is not None else refusal.exception.status_code
+        null = {'Origin': 'null'}
+        for headers in (null, {**null, **t.cookie(t.alice)}, {**null, **t.bearer(t.alice)}):
+            self.assertEqual(await refused(headers), 400, headers)
+        # (no origin named: a socket, and it is nobody's)
+        async with open_socket(t.a, t.url, t.cookie(t.alice)) as ws:
+            listener = await t.listen(ws)
+            await t.emit()
+            self.assertEqual(await t.sent(listener), ['for all'])
+
+    @testutil.psinode_test
+    async def test_bearer_header_at_the_handshake_is_nobody(self, cluster):
+        # A token in the Authorization header of the opening request is not
+        # read either, from a page of another host or from a client that
+        # names no origin: the socket is nobody. Whoever holds a token says
+        # it in a message, where the socket keeps it.
+        #
+        # Fails if x-events reads the opening request's session, as it comes
+        # or through `sessionUser`, which takes a token in a header for the
+        # account from wherever it is sent: both sockets are then sent
+        # 'for alice'.
+        t = self.socket_owners(cluster)
+        header = t.bearer(t.alice)
+        async with open_socket(t.a, t.url, {}) as ws_known, \
+                   open_socket(t.a, t.url, {**header, **t.page_of(SERVICE)}) as ws_page, \
+                   open_socket(t.a, t.url, header) as ws_none:
+            known = await t.listen(ws_known, t.alice)
+            others = [await t.listen(ws) for ws in (ws_page, ws_none)]
+            await t.emit()
+            self.assertEqual(await t.sent(known), ['for alice', 'for all'])
+            for other in others:
+                self.assertEqual(await t.sent(other), ['for all'])
+
+    @testutil.psinode_test
+    async def test_token_message_is_the_account_whatever_the_handshake_carried(self, cluster):
+        # THE TOKEN MESSAGE IS THE ACCOUNT, on a socket opened from
+        # anywhere and whatever its opening request carried: from another
+        # host's page with nothing (what the supervisor's page does, whose
+        # host is not x-events'), with a cookie of alice's, and with a
+        # token of alice's in the header. Each of the three then says bob's
+        # token and is bob: not nobody, and not alice.
+        #
+        # Fails if the token message is refused or not taken on such a
+        # socket (sent 'for all' alone), or if something of the opening
+        # request is kept over it (sent 'for alice').
+        t = self.socket_owners(cluster)
+        page = t.page_of(SERVICE)
+        async with open_socket(t.a, t.url, page) as ws_page, \
+                   open_socket(t.a, t.url, {**t.cookie(t.alice), **page}) as ws_cookie, \
+                   open_socket(t.a, t.url, {**t.bearer(t.alice), **page}) as ws_header:
+            bobs = [await t.listen(ws, t.bob) for ws in (ws_page, ws_cookie, ws_header)]
+            await t.emit()
+            for bob in bobs:
+                self.assertEqual(await t.sent(bob), ['for bob', 'for all'])
+
+    @testutil.psinode_test
+    async def test_guests_cookie_or_header_at_the_handshake_is_nobody(self, cluster):
+        # A GUEST is who it is by a token message too. On a node that
+        # answers only whom it can bill, a guest (a passkey with no account
+        # yet) is told of the chain's blocks and nothing else, and nobody is
+        # told nothing. A guest's session on the opening request, as a
+        # cookie or as a token in the header, from any origin or none, is
+        # not read: such a socket is nobody, and is refused what nobody is
+        # refused. A page of any app would otherwise have a guest's standing
+        # for the asking. The same token in a message is the guest.
+        #
+        # Fails if the guest is read from the opening request's session: as
+        # it comes, every socket below is told of blocks; judged as the
+        # account of a session is, all but the last.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        guest = guest_session(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        cookie = {'Cookie': '__Host-SESSION=' + guest}
+        header = {'Authorization': 'Bearer ' + guest}
+        def page_of(label):
+            return {'Origin': 'https://%s.%s' % (label, a.hostname)}
+        with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
+            reply.raise_for_status()
+        async def told_of_blocks(headers, token=None):
+            '''Whether a socket that opens with these headers (and then says this token,
+            if any) may listen to the chain's blocks: if not, the node closes it.'''
+            async with open_socket(a, url, headers) as ws:
+                if token is not None:
+                    await ws.send(request(token=token))
+                await ws.send(request(subscribe=filters([{'service': 'transact'}])))
+                try:
+                    kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+                except websockets.exceptions.ConnectionClosed:
+                    return False
+                self.assertEqual(kind, SUBSCRIBED)
+                return True
+
+        # Nobody is told nothing on this node, wherever the socket is opened from
+        self.assertFalse(await told_of_blocks({}))
+        self.assertFalse(await told_of_blocks(page_of(SERVICE)))
+        # The guest by a token message, from wherever the socket is opened
+        self.assertTrue(await told_of_blocks({}, token=guest))
+        self.assertTrue(await told_of_blocks(page_of(SERVICE), token=guest))
+        # The guest's token in the header of the opening request: nobody
+        self.assertFalse(await told_of_blocks(header))
+        self.assertFalse(await told_of_blocks({**header, **page_of(SERVICE)}))
+        # The guest's cookie on the opening request: nobody, whatever the origin
+        self.assertFalse(await told_of_blocks(cookie))
+        self.assertFalse(await told_of_blocks({**cookie, **page_of('x-events')}))
+        self.assertFalse(await told_of_blocks({**cookie, **page_of(SERVICE)}))
+
+    @testutil.psinode_test
+    async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
+        # A socket is signed in by a `token` message, and what it asks from
+        # then on is read as that token's account. A sign-in ends: the
+        # account's keys change (gofractally/psibase#2817), or its holder
+        # gives the token up. The next QUERY on a socket whose token has
+        # ended closes the socket, with a code and a word of its own
+        # (4401, "invalid_token"): the client signs in again. The query is
+        # not answered as nobody instead, which the client, believing it
+        # reads as an account, could not tell from the account's own answer.
+        #
+        # Before this: the query was answered, read as nobody, and the
+        # socket stayed open.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def whoami(token):
+            with a.get('/common/whoami', 'explorer',
+                       headers={'Authorization': 'Bearer ' + token}) as reply:
+                reply.raise_for_status()
+                return reply.json()['account']
+        def head_query(sub):
+            return request(query=Query(sub, emitter, target='/common/tapos/head', method='GET'))
+        async def answered(ws, sub):
+            # The query is answered: a packed QueryResult under its number, 200
+            await ws.send(head_query(sub))
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, got, _, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, got, status), (RESULT, 14, sub, 200))
+        async def asked(ws, sub):
+            # How the socket ended after a query, and the kinds of the
+            # messages that came first
+            await ws.send(head_query(sub))
+            before = []
+            try:
+                while True:
+                    before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+            except websockets.exceptions.ConnectionClosed as e:
+                return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+            except asyncio.TimeoutError:
+                return 'not closed', before
+
+        # alice's account gets a key and she signs in under it; bob signs in
+        # twice
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        alice_token = transact.login('alice', keys=[first])
+        bob_given_up = transact.login('bob')
+        bob_kept = transact.login('bob')
+
+        async with connect() as ws_moved, connect() as ws_given_up, \
+                   connect() as ws_good, connect() as ws_listening:
+            # While each token is a session, a query on its socket is answered
+            for ws, token in ((ws_moved, alice_token), (ws_given_up, bob_given_up),
+                              (ws_good, bob_kept)):
+                await ws.send(request(token=token))
+                await answered(ws, 1)
+            # One more of alice's, which subscribes and then sends nothing
+            listening = Listener(ws_listening)
+            await listening.sign_in(alice_token)
+            await listening.subscribe([{'service': EMITTER}])
+
+            # alice's owner key gives her account another active key, and bob
+            # gives one of his two tokens up
+            second = PrivateKey()
+            await asyncio.to_thread(
+                a.push_action, 'alice', 'auth-sig', 'setActive',
+                {'active': {'key': second.spki_der(), 'seq': 0, 'verifier': None}}, keys=[first])
+            with a.post('/logout', 'transact',
+                        headers={'Authorization': 'Bearer ' + bob_given_up}) as reply:
+                reply.raise_for_status()
+            a.wait(new_block())
+            self.assertIsNone(whoami(alice_token))
+            self.assertIsNone(whoami(bob_given_up))
+            self.assertEqual(whoami(bob_kept), 'bob')
+
+            # A query on a socket whose token has ended: the socket is
+            # closed and told why, and no answer is given first
+            for ws in (ws_moved, ws_given_up):
+                ended, before = await asked(ws, 2)
+                self.assertEqual(ended, INVALID_TOKEN)
+                self.assertNotIn(RESULT, before)
+            # A query on the socket whose token is still a session is answered
+            await answered(ws_good, 2)
+            # ... and so is alice's, once she has signed in again under her
+            # new key, on a socket of its own
+            async with connect() as ws_again:
+                await ws_again.send(request(token=transact.login('alice', keys=[second])))
+                await answered(ws_again, 1)
+
+            # WHAT THIS DOES NOT CHANGE (gofractally/psibase#3381). A socket
+            # that subscribed while its token was a session and sends nothing
+            # afterwards is not looked at again: it stays open, and what is
+            # for alice alone still reaches it. That issue is where this
+            # last step is to be turned round.
+            await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
+                                    {'bit': 0, 'audience': ['alice'], 'text': 'still told'})
+            self.assertEqual([t[0] for t in await listening.texts(1)], ['still told'])
+
+    @testutil.psinode_test
+    async def test_subscribe_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
+        # A socket that holds a token reads as that token's account, and a
+        # sign-in can end while its socket is open: here the account's keys
+        # change (gofractally/psibase#2817). The kept token is LOOKED AT
+        # AGAIN before a message that brings no token and asks a
+        # `subscribe` is applied, as it is before one that asks a query.
+        # Where it is no session any more the socket is closed, 4401
+        # "invalid_token", and nothing of the message is applied: nothing
+        # is said on the socket first, so no `subscribed`, and no filter was
+        # made in the name of an account whose sign-in is over.
+        #
+        # An `unsubscribe` ALONE asks to be sent less. It is applied with no
+        # look, and the socket stays open.
+        #
+        # Fails if the kept token is looked at again only where a message
+        # asks a query (the subscribe is applied: `subscribed` comes and the
+        # socket stays open, reading as alice), or if it is looked at for a
+        # message that only unsubscribes (that socket is closed instead).
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def whoami(token):
+            with a.get('/common/whoami', 'explorer',
+                       headers={'Authorization': 'Bearer ' + token}) as reply:
+                reply.raise_for_status()
+                return reply.json()['account']
+        async def ended(ws, message):
+            # How the socket ended after this message, and the kinds of the
+            # messages that came first
+            await ws.send(message)
+            before = []
+            try:
+                while True:
+                    before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+            except websockets.exceptions.ConnectionClosed as e:
+                return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+            except asyncio.TimeoutError:
+                return 'not closed', before
+
+        # alice's account gets a key and she signs in under it
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        alice_token = transact.login('alice', keys=[first])
+        more = request(subscribe=filters([{'service': SERVICE}]))
+
+        async with connect() as ws_more, connect() as ws_both, \
+                   connect() as ws_less, connect() as ws_good:
+            # Three sockets of alice's and one of bob's, each subscribed to
+            # the emitter while its token is a session; one of alice's to
+            # another service as well
+            listeners = []
+            for ws, token in ((ws_more, alice_token), (ws_both, alice_token),
+                              (ws_less, alice_token), (ws_good, transact.login('bob'))):
+                listener = Listener(ws)
+                await listener.sign_in(token)
+                await listener.subscribe([{'service': EMITTER}])
+                listeners.append(listener)
+            less, good = listeners[2:]
+            await less.subscribe([{'service': SERVICE}])
+
+            # alice's owner key gives her account another active key
+            await asyncio.to_thread(
+                a.push_action, 'alice', 'auth-sig', 'setActive',
+                {'active': {'key': PrivateKey().spki_der(), 'seq': 0, 'verifier': None}},
+                keys=[first])
+            a.wait(new_block())
+            self.assertIsNone(whoami(alice_token))
+
+            # A subscribe without a token, on a socket whose token has
+            # ended: closed and told why, and nothing is said first
+            self.assertEqual(await ended(ws_more, more), (INVALID_TOKEN, []))
+            # The same where the message unsubscribes as well: it asks a
+            # subscribe, so the token is looked at
+            self.assertEqual(
+                await ended(ws_both, request(unsubscribe=[emitter],
+                                             subscribe=filters([{'service': SERVICE}]))),
+                (INVALID_TOKEN, []))
+
+            # An unsubscribe alone is applied: the socket is told from which
+            # block what it is still subscribed to is in effect, and an
+            # event of the emitter no longer reaches it (it reaches bob's
+            # socket, which is subscribed still)
+            await ws_less.send(request(unsubscribe=[emitter]))
+            kind, _, _ = parse(await asyncio.wait_for(ws_less.recv(), 10))
+            self.assertEqual(kind, SUBSCRIBED)
+            await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
+                                    {'bit': 0, 'audience': ['alice', 'bob'], 'text': 'not wanted'})
+            self.assertEqual([t[0] for t in await good.texts(1)], ['not wanted'])
+            await less.quiet(1)
+
+            # A subscribe on the socket whose token is still a session is applied
+            await good.subscribe([{'service': SERVICE}])
+            # ... and the socket that was let unsubscribe is closed when it
+            # asks for more
+            self.assertEqual(await ended(ws_less, more), (INVALID_TOKEN, []))
+
+    @testutil.psinode_test
+    async def test_token_message_the_node_does_not_take_closes_with_invalid_token(self, cluster):
+        # A `token` message that carries a value the node does not take as a
+        # session, and no query, closes the socket (it is not read as nobody
+        # instead). The close says which close it is, by the same code and
+        # word as the close at a query on a socket whose token has ended:
+        # 4401, "invalid_token". Nothing else is said on the socket first:
+        # no `subscribed` for a subscription asked in the same message.
+        #
+        # (Where such a message carries a QUERY the socket is not closed:
+        # the query is answered 401. The next case holds that.)
+        #
+        # Before this: the socket was closed as any socket is (1000, no
+        # reason), which a client could not tell from a close for any other
+        # cause.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        async def sent(message):
+            # How a new socket ended after this one message, and the kinds
+            # of the messages that came first
+            async with connect() as ws:
+                await ws.send(message)
+                before = []
+                try:
+                    while True:
+                        before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+                except websockets.exceptions.ConnectionClosed as e:
+                    return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+                except asyncio.TimeoutError:
+                    return 'not closed', before
+
+        # A token of alice's that has ended: her key was replaced after it
+        # was made
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        ended = transact.login('alice', keys=[first])
+        a.push_action('alice', 'auth-sig', 'setActive',
+                      {'active': {'key': PrivateKey().spki_der(), 'seq': 0, 'verifier': None}},
+                      keys=[first])
+        a.wait(new_block())
+
+        subscribe = filters([{'service': EMITTER}])
+        # A value that is no token at all, and the token that has ended
+        for token in ('not-a-token', ended):
+            self.assertEqual(await sent(request(token=token)), (INVALID_TOKEN, []))
+            # With a subscription asked in the same message: nothing is said of it
+            self.assertEqual(await sent(request(token=token, subscribe=subscribe)),
+                             (INVALID_TOKEN, []))
+
+        # A token the node takes: the socket stays, and is told `subscribed`
+        async with connect() as ws:
+            listener = Listener(ws)
+            await listener.sign_in(transact.login('bob'))
+            await listener.subscribe([{'service': EMITTER}])
+        # An empty token signs the socket out. It is no refusal
+        async with connect() as ws:
+            await ws.send(request(token=''))
+            await Listener(ws).subscribe([{'service': EMITTER}])
+
+    @testutil.psinode_test
+    async def test_query_with_a_token_the_node_does_not_take_is_answered_401(self, cluster):
+        # One socket serves every app of a page: each app's own token is
+        # sent before that app's query. A message whose `token` the node
+        # does not take is REFUSED WHOLE, and where it carries a QUERY the
+        # socket is not closed for it: the query is answered in the
+        # ordinary answer frame, under its own number, read at the head,
+        # with status 401 and the body `invalid_token`. Nothing of the
+        # message is applied. The socket keeps whom it was signed in as
+        # and what it was subscribed to (an `unsubscribe` in the message is
+        # not done), and no subscription is made for the query. So one
+        # app's ended token does not take the other apps' feed with it.
+        #
+        # The values not taken here: text that is no token, an account's
+        # token its holder gave up, and a guest's token that has expired.
+        #
+        # Before this: such a message closed the socket (4401).
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def push(method, data):
+            return asyncio.to_thread(transact.push_action, 'bob', EMITTER, method, data)
+        async def result(ws):
+            # The next message, a packed QueryResult: (sub, block, status, body)
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, sub, block, status, at = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, at), (RESULT, 14, 14))
+            return sub, block, status, bytes(message[5 + at:])
+        async def events(ws):
+            # The next message, a packed EventsOfBlock: (sub, [text]). (Its
+            # fixed part is 16 bytes: the block's time is its last member.)
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, _, sub, at = struct.unpack_from('<BIIII', message, 0)
+            self.assertEqual((kind, fixed, at), (EVENTS, 16, 16))
+            return sub, [data.decode() for _, _, data in parse(message)[2]]
+        async def head():
+            # The block an answer is read at now: what a query that is
+            # answered says, on a socket of its own
+            async with connect() as ws:
+                await ws.send(request(
+                    query=Query(1, emitter, target='/common/tapos/head', method='GET')))
+                _, block, status, _ = await result(ws)
+                self.assertEqual(status, 200)
+                return block
+        async def refused(ws, token):
+            # One message: this token, an unsubscribe of the emitter, and a
+            # query under the number 7. It is answered under 7, with the
+            # block any answer has, 401 and `invalid_token`
+            low = await head()
+            await ws.send(request(
+                token=token, unsubscribe=[emitter],
+                query=Query(7, emitter, target='/common/tapos/head', method='GET')))
+            sub, block, status, body = await result(ws)
+            self.assertEqual((sub, status, body), (7, 401, b'invalid_token'))
+            self.assertTrue(0 < low <= block <= await head(), block)
+        async def who(ws, sub):
+            # Whom a query WITHOUT a token on this socket is read as
+            await ws.send(request(
+                query=Query(sub, emitter, target='/common/whoami', method='GET')))
+            got, _, status, body = await result(ws)
+            self.assertEqual((got, status), (sub, 200))
+            return json.loads(body)['account']
+
+        alice_token = transact.login('alice')
+        given_up = transact.login('bob')
+        with a.post('/logout', 'transact',
+                    headers={'Authorization': 'Bearer ' + given_up}) as reply:
+            reply.raise_for_status()
+        expired_guests = guests_token(alice_token, token_key(a), 'g1', seconds=-600)
+        not_taken = ('not-a-token', given_up, expired_guests)
+
+        # ON A SOCKET THAT IS SIGNED IN AND SUBSCRIBED: alice's, to the
+        # emitter's events
+        async with connect() as ws:
+            alice = Listener(ws)
+            await alice.sign_in(alice_token)
+            await alice.subscribe([{'service': EMITTER}])
+            for n, token in enumerate(not_taken):
+                await refused(ws, token)
+                # ONE frame, and the socket is open and as it was. The next
+                # thing on it is an event for alice alone, under the
+                # subscription the socket had (number 0): the unsubscribe
+                # was not done, the socket is alice's still, and nothing
+                # comes under the query's number
+                text = 'still told %d' % n
+                await push('priv', {'bit': 0, 'audience': ['alice'], 'text': text})
+                self.assertEqual(await events(ws), (0, [text]))
+            # A query WITHOUT a token is read as alice, as before
+            self.assertEqual(await who(ws, 8), 'alice')
+
+        # AS THE FIRST MESSAGE OF A CONNECTION, which is nobody's yet
+        for n, token in enumerate(not_taken):
+            async with connect() as ws:
+                await refused(ws, token)
+                # No subscription was made for the query: a public event of
+                # the emitter brings this socket nothing, and the next
+                # thing on it is the answer to its next query, which is
+                # read as nobody
+                await push('pub', {'bit': 0, 'text': 'public %d' % n})
+                self.assertIsNone(await who(ws, 8))
+
+    @testutil.psinode_test
+    async def test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts(
+            self, cluster):
+        # A guest's token names no account. Where the node does not take
+        # one, its socket is told as an account's is: a `token` message
+        # with a guest's token that has expired, or that another key than
+        # this node's signed, closes the socket with 4401 "invalid_token",
+        # and nothing is said first. And a socket signed in with a guest's
+        # token that was a session and no longer is, is closed in the same
+        # way at its next query.
+        #
+        # The guest's tokens are written here, under the node's own key, in
+        # the form r-transact writes them (the first step holds that the
+        # node takes one). The token that ENDS while its socket is open is
+        # given up by its holder (`POST /logout`). An expiry while the
+        # socket is open is not played: a token expires by the node's
+        # clock, in whole seconds, and a test would have to wait for it.
+        # The look at a query is the same call whatever ended the token.
+        #
+        # It fails where a guest's token is taken without being looked at,
+        # at the `token` message or at a query.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def head_query(sub):
+            return request(query=Query(sub, emitter, target='/common/tapos/head', method='GET'))
+        async def answered(ws, sub):
+            # The query is answered: a packed QueryResult under its number, 200
+            await ws.send(head_query(sub))
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, got, _, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, got, status), (RESULT, 14, sub, 200))
+        async def ended(ws, message):
+            # How the socket ended after this message, and the kinds of the
+            # messages that came first
+            await ws.send(message)
+            before = []
+            try:
+                while True:
+                    before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+            except websockets.exceptions.ConnectionClosed as e:
+                return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+            except asyncio.TimeoutError:
+                return 'not closed', before
+
+        key = token_key(a)
+        real = transact.login('bob')
+        good = guests_token(real, key, 'g1')
+        given_up = guests_token(real, key, 'g2')
+        expired = guests_token(real, key, 'g3', seconds=-600)
+        another_keys = guests_token(real, bytes(len(key)), 'g4')
+        subscribe = filters([{'service': EMITTER}])
+
+        async with connect() as ws_good, connect() as ws_given_up:
+            # While a guest's token is a session its socket is served
+            for ws, token in ((ws_good, good), (ws_given_up, given_up)):
+                await ws.send(request(token=token))
+                await answered(ws, 1)
+
+            # A `token` message with a guest's token the node does not take:
+            # closed and told why, alone and with a subscription asked in
+            # the same message, of which nothing is said
+            for token in (expired, another_keys):
+                async with connect() as ws:
+                    self.assertEqual(await ended(ws, request(token=token)), (INVALID_TOKEN, []))
+                async with connect() as ws:
+                    self.assertEqual(
+                        await ended(ws, request(token=token, subscribe=subscribe)),
+                        (INVALID_TOKEN, []))
+
+            # The guest gives one token up. The next query on its socket
+            # closes the socket and is not answered first
+            with a.post('/logout', 'transact',
+                        headers={'Authorization': 'Bearer ' + given_up}) as reply:
+                reply.raise_for_status()
+            closed, before = await ended(ws_given_up, head_query(2))
+            self.assertEqual(closed, INVALID_TOKEN)
+            self.assertNotIn(RESULT, before)
+            # The other guest's token is what it was
+            await answered(ws_good, 2)
+
+    # WHAT A SOCKET KEEPS WHERE WHO IT IS CHANGES (gofractally/psibase#2817).
+    # A filter reads as the account the socket was when the filter was made,
+    # for as long as the socket has it. Clients change who a socket is in
+    # two ways, and they want opposite things of what it had:
+    # - a page's own events keep one socket. Where the page's user changes
+    #   they send the new token ALONE (an empty one for nobody) and then
+    #   ask again. What the socket was sent as the last user is to end
+    #   there, whatever is asked next.
+    # - the feed of a page of many apps sends each app's query WITH that
+    #   app's own token, in one message. Who the socket is changes from
+    #   query to query, and what the earlier messages asked for is to go on.
+    # So a message that brings a `token` and NOTHING ELSE (no `query`, no
+    # `subscribe`, no `unsubscribe`), and that makes the socket somebody
+    # else (another account, or nobody), DROPS EVERY FILTER THE SOCKET
+    # HAS. A token that comes with a query or a subscribe says whom that
+    # message's own filters read as, and drops nothing. One that comes
+    # with an unsubscribe removes what the message names and nothing
+    # more. And a token that comes alone and leaves the socket who it was
+    # drops nothing. Two cases share what follows.
+    def feed_readers(self, t):
+        '''What the two cases ask and read with, on the node of `socket_owners`. Every
+        socket they look at is also sent the node's own event of every block, in
+        the name of `transact`: by it a case knows that a block is over, and
+        so that what the socket was not sent of that block was not for it.'''
+        emitter, transact = account_to_number(EMITTER), account_to_number('transact')
+        every_block = dict(mask=1 << 55, kinds=UI)
+        async def ask(ws, sub, service, token=None):
+            # ONE message: a query under `sub`, and with it the token where
+            # one is given. It is answered 200; the block it was read at is
+            # returned. (Asked of `transact`, it subscribes to the event of
+            # every block alone. What the socket is subscribed to already
+            # may come before the answer.)
+            only = every_block if service == 'transact' else {}
+            await ws.send(request(token=token, query=Query(
+                sub, account_to_number(service), target='/common/tapos/head', method='GET',
+                **only)))
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] == RESULT:
+                    break
+            _, fixed, got, block, status, at = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((fixed, got, status, at), (14, sub, 200, 14))
+            return block
+        async def emitted(witness):
+            # The three events of `emit`, and the block of the last: as a
+            # socket of alice's that listens to the emitter all along was
+            # sent them
+            await t.emit()
+            got = []
+            while 'for all' not in [text for text, _, _ in got]:
+                got += await witness.texts(1)
+            self.assertEqual([text for text, _, _ in got], ['for alice', 'for all'])
+            return got[-1][2]
+        async def told(ws, last):
+            # What the socket is sent of the emitter, by the number it comes
+            # under, up to the socket's first block event of a block AFTER
+            # `last`, and the number that one comes under:
+            # ({number: [text]}, number). The three events are in blocks up
+            # to `last`, so whatever of them is this socket's has come.
+            texts = {}
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] != EVENTS:
+                    # (a socket whose filters change is told again from
+                    # which block what it has under the number 0 holds)
+                    self.assertIn(message[0], (SUBSCRIBED, GAP))
+                    continue
+                _, _, block, sub = struct.unpack_from('<BIII', message, 0)
+                for service, _, data in parse(message)[2]:
+                    if service == emitter:
+                        texts.setdefault(sub, []).append(data.decode())
+                    elif service == transact and block > last:
+                        return texts, sub
+        return types.SimpleNamespace(
+            ask=ask, emitted=emitted, told=told,
+            every_block=Filter(transact, every_block['mask'], every_block['kinds']))
+
+    @testutil.psinode_test
+    async def test_token_alone_that_changes_who_the_socket_is_drops_its_filters(self, cluster):
+        # A socket of alice's is sent the emitter's events under the number
+        # 17, hers among them. Then it says ANOTHER token and nothing else in
+        # that message: an empty one (nobody), or bob's. From there nothing
+        # more comes under 17, and nothing of the emitter at all: not what
+        # is for alice alone, and not what is public either. The socket
+        # stays open, and what it asks next is read as whom the token said.
+        #
+        # (Between the token and the three events the socket asks for the
+        # event of every block again, under 18. It is answered, so the token
+        # message before it has been applied by then; and it is of another
+        # service, so it replaces nothing of the emitter's.)
+        #
+        # Fails if a token that comes alone leaves the socket's filters as
+        # they were: 'for alice' and 'for all' still come under 17.
+        t = self.socket_owners(cluster)
+        f = self.feed_readers(t)
+        async with open_socket(t.a, t.url, {}) as ws_witness:
+            witness = await t.listen(ws_witness, t.alice)
+            for token, then_sent in (('', ['for all']), (t.bob, ['for bob', 'for all'])):
+                async with open_socket(t.a, t.url, {}) as ws:
+                    await f.ask(ws, 16, 'transact', token=t.alice)
+                    await f.ask(ws, 17, EMITTER)
+                    last = await f.emitted(witness)
+                    self.assertEqual(await f.told(ws, last),
+                                     ({17: ['for alice', 'for all']}, 16))
+
+                    await ws.send(request(token=token))
+                    await f.ask(ws, 18, 'transact')
+                    last = await f.emitted(witness)
+                    self.assertEqual(await f.told(ws, last), ({}, 18))
+
+                    # What the page does next: its query again, under a new
+                    # number, read as whom the token said
+                    await f.ask(ws, 19, EMITTER)
+                    last = await f.emitted(witness)
+                    self.assertEqual(await f.told(ws, last), ({19: then_sent}, 18))
+
+    @testutil.psinode_test
+    async def test_token_with_a_query_or_that_changes_nobody_drops_no_filter(self, cluster):
+        # WHAT DROPS NOTHING.
+        #
+        # A token that comes WITH a query or a subscribe, also where it is
+        # another account's than the socket's. This is the road of the feed
+        # of a page of many apps: its first message says who it is and asks
+        # for the event of every block, under the number 0; then each app's
+        # query comes with that app's own token, in one message. Here the
+        # first message is alice's and the query, of the emitter under 18,
+        # is bob's: the event of every block goes on coming under 0, and
+        # the emitter's events come under 18 as bob. Then a subscribe of
+        # one more service with alice's token: both go on, and what was
+        # asked as bob stays bob's.
+        #
+        # A token that comes with an UNSUBSCRIBE, of another account than
+        # the socket's: the feed sends each app's messages with that app's
+        # token, this one among them. The message removes the service it
+        # names. The socket's other filter, and the event of every block,
+        # go on.
+        #
+        # And a token that comes ALONE and leaves the socket who it was: the
+        # token the socket has, said again, and another token of the same
+        # account (a second sign-in of alice's). What the socket was sent
+        # under 17 it is sent still.
+        #
+        # Fails if the socket's filters are dropped wherever a message makes
+        # the socket somebody else (the first socket is sent no more block
+        # events: the read of them runs out of time), if they are dropped
+        # where a token comes with a subscribe and no query (the same, at
+        # the second step), if they are dropped where a token comes with
+        # an unsubscribe and nothing else (the socket is not told
+        # `subscribed` again: that read runs out of time), and if they are
+        # dropped at every token that comes alone, or at every token that
+        # is not the very one the socket has (nothing more comes under 17).
+        t = self.socket_owners(cluster)
+        f = self.feed_readers(t)
+        async with open_socket(t.a, t.url, {}) as ws_witness:
+            witness = await t.listen(ws_witness, t.alice)
+
+            async with open_socket(t.a, t.url, {}) as ws:
+                await ws.send(request(token=t.alice, subscribe=[f.every_block]))
+                kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+                self.assertEqual(kind, SUBSCRIBED)
+                await f.ask(ws, 18, EMITTER, token=t.bob)
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+
+                # (answered `subscribed`: the message has been applied)
+                await ws.send(request(token=t.alice, subscribe=filters([{'service': SERVICE}])))
+                while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
+                    pass
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+
+                # The socket is alice's and has two filters beside the
+                # block's: the emitter's under 18 and the one just made.
+                # bob's token WITH an unsubscribe of the second (answered
+                # `subscribed`, as every change of what is under 0 is)
+                await ws.send(request(token=t.bob, unsubscribe=[account_to_number(SERVICE)]))
+                while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
+                    pass
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+
+            again = Transact(t.a).login('alice')
+            self.assertNotEqual(again, t.alice)
+            async with open_socket(t.a, t.url, {}) as ws:
+                await f.ask(ws, 17, EMITTER, token=t.alice)
+                await ws.send(request(token=t.alice))
+                await ws.send(request(token=again))
+                # (answered, so the two messages before it have been applied)
+                await f.ask(ws, 18, 'transact')
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({17: ['for alice', 'for all']}, 18))
 
     @testutil.psinode_test
     async def test_limits(self, cluster):

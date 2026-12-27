@@ -591,6 +591,14 @@ namespace SystemService
    /// 16 bytes of the SHA-256 of its public key. Neither is set when the
    /// request carries no valid token.
    ///
+   /// A token that names an account is valid only while the account's
+   /// authority is what it was when the token was made
+   /// (gofractally/psibase#2817): the token carries the `authSequence` of
+   /// the account's row in the accounts service, and is a session while
+   /// that number is the row's. After a change of the account's keys the
+   /// token names nobody, here and in `visitor`, and the request is
+   /// answered as one that came with no token.
+   ///
    /// `visitor` answers a different question: not who the request acts as,
    /// but who to bill for it. It comes from a cookie the whole network's
    /// hosts receive, so a page of one app querying another app's host is
@@ -614,6 +622,47 @@ namespace SystemService
       bool billable() const { return identified() || !visitor.empty(); }
    };
    PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), attr(anon, utf8), bearer)
+
+   /// What `lookupSession` answers: the session, as `getSession` says it,
+   /// and whether a sign-in token the request carried was PASSED OVER
+   /// (gofractally/psibase#2817).
+   ///
+   /// A token that is no session is passed over, and the request is
+   /// served as one that came without it. Whoever holds such a token is
+   /// told so by the node's HTTP service, on the answer it gives anyway;
+   /// this is where that service learns it.
+   ///
+   /// WHAT COUNTS: a value the request carried as a session, which has
+   /// the form of this service's token (three parts, the header of a
+   /// token, a payload that reads as this service's token data) and was
+   /// not taken: ended with the account's authority, expired, given up,
+   /// made for another host name, or signed by another key than this
+   /// node's (each node signs with its own, so a token made by another
+   /// node that answers for the same name is one of these). The token
+   /// that names a browser nobody is signed in on is one too, where a
+   /// request carries it as a session: it has the form and is no session.
+   ///
+   /// WHAT DOES NOT: a value that is no token of this service at all
+   /// (other services take bearers of their own on the same header); what
+   /// the visitor cookie carries, and what the cookie of a browser nobody
+   /// is signed in on carries (`__Secure-ANON`), which are not sign-ins:
+   /// those two cookies are never spoken of; a cookie that was not looked
+   /// at because the request's bearer was taken.
+   ///
+   /// The two are told apart because they are not carried alike. A bearer
+   /// was attached by the caller. A cookie is sent by a browser with what
+   /// a page of another origin asks, and is then not the visitor speaking
+   /// (`http_detail::sessionUser`): the caller of this action decides,
+   /// from the request, whether a cookie is spoken of.
+   struct SessionLookup
+   {
+      SessionInfo session;
+      /// A value of an `Authorization: Bearer` header
+      bool bearerPassedOver = false;
+      /// A value of the cookie `__Host-SESSION`
+      bool cookiePassedOver = false;
+   };
+   PSIO_REFLECT(SessionLookup, session, bearerPassedOver, cookiePassedOver)
 
    // Transactions enter this service through the push_transaction endpoint
    // or over p2p (recv). Speculative execution and signature verification
@@ -739,6 +788,12 @@ namespace SystemService
           -> std::optional<psibase::HttpReply>;
       // Returns a login token for the sender. A service can use
       // this to allow a custom authentication scheme.
+      //
+      // The token carries the `authSequence` of the sender's own row in
+      // the accounts service, read when it is made, and names the sender
+      // only while that number is the row's (gofractally/psibase#2817). A
+      // service of the node itself has no account: its token carries no
+      // number, and names it while it has no account.
       std::string login(std::string rootHost);
       /// Like login, for a token that lasts `seconds` (at most the 30 days
       /// of login), and returns its id with it so that the sender can
@@ -754,6 +809,10 @@ namespace SystemService
       /// Like getUser, but also reports guest sessions. Apps are never told
       /// about guests; this is for the request gate and usage accounting.
       SessionInfo getSession(psibase::HttpRequest request);
+      /// The same lookup, which says besides whether a sign-in token the
+      /// request carried was passed over (SessionLookup). For the node's
+      /// HTTP service, which says so on the answer.
+      SessionLookup lookupSession(psibase::HttpRequest request);
       /// Retires the login token `request` carries as its bearer token:
       /// from now on it names nobody. Called by the http service, which
       /// alone sees the token, for `POST /logout` on this service's host.
@@ -783,6 +842,7 @@ namespace SystemService
                 method(retireLogin, id, exp),
                 method(getUser, request),
                 method(getSession, request),
+                method(lookupSession, request),
                 method(retireToken, request),
                 method(newAnonToken, rootHost),
                 method(submit, transaction))

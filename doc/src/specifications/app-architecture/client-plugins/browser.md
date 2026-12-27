@@ -86,7 +86,9 @@ See [when the policy can narrow](work.md#signing-and-frame-policy).
   host, `host/deps.ts` is the one place that sends it (`sibling(app, ...)` with the
   `Authorization` header) and would send each app its own.
 - _When the node no longer takes the token_ (it was retired: the user signed out
-  elsewhere), the host asks its frames for it again, at most once in five seconds. A
+  elsewhere; or it ended because the account's authority changed, as a replaced key or a
+  freeze: [What ends a sign-in](../../../default-apps/transact.md#what-ends-a-sign-in)),
+  the host asks its frames for it again, at most once in five seconds. A
   frame that states a DIFFERENT token (somebody signed in again, in any tab) is believed:
   the host's socket is made again as that token says and every plugin subscribes again.
   That is a renewal, not a loss: the new connection is made at once (no pause, and it does

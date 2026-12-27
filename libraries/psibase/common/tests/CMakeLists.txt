@@ -14,6 +14,7 @@ if(DEFINED IS_NATIVE)
         name.cpp
         account_index.cpp
         token.cpp
+        close_payload.cpp
         wif.cpp
         site_files.cpp
         block_header_v2.cpp
