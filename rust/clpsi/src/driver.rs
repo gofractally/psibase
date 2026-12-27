@@ -281,9 +281,9 @@ pub enum Msg {
         carried: Option<String>,
         result: Result<Vec<u8>>,
     },
-    /// What became of the sign-in a quiet renewal made
-    /// ([`Driver::renewed`]).
-    Renewed(renewal::Renewed),
+    /// What became of the sign-in a quiet renewal made, and that sign-in's
+    /// number at the token's holder ([`Driver::renewed`]).
+    Renewed(u64, renewal::Renewed),
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers {
@@ -2931,7 +2931,7 @@ impl Driver {
                 carried,
                 result,
             } => self.read_answered(call, carried, result),
-            Msg::Renewed(outcome) => self.renewed(outcome),
+            Msg::Renewed(number, outcome) => self.renewed(number, outcome),
             Msg::Verifiers { app, list } => match list {
                 Ok(list) => {
                     crate::dev_log(&format!(

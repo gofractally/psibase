@@ -157,8 +157,14 @@
 //! the first's. The sign-in's answer is kept there and told to every
 //! driver on the holder that the node ever refused something
 //! ([`keep_and_tell`]), by whatever made the sign-in, which may outlive the
-//! driver that began it; each driver sends again what waits with it, and
-//! an event socket of its own that rests connects. A verdict one driver
+//! driver that began it; each driver sends again what waits with it FOR
+//! THAT SIGN-IN, and an event socket of its own that rests connects. EACH
+//! SIGN-IN AT A HOLDER HAS A NUMBER, which its answer carries, and each
+//! thing that waits keeps the number it waits for: what waits for another
+//! sign-in is left for that one's answer. (A driver may have begun its
+//! own before its loop read another driver's "could not be made".) A
+//! process with one driver begins a sign-in only when nothing of its own
+//! waits, so all that waits with it waits for one. A verdict one driver
 //! hears is every driver's, and so is the stop. EACH DRIVER KEEPS ITS OWN
 //! ([`Renewal`]): what waits, with whose token each thing was sent again,
 //! its event socket's state, and that ITS terminals were led for the stop
@@ -208,12 +214,14 @@ use std::collections::HashMap;
 /// keeps for every driver on the token's holder is there: [`Shared`].)
 #[derive(Default)]
 pub(super) struct Renewal {
-    /// What of this driver's waits for a sign-in's answer ([`Sent`]): the
+    /// What of this driver's waits for a sign-in's answer ([`Sent`]), EACH
+    /// WITH THE NUMBER OF THE SIGN-IN IT WAITS FOR ([`Shared`]): that
     /// sign-in is being made, or it has ended and this driver's loop has
     /// not read its answer yet ([`Msg::Renewed`]). Each is sent again, or
-    /// told, when the loop reads it ([`Driver::renewed`]). None: nothing
-    /// of this driver's waits for one.
-    waiting: Option<Vec<Sent>>,
+    /// told, when the loop reads THAT sign-in's answer
+    /// ([`Driver::renewed`]); another sign-in's answer leaves it. Empty:
+    /// nothing of this driver's waits for one.
+    waiting: Vec<(u64, Sent)>,
     /// What was sent again, by the broker's number of the plugin's call
     /// (a read's, or the one a transaction answers), each with whose token
     /// it went ([`Again`]).
@@ -273,6 +281,12 @@ pub(crate) struct Shared {
     /// for that one ([`Shared::road`], step 5). Over when the sign-in has
     /// its answer ([`keep_and_tell`]).
     signing: bool,
+    /// How many sign-ins were begun here: EACH HAS ITS NUMBER, from 1, and
+    /// the one being made is the last begun. What waits for a sign-in
+    /// waits for it by its number ([`Renewal`]), and the sign-in's answer
+    /// carries it ([`keep_and_tell`]): a driver's loop takes an answer
+    /// only for what waits for that sign-in ([`Driver::renewed`]).
+    sign_ins: u64,
     /// THE DRIVERS ON THIS HOLDER that the node ever refused something,
     /// each by the channel its loop reads: who is told a sign-in's answer
     /// ([`keep_and_tell`]). A driver that ended is dropped at the next telling.
@@ -302,10 +316,11 @@ enum Road {
     /// A connection closed for the given token before its verdict: the
     /// close is the verdict.
     Verdict,
-    /// A sign-in is being made: it waits for that one.
-    Waits,
-    /// Nothing is left but a sign-in, and none is being made.
-    SignIn,
+    /// A sign-in is being made: it waits for that one, by its number.
+    Waits(u64),
+    /// Nothing is left but a sign-in, and none is being made: the number
+    /// that sign-in has (once it is begun).
+    SignIn(u64),
 }
 
 impl Shared {
@@ -326,7 +341,8 @@ impl Shared {
     /// `refused`: what was refused, and whose. Its driver is on the
     /// holder's list from here on. `begins`: where nothing is left but a
     /// sign-in and none is being made, ONE IS FROM NOW ON, and it is that
-    /// driver's to make.
+    /// driver's to make, under the number the road says. (The number
+    /// decides nothing here: it is handed out, and no step reads it.)
     fn road(&mut self, held: &Option<String>, refused: &Refused, begins: bool) -> Road {
         let Refused {
             driver,
@@ -361,10 +377,14 @@ impl Shared {
             };
         }
         if self.signing {
-            return Road::Waits;
+            return Road::Waits(self.sign_ins);
         }
-        self.signing = begins;
-        Road::SignIn
+        let number = self.sign_ins + 1;
+        if begins {
+            self.signing = true;
+            self.sign_ins = number;
+        }
+        Road::SignIn(number)
     }
 }
 
@@ -389,8 +409,9 @@ struct Refused<'a> {
 /// meanwhile (a carry's side that was closed), and what the others wait
 /// for is still told. A token: the holder has it from now on, it is the
 /// token given, and there is no verdict on it yet. A driver whose loop is
-/// gone is dropped from the list here.
-fn keep_and_tell(holder: &Held, outcome: Renewed) {
+/// gone is dropped from the list here. `number`: the sign-in's own, which
+/// its answer carries to every driver.
+fn keep_and_tell(holder: &Held, number: u64, outcome: Renewed) {
     holder.renewal(|held, shared| {
         shared.signing = false;
         if let Renewed::Token(token) = &outcome {
@@ -400,7 +421,7 @@ fn keep_and_tell(holder: &Held, outcome: Renewed) {
         }
         shared
             .drivers
-            .retain(|driver| driver.send(Msg::Renewed(outcome.clone())).is_ok());
+            .retain(|driver| driver.send(Msg::Renewed(number, outcome.clone())).is_ok());
     })
 }
 
@@ -725,7 +746,8 @@ impl Driver {
     /// THE SIGN-IN IS MADE (step 8 of [`Driver::not_taken`]): begun here,
     /// and its answer is kept at the holder and told to every driver on it
     /// by whatever makes it ([`keep_and_tell`]). `which`: the sign-in this
-    /// session is, for the home's file ([`kept`]).
+    /// session is, for the home's file ([`kept`]). `number`: this
+    /// sign-in's at the holder, as the look that began it said.
     ///
     /// WITH THE ACCOUNT'S KEY: on a thread of its own.
     ///
@@ -736,7 +758,7 @@ impl Driver {
     /// as a sign-in's does ([`Driver::renewed`]), and the bound is a
     /// renewal's: a connection the node closes for the token it gave ends
     /// in the stop, and no further guest's token is asked for.
-    fn renew(&mut self, by: By, which: Option<WhichSignIn>) {
+    fn renew(&mut self, by: By, which: Option<WhichSignIn>, number: u64) {
         // (The sign-in is made as nobody: the token the node no longer
         // takes is not sent with it, and the session's holder is as it is
         // until the node gives another.)
@@ -749,7 +771,7 @@ impl Driver {
                         Ok(token) => Renewed::Token(token),
                         Err(error) => Renewed::NotMade(format!("{error:#}")),
                     };
-                    keep_and_tell(&holder, outcome);
+                    keep_and_tell(&holder, number, outcome);
                 });
                 return;
             }
@@ -769,14 +791,23 @@ impl Driver {
             if let Renewed::Token(token) = &outcome {
                 kept(&home, which.as_ref(), token);
             }
-            keep_and_tell(&holder, outcome);
+            keep_and_tell(&holder, number, outcome);
         });
     }
 
-    /// WHAT WAS REFUSED WAITS FOR THE SIGN-IN THAT IS BEING MADE, with
-    /// whatever of this driver's waits for it already.
-    fn waits(&mut self, sent: Sent) {
-        self.renewal.waiting.get_or_insert_with(Vec::new).push(sent)
+    /// WHAT WAS REFUSED WAITS FOR THE SIGN-IN `number`, with whatever of
+    /// this driver's waits already, for that one or for another.
+    fn waits(&mut self, number: u64, sent: Sent) {
+        self.renewal.waiting.push((number, sent))
+    }
+
+    /// THE SIGN-IN WHOSE ANSWER THIS DRIVER'S LOOP HAS NOT READ YET, where
+    /// something of its own waits and none is being made: the number of
+    /// the last thing that waits. (That sign-in has ended, and its answer
+    /// was told to every driver on the holder's list, this one among
+    /// them.) None: nothing of this driver's waits.
+    fn unread(&self) -> Option<u64> {
+        self.renewal.waiting.last().map(|(number, _)| *number)
     }
 
     /// THE NODE DID NOT TAKE THE TOKEN a read went with (`carried`), or a
@@ -825,11 +856,11 @@ impl Driver {
     ///    THE SOCKET'S CONNECTION IS NOT MADE ONCE MORE: its close is the
     ///    verdict, refused, at once.
     /// 5. A sign-in is being made, by this driver or by another on the
-    ///    holder: the read waits for it with the others
-    ///    ([`Driver::waits`]). AND SO WHERE ONE HAS ENDED AND THIS DRIVER'S
-    ///    LOOP HAS NOT READ ITS ANSWER YET (something of its own still
-    ///    waits for it): the read waits for that answer with it, and
-    ///    nothing is signed for it.
+    ///    holder: the read waits for it with the others, by that
+    ///    sign-in's number ([`Driver::waits`]). AND SO WHERE ONE HAS ENDED
+    ///    AND THIS DRIVER'S LOOP HAS NOT READ ITS ANSWER YET (something of
+    ///    its own still waits for it: [`Driver::unread`]): the read waits
+    ///    for that answer with it, and nothing is signed for it.
     /// 6. Nobody is signed in (the token was a guest's, or there was none),
     ///    or the session names no key: there is nothing to renew
     ///    ([`Driver::nothing_to_renew`]). Only A GUEST'S CONNECTION has a
@@ -837,8 +868,8 @@ impl Driver {
     /// 7. The key is locked: nothing is signed and nobody is asked; the
     ///    terminals lead to the sign-in ([`Driver::sign_in_ended`]).
     /// 8. Otherwise the sign-in is made ([`Driver::renew`]); the read
-    ///    waits for it, and its answer comes as a message
-    ///    ([`Driver::renewed`]).
+    ///    waits for it, by its number, and its answer comes as a message
+    ///    that carries the number ([`Driver::renewed`]).
     fn not_taken(&mut self, sent: Sent, carried: Option<String>, with_the_files: bool) {
         if self.look_at_session() {
             return self.tell_not_taken(sent);
@@ -866,17 +897,17 @@ impl Driver {
                     self.did_not_help(carried);
                     return self.tell_not_taken(sent);
                 }
-                Road::Waits => return self.waits(sent),
-                Road::SignIn => match by.take() {
-                    Some(by) => {
-                        self.waits(sent);
-                        return self.renew(by, which);
+                Road::Waits(number) => return self.waits(number, sent),
+                Road::SignIn(number) => match (by.take(), self.unread()) {
+                    (Some(by), _) => {
+                        self.waits(number, sent);
+                        return self.renew(by, which, number);
                     }
                     // A sign-in ended, and this driver's loop has not read
                     // its answer yet: this waits for that answer too.
-                    None if self.renewal.waiting.is_some() => return self.waits(sent),
-                    None if refused.hello && self.user.is_empty() => by = Some(By::AGuest),
-                    None => {
+                    (None, Some(unread)) => return self.waits(unread, sent),
+                    (None, None) if refused.hello && self.user.is_empty() => by = Some(By::AGuest),
+                    (None, None) => {
                         let (Some(key), Some(_), false, Ok(user)) = (
                             self.key.clone(),
                             &carried,
@@ -896,9 +927,14 @@ impl Driver {
         }
     }
 
-    /// THE SIGN-IN A RENEWAL MADE HAS ITS ANSWER ([`Msg::Renewed`]: this
+    /// THE SIGN-IN `number` HAS ITS ANSWER ([`Msg::Renewed`]: this
     /// driver's own, or another's on the same holder), and the reads of
-    /// this driver's that waited for it have theirs:
+    /// this driver's that waited FOR THAT SIGN-IN have theirs. WHAT WAITS
+    /// FOR ANOTHER SIGN-IN IS LEFT, for that one's answer: a driver that
+    /// began a sign-in of its own before its loop read another driver's
+    /// "could not be made" is not told that for what waits for its own.
+    /// (The token at the holder, and the wake of a socket that rests, are
+    /// any sign-in's: they do not go by what waits.)
     ///
     /// - a token: the holder has it already, with all that is kept of it
     ///   there ([`keep_and_tell`]). Each read is sent again, for the last
@@ -909,17 +945,20 @@ impl Driver {
     ///   sign-in ([`Driver::done`]);
     /// - not made: each plugin is told that the network no longer takes
     ///   the sign-in. Nothing is kept: the next refused read tries again.
-    pub(super) fn renewed(&mut self, outcome: Renewed) {
-        let waiting = self.renewal.waiting.take().unwrap_or_default();
+    pub(super) fn renewed(&mut self, number: u64, outcome: Renewed) {
+        let (waiting, left) = std::mem::take(&mut self.renewal.waiting)
+            .into_iter()
+            .partition(|(of, _)| *of == number);
+        self.renewal.waiting = left;
         match outcome {
             Renewed::Token(_) => {
-                for sent in waiting {
+                for (_, sent) in waiting {
                     self.send_again(sent);
                 }
                 self.holds_another_token();
             }
             Renewed::Refused => {
-                for sent in waiting {
+                for (_, sent) in waiting {
                     let replaced = match &sent {
                         Sent::Read(_) | Sent::Query { .. } | Sent::Hello => {
                             anyhow!("{}", failure(kind::KEY_REPLACED, super::KEY_WAS_REPLACED))
@@ -934,7 +973,7 @@ impl Driver {
                     "{}: the sign-in the network no longer takes was not renewed: {why}",
                     self.user
                 ));
-                for sent in waiting {
+                for (_, sent) in waiting {
                     self.tell_not_taken(sent);
                 }
             }
@@ -4422,7 +4461,7 @@ mod tests {
     /// is being made, and the screen says "not live".
     fn rests(driver: &Driver) -> bool {
         driver.renewal.closed.is_some()
-            && driver.renewal.waiting.is_none()
+            && driver.renewal.waiting.is_empty()
             && matches!(driver.connection, events::Connection::NotLive(_))
     }
 
@@ -4532,10 +4571,10 @@ mod tests {
     /// test does next comes before its answer.
     async fn a_sign_in_is_under_way(driver: &mut Driver) -> bool {
         let end = Instant::now() + Duration::from_secs(60);
-        while driver.renewal.waiting.is_none() && Instant::now() < end {
+        while driver.renewal.waiting.is_empty() && Instant::now() < end {
             driver.step(Duration::from_millis(50)).await;
         }
-        driver.renewal.waiting.is_some()
+        !driver.renewal.waiting.is_empty()
     }
 
     /// THE DRIVER RUNS UNTIL THE SIGN-IN UNDER WAY HAS ITS ANSWER, and
@@ -4543,7 +4582,7 @@ mod tests {
     /// holds then.
     async fn the_sign_in_is_over(driver: &mut Driver) -> Option<String> {
         let end = Instant::now() + Duration::from_secs(60);
-        while driver.renewal.waiting.is_some() && Instant::now() < end {
+        while !driver.renewal.waiting.is_empty() && Instant::now() < end {
             driver.step(Duration::from_millis(50)).await;
         }
         driver.node.token.get()
@@ -5532,8 +5571,7 @@ mod tests {
         let sign_in = the_read_held_back(&mut driver, &mut played).await;
         reads(&mut driver, &plugin, 2, "query");
         let both_wait = until(&mut driver, &played, &node, (1, 1), |driver| {
-            let waiting = driver.renewal.waiting.as_ref();
-            waiting.is_some_and(|waiting| waiting.len() == 2)
+            driver.renewal.waiting.len() == 2
         })
         .await;
         the_sign_in_is_given(sign_in).await;
@@ -6004,7 +6042,12 @@ mod tests {
     /// comes to a sign-in again, and the other driver's waits for that
     /// one. THE FAULT: a sign-in begun while one is being made (by the
     /// other driver, or by the same one); a sign-in that is never over; a
-    /// driver that is not told.
+    /// driver that is not told. AND EACH SIGN-IN HAS ITS NUMBER: the first
+    /// is 1 from the look that finds it is needed, whoever waits for it
+    /// waits for 1, its answer is told as 1's, and the next is 2. THE
+    /// FAULT: every sign-in numbered alike; a wait that names another
+    /// sign-in than the one being made; an answer told under another
+    /// number than its sign-in's.
     #[test]
     fn of_two_drivers_refused_at_one_moment_one_begins_and_the_other_waits() {
         use Road::{SignIn, Waits};
@@ -6025,19 +6068,19 @@ mod tests {
         let first = [look(&one, false), look(&two, false), look(&one, true)];
         let then = [look(&two, true), look(&two, false), look(&one, false)];
         let answer = Renewed::NotMade("the node is stopping".to_string());
-        keep_and_tell(&holder, answer);
+        keep_and_tell(&holder, 1, answer);
         let told = [&mut ones, &mut twos].map(|told| {
-            let not_made = |msg: Msg| matches!(msg, Msg::Renewed(Renewed::NotMade(_)));
+            let not_made = |msg: Msg| matches!(msg, Msg::Renewed(1, Renewed::NotMade(_)));
             std::iter::from_fn(|| told.try_recv().ok().map(not_made)).collect::<Vec<bool>>()
         });
         let after = [look(&two, true), look(&one, true)];
         assert_eq!(
             (first, then, told, after),
             (
-                [SignIn, SignIn, SignIn],
-                [Waits, Waits, Waits],
+                [SignIn(1), SignIn(1), SignIn(1)],
+                [Waits(1), Waits(1), Waits(1)],
                 [vec![true], vec![true]],
-                [SignIn, Waits]
+                [SignIn(2), Waits(2)]
             )
         );
     }
@@ -6297,10 +6340,11 @@ mod tests {
     /// could not be made): every driver on the holder is told, and this
     /// driver's loop has not read that yet when the node's close 4401 of
     /// its event connection is handled. NOTHING IS SIGNED FOR THE CLOSE:
-    /// it waits with the read, two things in all, for the answer that is
-    /// on its way, and no sign-in is being made. THE FAULT: a sign-in
-    /// begun in that instant, for an answer this driver was told already;
-    /// a refusal let go of there.
+    /// it waits with the read, two things in all AND BOTH FOR SIGN-IN 1,
+    /// whose answer is on its way, and no sign-in is being made. THE
+    /// FAULT: a sign-in begun in that instant, for an answer this driver
+    /// was told already; a refusal let go of there; the close waiting
+    /// under the number the next sign-in would have, which nobody makes.
     #[tokio::test]
     async fn what_is_refused_before_an_ended_sign_ins_answer_is_read_waits_for_that_answer() {
         let takes = Takes::of(&[]);
@@ -6320,11 +6364,10 @@ mod tests {
         reads(&mut driver, &plugin, 1, "query");
         a_sign_in_is_under_way(&mut driver).await;
         let answer = Renewed::NotMade("the node is stopping".to_string());
-        keep_and_tell(&holder, answer);
+        keep_and_tell(&holder, 1, answer);
         driver.hello_not_taken(carried.clone());
-        let waiting = driver.renewal.waiting.as_ref().map(Vec::len);
         let signing = holder.renewal(|_, shared| shared.signing);
-        assert_eq!((waiting, signing), (Some(2), false));
+        assert_eq!((waited_for(&driver), signing), (vec![1, 1], false));
     }
 
     /// THE DRIVER RUNS UNTIL THE HOME'S SESSION FILE HAS `token`: whether
@@ -6454,7 +6497,7 @@ mod tests {
         driver.trial().keep(FIRST_GIVEN);
         let kept = state(&driver);
         let holder = driver.node.token.clone();
-        keep_and_tell(&holder, Renewed::Token("a-renewals".to_string()));
+        keep_and_tell(&holder, 1, Renewed::Token("a-renewals".to_string()));
         driver.trial().keep(SECOND_GIVEN);
         let (which, carried) = (driver.own_sign_in(), Some(SECOND_GIVEN.to_string()));
         let refused = Refused {
@@ -6472,7 +6515,7 @@ mod tests {
             (
                 (other(), other(), Some(4)),
                 (first(), first(), Some(4)),
-                Road::SignIn
+                Road::SignIn(1)
             )
         );
     }
@@ -6496,6 +6539,142 @@ mod tests {
         assert_eq!(
             (over, held.as_deref(), file.token.as_deref(), file.sign_in),
             (true, Some(FIRST_GIVEN), Some("a-persons-new"), Some(5))
+        );
+    }
+
+    /// How many things of this driver's wait for a sign-in's answer.
+    fn how_many_wait(driver: &Driver) -> usize {
+        driver.renewal.waiting.len()
+    }
+
+    /// THE SIGN-IN THAT IS BEING MADE AT `holder` ENDS with `outcome`, as
+    /// whatever made it ends it ([`keep_and_tell`]).
+    fn the_sign_in_being_made_ends(holder: &Held, outcome: Renewed) {
+        let number = holder.renewal(|_, shared| shared.sign_ins);
+        keep_and_tell(holder, number, outcome)
+    }
+
+    /// The numbers of the sign-ins this driver's things wait for, in the
+    /// order they came to wait.
+    fn waited_for(driver: &Driver) -> Vec<u64> {
+        let waiting = driver.renewal.waiting.iter();
+        waiting.map(|(number, _)| *number).collect()
+    }
+
+    /// AN ANSWER TAKES ONLY WHAT WAITS FOR ITS OWN SIGN-IN. This driver is
+    /// on the holder's list (a look of its own, which began nothing) and
+    /// nothing of its own waits. Another driver's sign-in is made and
+    /// ends: it could not be made. Every driver on the list is told, and
+    /// this driver's loop has not read that yet when the node's close
+    /// 4401 of its event connection is handled: no sign-in is being made,
+    /// so THIS DRIVER BEGINS ITS OWN, and the connection waits for it.
+    /// Then its loop reads the other sign-in's answer, in one step, which
+    /// no clock ends: the answer is there. THE CONNECTION STILL WAITS, for
+    /// the sign-in that is still at the node, and the socket does not
+    /// rest. When the node gives that sign-in its token, the connection is
+    /// made again with it, as this process's own, and nothing waits. THE
+    /// FAULT: an answer that takes whatever waits (the socket rests, "not
+    /// live", while its own sign-in is on its way); an answer that leaves
+    /// what waits for it.
+    #[tokio::test]
+    async fn another_sign_ins_answer_leaves_what_waits_for_this_drivers_own() {
+        let takes = Takes::of(&[]);
+        let (mut driver, _plugin, _home, mut played) =
+            a_session_at_its_node("n-own", false, SignIn::Held, &takes, true).await;
+        let holder = driver.node.token.clone();
+        let (other, _others) = tokio::sync::mpsc::unbounded_channel();
+        let (which, carried) = (driver.own_sign_in(), Some(OLD.to_string()));
+        let look = |driver: &tokio::sync::mpsc::UnboundedSender<Msg>, begins| {
+            let refused = Refused {
+                driver,
+                which: &which,
+                carried: &carried,
+                with_the_files: false,
+                hello: false,
+            };
+            holder.renewal(|held, shared| shared.road(held, &refused, begins));
+        };
+        look(&driver.tx, false);
+        look(&other, true);
+        let answer = Renewed::NotMade("the node is stopping".to_string());
+        the_sign_in_being_made_ends(&holder, answer);
+        driver.hello_not_taken(carried.clone());
+        let handled = driver.step(Duration::from_secs(60)).await;
+        let signing = holder.renewal(|_, shared| shared.signing);
+        let said = not_live(&driver).map(str::to_string);
+        let then = (handled, how_many_wait(&driver), signing, said);
+        let sign_in = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_is_given(sign_in).await;
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.renewal.hello.is_none() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let as_our_own = driver.renewal.hello == Some(Again::OurOwn);
+        let after = (driver.node.token.get(), how_many_wait(&driver), as_our_own);
+        assert_eq!(
+            (then, after),
+            (
+                (true, 1, true, None),
+                (Some(FIRST_GIVEN.to_string()), 0, true)
+            )
+        );
+    }
+
+    /// EACH THING THAT WAITS IS ANSWERED BY ITS OWN SIGN-IN, whichever the
+    /// driver's last one waits for. Another driver's sign-in (1) is being
+    /// made, and this driver's read, refused, waits for it. It ends: it
+    /// could not be made. Before this driver's loop reads that, the other
+    /// driver begins the next (2), and the node's close 4401 of this
+    /// driver's event connection is handled: THE CONNECTION WAITS FOR 2,
+    /// THE READ STILL FOR 1. The loop reads the answer of 1, in one step,
+    /// which no clock ends: THE READ IS TOLD, and the connection still
+    /// waits; the socket does not rest. The answer of 2 is a token: the
+    /// connection is made again with it, as this process's own, and
+    /// nothing waits. THE FAULT: one number for all that a driver has
+    /// waiting (the read told by the wrong answer, or left for one that
+    /// was given already); every sign-in numbered alike; a wait under the
+    /// number of a sign-in not begun; an answer that takes whatever waits,
+    /// or leaves what waits for it.
+    #[tokio::test]
+    async fn each_thing_that_waits_is_answered_by_its_own_sign_in() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, _played) =
+            a_session_at_its_node("n-each", false, SignIn::Held, &takes, true).await;
+        let holder = driver.node.token.clone();
+        let (other, _others) = tokio::sync::mpsc::unbounded_channel();
+        let (which, carried) = (driver.own_sign_in(), Some(OLD.to_string()));
+        let another_begins = || {
+            let refused = Refused {
+                driver: &other,
+                which: &which,
+                carried: &carried,
+                with_the_files: false,
+                hello: false,
+            };
+            holder.renewal(|held, shared| shared.road(held, &refused, true));
+        };
+        another_begins();
+        reads(&mut driver, &plugin, 1, "query");
+        a_sign_in_is_under_way(&mut driver).await;
+        let answer = Renewed::NotMade("the node is stopping".to_string());
+        keep_and_tell(&holder, 1, answer);
+        another_begins();
+        driver.hello_not_taken(carried.clone());
+        let both = waited_for(&driver);
+        let handled = driver.step(Duration::from_secs(60)).await;
+        let said = not_live(&driver).map(str::to_string);
+        let first = (handled, the_answer(&plugin, 1), waited_for(&driver), said);
+        keep_and_tell(&holder, 2, Renewed::Token(FIRST_GIVEN.to_string()));
+        driver.step(Duration::from_secs(60)).await;
+        let as_our_own = driver.renewal.hello == Some(Again::OurOwn);
+        let second = (waited_for(&driver), as_our_own);
+        assert_eq!(
+            (both, first, second),
+            (
+                vec![1, 2],
+                (true, Err(NOT_TAKEN.to_string()), vec![2], None),
+                (vec![], true)
+            )
         );
     }
 }
