@@ -4,8 +4,10 @@
 #include <boost/mp11/list.hpp>
 #include <compare>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <psibase/api.hpp>
 #include <psibase/blob.hpp>
 #include <psibase/serviceState.hpp>
@@ -518,14 +520,104 @@ namespace psibase
       using type = flatten_key_t<typename psio::reflect<T>::member_types>;
    };
 
-   /// Opens a database through the `db` / `x-db` service, which checks that
-   /// the calling service may open `prefix` in `mode`.
+   /// THE TWO HANDLES A SERVICE STARTS WITH (gofractally/psibase#3406;
+   /// doc/consensus/host-api.md, "The two handles a service starts with").
+   /// The node gives every instance of a service two open handles of the
+   /// service database before any of its code runs: number 0, the rows
+   /// under the service's own account (its 8 bytes as a key), to read and
+   /// to write; and number 1, the rows under the first 7 of those bytes,
+   /// which the service shares with the accounts beside it, to read only.
+   /// (On an index thread the two are of the thread's events database,
+   /// which is the service's standard database there. A verify run has
+   /// neither.)
    ///
-   /// The caller owns the handle it gets. In a service, while an action is
-   /// being dispatched ([ProxyKvOpenScope]), the handle the `db` service
+   /// The node refuses a close of either, and the refusal ends the
+   /// transaction: so neither is ever put into a [UniqueKvHandle], which
+   /// closes. A service does not name them: [proxyKvOpen] and the tables
+   /// on it are answered from them.
+   inline constexpr KvHandle startingOwnHandle    = static_cast<KvHandle>(0);
+   inline constexpr KvHandle startingFamilyHandle = static_cast<KvHandle>(1);
+
+   /// One of the two handles a service starts with, and how many bytes of
+   /// the prefix of an open that handle holds already
+   struct StartingHandle
+   {
+      KvHandle    handle;
+      std::size_t held;
+      friend bool operator==(const StartingHandle&, const StartingHandle&) = default;
+   };
+
+   namespace detail
+   {
+      // Whether `prefix` begins with the first `bytes` of the account's
+      // number as 8 bytes, most significant first
+      constexpr bool underAccount(std::span<const char> prefix,
+                                  AccountNumber         account,
+                                  std::size_t           bytes)
+      {
+         if (prefix.size() < bytes)
+            return false;
+         for (std::size_t i = 0; i < bytes; ++i)
+         {
+            if (static_cast<unsigned char>(prefix[i]) !=
+                static_cast<unsigned char>(account.value >> (56 - 8 * i)))
+               return false;
+         }
+         return true;
+      }
+   }  // namespace detail
+
+   /// Which of the two handles a service starts with answers an open of
+   /// `prefix` of database `db` in `mode` by the service `own`, and how many
+   /// bytes of the prefix that handle holds already. No value: neither
+   /// does, and the `db` / `x-db` service is asked.
+   ///
+   /// The same rule in the same order as `starting_handle` of the Rust
+   /// service library (rust/psibase_service/src/lib.rs):
+   /// - only the service database;
+   /// - a prefix under the service's own 8 bytes, in each of the three
+   ///   modes there are (read, write, both): handle 0, which holds those 8;
+   /// - to read, a prefix under the first 7 of those bytes: handle 1, which
+   ///   holds those 7;
+   /// - every other open is the `db` service's to grant or to refuse: a
+   ///   write under the 7 bytes, a number that is no mode, a prefix under
+   ///   neither.
+   constexpr std::optional<StartingHandle> startingHandle(AccountNumber         own,
+                                                          DbId                  db,
+                                                          KvMode                mode,
+                                                          std::span<const char> prefix)
+   {
+      if (db != DbId::service)
+         return std::nullopt;
+      const auto number = static_cast<std::uint8_t>(mode);
+      if (number >= 1 && number <= 3 && detail::underAccount(prefix, own, 8))
+         return StartingHandle{startingOwnHandle, 8};
+      if (mode == KvMode::read && detail::underAccount(prefix, own, 7))
+         return StartingHandle{startingFamilyHandle, 7};
+      return std::nullopt;
+   }
+
+   /// Opens a database for the calling service.
+   ///
+   /// In a service, an open that one of the two handles a service starts
+   /// with answers ([startingHandle]) is not asked of another service: it
+   /// is answered with a handle derived from that one (`kvOpenAt`, the
+   /// rest of the prefix, the mode of the open), inside a dispatch and
+   /// outside one. That is the handle the `db` service would have granted
+   /// for the whole prefix: the same database, prefix and mode. The node
+   /// asks no run mode where a handle is derived: it holds every use of
+   /// the handle to the handle's mode and to the run mode of the call in
+   /// hand, so a table opened for writing where nothing may be written (a
+   /// query) is opened, and a write through it is refused there.
+   ///
+   /// Every other open goes through the `db` / `x-db` service, which checks
+   /// that the calling service may open `prefix` in `mode`. While an action
+   /// is being dispatched ([ProxyKvOpenScope]), the handle the `db` service
    /// granted is kept and a later open of the same (db, prefix, mode) is
    /// answered with a handle derived from it (`kvOpenAt` with an empty
    /// prefix): one host call in place of a call to another service.
+   ///
+   /// The caller owns the handle it gets, either way.
    UniqueKvHandle proxyKvOpen(DbId db, std::span<const char> prefix, KvMode mode);
 
    /// The start and the end of an action dispatch, for [proxyKvOpen].

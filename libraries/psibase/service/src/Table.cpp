@@ -30,9 +30,14 @@ namespace
    //
    // Every entry is one more open handle of this service, beside the ones
    // its tables hold, and the node allows WasmConfigRow::maxHandles (64) at
-   // once. The bound leaves 47 to the service (one entry more is open
-   // for a moment while the oldest is being replaced, which is what
-   // happens when all entries are in use).
+   // once, the two a service starts with included (proxyKvOpen, below): 62
+   // beside them. The bound leaves 45 to the service: those 62, less these
+   // sixteen, less one entry more that is open for a moment while the
+   // oldest is being replaced (which is what happens when all entries are
+   // in use).
+   //
+   // An open that one of the two handles a service starts with answers is
+   // never an entry here: it is not asked of the db service.
    constexpr std::uint32_t maxKeptHandles = 16;
 
    struct KeptHandle
@@ -78,6 +83,29 @@ void psibase::proxyKvOpenLeave()
 
 UniqueKvHandle psibase::proxyKvOpen(DbId db, std::span<const char> prefix, KvMode mode)
 {
+   // THE TWO HANDLES A SERVICE STARTS WITH (gofractally/psibase#3406;
+   // Table.hpp, startingHandle). An open that one of the two answers is
+   // not asked of the db service: the caller gets a handle derived from
+   // that one (kvOpenAt, the rest of the prefix, the mode of the open),
+   // inside a dispatch and outside one. So the tables of a service cost no
+   // call between services, and none of the entries above. This is the
+   // rule of the Rust service library, in its order
+   // (rust/psibase_service/src/lib.rs, psibase_proxy_kv_open_impl).
+   //
+   // The two are never closed (the node refuses it, and the refusal ends
+   // the transaction): only the handle derived from one is put into the
+   // closing type.
+   //
+   // The service's account is the one an entry of the instance stored
+   // (dispatch, or a service's own entry). Before the first of them it is
+   // not known and reads as account 0, which is no service's: the db
+   // service is asked then, as for every open the two do not answer.
+   if (auto own = getReceiver(); own.value != 0)
+   {
+      if (auto starting = startingHandle(own, db, mode, prefix))
+         return UniqueKvHandle{kvOpen(starting->handle, prefix.subspan(starting->held), mode)};
+   }
+
    if (dispatchDepth == 0)
       return openThroughService(db, prefix, mode);
 

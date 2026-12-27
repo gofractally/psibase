@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -532,4 +534,91 @@ TEST_CASE("tables: GraphQL connection and edge names", "[tables]")
    CHECK(gql::type_name<gql::connection<psibase::WithBlockContext<Row>>>::value ==
          "RowConnection");
    CHECK(gql::type_name<gql::edge<psibase::WithBlockContext<Row>>>::value == "RowEdge");
+}
+
+// The two handles a service starts with (gofractally/psibase#3406): which
+// opens the service library answers from them, and that it leaves every
+// other to the db service. These are the cases of the Rust library's test
+// of the same rule (rust/psibase_service/src/lib.rs,
+// which_opens_the_two_starting_handles_answer), under its rule numbers.
+TEST_CASE("tables: which opens the two starting handles answer", "[tables]")
+{
+   using psibase::DbId;
+   using psibase::KvMode;
+   using Answer = std::optional<psibase::StartingHandle>;
+
+   // An account; a table of its own (its 8 bytes as a key, then 00 01)
+   const psibase::AccountNumber own{0x09178f0000000040ull};
+   const auto                   table = psibase::tablePrefix(own, 1);
+   REQUIRE(psio::to_hex(std::span<const char>{table}) == "09178F00000000400001");
+   const std::vector<char> ownKey(table.begin(), table.begin() + 8);
+   const std::vector<char> family(table.begin(), table.begin() + 7);
+   const std::vector<char> six(table.begin(), table.begin() + 6);
+   // (the account beside it: the same but for the last byte)
+   auto beside = table;
+   beside[7]   = 0x41;
+   // (another account's)
+   auto other = table;
+   other[0] ^= 1;
+
+   auto answer = [&](DbId db, int mode, std::span<const char> prefix) -> Answer
+   {
+      return psibase::startingHandle(own, db, static_cast<KvMode>(static_cast<std::uint8_t>(mode)),
+                                     prefix);
+   };
+   // The two are the numbers 0 and 1; each holds 8 or 7 bytes of a prefix.
+   CHECK(static_cast<std::uint32_t>(psibase::startingOwnHandle) == 0);
+   CHECK(static_cast<std::uint32_t>(psibase::startingFamilyHandle) == 1);
+   const Answer handle0 = psibase::StartingHandle{psibase::startingOwnHandle, 8};
+   const Answer handle1 = psibase::StartingHandle{psibase::startingFamilyHandle, 7};
+   const Answer neither;
+
+   // RULE 16: under the service's own 8 bytes, in every mode: handle 0,
+   // which holds those 8.
+   for (int mode : {1, 2, 3})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, table) == handle0);
+      CHECK(answer(DbId::service, mode, ownKey) == handle0);
+   }
+
+   // RULE 17: to read, under the 7 bytes and not under the 8: handle 1,
+   // which holds those 7.
+   CHECK(answer(DbId::service, 1, beside) == handle1);
+   CHECK(answer(DbId::service, 1, family) == handle1);
+
+   // RULE 18: every other open is the db service's to grant or to refuse.
+   // A write under the 7 bytes:
+   for (int mode : {2, 3})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, beside) == neither);
+      CHECK(answer(DbId::service, mode, family) == neither);
+   }
+   // A number that is no mode to open in:
+   for (int mode : {0, 4})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, table) == neither);
+      CHECK(answer(DbId::service, mode, beside) == neither);
+   }
+   // A prefix under neither: too short, or another account's.
+   for (int mode : {1, 2, 3})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, six) == neither);
+      CHECK(answer(DbId::service, mode, std::span<const char>{}) == neither);
+      CHECK(answer(DbId::service, mode, other) == neither);
+   }
+   // Another database, though the prefix is the service's own:
+   for (DbId db : {DbId::writeOnly, DbId::native, DbId::blockLog, DbId::events1, DbId::subjective,
+                   DbId::session, DbId::temporary})
+   {
+      for (int mode : {1, 2, 3})
+      {
+         INFO("database " << static_cast<std::uint32_t>(db) << ", mode " << mode);
+         CHECK(answer(db, mode, table) == neither);
+         CHECK(answer(db, mode, beside) == neither);
+      }
+   }
 }
