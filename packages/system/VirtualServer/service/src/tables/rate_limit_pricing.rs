@@ -39,6 +39,35 @@ pub fn time_to_rate_ppm(t: u32) -> u32 {
     (LN2_PPM + t / 2) / t
 }
 
+/// THE LONGEST DOUBLING OR HALVING TIME THERE IS, in seconds: 1,386,294,
+/// some 16 days. It is the longest `time_to_rate_ppm` still makes a rate
+/// of 1 part per million from, and any longer makes 0. A price with a
+/// rate of 0 for its fall, once risen, stays where it is for good, and
+/// one with a rate of 0 for its rise never answers congestion: so every
+/// setter of such a time refuses a longer one (`too_long`), and the
+/// lowest rate there is on a chain is 1 part per million
+/// (gofractally/psibase#3403). The bound on the rounds of a fall rests
+/// on that (`Adjuster::apply_decrease`).
+///
+/// (A rate is a whole number of parts per million, so the steps are
+/// coarse up here: every time from 462,099 seconds to this one makes the
+/// same 1, which doubles or halves a price in some 8 days whatever was
+/// asked.)
+pub const LONGEST_RATE_TIME_SEC: u32 = 2 * LN2_PPM;
+
+/// The words a setter refuses a doubling or halving time with where it
+/// is longer than the longest there is; nothing: it is not. `name` is
+/// the setting as the setter calls it, and `never` what the price would
+/// never do at the rate such a time makes (`raise the price`).
+pub fn too_long(name: &str, never: &str, seconds: u32) -> Option<String> {
+    (seconds > LONGEST_RATE_TIME_SEC).then(|| {
+        format!(
+            "{name} must be at most {LONGEST_RATE_TIME_SEC} seconds: \
+             a longer one would never {never}"
+        )
+    })
+}
+
 /// The adjuster of a price as `init` makes it, from `now`: the price at 1,
 /// which is also its floor, and windows of a second.
 fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec) -> Adjuster {
@@ -250,6 +279,14 @@ impl RateLimitPricing {
             "doubling time must be greater than 0",
         );
         assert!(halving_time_sec > 0, "halving time must be greater than 0");
+        for (name, never, seconds) in [
+            ("doubling time", "raise the price", doubling_time_sec),
+            ("halving time", "lower the price", halving_time_sec),
+        ] {
+            if let Some(words) = too_long(name, never, seconds) {
+                abort_message(&words);
+            }
+        }
 
         self.doubling_time_sec = doubling_time_sec;
         self.halving_time_sec = halving_time_sec;

@@ -344,6 +344,12 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 | `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 2 GB at once pays 11% more than the curve's price, 4 GB 51%, 16 GB 3.3 times more |
 | `index_window_blocks` | 86,400 | A day: to move the index, disk has to be held for a day |
 
+`surge_doubling_sec` and `surge_halving_sec` are each over 0 and at most 1,386,294 seconds (some
+16 days). A rate is kept in whole parts per million a second: a longer time would make a rate of
+0, with which the surge would never move that way, and `set_disk_params` refuses it, naming the
+longest. (The same holds for the doubling and halving times of the prices of bandwidth and CPU,
+`net_rates` and `cpu_rates`.)
+
 ## State
 
 | Row | Fields | Written |

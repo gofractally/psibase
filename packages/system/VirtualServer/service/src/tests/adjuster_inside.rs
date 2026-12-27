@@ -466,3 +466,102 @@ fn a_price_and_its_settings_are_told_as_the_setters_left_them(
     );
     Ok(())
 }
+
+// A DOUBLING OR HALVING TIME THAT WOULD NEVER MOVE THE PRICE IS REFUSED,
+// in words that say the longest there is
+// (gofractally/psibase#3403). A rate is kept in whole parts per million a
+// second, made from the time as 693147 / time, rounded to the nearest:
+// 1,386,294 seconds (some 16 days) is the longest time that still makes
+// 1, and any longer makes 0. With a rate of 0 for its fall a price, once
+// risen, would stay where it is for good; with a rate of 0 for its rise
+// it would never answer congestion. Each setter refuses such a time for
+// each of the two: of bandwidth and of CPU (one check, two actions), and
+// of the disk's surge. And each takes the longest for both, and tells
+// them as they were set.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_doubling_or_halving_time_that_would_never_move_the_price_is_refused(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    const LONGEST: u32 = 1_386_294;
+    let token = setup(&chain);
+    fuel_the_setter(&chain, token);
+    let own = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE);
+    let surge_times = |doubling: u32, halving: u32| DiskParams {
+        surge_doubling_sec: doubling,
+        surge_halving_sec: halving,
+        ..DiskParams::default()
+    };
+
+    // All are asked before any is looked at, so that a setter that takes
+    // such a time shows beside the others. Each is refused in the words
+    // of the rate that would be 0: `raise` or `lower`.
+    let too_long = [
+        (
+            "net_rates, doubling",
+            "raise",
+            own().net_rates(LONGEST + 1, 1800).trace,
+        ),
+        (
+            "net_rates, halving",
+            "lower",
+            own().net_rates(600, LONGEST + 1).trace,
+        ),
+        (
+            "cpu_rates, doubling",
+            "raise",
+            own().cpu_rates(LONGEST + 1, 1800).trace,
+        ),
+        (
+            "cpu_rates, halving",
+            "lower",
+            own().cpu_rates(600, LONGEST + 1).trace,
+        ),
+        (
+            "set_disk_params, doubling",
+            "raise",
+            own().set_disk_params(surge_times(LONGEST + 1, 3600)).trace,
+        ),
+        (
+            "set_disk_params, halving",
+            "lower",
+            own()
+                .set_disk_params(surge_times(14_400, LONGEST + 1))
+                .trace,
+        ),
+    ]
+    .map(|(setter, way, trace)| (setter, way, trace.error_text().unwrap_or_default()));
+    println!("A TIME OF {} s: {too_long:#?}", LONGEST + 1);
+    let taken: Vec<&str> = too_long
+        .iter()
+        .filter(|(_, way, words)| {
+            !(words.contains("at most 1386294 seconds") && words.contains(&format!("never {way}")))
+        })
+        .map(|(setter, _, _)| *setter)
+        .collect();
+    assert!(
+        taken.is_empty(),
+        "not refused in those words: {taken:?}: {too_long:#?}"
+    );
+
+    // The longest is taken by each, for both times, and told.
+    own().net_rates(LONGEST, LONGEST).get()?;
+    own().cpu_rates(LONGEST, LONGEST).get()?;
+    set_params(&chain, surge_times(LONGEST, LONGEST));
+    let told = gql(
+        &chain,
+        "query { networkPricing { doublingTimeSec halvingTimeSec } cpuPricing { doublingTimeSec halvingTimeSec } diskParams { surgeDoublingSec surgeHalvingSec } }",
+    );
+    let longest = LONGEST as u64;
+    assert_eq!(
+        [
+            num(&told["networkPricing"]["doublingTimeSec"]),
+            num(&told["networkPricing"]["halvingTimeSec"]),
+            num(&told["cpuPricing"]["doublingTimeSec"]),
+            num(&told["cpuPricing"]["halvingTimeSec"]),
+            num(&told["diskParams"]["surgeDoublingSec"]),
+            num(&told["diskParams"]["surgeHalvingSec"]),
+        ],
+        [longest; 6]
+    );
+    Ok(())
+}

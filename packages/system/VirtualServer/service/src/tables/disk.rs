@@ -27,7 +27,7 @@ use crate::adjuster::Adjuster;
 use crate::math_utils::{add_or_fail, sub_or_fail, PPM};
 use crate::resource_type::ResourceType;
 use crate::tables::capacity_limit_pricing::mul_div;
-use crate::tables::rate_limit_pricing::time_to_rate_ppm;
+use crate::tables::rate_limit_pricing::{time_to_rate_ppm, too_long};
 use crate::tables::tables::*;
 use crate::tx_cache::account;
 use crate::tx_cache::balance_cache;
@@ -533,6 +533,22 @@ pub fn check_params(params: &DiskParams) {
         params.surge_halving_sec > 0,
         "surge_halving_sec must be greater than 0",
     );
+    for (name, never, seconds) in [
+        (
+            "surge_doubling_sec",
+            "raise the surge",
+            params.surge_doubling_sec,
+        ),
+        (
+            "surge_halving_sec",
+            "lower the surge",
+            params.surge_halving_sec,
+        ),
+    ] {
+        if let Some(words) = too_long(name, never, seconds) {
+            abort_message(&words);
+        }
+    }
     check(
         params.acct_window_blocks > 0,
         "acct_window_blocks must be greater than 0",

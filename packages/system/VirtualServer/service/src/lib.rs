@@ -788,6 +788,11 @@ mod service {
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
     /// * `halving_time_sec` - Time it takes to halve the price when idle
+    ///
+    /// Each is over 0 and at most 1,386,294 seconds (some 16 days). A
+    /// rate is kept in whole parts per million a second: a longer time
+    /// would make a rate of 0, with which the price would never move
+    /// that way, and is refused.
     #[action]
     fn net_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -862,6 +867,11 @@ mod service {
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
     /// * `halving_time_sec` - Time it takes to halve the price when idle
+    ///
+    /// Each is over 0 and at most 1,386,294 seconds (some 16 days). A
+    /// rate is kept in whole parts per million a second: a longer time
+    /// would make a rate of 0, with which the price would never move
+    /// that way, and is refused.
     #[action]
     fn cpu_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");

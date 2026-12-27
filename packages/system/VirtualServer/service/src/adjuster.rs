@@ -174,19 +174,57 @@ impl Adjuster {
         next.max(difficulty.saturating_add(1))
     }
 
-    fn apply_decrease(mut difficulty: u64, factor: f64, times: u32, floor: u64) -> u64 {
+    /// The value after `times` windows of falling, and THE ROUNDS THE
+    /// LOOP MADE (that service's `apply_decrease`, with the rounds
+    /// counted beside it: its tests hold them).
+    ///
+    /// THE LOOP IS KEPT, one round a window: a fall over several windows
+    /// taken at once is then the same figure as the falls taken one by
+    /// one, cut to a whole number at each window, which one power of the
+    /// rate with one cut at the end is not.
+    ///
+    /// ITS ROUNDS ARE BOUNDED BY THE FLOOR, not by `times`. At a rate
+    /// of 1 part per million or more a round takes a millionth of the
+    /// value or more off it, which is far over what a 64-bit float
+    /// rounds away, and at least 1 once cut to a whole number; and the
+    /// loop ends at the floor. So one run makes `min(times, R)` rounds,
+    /// where `times` is the windows run out since the record was last
+    /// written and R is what the largest value needs to reach the least
+    /// floor at the factor nearest to 1 there is. This service's
+    /// setters make no rate under 1 part per million
+    /// (`LONGEST_RATE_TIME_SEC`: a rate of 0 is refused, and a factor of
+    /// 1 does not come here), its windows are a second, and from
+    /// u64::MAX to a floor of 1 at 0.999999 that is R = 31,123,109
+    /// ROUNDS AT MOST. (Under 1,000,000 a round at that factor takes
+    /// exactly 1 off: the last 999,999 of them.)
+    ///
+    /// WHERE IT RUNS TODAY: the record is written at every block's
+    /// start (`notifyBlock`: the node's own transaction, with no payer
+    /// and no payer's limit on its time), so `times` there is the
+    /// seconds since the block before, and a read between two writes
+    /// (`value`, in a billed transaction or a query) repeats at most
+    /// those. The millions need both a value that high and that many
+    /// seconds in which no block was made.
+    pub(crate) fn apply_decrease(
+        mut difficulty: u64,
+        factor: f64,
+        times: u32,
+        floor: u64,
+    ) -> (u64, u32) {
         if times == 0 {
-            return difficulty;
+            return (difficulty, 0);
         }
         let factor = factor.max(0.0);
         if factor == 0.0 {
-            return floor;
+            return (floor, 0);
         }
         if factor == 1.0 {
-            return difficulty;
+            return (difficulty, 0);
         }
         // Per-window truncate + floor so batching N windows matches N single-window steps.
+        let mut rounds = 0;
         for _ in 0..times {
+            rounds += 1;
             let diff_as_f64 = difficulty as f64 * factor;
             assert!(
                 !diff_as_f64.is_nan(),
@@ -194,10 +232,15 @@ impl Adjuster {
             );
             difficulty = diff_as_f64 as u64;
             if difficulty <= floor {
-                return floor;
+                return (floor, rounds);
             }
         }
-        difficulty
+        (difficulty, rounds)
+    }
+
+    /// What one window of falling multiplies the value by.
+    pub(crate) fn decrease_factor(&self) -> f64 {
+        1.0 - self.ratio_decrease()
     }
 
     /// The windows that ran out by `now` are taken in: the count of use
@@ -218,8 +261,8 @@ impl Adjuster {
             self.activity_count = 0;
             self.last_update = TimePointSec::from_ticks(now.ticks() - seconds_remainder as i64);
             if below_target {
-                let factor = 1.0 - self.ratio_decrease();
-                self.active_difficulty = Self::apply_decrease(
+                let factor = self.decrease_factor();
+                (self.active_difficulty, _) = Self::apply_decrease(
                     self.active_difficulty,
                     factor,
                     windows_elapsed,

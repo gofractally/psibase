@@ -23,10 +23,11 @@
 //! brought that service to its chains, and are the figures it gave. (The
 //! test is in that file's history, at the commit that pinned the old
 //! service's figures:
-//! `what_the_old_service_gives_where_its_own_tests_do_not_look`.) ONE
-//! MORE, between them, holds the count of use at its largest, which a
-//! comment of that service's tests says and none of them shows; its
-//! figure is not one asked of that service.
+//! `what_the_old_service_gives_where_its_own_tests_do_not_look`.) TWO
+//! MORE, between them, are not of figures asked of that service: one
+//! holds the count of use at its largest, which a comment of that
+//! service's tests says and none of them shows; the other holds the
+//! bound on the rounds of a fall (gofractally/psibase#3403).
 //!
 //! Every figure goes in and comes out through `black_box`, so that the
 //! arithmetic is done when the test runs, by the code a service runs,
@@ -574,6 +575,58 @@ fn the_count_of_use_stops_at_its_largest() {
     clock.start_block_after(60);
     assert_eq!(get_diff(&adjuster, &clock), 1000);
     assert_eq!(get_diff(&unused, &clock), 950);
+}
+
+// A FALL ENDS AT THE FLOOR, AND IN 31,123,109 ROUNDS AT MOST
+// (gofractally/psibase#3403). A fall is one round of a loop for each
+// window run out, until the floor (`Adjuster::apply_decrease`), and a
+// price is read with the windows run out since its row was written
+// taken in again at every read. What bounds a run is the floor: here at
+// the lowest rate a setter can make, from the largest value there is to
+// the least floor, with more windows run out than any fall needs.
+// * THE LOWEST RATE A SETTER CAN MAKE IS 1 PART PER MILLION: of every
+//   doubling or halving time the setters take, 1 second to the longest
+//   (the test on a chain of the times that are refused holds that each
+//   setter refuses a longer one), none makes less; and the first time
+//   past the longest would make 0.
+// * At that rate a record's factor is 0.999999, and the fall from
+//   u64::MAX to a floor of 1, with u32::MAX windows run out, is
+//   31,123,109 rounds: not one for each window.
+// * The record's own reading of the value, 3,000,000,000 windows of a
+//   second on, is the floor.
+// A setter that could make a rate nearer to nothing, a factor made of
+// the rate another way, or a loop that went on under the floor shows
+// here as another count.
+#[test]
+fn a_fall_ends_at_the_floor_in_a_bounded_number_of_rounds() {
+    use crate::tables::{time_to_rate_ppm, LONGEST_RATE_TIME_SEC};
+
+    let longest = black_box(LONGEST_RATE_TIME_SEC);
+    assert_eq!(longest, 1_386_294);
+    let lowest = (1..=longest).map(time_to_rate_ppm).min().unwrap();
+    assert_eq!(lowest, 1, "the lowest rate of the times a setter takes");
+    assert_eq!(
+        time_to_rate_ppm(longest + 1),
+        0,
+        "the first time a setter refuses"
+    );
+
+    let mut clock = Clock::new();
+    let adjuster = create(&clock, u64::MAX, 1, 1, 1, 1, 50_000, lowest).unwrap();
+    let factor = black_box(&adjuster).decrease_factor();
+    assert_eq!(factor, 0.999999);
+    assert_eq!(
+        Adjuster::apply_decrease(
+            black_box(u64::MAX),
+            black_box(factor),
+            black_box(u32::MAX),
+            black_box(1)
+        ),
+        (1, 31_123_109)
+    );
+
+    clock.start_block_after(3_000_000_000);
+    assert_eq!(get_diff(&adjuster, &clock), 1);
 }
 
 // NEW TARGETS UNDER THE USE ALREADY COUNTED ARE ONE STEP UP, however many
