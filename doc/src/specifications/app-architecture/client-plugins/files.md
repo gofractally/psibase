@@ -54,32 +54,20 @@ shows the names that begin with `.`; Esc clears what is typed, then leaves with 
 chosen. Keeping a file is the same screen with a name to type; a file that is there is
 replaced only after Enter was pressed a second time.
 
-_In a browser_ the same six services are answered by the browser's own chooser: the file
-input and a drop (`pick_files`; the browser's `File` objects stay with the page that showed
-the chooser and are read with `slice`), and a download (`save_file`). **Built for the
-network's terminal page** ([terminal in a page](pages.md#the-terminal-in-a-page-clinetwork)), which is the one page
-that is the client's own: the supervisor's host asks that page, the page shows ITS OWN
-question first, in the client's colour and naming the app, and opens the browser's chooser
-on the user's Enter (a browser shows one only inside the user's own key press); files
-dropped onto the terminal while that question is open are what was chosen. A handle is the
-host's own number, good for the app it was given to while that page is open; another number
-and another app's are refused in the same words (`host/host.ts`, FILES;
-`host/shell.test.ts`). **Not built for an app's own page:** there the host still answers "no
-such method", and a
-web page hands its plugin a file's bytes itself (the ipfs plugin's `upload_hash` /
-`upload_send` take them from the page), which works because a page CAN read a file the user
-gave it. That path stays; the one to move to is the plugin pulling from the host, because
-then a terminal view, a page and a script use the same plugin methods, the view is not in
-the path of the bytes, and the rule above is the host's on every client. A host without
-these services answers "no such method", and a plugin says so in words.
+_In a browser_ the supervisor's host has none of the six services: a plugin that asks for
+one is answered "no such method" (`host/host.ts`; `host/shell.test.ts`), and no page is
+asked anything. A web page hands its plugin a file's bytes itself (the ipfs plugin's
+`upload_hash` / `upload_send` take them from the page), which works because a page CAN read
+a file the user gave it. That path stays; the one to move to is the plugin pulling from the
+host, because then a terminal view, a page and a script use the same plugin methods, the
+view is not in the path of the bytes, and the rule above is the host's on every client. A
+host without these services answers "no such method", and a plugin says so in words.
 
 (`term.file(path)`, a VIEW's request for the bytes of a file whose path the user typed into
 the view, is older and is not this: the view names the path. It is bounded to 512 KiB of a
 plain file and is used by the wallet's icon form and the contacts' import. It should be
 replaced by a plugin's `pick_files`; until then, in `clpsi`, a view is trusted with what its
-user types into it. The network's terminal page does not read a path at all: there the same
-request brings up the client's question and the browser's chooser, and the view is given the
-bytes of what the user chose, whatever was typed.)
+user types into it.)
 
 ## An app's commands
 
