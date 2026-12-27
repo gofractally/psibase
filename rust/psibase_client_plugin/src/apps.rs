@@ -96,6 +96,11 @@ mod tests {
         assert_eq!(name_of("relay"), "Networks");
         assert_eq!(name_of("vserver"), "Resources");
         assert_eq!(name_of("profiles"), "Profile");
+        // The two that the smallest set gives everybody: each by the title
+        // its own terminal view has (packages/system/Accounts/cli-view,
+        // packages/system/AuthSig/cli-view), not by its account's name.
+        assert_eq!(name_of("accounts"), "Accounts");
+        assert_eq!(name_of("auth-sig"), "Sign-in & security");
     }
 
     #[test]

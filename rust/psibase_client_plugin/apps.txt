@@ -10,7 +10,7 @@
 # account's name where a name exists. Through rust/psibase_client_plugin/src/apps.rs: the App
 # Store's client plugin (packages/user/AppStore/client-plugin: the name of an app that another
 # works with) and clpsi (rust/clpsi: the names, and the order of the apps on a terminal, which is
-# this list's and then, by account, the apps that are not here). The dock's page
+# this list's and then the apps that are not here, in the alphabet of their names). The dock's page
 # (packages/user/Home) reads this file itself, to name an app that has no listing in the store: a
 # listing's own name goes first there, and an app of the account's with neither is not shown.
 # Elsewhere an app that is not here is shown by its listing's name or by its account's.
@@ -20,3 +20,5 @@ relay | Networks | The other networks this one is connected to.
 ipfs | Files | Keep files and folders on the network, and share them by a link.
 profiles | Profile | Your name and picture, as other accounts see them.
 vserver | Resources | Your fuel, and what the network charges for it.
+accounts | Accounts | Your account's program, and which apps may replace it or publish your pages.
+auth-sig | Sign-in & security | Your keys and recovery partner, and the people you can help.
