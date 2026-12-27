@@ -2,8 +2,8 @@
 //
 // Every value has an answer here, and each can be put in each state a view must draw (`put`): answered, answered
 // with something not yet confirmed, answered and not followed, not answered yet, and failed with a reason. What the
-// person does changes the sample (an app added is among the account's apps) and whoever watches is handed it again,
-// as a plugin's answer would change. Nothing is asked of anybody, and nothing runs on a clock.
+// person does changes the sample (a changed key that is settled is among the changed keys no longer) and whoever
+// watches is handed it again, as a plugin's answer would change. Nothing is asked of anybody, and nothing runs on a clock.
 //
 // ACTING IN THE BACKGROUND (hooks.ts `BackgroundHooks`) is answered as the supervisor answers Home: its record of the
 // apps that asked, its question when an app asks (`backgroundAsk`, here the test's or the mock's hand), and its own
@@ -25,11 +25,11 @@ import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "backgroundList" | "signedList";
+export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "eraseKept";
+export type Done = "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "eraseKept";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
 export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
 /** The supervisor's own word for a refusal of each. */
@@ -63,8 +63,7 @@ const sample = () => ({
         card("mail", "Mail", "Letters to people on this network, sealed so that only the two of you can read them.", "social"),
         card("mining", "Mining", "Mine in this browser and be paid in the network's token.", "money"),
     ],
-    /** The accounts of the apps in the person's dock, in its order; and of the featured ones. */
-    mine: ["tokens", "chat", "ipfs", "contacts", "profiles", "vserver"],
+    /** The accounts of the featured apps. (Which apps are on the person's home screen is no hook's to say: it is one of the account's own settings, grid.ts.) */
     featured: ["forum", "exchange"],
     categories: ["money", "social", "productivity", "network"],
     changedKeys: { keys: [{ account: "bob22", app: "chat", was: "3f9a 11c0 7e52 a8d4", now: "b071 5c2e 9d10 44fa", answer: true }] as ChangedKey[], more: false, full: [] as string[] },
@@ -223,7 +222,6 @@ export const hooksDummy = () => {
             of.add(tell);
             return () => void of.delete(tell);
         },
-        myApps: watch("myApps", () => cards(data.mine)),
         apps: (category, search) =>
             watch("apps", () => {
                 const fit = data.listing.filter((c) => (!category || c.category === category) && c.name.toLowerCase().startsWith(search.toLowerCase()));
@@ -236,16 +234,6 @@ export const hooksDummy = () => {
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
         myHosts: () => once("myHosts", () => [...data.myHosts]),
-        addApp: (account) =>
-            did("addApp", account, () => {
-                if (!data.mine.includes(account) && data.listing.some((c) => c.account === account)) data.mine.push(account);
-                said("myApps");
-            }),
-        removeApp: (account) =>
-            did("removeApp", account, () => {
-                data.mine = data.mine.filter((one) => one !== account);
-                said("myApps");
-            }),
         adoptKey: (key) => settle("adoptKey", key),
         dismissKey: (key) => settle("dismissKey", key),
         writeSettings: (bytes) =>

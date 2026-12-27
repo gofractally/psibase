@@ -55,12 +55,6 @@ const DOOR = "/proxy/";
  */
 export const throughHome = (who: Who, app: string, path: string): string | undefined => (mayAskApps(who) && APP.test(app) && path.startsWith("/") ? `${DOOR}${app}${path}` : undefined);
 
-/** Whether `address` is one `throughHome` makes for `path…` of `app` (a copy kept on the device is held to it before it is used). */
-export const isThroughHome = (address: unknown, app: string, path: string): address is string => typeof address === "string" && APP.test(app) && path.startsWith("/") && address.startsWith(`${DOOR}${app}${path}`);
-
-/** The rest of such an address: the app's own path. */
-export const pathThroughHome = (address: string, app: string): string => address.slice(`${DOOR}${app}`.length);
-
 /**
  * WHO THE NODE SAYS THIS HOST'S SESSION IS FOR, from its answer at Home's own `/common/whoami` (a page of Home's
  * that is not the dock asks it itself). An account; `null`: nobody; `undefined`: the answer does not say.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForList, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -523,13 +523,13 @@ describe("an answer that comes late takes the person nowhere they have left", ()
 });
 
 describe("no app is framed from this device's copy of the list", () => {
-    it("an app waits for the store's answer, whatever the device's copy says of it", () => {
-        expect(waitsForStore("forum", false)).toBe(true);
-        expect(waitsForStore("forum", true)).toBe(false);
+    it("an app waits until the account's list is read, whatever the device's copy says of it", () => {
+        expect(waitsForList("forum", false)).toBe(true);
+        expect(waitsForList("forum", true)).toBe(false);
     });
     it("the dock's own two wait for nothing", () => {
-        expect(waitsForStore("appstore", false)).toBe(false);
-        expect(waitsForStore("supervisor", false)).toBe(false);
+        expect(waitsForList("appstore", false)).toBe(false);
+        expect(waitsForList("supervisor", false)).toBe(false);
     });
 });
 
@@ -661,7 +661,7 @@ describe("what the dock asks first, before it rules on a request for an approval
     it("nothing is asked while a request waits already: one question at a time", () => {
         expect(approvalAsksFirst(asked, { ...base, waiting: true })).toBeUndefined();
     });
-    it("nothing is asked until the store has answered the account's own list: nothing is concluded from this device's copy", () => {
+    it("nothing is asked until the account's own list is read: nothing is concluded from this device's copy", () => {
         expect(approvalAsksFirst(asked, { ...base, listRead: false })).toBeUndefined();
     });
     it("nothing is asked about a name no account can have", () => {

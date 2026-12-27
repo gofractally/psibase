@@ -9,7 +9,7 @@
 // so that Back, Forward and a reload work as for an app. An address only SHOWS: nothing is changed by opening one,
 // and a section nobody knows is the first one.
 import { type RolePath, settingsSlot } from "./roles-core";
-import { settingsKeyOf } from "./desk";
+import { type Desk, deskOf, settingsKeyOf } from "./desk";
 
 /** The sections, in the order they are listed: the address's word, the name a person reads, one line. */
 export const SECTIONS = [
@@ -53,3 +53,22 @@ export const shownFor = (at: { word: string }, narrow: boolean, inRole: boolean)
  * them, for the person alone, and beside it one for the person in each role. The frame has no store of its own.
  */
 export const settingsStoreFor = (person: string, path: RolePath): string => settingsKeyOf(settingsSlot(person, path));
+
+/**
+ * THIS DEVICE'S COPY OF THE SETTINGS OF ONE ACCOUNT IN USE (common-lib `SettingsCache`), BOUND WHEN THE SETTINGS ARE
+ * OPENED to where that person keeps them as themselves or in that role, and to no other place afterwards. A change
+ * that is kept when other settings are in use by then (a role was entered or left since) lands in the copy it was
+ * made for: A WRITE NEVER CROSSES from a person's own settings into a role's, or back. (Among the settings is the
+ * account's list of apps: an app added in a role is on that role's home screen and not on the person's.)
+ */
+export const settingsCopy = (storage: Pick<Storage, "getItem" | "setItem">, person: string, path: RolePath): { read(): string | null; write(text: string): void } => {
+    const key = settingsStoreFor(person, path);
+    return { read: () => storage.getItem(key), write: (text) => storage.setItem(key, text) };
+};
+
+/**
+ * THE DESK IN USE (desk.ts `Desk`: which apps are open, and where each was): the person's own while they act as
+ * themselves, and ONE APART FROM IT for each role, as the settings are. Entering a role changes nothing of what the
+ * person has open as themselves: the role's list of apps is held against the role's desk, never against theirs.
+ */
+export const deskFor = (stored: Parameters<typeof deskOf>[0], person: string, path: RolePath): Desk => deskOf(stored, settingsSlot(person, path));

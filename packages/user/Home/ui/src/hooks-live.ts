@@ -54,7 +54,6 @@ export type Queries = {
     money: Prepared<{ tokens: number[] }, MoneyAnswer>;
     provider: Prepared<{ account: string }, { provider: string | null }>;
     /** appstore's own view (queries/appstore/*.graphql). A card: its account, name, one line and picture. A member that is null failed (the reason is among the answer's errors); `app` null with no reason: the store does not list it. */
-    myApps: Prepared<object, { user: string; myApps: unknown[] | null }>;
     featured: Prepared<object, { featured: unknown[] | null }>;
     categories: Prepared<object, { categories: unknown[] | null }>;
     apps: Prepared<{ first: number; category: string; search: string }, { apps: { edges: ({ node?: unknown } | null)[]; hasNextPage: boolean } | null }>;
@@ -514,9 +513,6 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             };
         },
 
-        // LIVE, AND IT IS: appstore's own view, `myApps` (queries/appstore/myApps.graphql). The store answers again
-        // when the account adds or removes an app, here or on another device, and when a listing changes.
-        myApps: fetched((queries) => lively(STORE_APP, queries.myApps, {}, ofMine(["myApps"], (data) => cardsOf(data.myApps)))),
         // LIVE, AND IT IS: appstore's own view, `apps` (queries/appstore/apps.graphql), its first page. Answered again when a listing changes.
         apps: (category, search) =>
             fetched((queries) =>
@@ -577,8 +573,6 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         claimants: (domain) => ask(HOSTS_APP, "claimants", { domain }).then(claimantsOf),
         myHosts: () => ask(HOSTS_APP, "hosts_of", { account: "" }).then(claimantsOf),
 
-        addApp: (of) => intent(STORE_APP, "add", { account: of }),
-        removeApp: (of) => intent(STORE_APP, "remove", { account: of }),
         // (`false`: it is no longer the key that was shown, or nothing was held: refused, with no words of the plugin's.)
         adoptKey: (key) => intent(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),
         dismissKey: (key) => intent(KEY_ROOTS_APP, "dismiss_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),

@@ -89,6 +89,16 @@ type Stored = { v: 1; desks: Record<string, Desk> };
 
 const fresh = (): Desk => ({ open: [], routes: {} });
 
+/**
+ * WHOSE A DESK IS, as it is kept: a person's own, under their account; and, APART FROM IT, the one they keep while
+ * they act as a role, under `<person>/roles/<role>` (roles-core.ts `settingsSlot`: the same place the arrangement of
+ * the home screen is kept under). What a person has open as themselves, and where, is not what they have as a role.
+ */
+const isDeskName = (name: string): boolean => {
+    const [person, roles, role, ...more] = name.split("/");
+    return isApp(person) && (roles === undefined || (roles === "roles" && role !== undefined && isApp(role) && !more.length));
+};
+
 /** What is kept, as read: anything that is not what this file writes is left out. */
 export const read = (text: string | null): Stored => {
     const stored: Stored = { v: 1, desks: {} };
@@ -96,7 +106,7 @@ export const read = (text: string | null): Stored => {
         const raw = JSON.parse(text ?? "null") as { v?: unknown; desks?: unknown } | null;
         if (!raw || raw.v !== 1 || typeof raw.desks !== "object" || raw.desks === null) return stored;
         for (const [account, kept] of Object.entries(raw.desks as Record<string, Partial<Desk> | null>)) {
-            if (!isApp(account) || !kept) continue;
+            if (!isDeskName(account) || !kept) continue;
             const desk = fresh();
             if (Array.isArray(kept.open)) desk.open = [...new Set(kept.open.filter(isApp))];
             if (kept.routes && typeof kept.routes === "object")
@@ -233,7 +243,7 @@ export const welcomeAsked = (pathname: string, search: string): Welcome | undefi
 
 /**
  * WHETHER A WELCOME APPLIES IS NOT KNOWN AT ONCE. An arrival that asks for one (`welcomeAsked`: a new account, sent
- * here by what made it) is decided only after the store has said which apps are the account's: until then the dock
+ * here by what made it) is decided only after it is known which apps are the account's (grid.ts): until then the dock
  * does not know whether its own page or a step's page comes next. "undecided": that time. "decided": it is known (a
  * step was shown, or there is none), and also: nothing asked for a welcome in the first place.
  */
@@ -250,21 +260,19 @@ export const welcomeOnStart = (pathname: string, search: string, kept: Welcome |
  * THE RIGHT ONE: while the welcome is undecided, the PLAIN GROUND (the bar, and an empty stage: no greeting, no
  * sentence, no tiles), never the landing page for a moment and then a step's page. Once decided: the landing page
  * (a step, where there is one, is an app in front and not this function's).
- * NOT TIMED. And never plain for good: where the store did not answer its first asking (`storeSilent`), nothing is
- * decided soon, and the landing page is shown, which says that it is waiting for the store.
+ * NOT TIMED. And never plain for good: it is decided once the account's list is read, and that reading has an end
+ * whatever it finds (grid.ts: a file that could not be read settles too).
  */
-export const ownPagePaints = (known: { welcome: WelcomeKnown; storeSilent: boolean }): "ground" | "landing" => (known.welcome === "undecided" && !known.storeSilent ? "ground" : "landing");
+export const ownPagePaints = (known: { welcome: WelcomeKnown }): "ground" | "landing" => (known.welcome === "undecided" ? "ground" : "landing");
 
 /**
- * WHETHER THE STAGE STAYS PLAIN FOR AN APP THAT WAITS FOR THE STORE'S WORD (an address named it on a visit after the
- * first: the store alone says whether it is still the account's). ONLY WHILE THE STORE HAS NEITHER ANSWERED NOR
- * FAILED: a store that cannot be reached, or whose plugin could not start, never leaves the stage plain. The landing
- * page is shown then, with the store's reason and "Try again" in the list's own place, and everything else of Home.
+ * WHETHER THE STAGE STAYS PLAIN FOR AN APP THAT WAITS FOR THE ACCOUNT'S LIST TO BE READ (an address named it on a
+ * visit after the first: the list is drawn from this device's copy, and no app is framed from a copy). ONLY UNTIL
+ * THE LIST IS READ, which has an end whatever is found (grid.ts): then the app is shown, or the dock's line is.
  */
-export const waitsPlain = (known: { pending: boolean; appsRead: boolean; dockRead: boolean; storeFailed: boolean }): boolean =>
-    known.pending && known.appsRead && !known.dockRead && !known.storeFailed;
+export const waitsPlain = (known: { pending: boolean; appsRead: boolean; listRead: boolean }): boolean => known.pending && known.appsRead && !known.listRead;
 
-/** The desk of `account`, made if there was none. */
+/** The desk kept under `account` (a person's own; or the one they keep in a role, `isDeskName`), made if there was none. */
 export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
 
 export const opened = (desk: Desk, app: string, path?: string) => {
@@ -278,9 +286,9 @@ export const closed = (desk: Desk, app: string) => {
 };
 
 /**
- * THE APPS THAT LEFT THE ACCOUNT'S LIST (main.ts `readDock`: the store answered again, and an app that was loaded or
- * kept open is no longer one the dock may frame: the person removed it in the store, here or on another device, or
- * this device's copy of the list was stale). Each is returned once, loaded ones first, and nothing of it stays on the
+ * THE APPS THAT LEFT THE ACCOUNT'S LIST (main.ts `listSaid`: the list changed or was read, and an app that was loaded
+ * or kept open is no longer one the dock may frame: the person removed it, here or on another device, or this
+ * device's copy of the list was stale). Each is returned once, loaded ones first, and nothing of it stays on the
  * desk: not open, no route. The caller takes its frame away: a page that is loaded would otherwise go on running as
  * the account, behind a gate that only refuses to load it again (review 3, "a removed app keeps running").
  */
@@ -445,13 +453,21 @@ export const noteLines = (words: { said: string; hint: string }): { text: string
 
 /**
  * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a
- * copy on the device): how things look, the home screen as the person arranged it, and what each app may do.
+ * copy on the device): how things look, which apps are on the home screen, how the person arranged it, and what
+ * each app may do.
  * `favourites`: THE STARS OF BEFORE (the apps the person starred, in the order they starred them; absent: they never
  * edited that list). Read for one thing, the order of a home screen that was never arranged (starred.ts `seeded`),
  * and written by nothing.
  */
 export interface HomeSettings {
     appearance: "dark" | "auto" | "light";
+    /**
+     * THE APPS OF THE ACCOUNT'S HOME SCREEN, its own list (grid.ts): app names, in the order they were added; the
+     * same on every device of theirs. Absent: the account never added or removed an app, and has the network's
+     * starting grid. Present, also empty: THE list. Written by the person's own press alone (`listWith`,
+     * `listWithout`); arranging the home screen writes `launcher`, never this.
+     */
+    apps?: string[];
     favourites?: string[];
     /**
      * "MAY REACH ME WHEN CLOSED", app by app, where the account said so: whether another account's page of that app
@@ -480,7 +496,7 @@ export interface HomeSettings {
     hostsRefused?: Approved;
     /**
      * THE HOME SCREEN AS THE PERSON ARRANGED IT (launcher-layout.ts): pages of apps and folders, in order; the same
-     * on every device of theirs. Absent: never arranged (every app on the first page, in the store's order). It is
+     * on every device of theirs. Absent: never arranged (every app on the first page, in the list's order). It is
      * held to the apps the account has NOW each time it is shown (`reconcile`), and that is never written: only the
      * person's own arranging is (main.ts `drawLauncher`, once when they are done).
      */
@@ -525,10 +541,14 @@ const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
 export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
 /** The device's copy of them, for one account. */
 export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
+/** The most apps an account's list names. */
+export const MAX_APPS = 256;
 
 /** What is taken of settings read from anywhere: each key that is not well made is left to its default. */
 export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSettings> => ({
     ...(values.appearance === "dark" || values.appearance === "auto" || values.appearance === "light" ? { appearance: values.appearance } : {}),
+    // (The account's list: app names, each once, in their order. What is not a list is no list: the key is left out.)
+    ...(Array.isArray(values.apps) ? { apps: [...new Set(values.apps.filter(isApp))].slice(0, MAX_APPS) } : {}),
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),

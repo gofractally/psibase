@@ -1,8 +1,8 @@
 // THE ONE CONTRACT between Home's page and whatever answers it for the apps' client plugins.
 //
-// Everything the dock shows of another app's state (the fuel, the balance, the account's apps, the store's list, the
-// keys that changed, the settings file, the roles, a caller's provider) and everything it does there for the person
-// (add an app, settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
+// Everything the dock shows of another app's state (the fuel, the balance, the store's list, the keys that
+// changed, the settings file, the roles, a caller's provider) and everything it does there for the person
+// (settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
 // are two: `hooks-live.ts` (the plugins, through the dock's one supervisor) and `hooks-dummy.ts` (sample data in
 // memory: a mock and the unit tests of a view). Which one a build has is the build's choice (`#hooks`); the page never
 // asks which.
@@ -243,8 +243,7 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     /** Each change of members the plugin of the auth service `service` tells of. Nothing is handed until one is heard. */
     members(service: string): Watch<MembersChange>;
 
-    // ---- the account's apps and the store ----
-    myApps: Watch<StoreCard[]>;
+    // ---- the store (which apps are the account's is one of its own settings: `settingsFile`, grid.ts) ----
     /** The store's list for a category ("": all) and the start of a name ("": any), its first page. */
     apps(category: string, search: string): Watch<StoreList>;
     featured: Watch<StoreCard[]>;
@@ -268,9 +267,6 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     myHosts(): Promise<string[]>;
 
     // ---- what the person does ----
-    addApp(account: string): Promise<Receipt>;
-    /** The app leaves the account's apps (the store's own action, as the account). */
-    removeApp(account: string): Promise<Receipt>;
     /** The new key is used from here on. Refused with no words: it is no longer the key that was shown. */
     adoptKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
     /** The key in use stays in use, and this one is not listed again. Refused with no words: as for `adoptKey`. */
