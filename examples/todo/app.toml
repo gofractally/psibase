@@ -1,0 +1,20 @@
+# The to-do app, described for the build: which parts it has and what the
+# chain must already hold. A part's table says "the app has this part"; its
+# source is the folder of the same kind (service/, query/, client-plugin/,
+# cli/, site/) unless the table names another: source = "..."
+account = "todo"
+
+[service]
+[query]
+[plugin]
+[cli]
+
+[pages]
+build = "npm run --silent build"
+output = "dist"
+
+# The services the app needs on the chain, and why. The build adds the three
+# every app needs (http, ipfs, setcode); only the others are written here.
+[dependencies]
+transact = "runs the actions"
+accounts = "the accounts that own lists"
