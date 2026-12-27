@@ -107,13 +107,14 @@ describe("the vault's code and cookies", () => {
     const src = path.resolve(__dirname, "..");
     const files = (dir: string): string[] =>
         fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [path.join(dir, e.name)] : []));
-    it("NO SCRIPT READS OR WRITES A COOKIE for what crosses between the vault's documents: `document.cookie` is the account's epoch's alone (enter/epoch.ts), and nothing names the node's transit cookie", () => {
+    it("ONE FILE OF THE VAULT NAMES `document.cookie` (enter/epoch.ts), for the two things the vault keeps there: an account's epoch, and the secret of a hold of what a passkey unlocked. No other script reads or writes a cookie, and nothing names the node's transit cookie", () => {
         const all = files(src);
         expect(all.length).toBeGreaterThan(20);
         const withCookie = all.filter((f) => /document\s*\.\s*cookie|cookieStore/.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(src, f));
         expect(withCookie).toEqual(["enter/epoch.ts"]);
         const epoch = fs.readFileSync(path.join(src, "enter/epoch.ts"), "utf8");
         expect(epoch).toMatch(/__Host-VE-/);
+        expect(epoch).toMatch(/__Host-VH-/);
         for (const f of all) {
             const code = fs
                 .readFileSync(f, "utf8")

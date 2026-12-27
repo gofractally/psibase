@@ -431,8 +431,11 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
             // passkey before it hands the account's keys on again.
-            // WHETHER THE EPOCH MOVED is read back from the browser. Where it did not, those copies stand on:
-            // that is a failure as the others are, in its own words.
+            // AND WHAT A PASSKEY UNLOCKED BEFORE NOW STOPS BEING HELD, in every place: the same raise removes
+            // every hold's secret first (gofractally/psibase#3451).
+            // WHETHER THE EPOCH MOVED AND THOSE SECRETS ARE GONE is read back from the browser. Where either is
+            // not so, something from before the sign-out stands on: that is a failure as the others are, said in
+            // the one sentence the raise has.
             await tried(async () => {
                 if (!raiseEpoch(account)) throw new Error(`This browser did not keep what the vault has to remember about ${account}: copies of its keys under other pages still stand.`);
             });

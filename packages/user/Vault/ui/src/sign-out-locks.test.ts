@@ -31,6 +31,7 @@
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
@@ -44,61 +45,20 @@ const OTHER_CHAIN = new Uint8Array(32).fill(8);
 /** The name of the database the vault's records are in (store.ts). */
 const VAULT_DB = "psibase-vault";
 
-type Rows = Map<string, unknown>;
-/** What a browser keeps for the vault's host in ONE storage: each database's rows, by the database's name. */
-type Kept = Map<string, Rows>;
+/** What a browser keeps for the vault's host in ONE storage: its databases, by name. */
+type Kept = Stored;
 /** What the browser's store is made to fail at: `op` on a row whose id begins with `id`. */
 type Failing = { op: "delete" | "put"; id: string };
 /** Where the store fails, for one test. As the browser's: the transaction ends with an error and the row is as it was. */
 let failing: Failing[];
 /** What a transaction that was made to fail ends with: it says which. */
 const storeFailed = (at: Failing) => `the store failed: ${at.op} ${at.id}`;
-/** The browser's databases over `kept`, as far as the vault uses them. (No cursor: what is swept with one before a passkey's use is held fails, and the holding goes on, passkey/held.ts.) */
-const databases = (kept: Kept) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const database = (rows: Rows) => ({
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            /** Where the store is made to fail at this (`failing`): the transaction's error, and nothing done. */
-            const refused = (op: Failing["op"], id: string) => {
-                const at = failing.find((f) => f.op === op && id.startsWith(f.id));
-                if (!at) return undefined;
-                tx.error = new Error(storeFailed(at));
-                queueMicrotask(() => tx.onerror?.());
-                return { result: undefined };
-            };
-            const tx: { oncomplete?: () => void; onerror?: () => void; error?: Error; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    // (A row is kept under its own id, or under the key given beside it: what a passkey unlocked, passkey/held.ts.)
-                    put: (row: { id?: string }, key = String(row.id)) => refused("put", key) ?? (rows.set(key, row), request(tx, key)),
-                    // (As the browser's: a row of that id is there already, and the transaction fails.)
-                    add: (row: { id: string }) => {
-                        if (!rows.has(row.id)) return rows.set(row.id, row), request(tx, row.id);
-                        queueMicrotask(() => tx.onerror?.());
-                        return { result: undefined };
-                    },
-                    delete: (id: string) => refused("delete", id) ?? (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
+/** The browser's databases over `kept` (the stand-in the vault's tests share, browser.testkit.ts), failing where `failing` says. */
+const databases = (kept: Kept) =>
+    fakeIndexedDB(kept, (op, id) => {
+        const at = failing.find((f) => f.op === op && id.startsWith(f.id));
+        return at && new Error(storeFailed(at));
     });
-    return {
-        open: (name: string) => {
-            if (!kept.has(name)) kept.set(name, new Map());
-            const req: { result: ReturnType<typeof database>; onsuccess?: () => void } = { result: database(kept.get(name)!) };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
 
 /** One document of the vault's host. */
 interface Place {
@@ -114,12 +74,13 @@ interface Place {
     grants: typeof import("./enter/kept");
 }
 
-/** What one host's documents share: the cookies. */
-let cookies: Map<string, string>;
-/** What the browser does with a cookie a script writes: keeps it; leaves it unwritten and says nothing; or refuses the write with an error. */
-let jar: "keeps" | "drops" | "throws";
-/** What a browser that refuses a cookie's write with an error says. */
-const JAR_THREW = "the browser refused the cookie's write";
+/**
+ * What one host's documents share: the cookies, in the jar the vault's tests share (browser.testkit.ts), WHICH TAKES A
+ * COOKIE OUT at a write with Max-Age=0 as a browser does: a sign-out removes cookies (enter/epoch.ts `raiseEpoch`) and
+ * answers by what is left. What the browser does with a cookie a script writes is the jar's `refuses`: it keeps it
+ * (`"nothing"`); leaves it unwritten and says nothing (`"writes"`); or refuses the write with an error (`"throws"`).
+ */
+let jar: Jar;
 /** The chain the node says this is, to a document that asks it. */
 let node: Uint8Array;
 /** The node cannot be reached: every request fails as a browser's does off-line. */
@@ -159,23 +120,12 @@ const open = async (kind: "own" | "frame", kept: Kept = new Map()): Promise<Plac
 };
 
 beforeEach(() => {
-    cookies = new Map();
     node = CHAIN;
     offline = false;
     asked = [];
     failing = [];
-    jar = "keeps";
-    vi.stubGlobal("document", {
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(text: string) {
-            if (jar === "throws") throw new Error(JAR_THREW);
-            if (jar === "drops") return;
-            const [name, value] = text.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    jar = fakeJar();
+    vi.stubGlobal("document", jar.document());
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         asked.push(`${init?.method ?? "GET"} ${url}`);
         if (offline) throw new TypeError("Failed to fetch");
@@ -252,7 +202,7 @@ const inApp = async (place: Place, account = ACCOUNT) => {
 /** Whether `account`'s vault is open, asked in the vault's own storage as its pages ask. */
 const vault = (place: Place, account = ACCOUNT) => at(place).session.stateOf(account);
 /** The account's vault on this chain as its storage keeps it. */
-const record = (place: Place) => place.kept.get(VAULT_DB)?.get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
+const record = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults").get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
 /** A page of the vault starts in `place` (own-page.ts): the accounts whose kept key it took. */
 const pageStarts = (place: Place) => at(place).keystore.forgetStaleKeys(place.epoch.epochs());
 /**
@@ -379,7 +329,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
 });
 
 /** Every row of the vault's database in `place`'s storage, by its id. */
-const rows = (place: Place) => place.kept.get(VAULT_DB)!;
+const rows = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults");
 
 describe("ONLY A VAULT IS FOUND UNDER AN ACCOUNT'S NAME (store.ts `vaultIdsOf`: a vault's id is a chain's id in hex, then the name)", () => {
     it("a record of another kind is not named, whatever its id ends with or is, and neither sign-out changes a byte of it", async () => {
@@ -491,7 +441,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
      * failure's words), what the frame's storage holds of the account after it, the account's epoch as the browser
      * reads, and what was asked of the node.
      */
-    const signedOutWhile = async (where: readonly Failing[], cookie: typeof jar = "keeps") => {
+    const signedOutWhile = async (where: readonly Failing[], cookie: Jar["refuses"] = "nothing") => {
         const frame = await open("frame");
         await signIn(frame, PASSKEY);
         await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: ACCOUNT, refused: true });
@@ -501,11 +451,11 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         };
         expect(holds(), "before the sign-out").toEqual({ key: true, request: true, epoch: 1 });
         failing = [...where];
-        jar = cookie;
+        jar.refuses = cookie;
         asked = [];
         const ended = await ending(pageSignOut(frame));
         failing = [];
-        jar = "keeps";
+        jar.refuses = "nothing";
         return { ended, ...holds(), asked };
     };
     const ENDS_SESSION = ["POST /common/end-session"];
@@ -518,20 +468,20 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         expect(await signedOutWhile([REQUEST])).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 2, asked: ENDS_SESSION });
     });
 
-    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails with that failure", async () => {
-        expect(await signedOutWhile([], "throws")).toEqual({ ended: JAR_THREW, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails as where the browser keeps no write, with the sentence that says copies still stand (the browser's error is nobody's to read: enter/epoch.ts `raiseEpoch`)", async () => {
+        expect(await signedOutWhile([], "throws")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the FIRST of the three failures", async () => {
-        expect(await signedOutWhile([KEY, REQUEST], "drops")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([KEY, REQUEST], "writes")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two, and not with the sentence about the epoch", async () => {
-        expect(await signedOutWhile([REQUEST], "drops")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([REQUEST], "writes")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("ONLY THE EPOCH IS NOT RAISED: all the rest is done, and the sign-out fails with the sentence that says copies of the account's keys under other pages still stand", async () => {
-        expect(await signedOutWhile([], "drops")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([], "writes")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("NOTHING FAILS: the key and the request are gone, the epoch is raised by one, the node is asked once, and the sign-out is answered", async () => {

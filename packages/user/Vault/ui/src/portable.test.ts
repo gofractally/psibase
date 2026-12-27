@@ -6,6 +6,7 @@
 import { bytesToHex } from "@noble/hashes/utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver } from "./browser.testkit";
 import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { accountNumber } from "./derive";
@@ -15,33 +16,8 @@ const CHAIN = new Uint8Array(32).fill(7);
 /** A device: its own database. `use()` puts it in front (what `indexedDB` is from then on). */
 const browser = () => {
     const rows = new Map<string, unknown>();
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
+    // (The stand-in the vault's tests share: browser.testkit.ts.)
+    const idb = fakeIndexedDBOver(rows);
     return { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
 };
 
