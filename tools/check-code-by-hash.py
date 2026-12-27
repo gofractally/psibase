@@ -157,16 +157,64 @@ def kind_of(path):
     return name.rsplit('.', 1)[-1] if '.' in name else ''
 
 
+_HELD = {}
+
+
+def held_by(kind):
+    """The texts in small letters one of which a line of a file of this kind
+    holds where anything is found on it. Most lines hold none, and so do
+    most files: those are not searched pattern by pattern."""
+    if kind not in _HELD:
+        held = set()
+        for name, kinds, pattern, texts in PATTERNS:
+            if kinds is None or kind in kinds:
+                held.update(texts)
+        for name, pattern, texts in WIDE_PATTERNS:
+            held.update(texts)
+        held.update(WIDTHS)
+        if kind in SOURCE:
+            held.add('verifysys')
+        _HELD[kind] = sorted(held)
+    return _HELD[kind]
+
+
 def may_hold(path, text):
-    """False where nothing can be found in a file of this text. Not built:
-    the unit comes first."""
-    return False
+    """False where nothing can be found in a file of this text."""
+    text = text.lower()
+    return any(held in text for held in held_by(kind_of(path)))
 
 
 def found_in(path, lines, every_line=False):
     """What the lines of one file hold: {the pattern's name: the number of
-    its lines}. Not built: the unit comes first."""
-    return {}
+    its lines}. `every_line` searches each line pattern by pattern, as the
+    unit does to hold the shorter way to the same answer."""
+    kind = kind_of(path)
+    held = held_by(kind)
+    found = {}
+
+    def count(name):
+        found[name] = found.get(name, 0) + 1
+
+    for at, line in enumerate(lines):
+        if not every_line:
+            small = line.lower()
+            if not any(text in small for text in held):
+                continue
+        for name, kinds, pattern, texts in PATTERNS:
+            if (kinds is None or kind in kinds) and pattern.search(line):
+                count(name)
+        if kind in UNCOMPILED and at > 0 and PAIR_ENDED.search(line) and PAIR_BEGUN.search(lines[at - 1]):
+            count(PAIR)
+        if A_WIDTH.search(line) and OF_CODE.search(line):
+            count(WIDTH)
+        beside = lines[max(0, at - 1):at + 2]
+        for name, pattern, texts in WIDE_PATTERNS:
+            if pattern.search(line) and any(NEIGHBOUR.search(near) for near in beside):
+                count(name)
+        if (kind in SOURCE and path not in ONE_PLACE and VERIFY_SYS.search(line)
+                and any(MEMBER_SERVICE.search(near) for near in beside)):
+            count(ENTRY)
+    return found
 
 
 # ---- the list ----
@@ -246,9 +294,25 @@ def _shown(counts):
 
 
 def judge(found, entries, landing=False):
-    """What is wrong between what the files hold and the list: a line each.
-    Not built: the unit comes first."""
-    return []
+    """What is wrong between what the files hold (`found`: {path: {pattern:
+    lines}}, files that hold nothing left out) and the list: a line each."""
+    wrong = []
+    for path in sorted(found):
+        if path not in entries:
+            wrong.append('%s: not on the list (%s)' % (path, _shown(found[path])))
+    for path in sorted(entries):
+        keeper, step, kind, why, counts = entries[path]
+        if keeper != keeper_of(path):
+            wrong.append('%s: listed as kept by %s, and its folder is kept by %s' % (path, keeper, keeper_of(path)))
+        if path not in found:
+            wrong.append('%s: listed, and holds no pattern any more: its entry goes' % path)
+        elif kind == STAYS and found[path] != counts:
+            wrong.append('%s: may stay with (%s), and holds (%s)' % (path, _shown(counts), _shown(found[path])))
+        if landing and kind == FORMS:
+            wrong.append('%s: %s and is still listed (keeper: %s; step %s)' % (path, kind, keeper, step))
+        elif landing and keeper == SET and kind != STAYS:
+            wrong.append('%s: %s, is of this set and is still listed (step %s)' % (path, kind, step))
+    return wrong
 
 
 # ---- the unit ----
