@@ -8,7 +8,7 @@
 //! event by its bit and its record: none is ever changed or used again.
 #![allow(non_snake_case)]
 
-use psibase::AccountNumber;
+use psibase::{AccountNumber, ConfigRow};
 use psio::pssz::{BoundedString, Deferred, Nested};
 
 /// The kinds of change, the most producers a set names and the three
@@ -23,6 +23,33 @@ pub const MAX_ENDPOINT: usize = 256;
 pub const OWN_KEY_INTERVAL: u32 = 86_400;
 /// The most bytes of the data of one UI event (the node's limit).
 pub const MAX_EVENT_DATA: usize = 2048;
+
+/// THE LIMITS OF THE CHAIN THE PRODUCERS DECIDE have each a least and a
+/// most a decision may set, both allowed. The service holds a value to
+/// them when it is proposed and again when its votes are counted, so no
+/// decision is open for a value the chain could not go on with; a
+/// reader shows them from here and keeps no copy.
+///
+/// The bytes of a block ([`Change::MaxBlockSize`]). The node itself
+/// takes 1,024 and up; in less than this the larger transactions the
+/// producers send do not fit.
+pub const BLOCK_SIZE: (u32, u32) = (65_536, 8 << 20);
+/// How deep one service calls into another ([`Change::MaxCallDepth`]):
+/// the node's own bounds.
+pub const CALL_DEPTH: (u32, u32) = (ConfigRow::CALL_DEPTH_FLOOR, ConfigRow::CALL_DEPTH_CEILING);
+/// The services one transaction calls ([`Change::MaxServices`]): the
+/// node's own bounds. (While services are called in every transaction
+/// Transact asks for more than the least, and says so itself.)
+pub const SERVICES: (u32, u32) = (
+    ConfigRow::SERVICES_PER_TRANSACTION_FLOOR,
+    ConfigRow::SERVICES_PER_TRANSACTION_CEILING,
+);
+/// The least UI events of a block ([`Change::MaxUiEvents`]).
+pub const MIN_UI_EVENTS: u32 = 256;
+/// The most events of a block, UI and history together (the node's
+/// bound): the most UI events a decision may set is this less the
+/// history events the chain allows when the decision is counted.
+pub const MAX_EVENTS: u32 = 1 << 20;
 
 /// How a decision ended: the change was made.
 pub const APPLIED: u8 = 1;

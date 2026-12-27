@@ -332,8 +332,9 @@ pub mod service {
     use crate::tables::*;
     use crate::{key_id, tally};
     use producers_core::{
-        change_bytes, Change, ProducersUi, APPLIED, EXPIRED, MAX_ENDPOINT, MAX_SET, NO, NONE,
-        OWN_KEY_INTERVAL, REFUSED, VOID, WITHDRAWN, YES,
+        change_bytes, Change, ProducersUi, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED,
+        MAX_ENDPOINT, MAX_EVENTS, MAX_SET, MIN_UI_EVENTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED,
+        SERVICES, VOID, WITHDRAWN, YES,
     };
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
@@ -1022,14 +1023,41 @@ pub mod service {
             }
             // (Transact takes any number of seconds; 0 is no snapshots.)
             Change::SnapshotInterval(_) => Ok(()),
+            Change::MaxBlockSize(bytes) => within("the most bytes of a block", *bytes, BLOCK_SIZE),
+            Change::MaxCallDepth(depth) => within("the call depth", *depth, CALL_DEPTH),
+            Change::MaxServices(count) => {
+                within("the most services of a transaction", *count, SERVICES)
+            }
+            // (the node takes the UI events and the history events of a
+            // block together: what the row allows of the one bounds the
+            // other)
+            Change::MaxUiEvents(count) => {
+                let history = kv_get::<ConfigRow, _>(&native(KvMode::Read), &config_key())
+                    .unwrap()
+                    .unwrap_or_default()
+                    .maxHistoryEvents;
+                within(
+                    "the most UI events of a block",
+                    *count,
+                    (MIN_UI_EVENTS, MAX_EVENTS.saturating_sub(history)),
+                )
+            }
             Change::Upgrade { .. }
             | Change::GoBack(_)
-            | Change::MaxBlockSize(_)
-            | Change::MaxCallDepth(_)
-            | Change::MaxServices(_)
-            | Change::MaxUiEvents(_)
             | Change::Freeze(_)
             | Change::Unfreeze(_) => Err(NOT_DECIDED_HERE_YET.into()),
+        }
+    }
+
+    // Whether a limit's value is one a decision may set: within its
+    // least and its most, both allowed.
+    fn within(what: &str, value: u32, (least, most): (u32, u32)) -> Result<(), String> {
+        if value < least {
+            Err(format!("{what} is at least {least}"))
+        } else if value > most {
+            Err(format!("{what} is at most {most}"))
+        } else {
+            Ok(())
         }
     }
 
@@ -1098,12 +1126,25 @@ pub mod service {
             Change::SnapshotInterval(seconds) => {
                 as_owned(transact::Wrapper::pack_from(transact::SERVICE).setSnapTime(*seconds));
             }
+            // (Transact and the node hold each of these to their own
+            // bounds again when the row is written)
+            Change::MaxBlockSize(bytes) => {
+                as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxBlockSize(*bytes));
+            }
+            Change::MaxCallDepth(depth) => {
+                as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxCallDepth(*depth));
+            }
+            Change::MaxServices(count) => {
+                as_owned(
+                    transact::Wrapper::pack_from(transact::SERVICE)
+                        .setMaxServicesPerTransaction(*count),
+                );
+            }
+            Change::MaxUiEvents(count) => {
+                as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxUiEvents(*count));
+            }
             Change::Upgrade { .. }
             | Change::GoBack(_)
-            | Change::MaxBlockSize(_)
-            | Change::MaxCallDepth(_)
-            | Change::MaxServices(_)
-            | Change::MaxUiEvents(_)
             | Change::Freeze(_)
             | Change::Unfreeze(_) => abort_message(NOT_DECIDED_HERE_YET),
         }
