@@ -150,7 +150,7 @@ probe/const-i64-mul	MR:02be44e1911f18bd	CR:02be44e1911f18bd
 probe/const-global-get-defined	MR:7c46a70044cd1065	CR:7c46a70044cd1065
 probe/const-ref-func	MA:acf5ab437ce2577d	CA:75505f16a48814ff
 probe/const-ref-null	MA:acf5ab437ce2577d	CA:75505f16a48814ff
-probe/const-ref-null-extern-in-funcref	MR:8becdec0cabf5ce5	CR:8becdec0cabf5ce5
+probe/const-ref-null-extern-in-funcref	MR:c10d057473057d8b	CR:c10d057473057d8b
 probe/const-wrong-type	MR:e0fc1df07b83db6d	CR:e0fc1df07b83db6d
 probe/const-f64	MA:acf5ab437ce2577d	CA:75505f16a48814ff
 probe/const-two-values	MR:02be44e1911f18bd	CR:02be44e1911f18bd

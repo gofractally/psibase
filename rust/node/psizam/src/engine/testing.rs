@@ -430,6 +430,7 @@ fn clone_class(error: &CallError) -> CallError {
             message: message.clone(),
         },
         CallError::Host(e) => CallError::Host(HostError::msg(e.to_string())),
+        CallError::PoolFull(m) => CallError::PoolFull(m.clone()),
         CallError::Instantiation(m) => CallError::Instantiation(m.clone()),
         CallError::NoExport(m) => CallError::NoExport(m.clone()),
         CallError::Engine(m) => CallError::Engine(m.clone()),

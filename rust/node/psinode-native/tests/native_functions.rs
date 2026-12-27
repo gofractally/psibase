@@ -13005,3 +13005,885 @@ fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// AN INQUIRY, AND NO RULE: CODE THAT ADMISSION ADMITS AND WHAT THE NODE THEN
+// DOES WITH IT (the engine's side of each case is
+// `rust/node/psizam/tests/sections_the_engine_reads.rs`). Each test states
+// what is seen in the node as it is. Nothing here mends anything.
+// ---------------------------------------------------------------------------
+
+/// A module with a custom section after everything it holds.
+fn with_custom_section(wasm: &[u8], name: &str, content: &[u8]) -> Vec<u8> {
+    fn leb(mut number: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (number & 0x7f) as u8;
+            number >>= 7;
+            if number == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let mut body = Vec::new();
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(content);
+    let mut out = wasm.to_vec();
+    out.push(0);
+    leb(body.len(), &mut out);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The names of the custom sections of a module, in the order it holds
+/// them.
+fn custom_sections(wasm: &[u8]) -> Vec<String> {
+    fn leb(wasm: &[u8], at: &mut usize) -> usize {
+        let (mut number, mut shift) = (0, 0);
+        loop {
+            let byte = wasm[*at];
+            *at += 1;
+            number |= ((byte & 0x7f) as usize) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return number;
+            }
+        }
+    }
+    let mut names = Vec::new();
+    let mut at = 8;
+    while at < wasm.len() {
+        let id = wasm[at];
+        at += 1;
+        let size = leb(wasm, &mut at);
+        if id == 0 {
+            let mut name = at;
+            let length = leb(wasm, &mut name);
+            names.push(String::from_utf8_lossy(&wasm[name..name + length]).into_owned());
+        }
+        at += size;
+    }
+    names
+}
+
+/// The smallest code that can check a claim or be a service: a memory,
+/// `psibase_alloc`, and `called`, which runs `body`. Two functions, and
+/// the node's `setRetval`, which is the function 0 ([`SET_RETVAL`]).
+///
+/// NO CUSTOM SECTION: the text names nothing (a function, a global and a
+/// data segment are written by their numbers), because the assembler
+/// writes a custom section `name` for a module whose text names anything.
+/// So "code of no custom section" is that, and code with a section a test
+/// gives it holds that one alone.
+fn small_code(memory: &str, items: &str, body: &str) -> Vec<u8> {
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func (param i32 i32)))
+  (memory (export "memory") {memory})
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  {items}
+  (func (export "called") (param i64 i64 i64 i32 i32) {body}))"#
+    ))
+    .unwrap();
+    assert_eq!(custom_sections(&wasm), Vec::<String>::new());
+    wasm
+}
+
+/// The node's `setRetval` in [`small_code`]: its one import, the function
+/// 0.
+const SET_RETVAL: &str = "call 0";
+
+/// `called` returns the one byte 01: a claim's code accepts so.
+const RETURNS_ONE: &str = "(call 0 (i32.const 0) (i32.const 1))";
+
+/// A start function of [`small_code`] that accepts: it is written after
+/// `psibase_alloc`, so it is the function 2.
+const START_ACCEPTS: &str = "(func (call 0 (i32.const 0) (i32.const 1))) (start 2)";
+
+/// What the check of a transaction's one claim, which names the code of
+/// `row`, answers on the chain's head: what its run left, or the failure
+/// as the node holds it (its kind, its cause and its words).
+fn claim_checked(
+    chain: &Chain,
+    row: &psibase::CodeByHashRow,
+) -> Result<psibase::claim_gas::Run, psinode_native::Error> {
+    let trx = claims_trx(
+        chain.head_slot(),
+        one_claim_budget(),
+        &[(id_number(row), b"a proof".to_vec())],
+        None,
+    );
+    let (_, checked) =
+        chain
+            .proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    checked.map(|checked| {
+        assert_eq!(checked.runs.len(), 1);
+        checked.runs[0]
+    })
+}
+
+/// What a call of the account `name`, which is given the code of `row`,
+/// ends with where the conformance service makes it in a transaction: the
+/// words and the cause's number, or `None` where it returned.
+fn service_called(
+    chain: &mut Chain,
+    name: &str,
+    row: &psibase::CodeByHashRow,
+) -> Option<(String, Option<u32>)> {
+    let account: AccountNumber = name.parse().unwrap();
+    give_code(chain, &[account], row);
+    let script = Ops::new()
+        .call(conf().value, account.value, 0, &[], 0, 8)
+        .done();
+    let trace = chain.run(script);
+    trace
+        .error_text()
+        .map(|text| (text.to_string(), chain.last_cause))
+}
+
+/// [`with_custom_section`], with the section before everything the module
+/// holds, right after the 8 bytes of its header.
+fn with_custom_section_first(wasm: &[u8], name: &str, content: &[u8]) -> Vec<u8> {
+    let section = with_custom_section(&[], name, content);
+    [&wasm[..8], &section[..], &wasm[8..]].concat()
+}
+
+/// One run case of `doc/consensus/vectors/claim-code-run.json`: code, and
+/// what the check of a claim that names it comes to. `Ok`: the claim is
+/// accepted, and this is what its run counted. `Err`: the check fails, in
+/// these words.
+struct RunCase {
+    name: String,
+    wasm: Vec<u8>,
+    outcome: Result<u64, &'static str>,
+}
+
+/// What a claim's code of [`small_code`] counts where it accepts and does
+/// nothing else, by the rule's numbers: `psibase_alloc` is entered for the
+/// proof and gives its constant (1 for the function that begins, 1 for the
+/// constant), and `called` is entered and accepts.
+const SMALL_ACCEPTS: u64 = (1 + 1) + (1 + ACCEPTS);
+
+/// `called` ends its run at once (`unreachable`) unless the i32 that
+/// `value` leaves is `expected`.
+fn holds(value: &str, expected: i32) -> String {
+    format!("(if (i32.ne {value} (i32.const {expected})) (then (unreachable)))")
+}
+
+/// What [`holds`] counts over what `value` counts: the constant, the
+/// comparison, `if`.
+const HOLDS: u64 = 1 + 1 + IF;
+/// What a store counts. The number is the rule (4.1, "THE WEIGHTS").
+const STORE: u64 = 16;
+
+/// What the check of a claim comes to: accepted, and what its run
+/// counted; or failed, in these words.
+type Outcome = Result<u64, &'static str>;
+
+/// The Rust node program's words where a data segment does not lie in the
+/// memory and no instance is made.
+const SEGMENT_OUTSIDE: &str = "wasm trap: out of bounds memory access";
+
+/// The two forms of the one-page profile as a module declares it in a
+/// section `psizam.execution` (pointers of 16 bits, and of 32), and no
+/// section.
+const FORMS: [(&str, Option<[u8; 4]>); 3] = [
+    (
+        "that declares the one-page profile, pointers of 16 bits,",
+        Some([0x01, 0x10, 0x10, 0x00]),
+    ),
+    (
+        "that declares the one-page profile, pointers of 32 bits,",
+        Some([0x01, 0x10, 0x20, 0x00]),
+    ),
+    ("that declares no profile", None),
+];
+
+/// THE RUN CASES OF THE ONE-PAGE PROFILE (`doc/consensus/claims.md`,
+/// section 7, "WHAT DIFFERS IN THE RUN"): what the code does, the body of
+/// its `called`, what the check of a claim that names it comes to where
+/// the module declares the profile (either form), and where it declares
+/// none (`None`: no such case). Every module has one page that may never
+/// be more, and the byte 01 at the address 0.
+fn one_page_cases() -> Vec<(&'static str, String, Outcome, Option<Outcome>)> {
+    const OUTSIDE: &str = "wasm trap: out of bounds memory access";
+    const AT_65536: &str = "memory fault at wasm address 0x10000 in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    const AT_THE_LAST: &str = "memory fault at wasm address 0xffffffff in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    const AT_131070: &str = "memory fault at wasm address 0x1fffe in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    const NO_SPAN: &str = "host span is outside linear memory";
+    // The byte at 65,535 + 65,535 = 131,070, above the page: the largest
+    // address in 16 bits, and the largest offset such a module may write.
+    const ABOVE: &str = "offset=65535 (i32.const 65535)";
+    const EIGHT: &str = "(i64.const 0x0807060504030201)";
+    // An empty span handed to the node: its two constants, the `call`,
+    // the node's call, and no byte.
+    const EMPTY_SPAN: u64 = 2 + CALL + NODE_CALL;
+    vec![
+        (
+            "accepts if the byte at the address 65,536 is 01, which the byte at the address 0 is",
+            holds("(i32.load8_u (i32.const 65536))", 1) + RETURNS_ONE,
+            Ok(SMALL_ACCEPTS + (1 + LOAD) + HOLDS),
+            Some(Err(AT_65536)),
+        ),
+        (
+            "writes a byte at the address 4,294,967,295 and accepts if the byte at 65,535 is it",
+            format!(
+                "(i32.store8 (i32.const -1) (i32.const 7)) {} {RETURNS_ONE}",
+                holds("(i32.load8_u (i32.const 65535))", 7)
+            ),
+            Ok(SMALL_ACCEPTS + (2 + STORE) + (1 + LOAD) + HOLDS),
+            Some(Err(AT_THE_LAST)),
+        ),
+        (
+            "writes a byte at the address 65,535 with the offset 65,535, which is the byte \
+             131,070, and accepts if it reads it back there and the bytes at 65,534 and at \
+             65,535 are still 00",
+            // (the byte 65,534 is the one a sum cut to 16 bits would write,
+            // and the byte 65,535 the one a store that added no offset
+            // would)
+            format!(
+                "(i32.store8 {ABOVE} (i32.const 9)) {} {} {} {RETURNS_ONE}",
+                holds(&format!("(i32.load8_u {ABOVE})"), 9),
+                holds("(i32.load8_u (i32.const 65534))", 0),
+                holds("(i32.load8_u (i32.const 65535))", 0)
+            ),
+            Ok(SMALL_ACCEPTS + (2 + STORE) + 3 * ((1 + LOAD) + HOLDS)),
+            Some(Err(AT_131070)),
+        ),
+        (
+            "writes eight bytes at the bytes 131,070 to 131,077, the last a claim's code \
+             reaches, and accepts if it reads them back",
+            format!(
+                "(i64.store {ABOVE} {EIGHT}) \
+                 (if (i64.ne (i64.load {ABOVE}) {EIGHT}) (then (unreachable))) {RETURNS_ONE}"
+            ),
+            Ok(SMALL_ACCEPTS + (2 + STORE) + (1 + LOAD) + HOLDS),
+            Some(Err(OUTSIDE)),
+        ),
+        (
+            "accepts if the byte 131,070 is 00 as its run begins, and then writes it",
+            format!(
+                "{} (i32.store8 {ABOVE} (i32.const 9)) {RETURNS_ONE}",
+                holds(&format!("(i32.load8_u {ABOVE})"), 0)
+            ),
+            Ok(SMALL_ACCEPTS + (1 + LOAD) + HOLDS + (2 + STORE)),
+            None,
+        ),
+        (
+            "writes 01 at the byte 131,070 and hands the node that one byte as what it returns",
+            format!(
+                "(i32.store8 {ABOVE} (i32.const 1)) \
+                 ({SET_RETVAL} (i32.const 131070) (i32.const 1))"
+            ),
+            Err(NO_SPAN),
+            None,
+        ),
+        (
+            "hands the node the one byte at the address 65,536 as what it returns",
+            format!("({SET_RETVAL} (i32.const 65536) (i32.const 1))"),
+            Err(NO_SPAN),
+            Some(Err(NO_SPAN)),
+        ),
+        (
+            "hands the node no bytes at the address 65,537, and then accepts",
+            format!("({SET_RETVAL} (i32.const 65537) (i32.const 0)) {RETURNS_ONE}"),
+            Err(NO_SPAN),
+            Some(Ok(SMALL_ACCEPTS + EMPTY_SPAN)),
+        ),
+        (
+            "hands the node no bytes at the address 65,536, and then accepts",
+            format!("({SET_RETVAL} (i32.const 65536) (i32.const 0)) {RETURNS_ONE}"),
+            Ok(SMALL_ACCEPTS + EMPTY_SPAN),
+            Some(Ok(SMALL_ACCEPTS + EMPTY_SPAN)),
+        ),
+        (
+            "accepts if `memory.grow` answers -1 for one page and 1 for none, and \
+             `memory.size` 1",
+            format!(
+                "{} {} {} {RETURNS_ONE}",
+                holds("(memory.grow (i32.const 1))", -1),
+                holds("(memory.grow (i32.const 0))", 1),
+                holds("(memory.size)", 1)
+            ),
+            Ok(SMALL_ACCEPTS + 2 * (1 + 32 + HOLDS) + (1 + HOLDS)),
+            Some(Ok(SMALL_ACCEPTS + 2 * (1 + 32 + HOLDS) + (1 + HOLDS))),
+        ),
+        (
+            "fills one byte at the address 65,536 (`memory.fill`), and then accepts",
+            format!("(memory.fill (i32.const 65536) (i32.const 1) (i32.const 1)) {RETURNS_ONE}"),
+            Err(OUTSIDE),
+            Some(Err(OUTSIDE)),
+        ),
+        (
+            "writes the byte 131,070 and copies it to the address 16 (`memory.copy`), and \
+             then accepts",
+            format!(
+                "(i32.store8 {ABOVE} (i32.const 9)) \
+                 (memory.copy (i32.const 16) (i32.const 131070) (i32.const 1)) {RETURNS_ONE}"
+            ),
+            Err(OUTSIDE),
+            None,
+        ),
+        (
+            "fills no bytes at the address 65,536 (`memory.fill`), and then accepts",
+            format!("(memory.fill (i32.const 65536) (i32.const 1) (i32.const 0)) {RETURNS_ONE}"),
+            Ok(SMALL_ACCEPTS + 3 + 128),
+            Some(Ok(SMALL_ACCEPTS + 3 + 128)),
+        ),
+        (
+            "fills no bytes at the address 65,537 (`memory.fill`), and then accepts",
+            format!("(memory.fill (i32.const 65537) (i32.const 1) (i32.const 0)) {RETURNS_ONE}"),
+            Err(OUTSIDE),
+            Some(Err(OUTSIDE)),
+        ),
+    ]
+}
+
+/// MORE RUN CASES OF THE ONE-PAGE PROFILE, OF THE TWO OTHER OPERATORS THAT
+/// TAKE AN ADDRESS WHOLE: `memory.init`, and where `memory.copy` writes.
+/// One byte at the address 65,536 ends the run and no bytes there do not,
+/// with the section in either form and without it. What the code does,
+/// what its module holds besides, the body of its `called`, and what the
+/// check of a claim that names it comes to. The data segment that
+/// `memory.init` reads is written after the module's own, so it is the
+/// segment 1.
+fn one_page_cases_of_init_and_copy() -> Vec<(&'static str, &'static str, String, Outcome)> {
+    const OUTSIDE: &str = "wasm trap: out of bounds memory access";
+    const SEGMENT: &str = r#"(data "\01")"#;
+    // What each weighs. The numbers are the rule (4.1, "THE WEIGHTS").
+    const MEMORY_INIT: u64 = 8;
+    const MEMORY_COPY: u64 = 32;
+    vec![
+        (
+            "writes one byte of a data segment at the address 65,536 (`memory.init`), and \
+             then accepts",
+            SEGMENT,
+            format!("(memory.init 1 (i32.const 65536) (i32.const 0) (i32.const 1)) {RETURNS_ONE}"),
+            Err(OUTSIDE),
+        ),
+        (
+            "writes no bytes of a data segment at the address 65,536 (`memory.init`), and \
+             then accepts",
+            SEGMENT,
+            format!("(memory.init 1 (i32.const 65536) (i32.const 0) (i32.const 0)) {RETURNS_ONE}"),
+            Ok(SMALL_ACCEPTS + 3 + MEMORY_INIT),
+        ),
+        (
+            "copies the byte at the address 0 to the address 65,536 (`memory.copy`), and \
+             then accepts",
+            "",
+            format!("(memory.copy (i32.const 65536) (i32.const 0) (i32.const 1)) {RETURNS_ONE}"),
+            Err(OUTSIDE),
+        ),
+        (
+            "copies no bytes from the address 0 to the address 65,536 (`memory.copy`), and \
+             then accepts",
+            "",
+            format!("(memory.copy (i32.const 65536) (i32.const 0) (i32.const 0)) {RETURNS_ONE}"),
+            Ok(SMALL_ACCEPTS + 3 + MEMORY_COPY),
+        ),
+    ]
+}
+
+/// THE RUN CASES (`doc/consensus/claims.md`, section 7).
+///
+/// NOTHING AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER
+/// (gofractally/psibase#3420), so code with such a section is run as the
+/// code without it, and counts the same: a section of which the compiler
+/// refuses a module (`webidl-bindings`, `wasm-interface-types`); an
+/// author's own `psizam.stack-costs`, of a length the compiler refuses
+/// and of the right one, and an author's own `psizam.defer-start`, the two
+/// the node writes itself; the sections a compiler reads (`name` always,
+/// `.debug_info` and `metadata.code.branch_hint` where it is set to); and
+/// two it reads nowhere. After everything the module holds, and before
+/// it. And code whose start function is what accepts, which the node's own
+/// `psizam.defer-start` holds back until the run has its gas.
+///
+/// WHAT EACH OF THESE HOLDS. Ten hold that the section IS LEFT OUT: handed
+/// the section, the compiler refuses the module (`webidl-bindings`,
+/// `wasm-interface-types`, costs of no byte, one cost for two functions).
+/// Fifteen hold that the section CHANGES NOTHING, and would pass on this
+/// engine with the section handed on as well (`name`, `.debug_info`, the
+/// branch hints, `target_features`, an author's `psizam.defer-start`,
+/// costs of the right length).
+fn run_cases() -> Vec<RunCase> {
+    let mut cases = Vec::new();
+    let plain = small_code("1", "", RETURNS_ONE);
+    cases.push(RunCase {
+        name: "code of no custom section, which accepts".to_string(),
+        wasm: plain.clone(),
+        outcome: Ok(SMALL_ACCEPTS),
+    });
+    let sections: [(&str, &str, Vec<u8>); 11] = [
+        ("webidl-bindings", "empty", vec![]),
+        (
+            "wasm-interface-types",
+            "of eight bytes",
+            b"anything".to_vec(),
+        ),
+        ("psizam.stack-costs", "of no cost", vec![]),
+        (
+            "psizam.stack-costs",
+            "of one cost for its two functions",
+            vec![0; 4],
+        ),
+        (
+            "psizam.stack-costs",
+            "of 2^30 bytes for each of its two functions",
+            [0x00, 0x00, 0x00, 0x40].repeat(2),
+        ),
+        ("psizam.defer-start", "empty", vec![]),
+        ("psizam.defer-start", "of one byte", b"x".to_vec()),
+        ("name", "that is no list of names", b"no names".to_vec()),
+        (
+            ".debug_info",
+            "that is no debugging information",
+            b"nothing".to_vec(),
+        ),
+        (
+            "metadata.code.branch_hint",
+            "of hints for no function",
+            vec![0],
+        ),
+        ("target_features", "of no feature", vec![0]),
+    ];
+    for (section, what, content) in &sections {
+        cases.push(RunCase {
+            name: format!(
+                "the same code with a custom section `{section}` {what} after everything it holds"
+            ),
+            wasm: with_custom_section(&plain, section, content),
+            outcome: Ok(SMALL_ACCEPTS),
+        });
+        cases.push(RunCase {
+            name: format!(
+                "the same code with a custom section `{section}` {what} before everything it holds"
+            ),
+            wasm: with_custom_section_first(&plain, section, content),
+            outcome: Ok(SMALL_ACCEPTS),
+        });
+    }
+    // Code whose start function accepts, and whose `called` does nothing:
+    // the start function begins (1) and accepts, `psibase_alloc` as above,
+    // and `called` begins (1) and runs its `nop` (1).
+    const STARTS: u64 = (1 + ACCEPTS) + (1 + 1) + (1 + 1);
+    let starts = small_code("1", START_ACCEPTS, "(nop)");
+    cases.push(RunCase {
+        name: "code of no custom section whose start function accepts".to_string(),
+        wasm: starts.clone(),
+        outcome: Ok(STARTS),
+    });
+    for (section, what, content) in [
+        ("psizam.defer-start", "empty", vec![]),
+        (
+            "psizam.stack-costs",
+            "of no cost for its three functions",
+            vec![],
+        ),
+        ("webidl-bindings", "empty", vec![]),
+    ] {
+        cases.push(RunCase {
+            name: format!(
+                "the code whose start function accepts, with a custom section `{section}` {what} after everything it holds"
+            ),
+            wasm: with_custom_section(&starts, section, &content),
+            outcome: Ok(STARTS),
+        });
+    }
+    // The one-page profile: each code in its two forms, and with no
+    // section where that is a case.
+    let of_loads_and_more = one_page_cases()
+        .into_iter()
+        .map(|(what, body, declared, plain)| (what, "", body, declared, plain));
+    let of_init_and_copy = one_page_cases_of_init_and_copy()
+        .into_iter()
+        .map(|(what, items, body, outcome)| (what, items, body, outcome, Some(outcome)));
+    for (what, items, body, declared, plain) in of_loads_and_more.chain(of_init_and_copy) {
+        let code = small_code("1 1", items, &body);
+        for (form, profile) in FORMS {
+            let (wasm, outcome) = match profile {
+                Some(profile) => (
+                    with_custom_section(&code, "psizam.execution", &profile),
+                    declared,
+                ),
+                None => match plain {
+                    Some(outcome) => (code.clone(), outcome),
+                    None => continue,
+                },
+            };
+            cases.push(RunCase {
+                name: format!("code of one page that may never be more, {form} and {what}"),
+                wasm,
+                outcome,
+            });
+        }
+    }
+    // A data segment is placed by its address whole as well: one byte at
+    // the address 65,536 is outside the memory, with the section and
+    // without it, and no instance is made.
+    let segment = small_code("1 1", r#"(data (i32.const 65536) "\01")"#, RETURNS_ONE);
+    for (form, profile) in FORMS {
+        let wasm = match profile {
+            Some(profile) => with_custom_section(&segment, "psizam.execution", &profile),
+            None => segment.clone(),
+        };
+        cases.push(RunCase {
+            name: format!(
+                "code of one page that may never be more, {form} and has a data segment of \
+                 one byte at the address 65,536, and accepts"
+            ),
+            wasm,
+            outcome: Err(SEGMENT_OUTSIDE),
+        });
+    }
+    cases
+}
+
+/// A CLAIM'S CODE IS RUN AS THE RUN VECTORS SAY
+/// (`doc/consensus/vectors/claim-code-run.json`, which the native node
+/// program written in C++ is to be held to as well). Each case's code is
+/// stored; a transaction with one claim that names it is checked, and the
+/// claim is accepted with the count the case states, having called no code
+/// and held one page, or the check fails in the case's words; and the
+/// check is made a second time, and comes to the same. And the same code
+/// is given to an account and called as a service: it returns where the
+/// claim is accepted, and fails in the same words where the check fails.
+///
+/// The file is what the table of [`run_cases`] makes, and this test holds
+/// it to that (`PSIBASE_WRITE_CLAIM_RUN_VECTORS=1` writes it): a count is
+/// stated by the rule's numbers in the table, and is not read from a run.
+#[test]
+fn a_claims_code_is_run_as_the_run_vectors_say() {
+    let cases = run_cases();
+    let mut chain = Chain::running("claim-code-run");
+    let mut listed = Vec::new();
+    let lower = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    for (at, case) in cases.iter().enumerate() {
+        let name = &case.name;
+        let row = store_code(&mut chain, &case.wasm, 0);
+        let checked = claim_checked(&chain, &row).map_err(|e| e.what());
+        // (the same again: no check leaves the next one another answer)
+        assert_eq!(
+            claim_checked(&chain, &row).map_err(|e| e.what()),
+            checked,
+            "{name}"
+        );
+        let as_a_service = service_called(&mut chain, &format!("run{at}"), &row);
+        match case.outcome {
+            Ok(counted) => {
+                let run = checked.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(
+                    (run.counted, run.called, run.pages),
+                    (counted, 0, 1),
+                    "{name}"
+                );
+                assert_eq!(as_a_service, None, "{name}");
+                listed.push(serde_json::json!({
+                    "name": name,
+                    "wasm": lower(&case.wasm),
+                    "verdict": "accept",
+                    "counted": counted,
+                }));
+            }
+            Err(words) => {
+                assert_eq!(checked, Err(words.to_string()), "{name}");
+                // (a call of it as a service fails as the check does)
+                assert_eq!(
+                    as_a_service.map(|(text, _)| text),
+                    Some(words.to_string()),
+                    "{name}"
+                );
+                listed.push(serde_json::json!({
+                    "name": name,
+                    "wasm": lower(&case.wasm),
+                    "verdict": "refuse",
+                    "text": words,
+                }));
+            }
+        }
+    }
+    // (a file of one verdict alone would hold a node to half of it)
+    assert!(cases.iter().any(|case| case.outcome.is_ok()));
+    assert!(cases.iter().any(|case| case.outcome.is_err()));
+    let text = serde_json::to_string_pretty(&serde_json::json!({
+        "what": "gofractally/psibase#3420: what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile (doc/consensus/claims.md, section 7). cases: `wasm` is a module, as its bytes in lower-case hex. It is stored as code of code version 0 on a chain with the default limits, and a transaction with one claim that names it by its id, whose proof is the 7 bytes `a proof`, has its proofs checked under the default pair. `verdict` accept: the claim is accepted; the run called no other code and its instance held one page; `counted` is what the run used but for what hangs on the pair, that is the engine's count and the node's charges for its calls (claims-build.md, 4.1). `verdict` refuse: the check fails; `text` is the Rust node program's words for it, which are no rule between nodes: the refusal is. THE RULE OF THE FIRST CASES: nothing an author writes in a custom section reaches the compiler, but `psizam.execution`, so code with such a section is accepted as the code without it is and counts the same. THE RULE OF THE CASES OF THE ONE-PAGE PROFILE (their names begin `code of one page`): a module that declares the profile in a section `psizam.execution` (two forms: pointers of 16 bits, the content 01 10 10 00, and of 32, 01 10 20 00) is run as the same module without the section but for this. The address of a load or a store is the address from the stack cut to its low 16 bits, plus the operator's offset, which is not cut: no load and no store ends a run for where it points. The instance's memory is 131,086 bytes: the 65,536 of the page, and 65,550 above it, zero when a run begins, which loads and stores reach and nothing else does. `memory.size` answers 1; `memory.fill`, `memory.copy`, `memory.init`, a data segment and a call to the node take an address whole and hold it to the 65,536 bytes of the page. `memory.grow` answers -1 for a page or more and 1 for none. And a span of no bytes handed to the node at an address above 65,536 fails the call for such a module, and is taken for a module without the section. The check of every case is made twice and comes to the same. Written by the Rust node program's test a_claims_code_is_run_as_the_run_vectors_say from its own table (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1), which states each count by the rule's numbers.",
+        "cases": listed,
+    }))
+    .unwrap()
+        + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/claim-code-run.json");
+    if std::env::var_os("PSIBASE_WRITE_CLAIM_RUN_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        recorded == text,
+        "doc/consensus/vectors/claim-code-run.json is not what the table of this test makes \
+         (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1 writes it)"
+    );
+}
+
+/// A TRANSACTION WHOSE CLAIM NAMES CODE WITH A SECTION OF WHICH THE
+/// COMPILER REFUSES A MODULE IS TAKEN, AND A BLOCK THAT HOLDS IT IS
+/// APPLIED (gofractally/psibase#3420). The compiler is handed the module
+/// without the section, so no answer of a node is the compiler's word on
+/// what an author wrote there: a producer takes the transaction, and a
+/// node that checks a block which holds it applies the block.
+#[test]
+fn a_block_whose_claim_names_code_with_an_authors_section_is_applied() {
+    let plain = small_code("1", "", RETURNS_ONE);
+    for (at, module) in [
+        with_custom_section(&plain, "webidl-bindings", b""),
+        with_custom_section(&plain, "psizam.stack-costs", b""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        // A producer takes the transaction
+        let mut chain = Chain::running(&format!("authors-section-taken{at}"));
+        let row = store_code(&mut chain, module, 0);
+        let trx = claims_trx(
+            chain.head_slot(),
+            one_claim_budget(),
+            &[(id_number(&row), b"a proof".to_vec())],
+            None,
+        );
+        assert_eq!(chain.take(trx), Ok(()), "{at}");
+
+        // A block that holds such a claim, made by a producer that checks
+        // nothing and says it checked, on a chain built like this one: the
+        // node that checks applies it.
+        let twin = |name: String| -> (Chain, u64) {
+            let mut chain = Chain::running(&name);
+            let id = id_number(&store_code(&mut chain, module, 0));
+            (chain, id)
+        };
+        let (mut producer, id) = twin(format!("authors-section-made{at}"));
+        let trx = claims_trx(
+            producer.head_slot(),
+            one_claim_budget(),
+            &[(id, b"a proof".to_vec())],
+            None,
+        );
+        assert_eq!(producer.take_block_unchecked(vec![trx]), Ok(()), "{at}");
+        let block = producer.last.clone().expect("the block");
+        let (mut follower, _) = twin(format!("authors-section-applied{at}"));
+        let head = follower.head_slot();
+        follower
+            .apply_as_the_door_sees_it(&block, true)
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_ne!(follower.head_slot(), head, "{at}: the block is applied");
+    }
+}
+
+/// AN AUTHOR'S OWN `psizam.stack-costs` OF THE RIGHT LENGTH AND AN AUTHOR'S
+/// OWN `psizam.defer-start` CHANGE NOTHING OF A RUN IN THE NODE: the code
+/// is run with the NODE's stack costs, and its start function under the
+/// node's budget. As a claim's code each is accepted and its run leaves
+/// what the run of the same code without the section leaves, to the unit;
+/// as a service's code each returns. Costs of 2^30 bytes a function, were
+/// they the author's to state, would end every run at its first frame.
+#[test]
+fn an_authors_stack_costs_and_defer_start_change_nothing_of_a_run_in_the_node() {
+    let mut chain = Chain::new("inquiry-authors-sections");
+    chain.set_privileged(true);
+    for (code, name, plain) in [
+        ("a", "no start function", small_code("1", "", RETURNS_ONE)),
+        (
+            "b",
+            "a start function",
+            small_code("1", START_ACCEPTS, "(nop)"),
+        ),
+    ] {
+        // (two functions, or three with the start function)
+        let functions = if code == "a" { 2 } else { 3 };
+        let row = store_code(&mut chain, &plain, 0);
+        let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!((run.called, run.pages), (0, 1), "{name}");
+        assert_eq!(
+            service_called(&mut chain, &format!("plain{code}"), &row),
+            None,
+            "{name}"
+        );
+        for (at, (section, content)) in [
+            ("psizam.stack-costs", vec![0; 4 * functions]),
+            (
+                "psizam.stack-costs",
+                [0x00, 0x00, 0x00, 0x40].repeat(functions),
+            ),
+            ("psizam.defer-start", vec![]),
+            ("psizam.defer-start", b"x".to_vec()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let module = with_custom_section(&plain, section, content);
+            let row = store_code(&mut chain, &module, 0);
+            assert_eq!(
+                claim_checked(&chain, &row).map_err(|e| e.what()),
+                Ok(run),
+                "{name}, {section} {at}"
+            );
+            assert_eq!(
+                service_called(&mut chain, &format!("sect{code}{at}"), &row),
+                None,
+                "{name}, {section} {at}"
+            );
+        }
+    }
+}
+
+/// `psizam.execution` DECLARED BY THE AUTHOR OF A CLAIM'S CODE: THE CODE IS
+/// STORED, ACCEPTED AS A CLAIM'S CODE, AND RUN BY OTHER RULES THAN THE SAME
+/// CODE WITHOUT THE SECTION. Code that reads the byte one past its one
+/// page and then accepts: without the section the read ends the run (out
+/// of bounds), the claim is refused and a call of it as a service fails;
+/// with the section the read is of address 0 (the profile takes every
+/// address in 16 bits), the claim is ACCEPTED and the call returns. Code
+/// that stays in its page is taken both ways and counts the same.
+#[test]
+fn code_that_declares_memory16_is_run_by_other_rules_as_a_claims_code_and_as_a_services() {
+    use psinode_native::error::Cause;
+    const OUT_OF_BOUNDS: &str = "memory fault at wasm address 0x10000 in linear memory of size \
+        0x10000: wasm trap: out of bounds memory access";
+    let profile = [0x01u8, 0x10, 0x10, 0x00];
+    let mut chain = Chain::new("inquiry-memory16");
+    chain.set_privileged(true);
+    // Code that stays in its page
+    let stays = small_code("1 1", "", RETURNS_ONE);
+    let row = store_code(&mut chain, &stays, 0);
+    let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(service_called(&mut chain, "stays", &row), None);
+    let declared = with_custom_section(&stays, "psizam.execution", &profile);
+    let row = store_code(&mut chain, &declared, 0);
+    assert_eq!(claim_checked(&chain, &row).map_err(|e| e.what()), Ok(run));
+    assert_eq!(service_called(&mut chain, "stays16", &row), None);
+    // Code that reads one past its page
+    let past = small_code(
+        "1 1",
+        "",
+        &format!("(drop (i32.load8_u (i32.const 65536))) {RETURNS_ONE}"),
+    );
+    let row = store_code(&mut chain, &past, 0);
+    let refused = claim_checked(&chain, &row).expect_err("out of bounds");
+    assert_eq!(
+        (refused.what().as_str(), refused.cause()),
+        (OUT_OF_BOUNDS, Some(Cause::Trap))
+    );
+    assert_eq!(
+        service_called(&mut chain, "past", &row),
+        Some((OUT_OF_BOUNDS.to_string(), Some(Cause::Trap as u32)))
+    );
+    let declared = with_custom_section(&past, "psizam.execution", &profile);
+    let row = store_code(&mut chain, &declared, 0);
+    let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!((run.called, run.pages), (0, 1));
+    assert_eq!(service_called(&mut chain, "past16", &row), None);
+}
+
+/// CODE THAT HOLDS `externref` IS NOT STORED (gofractally/psibase#3420):
+/// admission refuses it where the code row is written, for every code, so
+/// no claim names it and no service has it. An `externref` global that is
+/// read, one that is not, an `externref` local, `ref.null extern`: each
+/// write ends in admission's words and as the code's fault, and leaves no
+/// row.
+///
+/// CODE OF `funcref` IS STORED AND RUN as before, as a claim's code and as
+/// a service's: a funcref global that is read, a funcref local, `ref.null
+/// func`, `table.get` of a funcref. What the node answers is the code's
+/// own outcome, the same check after check.
+#[test]
+fn code_that_holds_externref_is_not_stored_and_code_of_funcref_is_run() {
+    use psinode_native::error::Cause;
+    const NO_EXTERNREF: &str = "externref not enabled: externref not enabled";
+    let accepts_if_null =
+        |reference: &str| format!("(if (ref.is_null {reference}) (then {RETURNS_ONE}))");
+    let mut chain = Chain::new("inquiry-references");
+    chain.set_privileged(true);
+    let plain = store_code(&mut chain, &small_code("1", "", RETURNS_ONE), 0);
+    let plain_run = claim_checked(&chain, &plain).unwrap_or_else(|e| panic!("{e:?}"));
+
+    for (name, items, body) in [
+        (
+            "an externref global that is read",
+            "(global externref (ref.null extern))",
+            accepts_if_null("(global.get 0)"),
+        ),
+        (
+            "an externref global that is not read",
+            "(global externref (ref.null extern))",
+            RETURNS_ONE.to_string(),
+        ),
+        (
+            "an externref local",
+            "",
+            format!("(local externref) {}", accepts_if_null("(local.get 5)")),
+        ),
+        ("ref.null extern", "", accepts_if_null("(ref.null extern)")),
+    ] {
+        let row = psibase::CodeByHashRow::of_module(&small_code("1", items, &body), 0, 0);
+        let key = psio::to_key(&row.key());
+        let put = native_put(&key, &psio::to_pssz(&row));
+        assert_eq!(
+            chain.run(put).error_text().as_deref(),
+            Some(NO_EXTERNREF),
+            "{name}"
+        );
+        assert_eq!(chain.last_cause, Some(Cause::Code as u32), "{name}");
+        assert_eq!(
+            chain
+                .block()
+                .db
+                .kv_get_raw(psibase::DbId::Native, &key)
+                .unwrap(),
+            None,
+            "{name}"
+        );
+    }
+
+    for (at, (name, items, body)) in [
+        (
+            "a funcref global that is read",
+            "(global funcref (ref.null func))",
+            accepts_if_null("(global.get 0)"),
+        ),
+        (
+            "a funcref local",
+            "",
+            format!("(local funcref) {}", accepts_if_null("(local.get 5)")),
+        ),
+        ("ref.null func", "", accepts_if_null("(ref.null func)")),
+        (
+            "table.get of a funcref",
+            "(table 1 funcref)",
+            accepts_if_null("(table.get (i32.const 0))"),
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = store_code(&mut chain, &small_code("1", items, body), 0);
+        let run = claim_checked(&chain, &row).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!((run.called, run.pages), (0, 1), "{name}");
+        assert!(run.counted > plain_run.counted, "{name}");
+        // (the same again: no check leaves the next one another answer)
+        assert_eq!(
+            claim_checked(&chain, &row).map_err(|e| e.what()),
+            Ok(run),
+            "{name}"
+        );
+        assert_eq!(
+            service_called(&mut chain, &format!("refs{at}"), &row),
+            None,
+            "{name}"
+        );
+    }
+}
