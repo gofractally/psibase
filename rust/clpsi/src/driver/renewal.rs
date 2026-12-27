@@ -41,7 +41,10 @@
 //!   ([`Node::asked_by_nobody`]).
 //!
 //! WHICH REQUESTS: a client plugin's reads of its own service (`query`,
-//! `read`, `read_at`: [`Driver::read_answered`]), a transaction the node
+//! `read`, `read_at`: [`Driver::read_answered`]), THE HOST'S OWN READ OF
+//! WHAT ACCOUNTS ARE CALLED, made for a plugin's `account_of` or
+//! `account_names` (the same road, with that call in the read's place:
+//! gofractally/psibase#3499), a transaction the node
 //! did not try for want of a session ([`Driver::push_answered`]), a
 //! query on the event socket that the node answers 401
 //! ([`Driver::query_not_taken`]), and an app's file its site refuses for
@@ -526,8 +529,9 @@ impl Drop for Owed {
 /// WHAT THE NODE REFUSED FOR THE SIGN-IN, kept as it was sent, to be sent
 /// again as it was.
 enum Sent {
-    /// A plugin's read of its own service: the plugin's call, which is
-    /// made again.
+    /// A plugin's read of its own service, or the host's read of what
+    /// accounts are called for it: the plugin's call, which is made
+    /// again.
     Read(HostCall),
     /// A transaction, AS IT WAS SIGNED: the same bytes are pushed again.
     /// And the node's words for not trying it, which its plugin is told
@@ -677,6 +681,8 @@ fn untried(kind: &str, sentence: &str) -> anyhow::Error {
 impl Driver {
     /// A PLUGIN'S READ OF ITS OWN SERVICE HAS ITS ANSWER (`query`, `read`,
     /// `read_at`): the word of the read's task to the loop ([`Msg::Read`]).
+    /// AND SO HAS THE HOST'S READ OF WHAT ACCOUNTS ARE CALLED, made for a
+    /// plugin's `account_of` or `account_names` ([`Msg::Names`]).
     /// `carried`: the token the request went with. `result`: the answer as
     /// the plugin is to have it, or why there is none, as the node client
     /// said it.
@@ -8917,6 +8923,234 @@ mod tests {
                 sign_ins(&played)
             ),
             ("it is there", went_with(&[A_GUESTS]), 0, 0)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // THE HOST'S OWN READ OF WHAT ACCOUNTS ARE CALLED (`account_of`,
+    // `account_names`) GOES THE ROAD OF A PLUGIN'S READ
+    // (gofractally/psibase#3499). It is made for a plugin, with the
+    // person's token: an answer that says the sign-in is not taken is
+    // renewed for and the call made again, and whatever else comes of it
+    // is told in a read's words.
+
+    /// A name a person types, too long to be read back from its number;
+    /// what the Accounts service answers the host's question for that one
+    /// number where a row is stored under the spelling; and its words
+    /// where it fails of its own.
+    const A_NAME: &str = "a-very-long-account-name";
+    const NAMED: &[u8] = br#"{"data":{"accountNames":["a-very-long-account-name"]}}"#;
+    const AWAY: &[u8] = b"the service is away";
+
+    /// The number of [`A_NAME`].
+    fn the_number() -> u64 {
+        psibase_client_plugin::names::typed_number(A_NAME).unwrap()
+    }
+
+    /// Shop's plugin asks the host which account a person means by
+    /// [`A_NAME`] (`account_of`), as its request `number`.
+    fn asks_which_account(driver: &mut Driver, plugin: &Fake, number: u64) {
+        let typed = (A_NAME.to_string(),);
+        asks_host(driver, plugin, "shop", None, number, "account_of", &typed)
+    }
+
+    /// What `account_of` answers where the account is stored under the
+    /// spelling: its number.
+    fn the_account() -> std::result::Result<Vec<u8>, String> {
+        Ok(psio::to_pssz(&Some(the_number())))
+    }
+
+    /// THE KEY WAS REPLACED, AND THE FIRST THING A PERSON TRIES SAYS SO. A
+    /// plugin asks which account a typed name is before it sends anything.
+    /// The node no longer takes the session's token and answers the host's
+    /// read of the names 401, with its sign; alice's key is open, and the
+    /// node refuses the sign-in made with it ("Login failed"). The plugin
+    /// is told that the key was replaced; the terminal is told so (which
+    /// brings up its sign-in screen); the read went out once; nothing
+    /// waits. THE FAULT: the node client's own sentence handed to the
+    /// plugin ("accounts: query refused (401 Unauthorized): ..."), no
+    /// sign-in tried, and no terminal led anywhere.
+    #[tokio::test]
+    async fn a_names_read_whose_renewal_the_node_refuses_tells_that_the_key_was_replaced() {
+        let (mut driver, plugin, _home, lines) =
+            alices_session("names-replaced", false, SignIn::Refuses, true).await;
+        asks_which_account(&mut driver, &plugin, 1);
+        let told = answered_within(&mut driver, &plugin, 1, &lines, (1, 1)).await;
+        assert_eq!(
+            (
+                told,
+                led_to(&driver),
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+                driver.naming.len()
+            ),
+            (Err(REPLACED.to_string()), (false, true, false), 1, 1, 0)
+        );
+    }
+
+    /// RENEWED ONCE, AND THE CALL MADE AGAIN. The node answers the read of
+    /// the names 401 with its sign, and gives a token at the sign-in. The
+    /// host signs in once and MAKES THE PLUGIN'S CALL AGAIN, which reads
+    /// the names with the token given: the plugin has the account, is told
+    /// nothing of the renewal, and no terminal is led anywhere. THE FAULT:
+    /// the node client's sentence handed on at the first refusal; the read
+    /// sent again with the token the node refused.
+    #[tokio::test]
+    async fn a_names_read_refused_for_the_sign_in_is_made_again_once_after_one_quiet_renewal() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("names-renewed", false, SignIn::Gives, &takes, true).await;
+        takes.the_next_reads_go(&[Then::Refused, Then::Says("200 OK", false, NAMED)]);
+        asks_which_account(&mut driver, &plugin, 1);
+        let told = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        assert_eq!(
+            (
+                told,
+                count(&played.lines, LOGIN_LINE),
+                the_tokens_reads_went_with(&played),
+                driver.node.token.get(),
+                led_to(&driver)
+            ),
+            (
+                the_account(),
+                1,
+                went_with(&[OLD, FIRST_GIVEN]),
+                Some(FIRST_GIVEN.to_string()),
+                (false, false, false)
+            )
+        );
+    }
+
+    /// AND SO WHERE A PLUGIN ASKS WHAT ACCOUNTS ARE CALLED
+    /// (`account_names`): the same read, by the other call. Refused with
+    /// the sign, renewed for once, asked again with the token given: the
+    /// plugin has the name. THE FAULT: the road taken for one of the two
+    /// calls and not for the other.
+    #[tokio::test]
+    async fn what_accounts_are_called_is_read_again_after_one_quiet_renewal_too() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("names-called", false, SignIn::Gives, &takes, true).await;
+        takes.the_next_reads_go(&[Then::Refused, Then::Says("200 OK", false, NAMED)]);
+        let numbers = (vec![the_number()],);
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            1,
+            "account_names",
+            &numbers,
+        );
+        let told = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        assert_eq!(
+            (
+                told,
+                count(&played.lines, LOGIN_LINE),
+                the_tokens_reads_went_with(&played)
+            ),
+            (
+                Ok(psio::to_pssz(&vec![A_NAME.to_string()])),
+                1,
+                went_with(&[OLD, FIRST_GIVEN])
+            )
+        );
+    }
+
+    /// NOT TWICE. The node gives a token at the sign-in and answers the
+    /// read of the names 401 with its sign again. The plugin is told that
+    /// the network no longer takes the sign-in; one sign-in was made; the
+    /// read went out twice; and the terminal is led to the sign-in. THE
+    /// FAULT: a names read renewed for as often as it is refused; one not
+    /// counted as sent again, whose second refusal begins a second
+    /// sign-in.
+    #[tokio::test]
+    async fn a_names_read_refused_again_after_the_renewal_is_told_and_not_renewed_for_twice() {
+        let (mut driver, plugin, _home, lines) =
+            alices_session("names-not-twice", false, SignIn::Gives, false).await;
+        asks_which_account(&mut driver, &plugin, 1);
+        let told = answered_within(&mut driver, &plugin, 1, &lines, (1, 2)).await;
+        assert_eq!(
+            (
+                told,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+                led_to(&driver)
+            ),
+            (Err(NOT_TAKEN.to_string()), 1, 2, (false, false, true))
+        );
+    }
+
+    /// A REFUSAL THAT IS NOT THE SIGN-IN'S IS TOLD AS A READ'S, AND NOTHING
+    /// IS SIGNED. The node takes the session's token. The Accounts service
+    /// fails one read of the names (500) and refuses the next of its own
+    /// (401, in its words, WITHOUT the node's sign). Each call is told a
+    /// failure of the kind `refused`, with the status and the words, as a
+    /// plugin's read of its own service is; nothing is signed; nobody is
+    /// led anywhere; and the call after them is answered, with the token
+    /// the session held. THE FAULT: the node client's own sentence, which
+    /// names no kind ("accounts: query refused (500 ...)"); a sign-in made
+    /// for a service's own refusal.
+    #[tokio::test]
+    async fn a_names_read_refused_of_the_services_own_is_told_as_a_reads_refusal_and_signs_nothing()
+    {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("names-own-refusal", false, SignIn::Gives, &takes, true).await;
+        takes.the_next_reads_go(&[
+            Then::Says("500 Internal Server Error", false, AWAY),
+            Then::Says("401 Unauthorized", false, MEMBERS_ONLY),
+            Then::Says("200 OK", false, NAMED),
+        ]);
+        let mut told = Vec::new();
+        for number in 1..=3 {
+            asks_which_account(&mut driver, &plugin, number);
+            told.push(answered_within(&mut driver, &plugin, number, &played.lines, (0, 3)).await);
+        }
+        let failed = "refused: the node refused the query (500): the service is away";
+        assert_eq!(
+            (
+                told,
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                the_tokens_reads_went_with(&played)
+            ),
+            (
+                vec![
+                    Err(failed.to_string()),
+                    Err(SHOPS_401.to_string()),
+                    the_account()
+                ],
+                0,
+                (false, false, false),
+                went_with(&[OLD, OLD, OLD])
+            )
+        );
+    }
+
+    /// WHERE NOBODY IS SIGNED IN, THE NAMES THE NODE ANSWERED AS NOBODY'S
+    /// ARE THE ASKER'S, as a guest's read is. A guest's session holds a
+    /// guest's token the node has passed over; the node serves everybody,
+    /// and answers the read of the names 200 WITH ITS SIGN. The plugin has
+    /// the account; the read went out once, with the guest's token; and no
+    /// guest's token was asked for. THE FAULT: a guest told "accounts: the
+    /// network no longer takes this sign-in" for a name typed at a node
+    /// that serves everybody.
+    #[tokio::test]
+    async fn a_guests_names_read_the_node_answered_as_nobodys_with_its_sign_is_handed_on() {
+        let takes = Takes::of(&[GUEST_GIVEN]);
+        let (mut driver, plugin, _home, played, _node) =
+            a_guests_session("g-names-200-sign", SignIn::Gives, &takes).await;
+        takes.the_next_reads_go(&[Then::Says("200 OK", true, NAMED)]);
+        asks_which_account(&mut driver, &plugin, 1);
+        let told = answered_within(&mut driver, &plugin, 1, &played.lines, (0, 2)).await;
+        assert_eq!(
+            (
+                told,
+                count(&played.lines, GUEST_LINE),
+                the_tokens_reads_went_with(&played)
+            ),
+            (the_account(), 0, went_with(&[A_GUESTS]))
         );
     }
 }

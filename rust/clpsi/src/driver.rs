@@ -336,6 +336,12 @@ pub(crate) struct Naming {
     /// The block the read is made at or after ([`Driver::floor`]).
     pub(crate) at_least: u32,
     what: NamingOf,
+    /// The plugin's call as it was made, and the token the request went
+    /// with: where the node says that the sign-in is not taken, the
+    /// sign-in is renewed and THE CALL IS MADE AGAIN, as a plugin's read
+    /// of its own service is ([`Driver::read_answered`]).
+    call: HostCall,
+    carried: Option<String>,
 }
 
 enum NamingOf {
@@ -1106,9 +1112,11 @@ async fn read_at_least(
 }
 
 /// Why a plugin's read of its own service came to nothing, AS THE PLUGIN IS
-/// TOLD IT. Where the node answered with a status that is no success, or
-/// with its sign that the token the read went with was passed over
-/// ([`crate::node::QueryRefused`]): a failure with its kind, in the words
+/// TOLD IT; and so the host's read of what accounts are called, made for a
+/// plugin's `account_of` or `account_names` ([`Driver::read_names`]): one
+/// road, one set of words. Where the node answered with a status that is no
+/// success, or with its sign that the token the read went with was passed
+/// over ([`crate::node::QueryRefused`]): a failure with its kind, in the words
 /// the browser's host and a subscription's refusal have
 /// ([`crate::node::QueryRefused::told_plugin`]), and not the node client's
 /// own sentence: that begins with the service's name, which is no kind, so
@@ -2959,11 +2967,15 @@ impl Driver {
             }
             // The node's answer to a plugin's `account_names` or
             // `account_of`. (None waits: the answer of a lookup that is
-            // over, which nobody is told.)
+            // over, which nobody is told.) IT IS A READ'S ANSWER: what
+            // becomes of one that says the sign-in is not taken, and how
+            // any other failure is told the plugin, is as for a plugin's
+            // read of its own service ([`Driver::read_answered`]).
             Msg::Names { id, said } => {
                 if let Some(naming) = self.naming.remove(&id) {
+                    let (call, carried) = (naming.call.clone(), naming.carried.clone());
                     let result = said.and_then(|said| self.named(naming, &said));
-                    self.handle(Msg::Done { id, result });
+                    self.read_answered(call, carried, result)
                 }
             }
             Msg::Pushed {
@@ -3955,13 +3967,7 @@ impl Driver {
                         .map_err(|why| anyhow!("{why}"))?;
                     self.broker.host_reply(id, OK, psio::to_pssz(&names));
                 } else {
-                    let naming = Naming {
-                        app: call.app.clone(),
-                        numbers: asked.unknown().to_vec(),
-                        at_least: self.floor(self.whose(call.root)),
-                        what: NamingOf::Names(asked),
-                    };
-                    self.read_names(id, naming);
+                    self.read_names(call, asked.unknown().to_vec(), NamingOf::Names(asked));
                 }
             }
             // The account a person means by a name they typed: its number
@@ -3976,13 +3982,7 @@ impl Driver {
                 match names::typed_number(&a.spelling) {
                     None => self.broker.host_reply(id, OK, psio::to_pssz(&None::<u64>)),
                     Some(number) => {
-                        let naming = Naming {
-                            app: call.app.clone(),
-                            numbers: vec![number],
-                            at_least: self.floor(self.whose(call.root)),
-                            what: NamingOf::Spelling(a.spelling),
-                        };
-                        self.read_names(id, naming);
+                        self.read_names(call, vec![number], NamingOf::Spelling(a.spelling));
                     }
                 }
             }
@@ -4271,14 +4271,31 @@ impl Driver {
         Ok(())
     }
 
-    /// Asks the Accounts service for the stored spellings `naming` waits
-    /// for: one request, as the signed-in user, whose answer comes as
-    /// [`Msg::Names`] for the host call `id`. The query's text goes to the
-    /// service as it is ([`Node::read_text_as_is`]): what the session
-    /// knows of services' doors, which all apps share, is neither used nor
-    /// added to, so the request is the same whichever app it is for.
-    fn read_names(&mut self, id: u64, naming: Naming) {
-        let (node, tx) = (self.node.clone(), self.tx.clone());
+    /// Asks the Accounts service for the stored spellings of `numbers`,
+    /// which a plugin's `account_names` or `account_of` (`call`) waits
+    /// for: one request, whose answer comes as [`Msg::Names`] for that
+    /// call. The query's text goes to the service as it is
+    /// ([`Node::read_text_as_is`]): what the session knows of services'
+    /// doors, which all apps share, is neither used nor added to, so the
+    /// request is the same whichever app it is for.
+    ///
+    /// IT IS A READ MADE FOR A PLUGIN, AND GOES THE ROAD OF A PLUGIN'S
+    /// READ (gofractally/psibase#3499): at the session's floor, with a
+    /// read's own client ([`Driver::a_reads_client`]: the token as it is
+    /// now, and whether nobody is signed in), and kept with the call as it
+    /// was made and the token it went with ([`Naming`]). An answer that
+    /// says the sign-in is not taken is then renewed for, and the call
+    /// made again ([`Driver::read_answered`]).
+    fn read_names(&mut self, call: HostCall, numbers: Vec<u64>, what: NamingOf) {
+        let (node, tx, id) = (self.a_reads_client(), self.tx.clone(), call.id);
+        let naming = Naming {
+            app: call.app.clone(),
+            numbers,
+            at_least: self.floor(self.whose(call.root)),
+            what,
+            carried: node.token.get(),
+            call,
+        };
         let (query, at_least) = (names::names_query(&naming.numbers), naming.at_least);
         self.naming.insert(id, naming);
         tokio::spawn(async move {
@@ -13185,6 +13202,31 @@ pub(crate) mod tests {
                 "refused: the node refused the query (403): not yours",
                 "refused: the node refused the query (503): the node is stopping"
             ]
+        );
+    }
+
+    /// AND SO THE HOST'S OWN READ OF WHAT ACCOUNTS ARE CALLED
+    /// (gofractally/psibase#3499): a plugin asks which account a typed
+    /// name is, and nothing listens where the node is. It is told a
+    /// failure OF THE KIND `host`, and after the kind the node client's own
+    /// sentence, whole. THE FAULT: that sentence handed on alone, as this
+    /// read's failures were.
+    #[tokio::test]
+    async fn a_names_read_of_a_node_that_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://accounts.psibase.localhost:1/graphql)";
+        let (mut driver, plugin, _home) = a_driver("names-not-reached", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let asked = names::names_query(&[names::typed_number(&spelling).unwrap()]);
+        let told = a_read_fails_as(&mut driver, &plugin, 1, "account_of", &(spelling,)).await;
+        let sentence = match driver.node.read_text_as_is(names::ACCOUNTS, &asked).await {
+            Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (told, sentence.starts_with(NO_CONNECTION)),
+            (format!("host: {sentence}"), true)
         );
     }
 }
