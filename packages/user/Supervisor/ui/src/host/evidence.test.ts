@@ -24,7 +24,7 @@ import {
     signerOutOfBounds,
     whyNotSigned,
 } from "./consent";
-import { NO_ARGUMENTS, type PackedClaim, type Transfer, accountNumber, claimsOf, packSignedTransaction, packTransaction, packTransfer, signedOf } from "./transaction";
+import { type PackedClaim, accountNumber, claimsOf, packSignedTransaction, packTransaction, signedOf } from "./transaction";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { MAX_PACKAGE_SERVICES, allowedVerifiers, packageServices, readVerifiers, tooManyServices } from "./verifiers";
@@ -60,7 +60,6 @@ const stores = (
     codeId: ((account: string) => bigint) | "none" = codeOf,
 ): ConsentStores => ({
     enteredAs: async () => "alice",
-    autoFill: async () => ({ ok: true, setting: { token: 1, capacity: 1000n, thresholdPercent: 20 } }),
     ...(keyIds === "none" ? {} : { keyIds: async (user: string) => keyIds(user) }),
     ...(codeId === "none" ? {} : { codeId: async (account: string) => codeId(account) }),
     ...(list === "none"
@@ -73,7 +72,7 @@ const stores = (
               },
           }),
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "bridge", opener: "bridge", under: undefined, fuel: 0, confirm: false, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "bridge", opener: "bridge", under: undefined, confirm: false, ...change });
 const packed = (actions: Act[]) => packTransaction(actions.map((a) => ({ sender: "alice", ...a })));
 const check = async (actions: Act[], change: Partial<Claims> = {}, s: ConsentStores = stores()) => {
     const result = await checkHostTransaction(packed(actions), claims(change), s);
@@ -158,7 +157,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         };
         const checked = (await check([act("bridge")], { evidence }, during)) as Checked;
         expect(checked.evidence).toEqual([{ verifyService: "bridgev", claim: { service: codeOf("bridgev"), data: Uint8Array.of(7, 7) }, proof: Uint8Array.of(9, 9, 9) }]);
-        // The same while the key store is asked who is entered (the first thing awaited when there is no fuel).
+        // The same while the key store is asked who is entered (the first thing awaited).
         const second = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2))];
         const earlier: ConsentStores = {
             ...stores(),
@@ -280,22 +279,8 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
     it("refused: an action of another service beside the evidence (it is the app's own transaction's alone)", async () => {
         expect(await why([act("bridge"), act("tokens")], { evidence: [piece()] })).toMatch(/an action of another service is not signed for a page of bridge/);
     });
-    it("a fuel prefix of the pinned shape may lead it, as it may any own transaction", async () => {
-        const refill: Transfer = {
-            token: 1,
-            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
-            amount: 801n,
-            memo: "Refilling resource buffer",
-            data: new Uint8Array(0),
-            flags: 0,
-            terms: 0,
-        };
-        const actions = [act("tokens", "transfer", packTransfer(refill)), act("vserver", "refresh_res", NO_ARGUMENTS), act("bridge", "deposit")];
-        expect(await why(actions, { fuel: 2, evidence: [piece()] })).toBe("SIGNED");
-    });
     it("`checkSubmit` hands the broker's evidence to the check", async () => {
-        const request = { actions: [act("bridge")], confirm: false, under: undefined, fuel: 0, opener: "bridge" };
+        const request = { actions: [act("bridge")], confirm: false, under: undefined, opener: "bridge" };
         expect((await checkSubmit({ ...request, evidence: [piece()] }, "bridge", "alice", stores())).evidence).toHaveLength(1);
         await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, "bridge", "alice", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
     });

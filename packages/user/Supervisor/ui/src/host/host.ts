@@ -13,8 +13,6 @@
 //   submit           a transaction, handed to whoever holds the user's key
 //                    (`deps.submit`): the host never sees a key. Before
 //                    that, THE CHECK (consent.ts) on its packed bytes.
-//   load_fuel        the broker asks for the fuel app's plugin (and the
-//                    wallet's, which it calls) before a transaction
 //   table_*          the plugin's persistent tables (tables.ts)
 //   sleep, present, dismiss, ask
 //   background, background_ask, wake_at   sending with no press, for an
@@ -39,7 +37,7 @@ import { ownAnswers } from "./answers";
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, readAutoFill } from "./consent";
+import { type ConsentStores, type Evidence, checkSubmit } from "./consent";
 import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
@@ -50,10 +48,9 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
-import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
+import { REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
 import type { BackgroundStore } from "./background-store";
 import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
@@ -312,8 +309,6 @@ export type SubmitRequest = {
     under: string | undefined;
     /** The services whose own plugins said the user allowed their actions (the broker's word); none: absent. */
     joined?: { service: string; how: string }[];
-    /** How many leading actions the broker obtained from the fuel app's plugin (the broker's word). */
-    fuel: number;
     /**
      * The evidence the plugin's `submit_with` carries (the broker's
      * `Submit.evidence`), in its order; absent: none. The plugin's bytes:
@@ -630,7 +625,7 @@ export class ClientHost {
             tables: deps.tables,
             now: () => deps.now(),
             fuel: async () => {
-                const ask = async (text: string) => new TextDecoder().decode(await deps.query(FUEL_APP, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()));
+                const ask = async (text: string) => new TextDecoder().decode(await deps.query("vserver", GRAPHQL, new TextEncoder().encode(text), this.anyFloor()));
                 const billing = await ask(billingQuery);
                 // (The balance is the account's own to read: asked only where the network bills.)
                 return fuelOf(billing, billingOf(billing) === true ? await ask(balanceQuery(deps.user)).catch(() => undefined) : undefined);
@@ -1214,8 +1209,6 @@ export class ClientHost {
             )
             .then((broker) => {
                 this.broker = broker;
-                // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
-                if (this.deps.user) broker.setFuelApp(FUEL_APP);
                 // Which verify services an app's plugin may name in evidence is this host's to say, from
                 // the chain (`verifiers` below). Nobody signed in: no transaction, so nothing is listed.
                 if (this.deps.user) broker.listsVerifiers();
@@ -1350,9 +1343,9 @@ export class ClientHost {
      * node has said (`pluginFor`):
      *   - for THE PAGE'S OWN APP;
      *   - for every app whose plugin runs here WITH NO PAGE OF ITS OWN (no attached channel is its app's): one that
-     *     another app's plugin addressed (`load_plugin`), the fuel app's, the wallet's. It has no page that could
-     *     connect, so any page's connect is its moment: a person with only the exchange open has the wallet's new
-     *     plugin after loading the exchange again. A plugin that HAS a page is left to that page's connect.
+     *     another app's plugin addressed (`load_plugin`). It has no page that could connect, so any page's connect
+     *     is its moment: a person with only one app open has the new plugin of an app it calls after loading the
+     *     open app again. A plugin that HAS a page is left to that page's connect.
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */
@@ -1973,7 +1966,6 @@ export class ClientHost {
                     origin: call.origin,
                     under: call.under ?? undefined,
                     ...(Array.isArray(call.joined) && call.joined.length > 0 ? { joined: call.joined.map((j) => ({ service: j?.service, how: j?.how })) } : {}),
-                    fuel: call.fuel ?? 0,
                     ...(evidence ? { evidence } : {}),
                     ...(background ? { background: { words: background.words } } : {}),
                     channel,
@@ -1996,7 +1988,7 @@ export class ClientHost {
                     // (IN THE BACKGROUND: THE SWITCH FIRST, read now; nothing is asked of the node for an app that is not
                     // switched on. And nothing is published with it: a key rides what the person is doing.)
                     (background ? this.switchedOn(channel).then(() => this.reachedFloor()) : this.reachedFloor())
-                        .then(() => publications.suffix(channel.app, actions.length, !background && !call.confirm && this.deps.told === undefined, channel, (call.fuel ?? 0) > 0))
+                        .then(() => publications.suffix(channel.app, actions.length, !background && !call.confirm && this.deps.told === undefined, channel))
                         .then((suffix) => {
                             added = suffix;
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
@@ -2256,17 +2248,6 @@ export class ClientHost {
                     if (!this.ended) this.process(this.broker!.setVerifiers(app, list, this.deps.now()));
                 });
             }
-            case "load_fuel": {
-                // The fuel app's plugin and the wallet's, which it calls for the transfer.
-                const add = Promise.all([FUEL_APP, WALLET_APP].map((app) => this.plugin(app))).then(
-                    (there) => there.every(Boolean),
-                    () => false,
-                );
-                return void add.then((added) => {
-                    if (!added) this.deps.log("fuel is not kept up: the resource app's client plugin could not be loaded");
-                    if (!this.ended) this.process(this.broker!.fuelLoaded(added, this.deps.now()));
-                });
-            }
             case "load_plugin": {
                 // A plugin ADDRESSED an app whose plugin is not started (no page of that app is
                 // open): the broker keeps the call and asks for the plugin; it is started here as
@@ -2479,9 +2460,6 @@ export class ClientHost {
      *     (the broker sets it so for a `submit_under` that no view of the app asked for);
      *   - `from` and `origin` are that app too: its own plugin, on a chain of requests its own plugin started,
      *     not something another app's plugin had it do;
-     *   - `fuel` is 0: the broker put no fuel prefix on it. NO FUEL IS BOUGHT IN THE BACKGROUND (consent.ts, NO FUEL
-     *     IN THE BACKGROUND): where a refill would be needed the transaction is refused here, before the switch is
-     *     read or anything is prepared, and the plugin is told that it needs fuel;
      *   - `permission`: the plugin's words for it, plain, at most `WORDS_MAX` characters;
      * and on what this host knows itself: no role is in use, A PAGE OF THE APP IS ATTACHED NOW (`appPage`: the
      * dock's own channel to the app's plugin is not one), and THE PERSON CAN BE TOLD: one
@@ -2498,8 +2476,6 @@ export class ClientHost {
         if (carried !== undefined && carried !== null && (!Array.isArray(carried) || carried.length > 0)) return "a transaction with evidence is not sent in the background";
         if (call.under !== app) return `it is not ${app}'s own plugin's alone: in the background a plugin sends its own service's actions, with \`submit_under\``;
         if (call.from !== app || call.origin !== app) return `${call.origin} started this: in the background an app sends only what its own plugin started`;
-        // (The broker's count of the leading actions it obtained from the fuel app's plugin: any is a refill.)
-        if ((call.fuel ?? 0) !== 0) return NEEDS_FUEL;
         if (this.deps.told !== undefined) return "nothing is sent in the background while a role is in use";
         const words = wordsFault(call.permission, WORDS_MAX);
         if (words) return `the words it is sent under: ${words}`;
@@ -2993,13 +2969,6 @@ export class ClientHost {
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
             // The person's switch, read again by the check: of the user this host is for, and nobody else's.
             background: async (user, app) => !!deps.backgroundStore && user === deps.user && (await deps.backgroundStore.get(deps.chain, user, app))?.on === true,
-            autoFill: (user) =>
-                readAutoFill(
-                    user,
-                    async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
-                    // The resource app's own row in this host's tables: where its plugin reads it.
-                    () => deps.tables.get(FUEL_APP, AUTO_FILL_TABLE, AUTO_FILL_KEY),
-                ),
         };
     }
 

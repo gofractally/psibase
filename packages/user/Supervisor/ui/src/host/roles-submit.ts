@@ -16,10 +16,8 @@
 //
 //   no role (or no answer)   the transaction is signed and sent as before
 //   a role                   NOTHING is signed here. The dock is handed the
-//                            app's actions (the broker's fuel prefix left
-//                            out: the person's own send pays for itself) and
-//                            the app's call waits until the dock says how it
-//                            ended.
+//                            app's actions and the app's call waits until
+//                            the dock says how it ended.
 //
 // The dock's answer is believed for one thing only: that this frame does NOT
 // sign. It can make no transaction go out from here.
@@ -71,7 +69,7 @@ export const whyNotHanded = (t: { evidence?: unknown[]; joined?: unknown[] }): s
 let asked = 0;
 /**
  * Asks the dock, and where a role is in use hands it the send and waits for the end.
- * `actions`: the app's own, without the fuel prefix.
+ * `actions`: the app's own.
  */
 /** `as`: the account the plugin that made the actions was told (a rung of the stack); the dock unwinds from that rung down. */
 export const submitInRole = (doors: RoleDoors, app: string, user: string | undefined, actions: { service: string; method: string; data: Uint8Array }[], as?: string): Promise<RoleSubmitted> =>

@@ -105,7 +105,7 @@ export type Legacy = {
     /**
      * One transaction of these actions as `user`, signed by the key store;
      * resolves when the node has it in a block. With the broker's words on
-     * it (`under`, `fuel`, `confirm`): whoever signs makes THE CHECK
+     * it (`under`, `confirm`): whoever signs makes THE CHECK
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
@@ -275,7 +275,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             confirm: request.confirm,
             under: request.under,
             ...(request.joined?.length ? { joined: request.joined } : {}),
-            fuel: request.fuel,
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
@@ -321,12 +320,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
-            import("./consent"),
-            import("./verifiers"),
-            import("./tables"),
-            import("./transaction"),
-        ]);
+        const { readVerifiers } = await import("./verifiers");
         const page = serviceFromOrigin(origin);
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
         const ask = async (service: string, query: string) => {
@@ -356,8 +350,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 const door = legacy.appKeys;
                 return door && u === user ? (await import("./app-keys")).ownKeysOf((request) => door(u, request), app) : undefined;
             },
-            // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
-            autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions", read here again from this origin's own record.
             background: async (u, app) => u === user && (await backgrounds().get(await chainIdPromise, u, app))?.on === true,
         };

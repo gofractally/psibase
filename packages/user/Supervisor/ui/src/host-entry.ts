@@ -184,7 +184,7 @@ const host = createClientPluginHost(
                     app,
                     user,
                     // (What may not be handed over is not: the dock is asked with nothing, and refuses it in words.)
-                    no || !told ? [] : transaction.actions.slice(transaction.fuel),
+                    no || !told ? [] : transaction.actions,
                     told || undefined,
                 );
                 dockSays = answer.answered ? answer.role : undefined;

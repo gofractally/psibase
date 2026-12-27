@@ -137,7 +137,6 @@ const background = (channel: Channel, more: Partial<SubmitRequest> = {}): Submit
     app: "ex",
     origin: "ex",
     under: "ex",
-    fuel: 0,
     background: { words: WORDS },
     channel,
     ...more,
@@ -288,7 +287,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     it("a page's own transaction through that channel is as it was: no mark, no switch read", async () => {
         const page = await opened(DOCK, dock.window, "notes:1:main", { view: "notes" });
         const before = submits.length;
-        await hostOf(page).deps.submit({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
+        await hostOf(page).deps.submit({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
         expect(submits).toHaveLength(before + 1);
         expect("background" in submits.at(-1)!.transaction).toBe(false);
     });
@@ -296,7 +295,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     // (Not about the background: this file's frame is the one that reaches `sign`, so what `sign` hands the host is held here.)
     it("WHAT THE KEY STORE'S SIDE READ of the actions' answers is handed to the host that asked, with the block; said by nobody, it is not there", async () => {
         const page = await opened(DOCK, dock.window, "notes:2:main", { view: "notes" });
-        const own = (): SubmitRequest => ({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
+        const own = (): SubmitRequest => ({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
         expect(await hostOf(page).deps.submit(own())).toEqual({ id: "", block: 5, floor: 5 });
         keyStoreSays.answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
         try {

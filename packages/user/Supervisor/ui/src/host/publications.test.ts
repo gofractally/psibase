@@ -493,16 +493,6 @@ describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the 
         h.world.fuel = { balance: "20.0000", least: "100.0000" };
         expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
     });
-    it("a refill rides the transaction (the broker's fuel prefix): the rows ride too, and the fuel is not asked about", async () => {
-        const h = made();
-        h.world.fuel = { refused: true };
-        const asked = h.fuelAsked.length;
-        // (The prefix itself is the fuel app's and is checked elsewhere: here only the host's count of it matters, and the check refuses this made-up one.)
-        const sent = await h.submit("shop", 1, { fuel: 2 } as Partial<HostCall>);
-        expect(h.fuelAsked.length).toBe(asked);
-        expect(h.logged.some((l) => l.includes("publishAccount added to this transaction of shop"))).toBe(true);
-        expect(sent.answer?.method).toBe("error");
-    });
     it("THE SERVICE SAYS THE NETWORK DOES NOT BILL (not enabled, or no configuration at all): the rows ride, and the balance is not asked for", async () => {
         for (const billing of [{ data: { getBillingConfig: { enabled: false }, newAccountFuel: null } }, { data: { getBillingConfig: null, newAccountFuel: null } }, { data: { getBillingConfig: { enabled: false } } }]) {
             const h = made();

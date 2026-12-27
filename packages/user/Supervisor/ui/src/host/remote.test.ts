@@ -60,7 +60,6 @@ const request = (channel: Channel): SubmitRequest => ({
     app: channel.app,
     origin: channel.app,
     under: undefined,
-    fuel: 0,
     channel,
 });
 
