@@ -221,8 +221,8 @@ struct NodeText {
 /// service.)
 fn read_node_text(text: &str) -> Result<(Claim, Vec<u8>)> {
     const NOT_IT: &str = "this is not the text a node gives for a key";
-    let said: NodeText = psio::from_ijson(text.trim())
-        .map_err(|error| Error::new(format!("{NOT_IT}: {error}")))?;
+    let said: NodeText =
+        psio::from_ijson(text.trim()).map_err(|error| Error::new(format!("{NOT_IT}: {error}")))?;
     let nobody = AccountNumber::new(0);
     if said.account == nobody
         || said.claim.service == nobody

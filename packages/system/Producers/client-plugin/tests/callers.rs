@@ -92,12 +92,7 @@ fn calls() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "keep",
-            psio::to_pssz(&(
-                endpoint,
-                "verify-k1".to_string(),
-                bytes_of(KEY),
-                says(),
-            )),
+            psio::to_pssz(&(endpoint, "verify-k1".to_string(), bytes_of(KEY), says())),
         ),
         ("leave", psio::to_pssz(&())),
         ("take_key", psio::to_pssz(&())),
@@ -175,10 +170,14 @@ fn handed(host: &Host) -> Vec<Vec<(String, Vec<u8>)>> {
 
 fn same(handed: &[Vec<(String, Vec<u8>)>], expected: &[Vec<(&str, Vec<u8>)>]) {
     for (at, (handed, expected)) in handed.iter().zip(expected).enumerate() {
-        let handed: Vec<(&str, &Vec<u8>)> =
-            handed.iter().map(|(method, data)| (method.as_str(), data)).collect();
-        let expected: Vec<(&str, &Vec<u8>)> =
-            expected.iter().map(|(method, data)| (*method, data)).collect();
+        let handed: Vec<(&str, &Vec<u8>)> = handed
+            .iter()
+            .map(|(method, data)| (method.as_str(), data))
+            .collect();
+        let expected: Vec<(&str, &Vec<u8>)> = expected
+            .iter()
+            .map(|(method, data)| (*method, data))
+            .collect();
         assert_eq!(handed, expected, "transaction {at}");
     }
     assert_eq!(handed.len(), expected.len());
@@ -261,7 +260,11 @@ fn every_kind_of_change_is_proposed_by_what_it_is_about() {
     ];
     let numbers = [
         (kind::MAX_PRODUCERS, 21, Change::MaxProducers(21)),
-        (kind::SNAPSHOT_INTERVAL, 86_400, Change::SnapshotInterval(86_400)),
+        (
+            kind::SNAPSHOT_INTERVAL,
+            86_400,
+            Change::SnapshotInterval(86_400),
+        ),
         (kind::GO_BACK, 9, Change::GoBack(9)),
         (kind::MAX_BLOCK_SIZE, 1 << 20, Change::MaxBlockSize(1 << 20)),
         (kind::MAX_CALL_DEPTH, 16, Change::MaxCallDepth(16)),
@@ -294,8 +297,11 @@ fn every_kind_of_change_is_proposed_by_what_it_is_about() {
     let mut host = Host::start_as("alice", chain_as("alice"));
     let mut expected: Vec<Vec<(&str, Vec<u8>)>> = Vec::new();
     for (kind, change) in &accounts {
-        host.view("propose_account", psio::to_pssz(&(*kind, "dave".to_string())))
-            .unwrap_or_else(|why| panic!("{change:?}: {why}"));
+        host.view(
+            "propose_account",
+            psio::to_pssz(&(*kind, "dave".to_string())),
+        )
+        .unwrap_or_else(|why| panic!("{change:?}: {why}"));
         expected.push(vec![("propose", psio::to_pssz(&(change.clone(),)))]);
     }
     for (kind, value, change) in &numbers {
@@ -324,7 +330,14 @@ fn every_kind_of_change_is_proposed_by_what_it_is_about() {
     };
     // A kind that carries a number, asked for an account; and the other
     // way; and a kind nobody has.
-    for kind in [kind::MAX_PRODUCERS, kind::GO_BACK, kind::SET, kind::UPGRADE, 13, 255] {
+    for kind in [
+        kind::MAX_PRODUCERS,
+        kind::GO_BACK,
+        kind::SET,
+        kind::UPGRADE,
+        13,
+        255,
+    ] {
         assert_eq!(
             account_kind(&mut host, kind, "dave"),
             Err(format!("kind {kind} is not a change of one account")),
@@ -460,9 +473,11 @@ fn a_text_made_for_another_account_is_not_sent() {
             "offer",
             psio::to_pssz(&(ENDPOINT.to_string(), String::new(), alices_text())),
         ),
-        Err("this text was made for alice, and you are signed in as bob: \
+        Err(
+            "this text was made for alice, and you are signed in as bob: \
              make it on your node for bob"
-            .to_string())
+                .to_string()
+        )
     );
     assert!(host.submitted.is_empty(), "nothing was handed to the host");
 }
