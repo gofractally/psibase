@@ -886,7 +886,7 @@ psibase_package(
         SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
         SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1536,11 +1536,10 @@ psibase_package(
         SITE ${ROLES_UI_AUTH_SIG_CLIENT} /client/client-plugin.wasm
         SITE ${ROLES_UI_AUTH_SIG_CLI} /cli/cli.wasm
     DEPENDS ${Plugins_DEP} RolesUiClientPlugins
-    # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
-    # creator fuels an account it creates), and a plugin's imports are
-    # resolved to service accounts through the exports of the packages its
-    # own package depends on (PackagedService::link).
-    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    # (A plugin's imports are resolved to service accounts through the
+    # exports of the packages its own package depends on. This plugin
+    # imports no billing plugin, and the package names none.)
+    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)
@@ -1903,7 +1902,7 @@ psibase_package(
     # Vault: every key operation and the passkey sign-in are asked of the
     # vault's frame (ui/src/vault-client.ts, main.ts). Vault names Supervisor
     # in turn; neither's installation calls the other.
-    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     SERVICE supervisor
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
         SITE ${SUPERVISOR_WASM} /supervisor.wasm
@@ -2376,7 +2375,7 @@ psibase_package(
         # Let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
         #   packages/system/AuthSig/plugin/src/lib.rs:205
-        #   packages/system/Transact/plugin/admin/src/lib.rs:57
+        #   packages/system/Transact/plugin/admin/src/lib.rs:56
         #   packages/system/VirtualServer/plugin/src/lib.rs:295
         #   packages/user/Host/plugin/login/src/lib.rs:36
         #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
@@ -2392,8 +2391,13 @@ psibase_package(
     NAME Minimal
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
+    # NO BILLING SERVICE AND NO WALLET: neither this set nor any package it
+    # names, itself or through what that names, installs VirtualServer,
+    # Tokens or Nft. A chain of this set bills nothing: the transaction
+    # service calls a billing service only where its own row says to, and
+    # nothing here sets that row. A network that bills adds the packages.
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
-                    SetCode Transact VirtualServer BaseNames
+                    SetCode Transact BaseNames
 )
 
 psibase_package(
@@ -2401,7 +2405,12 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
+    # VirtualServer, Tokens, Nft: not of the smallest set, and named here
+    # one by one. Tests of what a launched network adds are still booted
+    # with this set and use them (the wallet's own tests and Relay's use
+    # the account `vserver`). VirtualServer was here through Minimal until
+    # Minimal stopped naming it: this set installs what it did before.
+    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens VirtualServer
 )
 
 psibase_package(

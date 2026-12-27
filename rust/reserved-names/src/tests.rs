@@ -227,6 +227,23 @@ fn names_held_for_an_app_of_a_network_on_top_are_reserved() {
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
 
+/// The names of two services that the smallest set no longer installs and
+/// that code of the base still asks BY NAME: `vserver`, the billing
+/// service (the transaction service, the CPU limit and the Files query
+/// service ask the account of that name), and `tokens`, the wallet (pages
+/// of the base ask it). While the larger sets carry the two packages,
+/// their files seed the tool; these lines hold the names, and the
+/// look-alike of the one that has one, when no package of the tree makes
+/// them. (On a chain without the reserved names the accounts service
+/// gives a name this short to nobody: only it makes one.)
+/// The fault this catches: a line leaving generic-names.txt, or never
+/// entering it.
+#[test]
+fn names_of_services_the_smallest_set_left_out_are_reserved() {
+    let missing = not_reserved_by_the_names_file(&["vserver", "tokens", "t0kens"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
 /// Those of `names` that the tool does not reserve when its only seeds are
 /// the names file of this tree, as the build gives it to the tool.
 fn not_reserved_by_the_names_file<'a>(names: &[&'a str]) -> Vec<&'a str> {
