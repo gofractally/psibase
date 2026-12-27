@@ -4,7 +4,9 @@
 // here: an ordinary transfer from the producer's account to `mining`, sent
 // as the producer's account and signed by the node's vault after one touch
 // of the admin's passkey (the path of open-signup.ts, and the same builder
-// of the page's wasm, `transactions.pay`).
+// of the page's wasm, `transactions.pay`). Its claim names the code that
+// checks the vault's key by the id the node lists for it at this payment
+// (`checker`, handed in by `send`: src/lib/producer-send.ts).
 import { transactions } from "wasm-transpiled";
 
 import { adminGraphql } from "./admin-graphql";
@@ -39,8 +41,8 @@ export const payMinerPot = async (how: AsProducer & { amount: string }): Promise
     const amount = amountUnits(how.amount, pot.precision);
     if (amount <= 0n) throw new Error("Nothing to pay: the amount is zero.");
     const { send, producerKey } = await asProducer(how);
-    await send(`Paying ${how.amount} to the miner's pot`, (at) =>
-        transactions.pay(how.producer, producerKey, MINER, pot.token, amount, "for the miner's pot", at),
+    await send(`Paying ${how.amount} to the miner's pot`, (at, checker) =>
+        transactions.pay(how.producer, producerKey, checker, MINER, pot.token, amount, "for the miner's pot", at),
     );
     how.progress("Done.");
 };

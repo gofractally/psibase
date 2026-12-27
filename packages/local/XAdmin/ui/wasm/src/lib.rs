@@ -352,20 +352,52 @@ fn public_key(pem: String) -> Result<AnyPublicKey, String> {
 /// and the budget 0.
 const LIMIT_TOO_SMALL: &str = "the chain's limit for proofs does not cover one signature";
 
+/// THE ID A CLAIM FOR `key` NAMES, from the bytes the page hands a builder
+/// (world.wit, `key-checker`): the id of the code that checks the key, as
+/// the page read it from the node for this one signing
+/// (doc/consensus/claims-build.md, 3.4). The chain counts a claim for a
+/// key only where its 8 bytes are that id, so nothing else is taken in its
+/// place and nothing is built from it: not bytes that are not 8, not 8
+/// zero bytes (they name no code), and not the number of the key's checker
+/// ACCOUNT, which is what a claim carried before and what the chain
+/// refuses (gofractally/psibase#3412).
+fn checker_of(given: &[u8], key: &AnyPublicKey) -> Result<CodeId, String> {
+    const WHAT: &str = "the id of the code that checks the producer's key";
+    let id: CodeId = given
+        .try_into()
+        .map_err(|_| format!("{WHAT} is {} bytes: an id is 8 bytes", given.len()))?;
+    if id == [0; 8] {
+        return Err(format!("{WHAT} is 8 zero bytes, which name no code"));
+    }
+    // (`key.key` is the claim `AnyPublicKey::from_spki` forms: it names the
+    // default checker account of the key's type.)
+    if id == key.key.service.value.to_le_bytes() {
+        return Err(format!(
+            "{WHAT} is the number of the account {}: a claim names the code, never the account",
+            key.key.service
+        ));
+    }
+    Ok(id)
+}
+
 /// A sequenced transaction of `sender` (the sender of its first action)
 /// with one claim, the sender's key, in the form of
 /// doc/consensus/claims.md (section 2): it names the block the head gives,
 /// its sequence is the head's time in seconds, and its budget for proofs is
 /// the smallest that covers one setup and the check of one signature under
-/// the pair the head gives (never a pair of the page's own).
+/// the pair the head gives (never a pair of the page's own). The claim
+/// names the code that checks the key by its id, `checker`
+/// ([`checker_of`]; formed by the library's `key_claim`, as every signer's
+/// is), and nothing of the id is kept: each building is given its own.
 fn sequenced(
     sender: AccountNumber,
     key: &AnyPublicKey,
-    _checker: &[u8],
+    checker: &[u8],
     actions: Vec<Action>,
     at: &Head,
 ) -> Result<Vec<u8>, String> {
     // (Before a sequence is taken: a transaction that is not built uses none.)
+    let checker = checker_of(checker, key)?;
     let budget = claim_gas::budget(
         claim_gas::Pair {
             limit: at.claim_gas_limit,
@@ -383,7 +415,7 @@ fn sequenced(
             )
         },
         actions,
-        claims: vec![key.key.clone()],
+        claims: vec![key_claim(checker, &key.key.rawData[..])],
     };
     Ok(psio::to_pssz(&transaction))
 }
