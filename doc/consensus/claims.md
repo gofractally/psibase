@@ -5,6 +5,12 @@ set), #3274 (the block id). This text is the bytes. Section 9 says which of it i
 which may still move; `NEXT.md` at the top of the branch says how much of it a node already
 runs.
 
+DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its checker by the WHOLE 32-byte
+hash of its code, where this text says 8 bytes, and the binding of an id (check 7a of
+section 5; native table 31) leaves. It is written out, with its bytes, its tests and the
+order of its build, in `claims-build.md`, "The whole hash". Until it is built this text
+describes what a node runs: every byte below is of the claim by id.
+
 Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
 says otherwise. "PSSZ" is the packed form every record of the chain uses.
 
@@ -1124,12 +1130,13 @@ to the upload that wrote the row; nothing counted at removal.
 (nothing needs it).
 
 **The producers' own signatures** change in three things, written out as step 5 of
-`claims-build.md` and not built. A producer's claim names its checker by `codeId`, which
-must be code the consensus record lists: the code of an account that carries the flag
-`isVerify`. That code accepts only by returning `true` and is run by the rules of code named
-by its id, as the code of a transaction's claim is. And it calls listed code only. The list
-stays in the consensus record, and it is the only verify code a header ever carries. Checks
-of producers' signatures are not metered.
+`claims-build.md` and not built. A producer's claim names its checker by the whole hash of
+its code, which must be code the consensus record lists: the code of an account that
+carries the flag `isVerify`. That code accepts only by returning `true` and is run by the
+rules of code named by its hash, as the code of a transaction's claim is. And it calls
+listed code only. The list stays in the consensus record, and it is the only verify code a
+header ever carries. A check of a producer's signature is counted, under one ceiling that
+is the same on every node; it states no budget, draws on none and is billed to nobody.
 
 ## 10. Vector files
 

@@ -16,7 +16,8 @@ anew). A text a node refuses with is the same text in both nodes.
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
 | 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below). Built in Rust: the engine's count and its vectors, the standard checkers measured under it, the record of the pair (native table 32), what a signer states for a check by each measured verifier and the default pair (provisional defaults from measurement on one machine). Written, not built: the rule of the transaction that changes the pair. To come: the check of a transaction's budget, the node's charges, billing; all of it in C++ |
-| 5 | The producers' list by id; the relay; refusals a signer reads; both nodes in one network | written out ("Step 5", below), with its tests, its open points and its build order. Not built |
+| | The whole hash: a claim names its code by all 32 bytes, in a transaction's claim and in a block's; an action names code by its hash; native table 31 leaves | decided on 27 December 2026; written out ("The whole hash", below, before step 5), with its tests and the order of its build. Not built |
+| 5 | The producers' list by hash; the relay; refusals a signer reads; both nodes in one network | written out ("Step 5", below), read again on the whole hash, with its tests, its open points and its build order. Built: 5a (by id) and 5i. The rest not built |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
 its own tests pass. Until step 4 a node accepts any `claimBudget`; signers state a real one
@@ -172,6 +173,10 @@ every check.
 
 Written out part by part, each before it is built. The first part needs nothing else of the
 step and changes no byte of a transaction.
+
+DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its code by the whole 32-byte
+hash, and 3.1 goes ("The whole hash", before step 5, which says what each part below
+becomes). Until that is built, 3.1 to 3.5 describe the code as it stands.
 
 ### 3.1 The binding of code ids: native table 31
 
@@ -7624,130 +7629,843 @@ step, from this text and the vector files:
   change, as the Rust node program does: that is the rule and no fault of it, and a check
   by `verify-br1` under the rule needs the module built after the change.
 
-## Step 5: the producers' list by id, the relay, what a signer is told
+## The whole hash: a claim names its code by all 32 bytes
+
+DECIDED BY THE OWNER ON 27 DECEMBER 2026, AND NOT BUILT. This is the text it is built from,
+tests first. It stands before step 5 because step 5 is built on it: no part of step 5 is
+built on an 8-byte id, and step 5 was read again against this section (its first lines say
+what that struck). Until this is built, steps 3 and 4 above describe the code as it stands,
+by id; H.6 says what each of their parts becomes. What this section says of the code as it
+stands was read in the tree it stands on; where a statement rests on a search, on the text
+above or on the second reading of step 5, and not on a function's body read for this
+section, it says so.
+
+Why. An id is the first 8 bytes of a hash, and code whose hash begins with 8 GIVEN bytes
+takes about 2^64 tries of SHA-256 to make, divided by the number of codes aimed at (3.1):
+money, and not a wall. Under the binding of 3.1 whoever stores such look-alike code first
+has the id for good, and the chain can never store the code it was made to look like. So a
+given checker could be kept off a chain for the price of the tries and of one code row,
+and two chains could be kept apart for good. With the whole hash there is no id to take.
+Code that answers to a given hash is a second preimage of SHA-256.
+
+THE RULE THAT DECIDES EVERYTHING BELOW: NO PLACE FINDS CODE BY A SHORT NAME. Not a claim,
+not a call, not a row, not a list between two chains. H.5 is where that rule costs
+something, and it is the part to read first.
+
+It lands on `bytemaster/next`, and nothing of it goes to head without the owner's word.
+No chain exists: nothing old is read beside the new, in no place and for no stretch.
+
+### H.1 What changes
+
+| | Today (read) | With this change |
+|---|---|---|
+| The first member of a claim | 8 bytes: a code id in a transaction's claim, an account's number in a producer's | 32 bytes: the hash of the code, in both |
+| A packed claim | `0c000000`, the 8 bytes, `0c000000`, `rawData` | `24000000`, the 32 bytes, `24000000`, `rawData`: 24 bytes more |
+| "No code" | 8 zero bytes | 32 zero bytes |
+| How the node finds the code of a transaction's claim | the id's row of native table 31 gives a hash; then a row of table 3 of that hash | a row of table 3, by the claim's own 32 bytes (H.3) |
+| Two codes under one name | kept apart by table 31: the second is refused for good | cannot be: the name is the hash |
+| Native table 31; check 7a of a code row; their two refusals; the three row checks of a state delta | there | gone (H.4) |
+| How an action names code (the entry of a claim's code, a call by verify code, a service's question, a posted run) | `service` is the code's id as a number | `service` is 0 and the code's hash is the first 32 bytes of the action's data (H.5) |
+| What code named by a claim is told of itself | its id, as the `service` it is entered under | nothing (H.5) |
+| A key stored with its checker (`auth-sig`, `auth-multi`) | 8 bytes beside the key | 32 bytes beside the key |
+| The node's list of key checkers (`GET /common/checkers`) | 16 bytes an entry | 40 bytes an entry |
+| The consensus record, and every header that carries one | claims of 8 bytes; `aggregateFinality` 8 bytes | claims of 32 bytes; `aggregateFinality` 32 bytes |
+| Between two chains | the id on trust, and the hash compared afterwards (5.6 as it stood) | the hash, and nothing beside it (5.6) |
+
+What does not change: what a key signs; the header's 13 bytes; code stored compressed and
+known by the hash of the compressed bytes; the code's row and its checks 1 to 7 and 8; who
+keeps a code's bytes stored (`setcode`'s hold, 3.3); the pair of a key and its checker in an
+auth service; the flag `isVerify` and what it is for; the one profile; every rule of the
+budget (step 4); the node's calls, of which there are 41 before and after. Each rule is
+read with "the code's hash" where it says "the code's id".
+
+### H.2 The claim, in bytes
+
+```
+Claim      = verifier 32 bytes, rawData bytes
+packed     = 24000000 | verifier | 24000000 | rawData
+             36 as a u32: the size of the fixed part (the 32 bytes and one 4-byte offset);
+             the 32 bytes; 36 as a u32: where rawData begins, from the fixed part's start;
+             rawData, to the end
+VerifyArgs = signedHash 32 bytes, claim, proof      packed as before, around the new claim
+```
+
+`verifier` is a `codeHash`: the SHA-256 of the code as it is stored, the compressed bytes
+(`claims.md`, section 5). The packing is the one every record has; nothing in it is new. It
+is INFERRED from the claim as it packs today and from the code row, whose 32-byte member
+packs as its bare bytes; the first vector (H.8, 1) is what fixes it. A transaction with one
+claim is 24 bytes longer, and a consensus record 24 bytes longer for each claim it holds and
+for `aggregateFinality`.
+
+ONE FORM, FOR A TRANSACTION'S CLAIM AND FOR A BLOCK'S. The struct is one, and in both its 32
+bytes are the hash of code, or 32 zero bytes. They are never an account's number, in no
+commit (H.9 says how the build keeps to that).
+
+- **A transaction's claim** holds the hash of code the chain HOLDS: a row of stored code
+  which the chain runs (H.3), under whichever account or none. `rawData` is what is
+  claimed: for a signature, the key.
+- **A block's claim** is a producer's `auth` or its `finality` in a consensus record. It
+  holds the hash of LISTED code: the `codeHash` of an entry of `vmType` 0 of `services` of
+  the same record (5.2). `aggregateFinality` of the record is the bare 32 bytes of such a
+  hash, where it was 8 bytes (read: `rust/psibase/src/block.rs`, an optional account
+  number today).
+- **32 zero bytes name no code.** A producer without a key has such a claim, with the empty
+  proof (`header-v2.md`, L4, which says "names no service" and is read so); a transaction's
+  claim of 32 zero bytes is refused (V1). No rule keeps code from having that hash and none
+  is needed: check 3 of a code row holds `codeHash` to the SHA-256 of the row's code, and
+  bytes that hash to zero are not to be had.
+- **No part of the 32 bytes is a name.** No place compares, stores, sends or looks up a
+  prefix of a hash in place of the hash. A page may SHOW a hash shortened to a person;
+  what a person pastes, a program sends or a row holds is the 32 bytes.
+
+In JSON `verifier` is the 32 bytes as 64 hex digits. THE MEMBER'S NAME: the design's name is
+`verifier`; in the Rust library it is still `service`, typed as an account number (3.2). It
+is renamed `verifier`, in both libraries and in `ClaimKey`, in the landing that widens it:
+every line that reads it changes then anyway, and a member named `service` that holds a hash
+would be read as an account by the next reader. (Ours, and settled here.)
+
+### H.3 How the node finds the code
+
+```
+codeByHashTable = 3          database `native`, objective
+key (37 bytes)  = 0003 | 00 | codeHash (32) | vmType (1) | vmVersion (1)
+                  the table (a u16) and the index, most significant byte first
+```
+
+THE CODE A HASH NAMES is the first row in key order whose key begins with these 36 bytes:
+`0003 | 00 | the hash | 00` (the table, the index, the 32 bytes, `vmType` 0). The key's last
+byte is the version the row was stored under, and it decides nothing (3.2, "One profile").
+Where several rows are there, one hash under several versions, they hold the same bytes,
+because check 3 holds each row's hash to its code. No row: the chain does not hold that
+code. This is V3 as it stands (read: `code_of_id`, `execution_context.rs`), with one
+change: the 32 bytes are given, where they were what table 31 held for 8 given bytes. It is
+read from the state every time, and no value is copied.
+
+ONE LOOKUP, ON THE STATE THE ASKER STANDS ON:
+
+| Who asks | The state |
+|---|---|
+| the check of a transaction's claim, and every code that check calls | the chain's state at the start of the block (3.2) |
+| a service that has code asked, and every code that question calls | the state the service runs on, as it is at the call (3.5) |
+| the check of a producer's claim, and every code that check calls | the auth state (5.2), which holds the code of the list's entries under this same key and no other code |
+
+The check of one claim of a transaction, in this order (3.2's table, read again):
+
+| # | Check | Refused with |
+|---|---|---|
+| V1 | `verifier` is not 32 zero bytes | `a transaction's claim names no code` |
+| V2 | GONE: there is no binding to ask | |
+| V3 | a row of stored code of that hash with `vmType` 0 is there, as above | `the claim names code this chain does not hold` |
+| V4 | the module is loaded, under the limits for proofs | what admission refuses any code with; the tail-call text |
+| V5 | it is run and returns the one byte `01` | the checker's own abort text, or `the claim's code did not accept the proof` |
+
+V1 and V3 are made in every check and by every way into it, as V1 to V3 are today. The
+numbers V3 to V5 are kept, so that what points at them still points.
+
+OWED AT V4, and said by the second reading of step 5: whether code may run is judged before
+it is compiled. What ADMISSION refuses, refuses the claim. A failure of the step that
+compiles what admission took is a failure of the node's own and says nothing of the claim,
+since compilers differ by node and by engine. 4.3 counts both as V4's refusal today (line
+19 of its table: "refused where it is compiled ... or by the compiler"); the sentence is
+written there and in 3.2 with the width landing, and 5.3 has it for a producer's claim (P3).
+
+### H.4 What leaves, and what it takes with it
+
+- **Native table 31, whole** (3.1): `codeIdTable`, `CodeIdRow` and its key; the binding at
+  a code row's put (check 7a of `claims.md`, section 5) and at the first block; "Removing
+  a code row leaves the binding"; the row in a state delta, with its three checks; the row
+  in a snapshot; the line that storage billing counts nothing for it. A node then does not
+  know the table. A service's put there, and a row of it in a state delta, is refused as
+  every table a node does not know is (`Unrecognized key in nativeConstrained`; INFERRED
+  from 3.1's fourth test, which says a node without the table passes it).
+- **Five texts**: `the code's id is zero, which names no code`; `the code's id is bound to
+  other code`; `CodeIdRow has invalid format`; `CodeIdRow has incorrect key`; `CodeIdRow
+  has incorrect codeId`.
+- **In the library** (`rust/psibase/src/claims.rs`, `native_tables.rs`): `CodeId`,
+  `code_id`, `claimed_code_id`, `bind_code_id`, `CodeIdRefusal`, `CodeIdRow`,
+  `code_id_key`, `CODE_ID_TABLE`. `key_claim` stays and takes a hash. **In the node**:
+  `code_of_id` becomes the lookup of H.3; `code_id_of_number` goes (H.5); `bind_code` and
+  its two callers go.
+- **Of the node's shortcut** (3.2; 4.5; read: `claim_memory.rs`, which keeps each called
+  code as its id and the hash the id named): what is kept for a called code is its hash.
+  "HELD IS ASKED, NOT BOUND" has nothing left to tell apart and stays as "held is asked":
+  for each code a run called, whether a row of that hash is there now. The cases of a
+  called id bound to nothing on the block's fork, and of one id naming other code on
+  another fork, are gone: a hash names the same code on every fork.
+- **The vectors.** `code-id.json`: `ids` loses its `codeId` and keeps name, code and hash;
+  `binding` and `table` go; `entry` is written again (H.5). What is left is written as
+  `code-hash.json`, by `claim_vectors.py`, and `code-id.json` is removed (the name is ours).
+  `checkers.json`: 40 bytes an entry. And every file that holds a packed claim, a packed
+  consensus record, or the id of a block after a first block that bound ids, is made again
+  by its own maker (H.10).
+- **What 3.1 gave is given by the hash itself**: no two different codes that a chain ever
+  stored answer to one name. Its paragraph on what it costs to stand in the way goes with
+  it, and so does 3.3's "Not settled for 4" (by the second reading; not read again here).
+
+The first block leaves no row of table 31, so every block id after it is another, as it
+was when the table came (3.1's last paragraph): the captures and reference files that hold
+such ids are made again.
+
+### H.5 A call, and every other action that names code: the 32 bytes ride in the action
+
+THE POINT THAT DECIDES THE REST OF THIS SECTION AND OF STEP 5. The claim is not the only
+place where 8 bytes name code. An action's `sender` and `service` are 64-bit numbers, and
+today a code id rides in `service` in four places (read: `exec_root_called`,
+`exec_verify_call` and `exec_called_action` of `transaction_context.rs`; `call_impl` of
+`native_functions.rs`; `get_code` of `execution_context.rs`; `run_queue.rs`):
+
+1. the action the node enters a claim's code with (`make_verify`: `sender` 0, `service` the
+   id, `verifySys`), which is also what a trace shows and what a token of the node's
+   shortcut is made over;
+2. a call made by verify code: `call` with `service` the callee's id and `sender` its own;
+3. a service's question: `call` with `flags` 3 and `service` the id (3.5);
+4. a posted run in the mode `verify`, whose row holds such an action (the node-local
+   service `x-run` posts them: found by a search, and read in `run_queue.rs` only).
+
+A hash does not fit a number. And 8 bytes cannot be left there: to find code from 8 bytes
+the node needs table 31 again, or a rule that picks one of several stored codes whose
+hashes begin alike, and then whoever makes look-alike code which that rule picks answers
+in place of the code that was meant. Everything struck from 5.6 would come back, one call
+further in.
+
+**Two forms keep to the rule that no code is found by 8 bytes.**
+
+FORM A: THE CALLEE IS AN ACCOUNT, RESOLVED IN THE LIST IN OFFICE. A call by verify code
+keeps `call` as it is, `service` being an account's number; the node finds the entry of
+that account in the consensus record's `services`, which ties it to a whole hash, and runs
+the code of that hash. A transaction's checker may then call listed code only.
+
+FORM B: THE CALL CARRIES THE CALLEE'S 32-BYTE HASH, and the node finds the code by H.3.
+
+What each does:
+
+| | Form A: an account, by the list | Form B: the hash, in the call |
+|---|---|---|
+| New in the node's interface | nothing for a call by verify code. But a SERVICE'S question (3.5) cannot go by account: a key is stored with its checker's code, which need not be what any account holds now. So the 32 bytes must ride in a call in any case | the same carrier, used by verify code too. Nothing more |
+| New in the node | a lookup that no run has today: for each call of a transaction's checker, the status row's record at the start of the block, its list searched by account (in office, and pending where a change is). The listed mode has a code row by account in the auth state (read); a run on the chain's state has nothing like it | none: the lookup of H.3, which the claim's own code is found by |
+| The node's shortcut (3.2, 4.5) | a token commits to what the list said of each called account, and the list changes at block ends: every change of the list makes the tokens of runs that called stand for nothing | a token commits to the hashes called; "held" is asked. Simpler than today |
+| A transaction's checker | calls listed code only. A checker that has a helper of its own needs the helper listed: a change of the consensus record, which waits for the producers (`claims.md`, section 1, says an upload is an ordinary `setCode`: no longer so for such a checker) | calls any code the chain holds, as today |
+| 5.6, the tie between chains | `verify-rly` on B cannot read B's list, so it cannot find B's account for a hash of A's. The claim must carry pairs of B's account and the hash, the chain service must hold each pair to B's list in office, and B must LIST every checker A's producers use: a change of B's consensus for each. A checker stored on B by a third party serves nothing (test 31 of 5.10 falls) | `verify-rly` calls the hash A's record names. What answers on B is code of that hash or nothing. No list, no comparison, no second check |
+| 5h, what a checker calls in its turn | comes back whole, in another dress: a callee is an account's NAME, and a name means what each chain's list says. A checker of A's that calls `helper` reaches, on B, B's account of that name. So every account a checker of A's may call must be listed on B under the same name with the same code, the claim must name them, and the service must compare | struck whole: a callee is a hash wherever the caller runs |
+| `checkers`, the claim's list | stays, as pairs, and is the tie again, with its bound of 16 and the rule that it be exact | no longer a tie. It leaves the claim and the channel's row (5.6) |
+| 5l, a channel follows a new checker | only after B's authority has listed the new checker | follows by itself where B holds the code. No step |
+
+PROPOSED: FORM B, AND THE HASH RIDES IN `call` ITSELF. It is the form with the least new
+surface, for three reasons that the table has. The carrier of 32 bytes is owed to a
+service's question whichever form verify code gets, so form B adds nothing beside it,
+while form A adds a second way of finding code, a new lookup in every run of a
+transaction's checker, and a harder shortcut. Form A puts the names of one chain's
+accounts between two chains, and brings back for accounts every comparison that the hash
+was decided to remove. And form A takes away what the set gave: a checker that anyone
+uploads, with no word of the producers.
+
+**The one rule: an action by hash.** Wherever an action names CODE and not an account:
+
+```
+sender   0, or the caller's own account where a service asks (3.5, as any call)
+service  0
+method   the action of the code
+rawData  the code's hash, 32 bytes | the arguments
+```
+
+The node finds the code by the first 32 bytes of the data (H.3) and hands the code the
+bytes after them: what the code reads as its current action has the arguments as its
+`rawData`, and no hash before them, so a checker unpacks its arguments as it does today.
+The trace keeps the action as it was formed. That is all four places, and one function of
+the node finds the code of all four:
+
+1. **The entry of a claim's code.** `make_verify` forms `sender` 0, `service` 0,
+   `verifySys`, and as data the claim's `verifier` followed by the packed `VerifyArgs`.
+   A trace shows that action, so a trace names the code it ran; a token is made over it.
+   The hash is there twice, before the arguments and in the claim inside them: 32 bytes of
+   a trace, paid so that the entry is found as every other action by hash is.
+2. **A call by verify code** (3.2, "What it may call"): `call` with `flags` 0, `sender` 0,
+   `service` 0, the callee's hash before the arguments. The checks keep their order: the
+   stack and the call depth; the flags; the sender; the count; then the callee found by
+   H.3 (`verify code calls code this chain does not hold`), loaded by V4, run under the
+   same rules. A callee that aborts refuses the claim.
+3. **A service's question** (3.5): `call` with `flags` 3, `service` 0, the hash before the
+   arguments. Every rule of 3.5 stands: where it may be made; new instances for each such
+   call; an abort made by the code is an answer; what the node refuses inside ends the
+   asker's run; counted and held to `limit - setup`; the two counts.
+4. **A posted run in the mode `verify`**: its row's action is an action by hash. (To be
+   read against the row's writers before it is built.)
+
+What follows from it:
+
+- **Code named by its hash is told no name.** `called` is handed `sender` 0 and `service`
+  0, and the export `start` is handed 0, where `service` was the id as a number. A called
+  code no longer learns who called it (it was handed the caller's id as `sender`). A
+  checker that compared a claim's 8 bytes with the number it was entered under stops (the
+  relay's `verify-rly`, 5.6, place 3): the node runs a claim's code only where the claim
+  names its hash. Of the four stored checkers none reads the number it is entered under or
+  a claim's first member (read in their sources). No call is added by which code could
+  ask for its hash.
+- **Two new texts.** A call that must name code and has a `service` other than 0 (any
+  call by verify code; a call with `flags` 3): `a call that names code by its hash has
+  service 0`. Data shorter than 32 bytes in an action by hash: `a call that names code has
+  the code's 32-byte hash before its arguments`. A `sender` other than 0 in a call by
+  verify code is refused in today's words, `service is not authorized to call as another
+  sender`.
+- **The counts** count hashes where they counted ids: the codes of one check (3.2, "The
+  count") and the group of a service that asks (3.5, "The count"). A hash and an
+  account's name are counted apart, as an id and a name are.
+- **The library.** `checker_accepts` takes a hash and forms from that one hash both the
+  claim inside the arguments and the action by hash, as it forms both from one id today
+  (read: `rust/psibase/src/verifier.rs`): the claim the code is shown names the code that
+  is asked. A second function beside it forms a call by verify code. The service library
+  written in C++ has the same two (`checkerAccepts`, written and not built: 3.5).
+
+THE OTHER SPELLING OF FORM B, NOT PROPOSED: a new call of the node, `callCode(code, method,
+args, argsLen, dest, destSize)`, with the hash as a parameter of its own. It reads more
+plainly. It adds a 42nd call to an interface every service is compiled against, in both
+service libraries, in the table of what a module may import, in `host-api.md` and in the
+conformance module; and it leaves the entry and the posted run to name code some other
+way, so there would be two ways where the rule above is one. (Ours to settle. H.11, the
+first point.)
+
+### H.6 What each built part becomes
+
+Each part is written again where it stands, in the landing that changes it. Until then
+it describes the code.
+
+| Part | With this change |
+|---|---|
+| 3.1 The binding | goes whole (H.4) |
+| 3.2 A transaction's claim (the node) | the lookup and the table of H.3; "The id as a number" goes and the action by hash takes its place; the entry, what verify code may call and the count as H.5 has them; the shortcut as H.4 has it; the sentence owed at V4. Everything else stands: the profile, no account, what verify code may ask of the node, what bounds a run |
+| 3.3 The services | every stored id is a stored hash: `AuthKey.verifier` and `PriorOwnerKey.verifier` of `auth-sig` (read: `rust/psibase/src/services/auth_sig.rs`), and what `auth-multi` stores for a member that is a key (not read). `checker_id` gives the hash of the code a checker's account holds; `is_current_checker` compares hashes. The rules (the key and its checker are a pair; how a shared account counts keys; K3; `setcode`'s hold) stand, read by hash. The four checkers are built again: the claim inside their arguments is longer |
+| 3.4 The signers | read hashes where they read ids: `GET /common/checkers` (40 bytes an entry), `ClaimIds`, `key_claim`; the hosts of the browser and of the terminal; the tools; the scripts of the node's tests |
+| 3.5 A service has a claim checked | the action by hash, under `flags` 3 (H.5). The rules stand |
+| 4.1 to 4.9 The budget | no rule moves. The stored checkers are other code after they are built again, so their counts are measured and pinned again, and the four standard needs are made from the new counts by the rule that stands (4.1; `need_by_the_rule`). The node's memory of a run (4.5) holds hashes |
+| `claims.md`; `header-v2.md` | `claims.md`, sections 1, 2 and 5, and every vector's bytes; `header-v2.md` wherever a record is laid out and where L4 and L5 speak of a claim's service: written again with the landing. Until then the first lines of `claims.md` say that this is decided and not built |
+
+### H.7 Every refusal, and its words
+
+STAY, word for word (the bytes they speak of are 32):
+
+| Words | Where |
+|---|---|
+| `a transaction's claim names no code` | V1 |
+| `the claim names code this chain does not hold` | V3 |
+| what admission refuses any code with; `code named by its id has a tail call: it is run by the rules of code version 0, which have none` | V4. "Its id" in the second is read as "its hash"; the words are a vector's (`tail-calls.md`) and are not changed here |
+| the checker's own abort; `the claim's code did not accept the proof` | V5 |
+| `verify code calls code this chain does not hold` | a callee, by H.3 |
+| `service is not authorized to call as another sender` | a call by verify code with a `sender` other than 0 |
+| `Can only change run mode in a transaction` | `flags` 1, 2 or 3 in a call by verify code |
+| `exceeded maximum number of running services`; `service limit exceeded: at most N services in one transaction` | the counts |
+| `a claim that names no service has the empty proof` | a block's claim of 32 zero bytes (L4) |
+| `a producer's claim names a verify service the chain does not have yet`; `a producer's claim names this verify service` | L5, by hash (5.2, 5.3) |
+| the texts of B0 to B4 | the budget |
+
+NEW: `a call that names code by its hash has service 0`; `a call that names code has the
+code's 32-byte hash before its arguments` (H.5). Step 5 has its own new texts (5.3, 5.4).
+
+GONE: the five texts of H.4.
+
+### H.8 Tests, failing first
+
+WHERE: (V) a vector file and its maker; (L) the library, `rust/psibase`; (N) the node's own
+tests; (S) a service's tests, in the node's tests where they run the built modules. Each is
+written before what it tests and seen to fail for the reason given.
+
+1. (V) The makers first, then their files: `signed-transaction.json` with claims of 32
+   bytes (its worked example is 166 bytes where it was 142, and its claim begins
+   `24000000`); `code-hash.json` with the entry of H.5 (`sender` 0, `service` 0, the data
+   beginning with the hash); `checkers.json` at 40 bytes an entry; `candidate-key.json`.
+   Fails first in the library's `claims_vectors`: the library packs 8 bytes.
+2. (L) `a_claim_packs_its_32_bytes`: the packed form of H.2, and back. BYTES OF THE OLD
+   FORM ARE NO CLAIM: a claim packed with a fixed part of 12 is refused where a
+   transaction is read. (How the unpacker treats a fixed part shorter than the struct's
+   was not read. The test says; where it reads such bytes as a claim with a member
+   missing, the strict reader a node reads a transaction with must refuse them.)
+3. (L) `key_claim` forms a claim around a hash; a hash of 32 zero bytes forms the claim
+   that names no code.
+4. (L) `listed_finds_an_entry_by_its_hash` (step 5a, read again): the entry whose hash IS
+   the hash; none for a hash that shares its first 8 bytes, or its first 31, with an
+   entry's; none for 32 zero bytes; none for an entry of another `vmType`.
+5. (N) `a_transactions_claim_is_checked_by_the_code_its_hash_names`: the nine cases of
+   3.2's first test, by hash. Fails first: the node reads 8 bytes. With it THE LOOK-ALIKE:
+   a row of stored code whose hash shares its first 8 bytes with the claim's (written by
+   the node's own hand under a made-up hash, as 3.1's tests made what cannot be made) is
+   not run for the claim, which is refused by V3.
+6. (N) `no_code_is_bound`: after a first block and after a code row's put there is no row
+   under table 31's key; a service's put there, and a state delta's row there, are refused
+   as an unknown table.
+7. (N) `code_named_by_its_hash_is_told_no_name`: `called` and `start` are handed 0; the
+   trace's action has `service` 0 and data that begins with the hash.
+8. (N) `verify_code_calls_code_by_its_hash`: taken, and refused where the callee returns
+   `00`; a hash the chain does not hold; a hash that begins like held code's; a `service`
+   other than 0, and data of 31 bytes, each with its new text; a `sender` other than 0; a
+   code handed its own hash calls it, to the limit of open calls.
+9. (N) `a_service_has_code_asked_by_its_hash`: the fifteen tests of 3.5, by the action by
+   hash; a `service` other than 0 under `flags` 3 is refused with the new text.
+10. (N) The node's shortcut (`nested_check_reuse`, `nested_check_reuse_doors`), by hash:
+    every case that stands, and a called code removed and stored again. The two cases of
+    H.4 are removed, with the fault each was seen to fail for.
+11. (N) A block's claim by hash: the tests of 5.10 that land with the width (H.9).
+12. (N) A state delta and a snapshot of a chain with no table 31: taken; the reference
+    files made again.
+13. (S) `auth-sig` and `auth-multi`: a key is stored with the 32 bytes; a claim counts for
+    it only where all 32 are its checker's; a claim whose hash shares 8 bytes with it
+    does not count.
+14. (S) Each of the four checkers, built again, takes and refuses what it did, by its
+    vectors; `claim_gas_checkers` with the counts measured again, and the four needs made
+    from them.
+15. (S) `GET /common/checkers` answers the bytes of `checkers.json`.
+16. The signers: the library's (`sign_transaction`, `ClaimIds`), the browser's hosts and
+    the terminal's, each against `signed-transaction.json` and `checkers.json`.
+17. The whole test run, with no red entry that this text does not name.
+
+What no test makes: two codes whose hashes share 8 bytes. Where a test needs one, a
+made-up hash is written by the node's own hand, as 3.1's tests did.
+
+### H.9 The order of the build, and no stretch with an account in the 32 bytes
+
+THE QUESTION. The struct is one. A block's claim names a verify service's ACCOUNT today,
+and step 5 moves it to listed code. Widening the struct touches both kinds of claim at
+once. Three ways:
+
+| | Way | For | Against |
+|---|---|---|---|
+| A | The width first, a block's claim holding the account's 8 bytes and 24 zero bytes; then the flip, as a second commit | the first commit is the old rules on a wider member, line for line | the padded form needs a rule of its own for one commit (the 24 bytes are zero, or one account has 2^192 spellings), with its tests; everything that forms a producer's claim is written twice; the node's run of a claim by account is fitted to the wide member in one commit and removed in the next; and a commit exists that must never be a tip anyone builds on |
+| B | Everything in one step: the width and all of step 5c | no in-between | the largest landing of the set grows by all the rules step 5 adds; a reader cannot tell the mechanical lines from the new rules |
+| C | The width gives a block's claim its final bytes and its final lookup at once; the rules step 5 ADDS land after, each by itself | no commit holds an account in the 32 bytes, so nothing has to be kept from a tip or from head; nothing is written twice; what is left for after touches no byte | the width landing carries the part of the flip that reads a block's claim |
+
+RECOMMENDED: C. The reason is in what the width landing must do in any case. It has to
+change every line that reads or forms a block's claim, because the member's type changes
+under it: the node's places (5.2, 5.3), `Producers`, the relay's core, the provers, the
+boot, and everything else that forms a claim (5.5). At almost every one the final line is
+no longer than the padded one: `Consensus::listed` of the hash where the account's number
+was compared; the lookup of H.3 on the auth state, which holds the list's code under that
+key already (read: `copy_code_by_hash`, `header_validation.rs`), where a code row by
+account was read. And the node's entry of a producer's checker becomes the entry of code
+named by its hash, which the same landing builds for a transaction's claim. So under C the
+padded form is never written, and the question of where it may live does not come up.
+
+What the width landing then holds of step 5, and what is left:
+
+- IN THE WIDTH LANDING, because the bytes or the lookup force it: the record's three
+  members; a block's claim found in the list by its hash, its stored code read from the
+  auth state, and its code entered by hash (P0, P1, P2 and the entry of P4 of 5.3), on
+  the listed mode's engines as they are; the claims rule as the library's one function,
+  at the checks that are there today (a header that arrives, the end of a block, the
+  write of the status row); the rule of 5.2 for what a write may do to the list, in its
+  final form, since today's check compares an ACCOUNT with a claim and cannot be kept;
+  `Producers` asking by hash (5.5); a prover that names its key; the boot, and what else
+  forms a producer's claim; and every line of the relay that reads a claim's first member
+  (5.6: places 1 to 3, the call of place 4, `listed` in its core). Tests 1a, 3, 5, 13 to
+  16, 19 to 22, 25 and 26 of 5.10.
+- AFTER IT, each a step of its own that touches no byte of a claim or of a record: what
+  the flip leaves (5c: listed code on the engines that count, under its ceiling; the words
+  and the limits of 5.4; the auth state without its rows by account; the list made in one
+  place; the loaders), the first block (5d), what a signer is told (5e), the relay's
+  answers and its lists (5f, 5g). 5.12 has the rows.
+
+The steps, in order. Rust only. Sizes are estimates from searches and from reading; no
+line was written:
+
+| Step | What | Tests | Size | What it needs |
+|---|---|---|---|---|
+| 5b | A listed checker accepts by `01` only; the tests' verify services return `true` (5.12) | 6 of 5.10 | about 300 lines | nothing of this section. First, so that the width landing does not also change what the tests' checkers return |
+| Ha | `Consensus::listed` takes the whole hash (5a, read again): the argument's type, equality in place of the comparison of a beginning, the same question of a bare list, the test's cases | 4 | about 60 lines | nothing: the function has no caller |
+| Hb | The makers of the vectors, and the files they make without a node | 1 | about 400 lines of makers; the files are made | nothing. From here the library's vector tests are red until Hc |
+| Hc | THE WIDTH, ONE LANDING, WITH THE FLIP IN IT. In this order inside it: the library (the claim, `key_claim`, the record's `aggregateFinality`, the claims rule, the action by hash, what leaves); the node (H.3, H.4, H.5; a block's claim, above); the services and their stored modules, each stored module made by the tree's own command for it; the signers, the testers, the tools and the scripts; then the files a node makes (the record, the reference of a state delta, the peers' messages); the texts (3.1 to 3.5, `claims.md`, `header-v2.md`) | 2, 3, 5 to 17 | about 10,500 lines: about 7,000 for a transaction's claim and what both kinds share, about 3,500 for a block's (5.12). A third of the whole is tests, and about 1,500 lines are these texts (below) | 5b, Ha, Hb. Nothing between its first commit and its last builds a chain: the red entries between them are its own |
+| then | step 5, by 5.12 | | | Hc |
+
+HOW Hc WAS SIZED. By search, 777 lines in 126 files name an id, and 441 lines in 148 files
+read a claim's first member, enter a checker or name `aggregateFinality` (H.10). Each is
+one line to change and brings others with it: a helper, a test's data, a text. By part,
+from those counts and from the files' sizes: the library about 800 lines; the node about
+2,100; the node's tests about 2,700; the Rust services, their plugins and the relay about
+1,700; the browser's hosts and pages about 700; the service library written in C++ and
+the services built from it about 700; the scripts about 300; the texts about 1,500. It
+can be off by a third either way. Beside the lines: 18 stored modules are made again
+(`tools/check-stored-modules.py --list`), and every vector file of H.10.
+
+Hc reaches the SERVICE library written in C++ and the services built from it
+(`libraries/psibase/common` and `service`; `RTransact`, `RAuthSig`, `x-keys`, `x-run`,
+found by the search of H.10): their modules run on this node. They are not the other
+node program, and they move in this landing. (Which of them a chain booted by the node's
+tests carries was not read.)
+
+OWED AFTER IT BY THE NODE PROGRAM WRITTEN IN C++: the claim of 32 bytes in its library,
+and the record around it; the lookup of H.3 for a transaction's claim and for a block's;
+the action by hash, with the value 3 of `flags`; the entry; the vectors of H.8, 1. It
+never had table 31 or check 7a, so those debts fall away. Until it has all of this the
+two node programs make no network together.
+
+WHAT TURNS RED IN THE FULL RUN AT Hc, AND IS THE OTHER HALF'S TO MEND. The second reading
+asked whether an entry of the full run starts the node program written in C++ on the
+packaged Rust `Producers` with a keyed producer. YES, by reading (no entry was run). The
+entries `psinode_test_...` start the target `psinode`, which is that program
+(`programs/psinode/CMakeLists.txt`, `add_psinode_test`), on packages of the build, whose
+`Producers` carries the Rust service (`CMakeLists.txt`, the package `Producers`:
+`PRODUCERS_RUST_WASM`). Three of them set producers with keys, through `regCandidate` and
+`setConsensus` of that service: `psinode_test_snapshot` (`test_snapshot.py`),
+`psinode_test_crash` (`test_crash.py`, keys of a hardware device) and
+`psinode_test_consensus_record` (`test_consensus_record.py`). A fourth,
+`psinode_test_block_signing`, sends a keyed set that `Producers` must refuse. Each forms
+its claim with the checker's ACCOUNT NAME (`psinode.py`, `verifier_for_key_type`;
+`/native/admin/keys` of `x-admin`). With Hc the packaged `Producers` reads 32 bytes and
+asks by hash, and that node program reads 8 and has no action by hash: these entries go
+red and stay red until its half lands. So does every other entry that starts it on the
+build's packages and sends a transaction signed by a key, which 3.5 already says of the
+cases it names. Whether these entries are green today was not determined: nothing was
+run.
+
+### H.10 The files
+
+`git grep -l -w -e CodeId` gives 45 files on this branch (44 on next, and `block.rs` since
+step 5a): they are marked \* below. The wider search that this list is,
+
+    git grep -l -E 'A|B|...'        with these 17 names, joined by `|`:
+    code_id  claimed_code_id  CodeIdRow  CODE_ID_TABLE  codeIdTable  CodeIdRefusal
+    bind_code_id  code_of_id  codeId  CodeId  claimedCodeId  bindCodeId  code-id\.json
+    ClaimIds  claim_ids  claimIds  codeOfId
+
+gives 126: the Rust side, the TypeScript and C++ sides, the vectors and their makers, the
+scripts. Found by the search and not read one by one; a file may hold the word for another
+reason (`packages/deprecated/EthBridge`, `packages/user/Ipfs` and `VirtualServer` were not
+looked at).
+
+- `doc/consensus/` (7): `claims-build.md`, `claims.md`, `state-deltas.md`,
+  `vectors/checkers.json`, `vectors/claim_vectors.py`, `vectors/code-id.json`,
+  `vectors/README.md`
+- `libraries/psibase/` (6): `common/include/psibase/checker.hpp`\*,
+  `common/include/psibase/claims.hpp`\*, `common/tests/claims_vectors.cpp`,
+  `service/src/callInto.cpp`\*, `tester/include/psibase/tester.hpp`\*, `tester/src/tester.cpp`\*
+- `packages/deprecated/EthBridge/` (1): `service/src/tests.rs`
+- `packages/local/XAdmin/` (4): `ui/e2e/production-walk.mjs`, `ui/src/lib/producer-send.ts`,
+  `ui/test/producer-send.test.mjs`, `ui/wasm/src/lib.rs`\*
+- `packages/local/XKeys/` (3): `src/XKeys.cpp`\*, `test/XKeys-test.cpp`\*,
+  `test/XKeysCaller.hpp`\*
+- `packages/psibase_tests/include/` (1): `services/test/CheckerAsker.hpp`\*
+- `packages/psibase_tests/src/` (1): `CheckerAsker.cpp`\*
+- `packages/psibase_tests/test/` (3): `test_checker_accepts.cpp`\*, `test_service_count.cpp`,
+  `test_verifier_keys.cpp`\*
+- `packages/system/AuthRecover/` (2): `plugin/src/claim.rs`\*, `service/src/lib.rs`
+- `packages/system/AuthSig/` (14): `client-plugin/src/lib.rs`, `client-plugin/tests/callers.rs`,
+  `client-plugin/tests/checkers.rs`, `client-plugin/tests/common/mod.rs`,
+  `client-plugin/tests/record.rs`, `client-plugin/tests/status.rs`, `plugin/src/lib.rs`\*,
+  `plugin/src/signer.rs`\*, `plugin/src/status.rs`\*, `plugin/src/types.rs`\*,
+  `service-rs/src/lib.rs`\*, `src/RAuthSig.cpp`\*, `test/src/AuthSig-pql-test.cpp`\*,
+  `test/vectors/record-pql.json`
+- `packages/system/Credentials/` (2): `plugin/src/claim.rs`\*, `service/src/lib.rs`
+- `packages/system/MultiAuth/` (11): `client-plugin/src/lib.rs`,
+  `client-plugin/tests/checkers.rs`, `client-plugin/tests/new_keys.rs`,
+  `client-plugin/tests/reads.rs`, `plugin/src/lib.rs`\*, `plugin/src/logic.rs`\*,
+  `plugin/tests/logic.rs`\*, `query-service/src/lib.rs`, `service/src/lib.rs`,
+  `service/src/tests.rs`, `service/src/tests/queries.rs`
+- `packages/system/SetCode/` (1): `test/RSetCode-test.cpp`
+- `packages/system/Transact/` (3): `plugin/shared/packed_claim.rs`\*, `src/RTransact.cpp`,
+  `test/Transact-test.cpp`\*
+- `packages/system/VerifyFalcon/` (1): `service/src/tests.rs`
+- `packages/system/VerifyMlDsa/` (1): `service/src/tests.rs`
+- `packages/system/VerifyP384/` (1): `service/src/tests.rs`
+- `packages/system/VirtualServer/` (1): `service/src/lib.rs`
+- `packages/user/CommonApi/` (5): `common/packages/common-lib/src/checkers.ts`,
+  `common/packages/common-lib/src/transaction-bytes.ts`,
+  `common/packages/common-lib/test/checkers.test.mjs`,
+  `common/packages/common-lib/test/transaction-bytes.test.mjs`, `test/CommonApi-test.cpp`
+- `packages/user/Invite/` (3): `ui/src/create.test.ts`, `ui/src/create.ts`,
+  `ui/src/new-form.testkit.ts`
+- `packages/user/Ipfs/` (1): `service/src/tests/deploy.rs`
+- `packages/user/Supervisor/` (7): `ui/e2e/client-host.mjs`, `ui/src/host/consent.ts`,
+  `ui/src/host/evidence.test.ts`, `ui/src/host/key-ids.test.ts`, `ui/src/host/key-ids.ts`,
+  `ui/src/plugin/empty-bytes.test.ts`, `ui/src/supervisor.ts`
+- `packages/user/Vault/` (6): `ui/src/passkey/checker-label.test.ts`,
+  `ui/src/passkey/invite.test.ts`, `ui/src/passkey/new-form.testkit.ts`,
+  `ui/src/passkey/signing.test.ts`, `ui/src/passkey/signing.ts`, `ui/src/passkey/signup.test.ts`
+- `programs/psinode/` (4): `tests/psibase.py`, `tests/psinode.py`,
+  `tests/test_psibase_types.py`, `tests/test_signer_claims.py`
+- `rust/clpsi/` (4): `src/checker.rs`, `src/checkers.rs`, `src/driver.rs`,
+  `tests/checkers_command.rs`
+- `rust/node/psinode-native/` (12): `src/block_context.rs`, `src/claim_memory.rs`\*,
+  `src/execution_context.rs`\*, `src/native_functions.rs`, `tests/claim_gas_checkers.rs`,
+  `tests/index_threads.rs`, `tests/native_functions.rs`, `tests/nested_check_reuse.rs`\*,
+  `tests/nested_reuse/mod.rs`, `tests/state_deltas.rs`, `tests/system_services.rs`\*,
+  `tests/tail_calls.rs`
+- `rust/node/psinode/` (1): `tests/consensus_sim/harness.rs`
+- `rust/node/psitest/` (2): `tests/reject_callback.rs`\*, `tests/run_action.rs`
+- `rust/psibase_checker_list/` (2): `src/lib.rs`, `tests/vector.rs`
+- `rust/psibase/` (16): `src/block.rs`\*, `src/checkers.rs`\*, `src/claims.rs`\*,
+  `src/crypto.rs`\*, `src/main.rs`\*, `src/native_tables.rs`\*, `src/rpc.rs`\*,
+  `src/services/auth_sig.rs`\*, `src/tester.rs`\*, `src/verifier.rs`\*, `tests/claim_ids.rs`\*,
+  `tests/claims_vectors.rs`, `tests/id_as_account.rs`, `tests/p384.rs`\*,
+  `tests/sign_for_block.rs`\*, `tests/wif.rs`
+
+`rust/clpsi` is another session's: it is listed so that its owner knows, and no edit of it
+is planned here.
+
+BEYOND THE ID. The type of the claim's first member changes under every file that forms,
+holds or reads a claim, whether or not it names an id. A second search, for the claim's
+type, its member, the checkers' three actions and `aggregateFinality`, gives 245 files
+more. It is wide on purpose and holds files that will not change; the compiler's list, once
+the member is widened, is the true one. By place:
+
+`NEXT.md` 1, `apps` 4, `doc/consensus` 19, `libraries/net` 14, `libraries/psibase` 32,
+`packages/deprecated/EthBridge` 1, `packages/local/XAdmin` 2, `packages/local/XKeys` 2,
+`packages/local/XRun` 1, `packages/local/XSignup` 2, `packages/psibase_tests/include` 3,
+`packages/psibase_tests/src` 4, `packages/psibase_tests/test` 2, `packages/system/AuthRecover`
+1, `packages/system/AuthSig` 1, `packages/system/Credentials` 1, `packages/system/Producers` 5,
+`packages/system/Transact` 5, `packages/system/VerifyBls` 4, `packages/system/VerifyBr1` 2,
+`packages/system/VerifyFalcon` 1, `packages/system/VerifyK1` 3, `packages/system/VerifyMlDsa` 1,
+`packages/system/VerifyP384` 1, `packages/system/VerifyR1` 3, `packages/user/Bridge` 2,
+`packages/user/Escrow` 3, `packages/user/Ex` 19, `packages/user/Explorer` 1,
+`packages/user/Hosts` 2, `packages/user/Invite` 1, `packages/user/Merkle` 1, `packages/user/Psi`
+3, `packages/user/Relay` 7, `packages/user/Supervisor` 3, `packages/user/Tokens` 1,
+`packages/user/UnionVote` 1, `programs/psitest` 2, `programs/snapshot` 2,
+`rust/node/conformance` 2, `rust/node/psinode` 15, `rust/node/psinode-difftest` 6,
+`rust/node/psinode-native` 28, `rust/node/psinode-net` 6, `rust/node/psinode-prover` 9,
+`rust/node/psinode-replay` 1, `rust/node/psitest` 1, `rust/psibase` 13, `tools` 1
+
+THE VECTOR FILES AND THEIR MAKERS. Made without a node, by `claim_vectors.py`:
+`signed-transaction.json`, `code-id.json` (to be `code-hash.json`), and `checkers.json`
+(INFERRED from that program's functions; its list of files was not read). Holding a claim
+or a record and made by a test of a node or of a library when it is told to write (the
+`PSIBASE_WRITE_...` variables; 39 files of the tree name one): `candidate-key.json`,
+`claim-without-service.json`, `consensus-change.json`, `consensus-finality.json`,
+`consensus-record.bin` and `.json`, `block-header-v2.json`, `peer-messages.json`,
+`delta-attest.json`, `delta-attest-rules.json` (with `delta-attest-rules.py`),
+`state-delta-reference.json`. Which of them hold a claim's bytes and which only a block
+id that moves was not read: each maker is run, and what differs is read before it is
+stored. `vectors/README.md` names the reader of each on both sides.
+
+### H.11 Open points
+
+OURS, AND SETTLED HERE (each can be reopened by whoever builds it, with a reason). The
+first is the one to read before the rest is taken:
+
+1. **How an action names code.** SETTLED: form B of H.5, the hash in the action's data,
+   in `call` itself: one rule for the entry, a call by verify code, a service's question
+   and a posted run. Not taken: an account resolved in the list in office (form A); a new
+   call of the node. It is a hard-fork change of what `call` means for verify code and
+   under `flags` 3, and it is the one point of this section that changes how a service is
+   written, so it is said to the owner with the rest.
+2. The order, and no padded form. SETTLED: C of H.9.
+3. The member's name. SETTLED: `verifier`, renamed in the width landing (H.2).
+4. What code named by its hash is told of itself. SETTLED: nothing. The other way hands
+   it the first 8 bytes of its hash as a number, for a log; that is a number that looks
+   like a name, which is what this change takes away.
+5. The vector file's name. SETTLED: `code-hash.json` (H.4).
+6. A posted run in the mode `verify`. PROPOSED in H.5; to be read against the row's
+   writers before it is built.
+7. Bytes of the old form. SETTLED: no claim; test 2 of H.8 says how the unpacker is held
+   to it.
+8. The compile step at V4 (H.3). SETTLED as the second reading has it: admission refuses a
+   claim, a compiler's failure is the node's own. It changes what 4.3 counts as a refusal
+   of V4, which is built: written and built with Hc.
+9. `psibase code-id`, the tool's command that prints an id (`rust/psibase/src/main.rs`).
+   SETTLED: it prints the whole hash, under the name `code-hash`.
+
+## Step 5: the producers' list by hash, the relay, what a signer is told
 
 NOT BUILT, but for the steps that 5.12 marks BUILT. This is the text the step is built
 from, tests first: the rules (5.2 to 5.8), what moves in `claims.md` (5.9), the tests that
 fail first (5.10), the open points (5.11), and the order of the build with what the node
 program written in C++ owes after each step (5.12). It is built in Rust and waits for
-nothing on the other side. What it says of the
-code as it stands was read in the tree this set stands on; where a statement rests on a
-search, or on this text, and not on a function's body, it says NOT READ or INFERRED.
+nothing on the other side.
 
-Why it is needed. Since step 3 the 8 bytes of a claim are a code id in a TRANSACTION'S
-claim and still an account's number in a PRODUCER'S claim. The relay's checker is verify
-code: it can look up no account, so it can have a signature of another chain's producers
-checked only by code which that chain's record names by id. Until a producer's claim
-names its checker by id, no message crosses between two chains, and two entries of the
-full test run stay red by plan (3.3, "The relay, with step 5").
+READ AGAIN ON THE WHOLE HASH. This step was written by id and read a second time against
+the code. Then it was decided that a claim names its code by all 32 bytes ("The whole
+hash", above), and the step was read again, against that section and against what the
+second reading found. The section numbers are kept. The numbers of the tests of 5.10 are
+kept: a struck test keeps its number and the word STRUCK, and a new one has a letter. What
+it says of the code as it stands was read in the tree this set stands on. Where a
+statement rests on a search, or on this text, and not on a function's body, it says NOT
+READ or INFERRED; where it rests on the second reading and was not read again for this
+text, it says (second reading).
 
-ON THE RELAY ACROSS CHAINS THE FIRST ANSWER IS BUILT: the whole 32-byte hash is the tie
-between chains (5.6). The owner has not answered that ask; by his standing rule the
-recommendation is built until he says otherwise. 5.11 has the one thing found since the
-ask was written that he should have before him when he answers.
+STRUCK, because it was there only while 8 bytes could name two codes:
+
+- the binding of an id, wherever the step leaned on one: in the auth state (5.2), as the
+  ground of P1 (5.3), in C1 (5.4), in the relay's tie (5.6);
+- "one id names one code in a list" (5.2), with its check of a record that comes in a
+  header;
+- T2, the relay's second check, and "why asking after the proof was run is enough" (5.6);
+- "what a checker calls in its turn", and step 5h whole (5.6, 5.12);
+- the open point for the owner about a chain shut out by one stored module, and point 14
+  (5.11);
+- tests 2, 4, 30, 36a and 36b, and the clauses of tests 1, 5, 11, 20, 25 and 33 that spoke
+  of a binding or of an account's number taken for an id (5.10).
+
+GONE WITH IT, because it was kept only so that the second check covered every signature
+(5.6 says why of each): `checkers` in the relay's claim and in a channel's row; the text `a
+signature of the proof is checked by code the claim does not name`, and test 27; the rule
+of a change of the sending chain's producers, `register the chain again`, and test 28; T1
+as the chain service's question, and test 33; step 5l as a step; place 3 of the relay.
+
+MENDED AFTER THE SECOND READING, each where it stands: what a write may do to the list,
+one rule stated by its result (5.2); the list made in one place (5.2); the ground of P1,
+the compile step, the engines and the ceiling of a listed run, the limit of open calls
+(5.3, 5.4); the loaders of a snapshot (5.3); the boot, and what a prover's claim names
+(5.5); a record and a checker that the sending chain has left (5.6, open); the block in a
+refusal, as bytes (5.8); the tests that could not fail, and the rules that had none
+(5.10); the sizes (5.12).
+
+Why it is needed. Since step 3 the first member of a claim names CODE in a transaction's
+claim and still an ACCOUNT in a producer's claim. The relay's checker is verify code: it
+can look up no account, so it can have a signature of another chain's producers checked
+only by code which that chain's record names as code. Until a producer's claim names its
+checker's code, no message crosses between two chains, and two entries of the full test
+run stay red by plan (3.3, "The relay, with step 5").
+
+ON THE RELAY ACROSS CHAINS: the tie between two chains is that two hashes are equal, and
+the call makes it (5.6). The decision of 27 December answers the ask that stood open here.
 
 ### 5.1 What changes
 
 | | Today (read) | With this step |
 |---|---|---|
-| The 8 bytes of a producer's claim | the number of an account that carries the flag `isVerify` | the id of listed code (5.2) |
-| How the node finds that code | a code row by account in the auth state, whose flag is asked | a binding of the id in the auth state, then the stored code: the lookup of a transaction's claim, on another state |
+| The first member of a producer's claim | the number of an account that carries the flag `isVerify`, 8 bytes | the hash of listed code (5.2), 32 bytes. The bytes and the lookup land with the width (H.9); the rules of listed code after it (5.12) |
+| How the node finds that code | a code row by account in the auth state, whose flag is asked | the record's list is asked for the hash; then the stored code of that hash in the auth state: the lookup of a transaction's claim (H.3), on another state |
 | How that code accepts | anything it returns without an abort | the one byte `01`, as the code of a transaction's claim (V5) |
-| By which rules it runs | those of the version its row was stored under; a tail call is refused | those of code named by its id (3.2) |
-| What it may call | an account the auth state has | listed code, by id (5.4) |
-| Counted and billed | no | no |
-| `Producers` proves a candidate's key by | the account the claim names, whose flag it asks | the id the claim names, which the list must have (5.5) |
-| The relay's claim names | the account `verify-rly` | the id of the code that account holds on the receiving chain (5.6) |
-| The checkers of a sending chain's producers | account and hash, compared with the receiving chain's own list | the whole hash, compared with what the receiving chain has bound the id to (5.6) |
+| By which rules it runs | those of the version its row was stored under; a tail call is refused | those of code named by its hash (3.2), on the engines that count (5.3) |
+| What it may call | an account the auth state has | listed code, by hash (5.4) |
+| Counted and billed | not counted; not billed | counted, under one fixed ceiling; held to no budget; billed to nobody (5.3) |
+| `Producers` proves a candidate's key by | the account the claim names, whose flag it asks | the hash the claim names, which the list must have (5.5) |
+| The relay's claim names | the account `verify-rly` | the hash of the code that account holds on the receiving chain (5.6) |
+| The checkers of a sending chain's producers | account and hash, compared with the receiving chain's own list | the hash in the sending chain's record, by which the relay's checker calls. Nothing is compared (5.6) |
 | The need of a relay proof | one figure by count | a function of the proof's shape; proposed, and waiting for measurements (5.7) |
-| A refusal names the block the node used | no (`claims.md`, section 4, says it does) | where a claim's code does not accept (5.8) |
+| A refusal names the block the node used | no (`claims.md`, section 4, says it does) | where a claim's code does not accept: as bytes, beside the refusal's cause (5.8) |
 
 ### 5.2 The list
 
-**Listed code** is code whose whole hash stands in `services` of a consensus record, in an
-entry of `vmType` 0. The id of an entry is the first 8 bytes of its `codeHash` (`code_id`).
-Nothing else makes code listed: not being stored, not being bound in table 31, not being
-held by an account that some key's record names.
+**Listed code** is code whose hash stands in `services` of a consensus record, in an entry
+of `vmType` 0. Nothing else makes code listed: not being stored, not being held by an
+account that some key's record names.
 
-No byte of the record changes. `Consensus` keeps its four members; an entry of `services`
-stays `{codeNum, codeHash, vmType, vmVersion}`. The three places that hold 8 bytes naming
-a checker hold a code id where they held an account's number: the `service` of a
-producer's `auth`, the `service` of its `finality`, and `aggregateFinality`. As in a
-transaction's claim, the id is the 8 bytes as they are, the number's lowest byte first
-(3.2). Eight zero bytes name no code (`header-v2.md`, L4).
+**The record's bytes change.** `Consensus` keeps its four members, and an entry of
+`services` stays `{codeNum, codeHash, vmType, vmVersion}`. Three places of a record named
+a checker by an account's 8 bytes and name it by its code's 32: the first member of a
+producer's `auth`, the first member of its `finality`, and `aggregateFinality`. A record
+is 24 bytes longer for each of them it holds; every header that carries a record changes
+with it; and `header-v2.md` moves wherever it lays a record out (H.2, H.6). 32 zero bytes
+name no code (`header-v2.md`, L4).
 
 Where the list lives, and who writes it. None of this moves:
 
 - in the status row, as `consensus.current.services` and, while a change is pending, the
   pending record's. A header's `consensusState` is the hash of the status row's
   `consensus`; a header that changes a record carries the new one in `newConsensus` and
-  the code new to the list in `authCode` (`header-v2.md`);
+  code of the new list in `authCode` (`header-v2.md`);
 - THE NODE ALONE WRITES IT, at the end of a block (`update_auth_services`,
   `rust/node/psinode-native/src/block_context.rs`): one entry for each account whose code
-  row carries the flag `isVerify` and whose code is stored, with that code's hash. A
+  row carries the flag `isVerify` and whose code is stored, with that code's hash. It is
+  written where no change is pending and in the first block, from the accounts the block
+  touched; the first block after a change ends reads every code row (second reading). A
   service's write of the status row cannot change the services side
   (`verify_status_change`, `native_functions.rs`);
 - which accounts carry the flag is the chain's authority's: the first block, and
-  `setcode`'s action for flags (3.3; NOT READ in `setcode`);
+  `setcode`'s `setFlags`, which takes the sender only where it is `setcode` itself and
+  aborts while a change is pending (second reading). "The chain's authority decides what
+  is listed" therefore reads: whoever may act as `setcode`, and any privileged writer of a
+  code row. Who holds that account's authority was not read;
 - a node keeps the list's code in a small state of its own, the auth state, advanced by
   `newConsensus` and `authCode` (`header_validation.rs`, `copy_services` and
-  `update_services`). A producer's signature is checked against the auth state and
-  nothing else.
+  `update_services`). A node that runs blocks also makes it from the state's rows when the
+  record changes (second reading). A producer's signature is checked against the auth
+  state and nothing else.
 
-What changes is how an entry is found. ONE FUNCTION OF THE LIBRARY ANSWERS IT, for the
-node, for `Producers`, and for the relay, which reads another chain's record:
+THE LIST IS MADE IN ONE PLACE. Today it is made in two, and they differ (second reading):
+the end of a block lists a flagged account only where its code is stored, and the loader
+of a snapshot file lists every flagged row (`get_auth_services`,
+`rust/node/psinode/src/load_snapshot.rs`). One function makes the list, by the block's
+rule, and both call it (5c).
 
-    Consensus::listed(id)   the entry of vmType 0 whose codeHash begins with id, if any
+How an entry is found, and what a record's claims must name. TWO FUNCTIONS OF THE LIBRARY
+ANSWER IT, for the node, for `Producers`, and for the relay, which reads another chain's
+record. They live with the record (`rust/psibase/src/block.rs`):
 
-It lives with the record (`rust/psibase/src/block.rs`) and answers none for 8 zero bytes.
-Today four places compare `codeNum` with a claim's 8 bytes, each for itself: `check_claims`
-(`header_validation.rs`), and in the relay's core `commits_of`, `key_services` and one
-line of `check_change`. Each of them calls the function instead.
+    Consensus::listed(hash)          the entry of vmType 0 whose codeHash is the hash, if
+                                     any; none for 32 zero bytes
+    Consensus::claims_are_listed()   THE CLAIMS RULE: every producer's auth, every
+                                     producer's finality and aggregateFinality names an
+                                     entry by listed, or names no code
 
-**One id names one code in a list.** On a chain this holds by table 31: code whose id is
-bound to other code cannot be stored (3.1), so two accounts cannot hold two codes of one
-id. A record that comes in a header is held to it by itself, since the node that reads it
-may have no table 31 of that chain: a record with two entries of `vmType` 0 whose hashes
-differ and begin with the same 8 bytes is refused where a change of consensus is checked
-(`check_consensus_change`), in the binding's own words, `the code's id is bound to other
-code`. Two entries with one hash (two accounts that hold the same code) are one code.
+The first is built by id (5a) and is restated with the width (Ha of H.9): all 32 bytes
+are compared, where a beginning was. It is asked of a LIST as well as of a record, since
+the auth state keeps the list beside its code (`BlockAuthState.services`, `fork_db.rs`;
+read) and P1 of 5.3 asks there. The second is written twice today, each time comparing
+`codeNum` with a claim: in the node (`check_claims`, `header_validation.rs`) and in
+`Producers` (`check_change` of the service; read). Both call the library's, and the rule
+is in neither. Three more places compare `codeNum` with a claim, in the relay's core:
+`commits_of`, `key_services` and one line of `check_change`. Each calls `listed`. (Five
+places and not four; and the relay's chain service compares two LISTS by account, in
+`require_verifiers`, which goes: 5.6.)
 
-**The auth state holds bindings, not accounts.** Today it holds, for each entry, a code
-row by ACCOUNT with the flag (`write_code`), the stored code by hash (`copy_code_by_hash`)
-and the limits for proofs. With this step it holds for each entry a BINDING, a row of the
-form of table 31 (the id to the whole hash), the stored code, and the limits. The code
-rows by account go: nothing in that state is looked up by account any more. So the lookup
-a transaction's claim has (`code_of_id`, `execution_context.rs`: the binding, then the
-stored code of that hash with `vmType` 0) is the lookup of a producer's claim too, read
-from the auth state, where it finds listed code and only listed code. THE RULE IS NOT
-WRITTEN A SECOND TIME. The auth state is each node program's own and is in no hash: the
-node program written in C++ owes the behaviour, not these rows.
+Two entries with one hash, two accounts that hold the same code, are one code: `listed`
+gives the first of them, and nothing reads which.
 
-**An id that a producer's claim names stays listed.** `header-v2.md`, L5, has the rule by
-account: the flag is not taken from an account, and its code row is not removed, while a
-claim of the consensus in office or of the pending one names it (`check_no_claim_names`,
-refused with `a producer's claim names this verify service`). By id a third write takes
-an id out of the list: REPLACING the code of a flagged account. Today that write is asked
-nothing (read: the check is called where the flag goes and where the row goes, and
-nowhere else), and by account it changed the producers' checker under their claims. With
-this step the three writes are asked one question, by id. The write is refused, in the
-same words, where a claim in office or pending names the id of the code the account holds
-BEFORE the write and no other flagged account holds code of that hash.
+**The auth state holds the list's code, and no account.** Today it holds, for each entry,
+a code row by ACCOUNT with the flag (`write_code`), the stored code by hash
+(`copy_code_by_hash`) and the limits for proofs. With this step a producer's claim is
+found by its hash among the stored code (H.3), which is the lookup of a transaction's
+claim read from the auth state, where it finds listed code and only listed code. THE
+LOOKUP IS NOT WRITTEN A SECOND TIME. The code rows by account lose their one reader, the
+listed mode's lookup, and go (5c; that nothing else reads them is INFERRED, and is asked
+by a search before they are removed). What the auth state holds for a hash stays while ANY
+entry of the list has that hash, and goes when the LAST such entry leaves: the code is
+kept by the set of the list's code keys already (`update_services`; read). The auth state
+is each node program's own and is in no hash: the node program written in C++ owes the
+behaviour, not these rows.
+
+**The code under a producer's claim stays.** `header-v2.md`, L5, has this rule by account,
+for two writes. It is ONE RULE, STATED BY ITS RESULT. After every write a service makes,
+this is true of each record the status row holds, the one in office and, where a change is
+pending, the pending one:
+
+    every hash that a claim of the record names is HELD BY AN ENTRY of that record's list:
+    an entry of the record's own `services` has that hash; the code row of that entry's
+    account, as the write leaves it, carries the flag `isVerify`, that hash and vmType 0;
+    and a row of stored code of that hash with vmType 0 is there (H.3)
+
+A write that would leave it false is refused. The node asks it at every write that can
+make it false: a put of a code row (the flag taken off, the code replaced, `vmType`
+changed), the removal of a code row, the removal of a row of stored code, and a service's
+write of the status row with a new set's claims. No list of writes is the rule: a write
+not named here that could make the sentence false is held to it as well. Refused at a
+write of code with `a producer's claim names this verify service`, and at the write of the
+status row with `a producer's claim names a verify service the chain does not have yet`.
+The sentence is true of a chain from its first block, whose record is held to the claims
+rule and whose list is made from the rows (below), so the rule never refuses a write for
+what an earlier write left.
+
+WHICH ENTRIES, AND READ WHEN. The entries are those of the record's own list, as the
+status row has it at the write: not every flagged row of the state. The list is written at
+a block's end, so an account flagged earlier in the same block is no entry yet. The rows
+are read as the write leaves them: not as they were when the block began, and not by the
+list's `codeHash` alone, which shows an account's old code until the block ends. Two
+cases need both halves, and both are in test 13:
+
+- the list has (X, H) and a claim names H. In one block Y is flagged with code H, and
+  then X's code is replaced. REFUSED: Y is no entry of the list in office;
+- X and Y are both listed with H. X's code is replaced: TAKEN, since Y's row holds H. Then
+  Y's flag goes: REFUSED, though the list shows X with H until the block ends.
+
+Today the node asks by ACCOUNT, where the flag goes and where the row goes, and nowhere
+else (`check_no_claim_names`; read). Replacing a flagged account's code is asked nothing,
+and by account it changed the producers' checker under their claims. Removing stored code
+and changing `vmType` are asked nothing either; only `setcode`, a caller, keeps them from
+happening (second reading). Such a write is taken today and the block is lost at its end;
+with a change pending, every block after the change ends is lost until the code is put
+back (second reading). The rule refuses the write itself.
 
 So the code that checks the producers' signatures is replaced in three steps, by the
 chain's authority and its producers, and never under a claim: a second account is flagged
-with the new code; the producers register their keys again with claims that name the new
-id (5.5) and are set; once that change is in office, the old account's code may change or
-lose its flag. (5.11, point 2, has the other way and why it is not taken.)
+with the new code, and is an entry from that block's end; the producers register their
+keys again with claims that name the new hash (5.5) and are set; once that change is in
+office, the old account's code may change or lose its flag. (5.11, point 2, has the other
+way and why it is not taken.)
 
 **The first block is held to the claims rule.** Today `check_consensus_change` asks
 nothing of a change from a consensus with no producers (read), so a first block whose
 producers' claims name code its own list lacks makes a chain whose second block nobody
-can sign. With this step the first block's record is asked the one thing that needs no
-consensus before it: every claim names listed code, or none. It is not asked "a change
-changes one thing"; it writes both sides. Refused in the rule's words, `a producer's claim
-names a verify service the chain does not have yet`. (INFERRED to change nothing for the
-chains the tree boots; the boot was NOT READ, and test 17 of 5.10 is what shows it.)
+can sign. With this step the first block's record is asked `claims_are_listed`, the one
+thing that needs no consensus before it. It is not asked "a change changes one thing"; it
+writes both sides. Refused in the rule's words, `a producer's claim names a verify service
+the chain does not have yet`. The boot is what forms the first producers' claims, and it
+moves with the bytes (5.5).
 
 ### 5.3 A producer's claim: the check, and when
 
@@ -7761,253 +8479,299 @@ were read in `fork_db.rs` only):
 | a block | `validate_block_signature` (`fork_db.rs`, four callers), with the auth state the block before left |
 | the commit of a set of state deltas | `validate_delta_commit_signature` (`fork_db.rs`, three callers) |
 | a signature a `BlockConfirm` carries | `verify_revision` (`fork_db.rs`), from `psinode`'s `bft.rs` |
+| the signed messages between producers | `verify_block`, `verify_at_head` and the state signature (`fork_db.rs`; second reading; `header-v2.md`, L4, lists them) |
 | a snapshot's state; the proof of a state delta | `verify_revision`, from `fork_db_snapshot.rs` and from `psinode`'s `snapshot.rs` and `delta_proof.rs`; the loader of a snapshot file (`load_snapshot.rs`) |
 
 The check, in this order, the first that fails refusing the signature:
 
 | # | Check | Refused with |
 |---|---|---|
-| P0 | the claim names no code (8 zero bytes): the proof is empty, and nothing is run. Unchanged | `a claim that names no service has the empty proof` |
-| P1 | the id is bound in the auth state: the code is listed | `a producer's claim names code the consensus does not list` |
-| P2 | the code of that hash is stored in the auth state | a failure of the node's own, and none of the signature: the auth state is made from headers that carried the code |
-| P3 | the module is loaded as V4 has it, under the limits for proofs the consensus announces, and judged by the rules of code named by its id | what loading any code is refused with; the tail-call text of 3.2 |
-| P4 | it is run as 3.2 runs a claim's code (sender 0, `service` the id, the action `verifySys`, the strict profile) and returns the one byte `01` | the checker's own abort text, or `the claim's code did not accept the proof` |
+| P0 | the claim names no code (32 zero bytes): the proof is empty, and nothing is run. Unchanged | `a claim that names no service has the empty proof` |
+| P1 | THE LIST HAS THE HASH: `listed` of the list that goes with the auth state the signature is checked on (`BlockAuthState.services`) | `a producer's claim names code the consensus does not list` |
+| P2 | a row of stored code of that hash is in the auth state (H.3) | a failure of the node's own, and none of the signature: the auth state is made from headers that carried the code |
+| P3 | the module is admitted as V4 has it, under the limits for proofs the consensus announces and by the rules of code named by its hash | what ADMISSION refuses any code with; the tail-call text of 3.2. A failure where what admission took is compiled is a failure of the node's own, and none of the signature |
+| P4 | it is run as H.5 enters code named by its hash (sender 0, `service` 0, the action `verifySys`, the strict profile), under the ceiling below, and returns the one byte `01` | the checker's own abort text; `the claim's code did not accept the proof`; `a producer's check is over the ceiling of a listed run` |
+
+P1 ASKS THE RECORD, NOT THE STORE. With no binding to ask, "this code is not listed" and
+"this node lost the code" would look alike if P1 were a lookup of stored code. So P1 is
+`listed`, asked of the list, and P2 alone is the store's: the first refuses a signature
+and the second is the node's own fault.
+
+THE COMPILE STEP REFUSES NO SIGNATURE (P3). Whether code may run is judged before it is
+compiled: what admission refuses (4.3, lines 16 to 18a of its table) refuses the
+signature. A failure at the step that compiles what admission took (line 19) is a failure
+of the node's own and none of the signature, as P2 says of missing code. Compilers differ
+by node program and by engine, and two honest nodes must not judge one block differently.
+C2 of 5.4 follows it, and H.3 owes the same sentence at V4.
+
+THE ENGINES, AND THE CEILING (P3, P4). Listed code runs on the engines that count a
+claim's gas: one admission and one set of engines for all code named by its hash. Today
+the admission of a claim's code is asked only where those engines admit a module, and a
+listed checker is not held to it: a float in listed code is taken (second reading). On
+those engines a run has the gas it was given and no other, and a run given none ends at
+once (4.4; read: `vm_engine.rs`, `execution_context.rs`). So a listed run is GIVEN gas: one
+number, the same in both node programs, which no chain's record changes:
+
+    the ceiling of a listed run = 68,719,476,736 units (2^36)
+
+That is 16 times what one transaction can state under the default pair, and about 79
+times the count of the largest standard check (`verify-bls`, 866,949,969). It is counted
+by 4.1's table and by nothing else: no `setup` is drawn for the code or for a code it
+calls, and no page has a price. A run over it refuses the signature, at the same unit on
+every node, with `a producer's check is over the ceiling of a listed run`. THE NUMBER IS
+PROPOSED (5.11, 15): how long a run to the ceiling takes was not measured. It is a
+constant of the node programs and not the chain's pair, because a node that has headers
+and no state has no pair: the auth state carries the limits for proofs and nothing of
+native table 32.
 
 WHAT IS NEW AGAINST TODAY (read in `transaction_context.rs` and `execution_context.rs`).
-The lookup is by id and not by account, so the words `service account <name> cannot be
+The lookup is by hash and not by account, so the words `service account <name> cannot be
 used in verify mode` go. A listed checker accepts only by returning `01`, where today
-anything it returns without an abort accepts. And it is run by the rules of code named by
-its id, whatever version its row was stored under. (A tail call is refused in the listed
-mode today. Whether listed code is held today to the whole rule of what code named by its
-id may hold was NOT READ; after this step there is one admission for both.)
+anything it returns without an abort accepts. It is run by the rules of code named by its
+hash, whatever version its row was stored under. And its run is counted, where today
+nothing counts it.
 
-WHAT STAYS DIFFERENT FROM A TRANSACTION'S CLAIM, and nothing else does. The lookup reads
-the auth state and not the chain's. And the run is held to no budget, draws no `setup`,
-and is billed to nobody (`claims.md`, section 9: checks of producers' signatures are not
-metered). What bounds it is the limits for proofs, and the chain's authority, which
-decides what is listed.
+WHAT STAYS DIFFERENT FROM A TRANSACTION'S CLAIM. Three things, and no fourth:
 
-P1 cannot fail on a chain whose records passed the rules below. It is the node's guard,
-and what a node says of a signature under a claim that is no producer's.
+- the lookup reads the auth state and not the chain's;
+- the run is held to no stated budget, draws no `setup` and no page's price, and is
+  billed to nobody (`claims.md`, section 9). What bounds it is the ceiling, the limits for
+  proofs, and the chain's authority, which decides what is listed;
+- THE LIMIT OF OPEN CALLS IS THE CONSTANT 14, not the chain's. A run takes the limit from
+  a row of the database it runs on, and the default where the row is absent
+  (`transaction_context.rs`; second reading). The auth state has no such row, so a listed
+  run has `ConfigRow::CALL_DEPTH_CEILING`, 14 (`rust/psibase/src/native_tables.rs`), in the
+  words `call depth exceeded: at most 14 nested calls`. A transaction's claim runs on the
+  chain's state and takes the chain's row, 8 to 14. Both node programs must judge a
+  checker 14 calls deep alike.
 
-WHEN A CLAIM IS HELD TO THE LIST. The rule is L5 of `header-v2.md`, read by id: every
-claim of a consensus record names listed code (`Consensus::listed`) or none.
+"LISTED" IS NOT "CAN CHECK A BLOCK". P1 cannot fail on a chain whose records passed the
+rules below; it is the node's guard, and what a node says of a signature under a claim
+that is no producer's. P3 and P4 CAN fail on such a chain. Through `Producers` every key
+of a set was proven once by running its checker (5.5), but the first block's producers
+are taken as they are given, and a privileged write of the status row runs nothing
+(second reading). A record may name listed code that cannot be admitted, or that never
+answers `01`: its producers sign nothing any node takes.
+
+WHEN A CLAIM IS HELD TO THE LIST. The rule is L5 of `header-v2.md`, read by hash: every
+claim of a consensus record names listed code or none (`claims_are_listed`, 5.2).
 
 | When | Where | What is asked | Refused with |
 |---|---|---|---|
-| a candidate registers a key | `Producers` (5.5) | the id is listed in the record the next change will carry; the key is proven by that code | 5.5's texts |
-| a change of the producer set is written | the node, at a service's write of the status row (`verify_status_change`) | as today: the consensus in office is not written, no change is pending, the services side is not changed. BY ID: every claim of the new set names an entry of the list, and an account that carries the flag still holds that entry's code | today's texts; `a producer's claim names a verify service the chain does not have yet` |
-| a flagged account's code row is written | the node (5.2) | no claim in office or pending names the id of its code, or another flagged account holds that code | `a producer's claim names this verify service` |
+| a candidate registers a key | `Producers` (5.5) | the hash is listed in the record the next change will carry; the key is proven by that code | 5.5's texts |
+| a change of the producer set is written | the node, at a service's write of the status row (`verify_status_change`) | as today: the consensus in office is not written, no change is pending, the services side is not changed. And the rule of 5.2, of the record that is written | today's texts; `a producer's claim names a verify service the chain does not have yet` |
+| a code row or a row of stored code is written or removed | the node (5.2) | the rule of 5.2, of each record the status row holds | `a producer's claim names this verify service` |
 | a block ends | the node (`write_revision`, `block_context.rs`) | the list is written again from the flagged accounts; where a change began, `check_consensus_change` | the texts of L5 and L6 |
-| the first block ends | the same place | 5.2: every claim names listed code or none | L5's text |
-| a header arrives | `BlockHeaderState::next` (`fork_db.rs`), before the block is run | `check_consensus_change` of `newConsensus`: one id one code (5.2); every claim listed; one side changes; the code in `authCode` is the code of the entries new to the list | the text of each |
-| a state delta | its block's header, as above; its commit's signature by P0 to P4 | the rows of a state delta do not advance the auth state: the header does (INFERRED; `state_deltas.rs` was NOT READ) | |
-| a snapshot | its headers by the header's rule (`fork_db_snapshot.rs`); the record of the state that is loaded (`load_snapshot.rs`); its state signature by P0 to P4 | the same rule in each | the same texts |
+| the first block ends | the same place | 5.2: `claims_are_listed` | L5's text |
+| a header arrives | `BlockHeaderState::next` (`fork_db.rs`), before the block is run | `check_consensus_change` of `newConsensus`: `claims_are_listed`; one side changes; `authCode` holds no code the new list lacks and holds the code of every entry new to the list (the code of an entry that stays may ride with it; second reading) | the text of each |
+| a state delta | its block's header, as above; its commit's signature by P0 to P4 | the rows of a state delta do not advance the auth state: the header gives the record, and the entries' code is read from the state's rows (second reading) | |
+| a snapshot's headers | the header's rule (`fork_db_snapshot.rs`, `load_snapshot.rs`) | as a header that arrives | the same texts |
+| a snapshot's LOADED record | each loader, beside its comparison of the state's flagged accounts with the record's list: `verify_state` (`rust/node/psinode/src/load_snapshot.rs`) and `ForkDb::apply_snapshot` (`rust/node/psinode-native/src/fork_db_snapshot.rs`, beside `verify_state_limits`) | `claims_are_listed` of each record of the loaded status row. NEW: neither loader asks anything of the claims today, and nothing holds the status row of a peer's snapshot to the headers before it (second reading) | L5's text |
+| a snapshot's state signature | P0 to P4 | | |
 
 Two things follow. `verify-br1` as the C++ services build it holds vector instructions
 (4.9) and cannot be listed code that checks a block until it is built after
 gofractally/psibase#3410. And every listed checker must return `true`: the Rust checkers
-do (3.3), and a test's verify service that returns nothing stops being a checker.
+do (3.3), and a test's verify service that returns nothing stops being a checker (5b
+names the five modules).
 
 ### 5.4 Listed code calls listed code only
 
-A call made by code that runs in the listed mode names its callee by id, as every call by
-verify code does (3.2), and the callee is looked up where the caller was: in the auth
+A call made by code that runs in the listed mode names its callee by hash, as every call
+by verify code does (H.5), and the callee is found where the caller was: in the auth
 state. So it finds listed code or nothing.
 
 | # | Check | Refused with |
 |---|---|---|
-| C1 | the callee's id is bound in the auth state and its code is stored there | `listed verify code calls code that is not listed` |
-| C2 | it is loaded and judged as P3 | P3's texts |
-| C3 | the limits for proofs hold: the number of services in one run, the open calls | the texts of those limits |
+| C1 | a row of stored code of the callee's hash is in the auth state (H.3) | `listed verify code calls code that is not listed` |
+| C2 | it is admitted as P3 has it: admission's refusals refuse the signature, a compiler's failure is the node's own | P3's texts |
+| C3 | the limits of a listed run hold: the open calls, 14 (5.3); the number of codes in one run, counted as 3.2 counts them and held to the limits for proofs | `call depth exceeded: at most 14 nested calls`; `exceeded maximum number of running services` |
 
 Why. A producer's signature must be checkable from headers alone. A node that has the
 headers and not the state (one that loads a snapshot, one that follows headers) has the
 list and nothing else, so whatever a producer's checker runs must have come in a header.
-It is today's rule read by id: the auth state holds the listed accounts only, so a call to
-any other account finds no code there (INFERRED from `write_code`; such a call was not
-run). The words are new. Of code that a transaction's claim names the node says `verify
-code calls code this chain does not hold`; here the chain may well hold the code and it is
-refused all the same, and a reader of a log must be able to tell.
+It is today's rule read by hash: the auth state holds the listed accounts only, so a call
+to any other account finds no code there (second reading). The words are new. Of code
+that a transaction's claim names the node says `verify code calls code this chain does
+not hold`; here the chain may well hold the code and it is refused all the same, and a
+reader of a log must be able to tell.
 
 A caller takes the callee's `true` and nothing else, as every caller of a checker does
-(3.3). No checker in the tree calls code today: a search of the checkers' packages for a
-call of another service finds none. (What a checker that calls code means for ANOTHER
-chain that checks this chain's signatures is 5.6's, "What a checker calls in its turn".)
-WHICH LIMIT OF OPEN CALLS THE LISTED MODE RUNS UNDER WAS NOT READ: the auth state carries
-the limits for proofs and no other row of limits. Test 12 of 5.10 asks it before anything
-is built on it.
+(3.3): the library's function for a call by verify code gives `true` for the one byte
+`01` only (H.5; test 10). No checker in the tree calls code today: a search of the
+checkers' packages for a call of another service finds none. THE COUNT IN THE LISTED MODE
+IS INFERRED: the count of a transaction's check is held to the limits for proofs
+(`count_call`, `transaction_context.rs`; read), which the auth state has; that the listed
+mode counts the same way, and in the same words, was not read. Test 12a says the number
+before anything is built on it.
 
 ### 5.5 `Producers`, and what forms a producer's claim
 
 `Producers` (the Rust service, `packages/system/Producers/service-rs`) goes by account
 today (read): `regCandidate` asks the flag of the account the claim names and calls that
 account's `verifySys`; `regFinality` calls that account's `verifyPop`;
-`check_verify_services` asks the flag of each account a set's claims name. It never went
-by the table of verifiers. With this step:
+`check_verify_services` asks the flag of each account a set's claims name; and its
+`check_change` repeats the node's claims rule, by `codeNum`. It never went by the table of
+verifiers. With this step:
 
 | Action | Asked | Refused with |
 |---|---|---|
-| `regCandidate(endpoint, claim, proof)` | the claim's id is listed: `Consensus::listed` of the status row's record, the pending one where a change is pending | `a producer's claim names code the consensus does not list` |
-| | that code accepts the proof of the key: the library's `checker_accepts` (3.5), which asks by id in run mode verify and takes `true` only | `the claim's code did not accept the proof` |
+| `regCandidate(endpoint, claim, proof)` | the claim's hash is listed: `listed` of the status row's record, the pending one where a change is pending | `a producer's claim names code the consensus does not list` |
+| | that code accepts the proof of the key: the library's `checker_accepts` (3.5), which asks by hash in the run mode `verify` and takes `true` only | `the claim's code did not accept the proof` |
 | `regFinality` | the same two, by the action `verifyPop`: a second function of the library beside `checker_accepts`, for that action | the same two |
-| the producers are set | each claim of the set names listed code, or none | the first text |
-| `setFinality` | `aggregateFinality` names listed code | the first text |
+| `setConsensus`, `setProducers`, `addProducer`, `removeProducer` | `claims_are_listed` of the record the action would write | the first text |
+| `setFinality(code)` | its argument is 32 bytes where it was an account, and `claims_are_listed` holds of the record with it | the first text |
 
+`check_verify_services` goes: it asked an account's flag, and no claim names an account.
 The service's checks are for a person's sake: they say early, in words, what the node
-refuses at the write of the status row (5.3). The node's check is the rule. Both ask
-`Consensus::listed`, and neither decides what code is.
+refuses at the write of the status row (5.3). The node's check is the rule. Both call the
+library's two functions, and neither decides what code is.
 
 The producers' authority is not touched. An account acts for the producers by the
-producers' ACCOUNTS (3.3; `checkAuthSys` was NOT READ), and a block signing key signs
+producers' ACCOUNTS (3.3; `checkAuthSys`, second reading), and a block signing key signs
 blocks and nothing else.
 
-`aggregateFinality` names listed code by id. Nothing in the Rust node program runs a
+`aggregateFinality` names listed code by hash. Nothing in the Rust node program runs a
 check of a sum of keys: a search of `psinode-native` and of `psinode` finds the member
 only where a record is compared and copied. So `verify-bls`'s `verifyAgg` has no caller
 here. It returns `true` with this step (3.3 left it), and what runs it is not this set's.
 
-WHAT FORMS A PRODUCER'S CLAIM reads the id from the chain the claim is for, as a signer
-does for a key (3.4): the id of the code the key type's standard checker account holds
-(`checker_id`), which is listed while that account carries the flag. Found by a search
-for the names of the two actions, and NOT READ: the boot (`rust/psibase/src/boot.rs`);
-the library's wrapper of the service; `Producers`' plugin; `Config`'s plugin and its page
-of block production; the relay's test library; the node's tests (`system_services`,
-`replaced_change`, `consensus_sim`, the tests of `VirtualServer`); and the scripts that
-start test networks (`programs/psinode/tests`, the `live` folders).
+WHAT FORMS A PRODUCER'S CLAIM reads the hash from the chain the claim is for, as a signer
+does for a key (3.4): the hash of the code the key type's standard checker account holds
+(`checker_id` of 3.3, which gives the hash once the width has landed), which is listed
+while that account carries the flag. Found by a search for the names of the two actions,
+and NOT READ: the library's wrapper of the service; `Producers`' plugin; `Config`'s plugin
+and its page of block production; the relay's test library; the node's tests
+(`system_services`, `replaced_change`, `consensus_sim`, the tests of `VirtualServer`); and
+the scripts that start test networks (`programs/psinode/tests`, the `live` folders),
+which form a claim with the checker's account NAME today (`psinode.py`,
+`verifier_for_key_type`; read).
 
-A NODE'S OWN SIGNING is no rule between nodes. A prover answers today for a claim whose
-key is its own and whose account is one its key type allows (`psinode-prover`,
-`answers_for`). With this step it answers for a claim whose key is its own, whatever code
-the claim names. The claim is the chain's record of that producer, taken by `Producers`
-with a proof made by the same key, and the key signs the same bytes under any checker.
+THE BOOT HAS NO CHAIN TO READ. It forms the first producers' claims by ACCOUNT today
+(`rust/psibase/src/boot.rs`: the `service` of the key it is given, or no claim; read).
+With the width it takes the hash from the stream it stores for the key type's checker
+account: the hash of those very bytes. A hash taken of anything else names no code, since
+the name is of the STORED stream, and the boot and the tester compress differently
+(second reading). A boot with a block signing key is test 17.
+
+A NODE'S OWN SIGNING is no rule between nodes. A prover holds a key. Today each prover
+forms a claim of its own with an ACCOUNT (`SoftwareProver::claim`, and the like in
+`pkcs11.rs` and `vault.rs` of `psinode-prover`), and answers for a claim whose account is
+its own, or one its key type allows, or where it was given none (`answers_for`; read).
+With the width:
+
+- a prover names its KEY and no code. What it lists is keys (`get_claim_keys`), and it
+  cannot know a hash: the hash is a chain's. A claim is formed where a chain is at hand,
+  as the paragraph above says;
+- it answers for a claim whose `rawData` is its key, whatever code the claim names. The
+  claim is the chain's record of that producer, taken by `Producers` with a proof made by
+  the same key, and the key signs the same bytes under any checker;
+- the node's check of its own keys at start (`check_keys`, `rust/node/psinode/src/run.rs`;
+  read) signs with each key and checks the signature natively, by a checker that is
+  marked as not for a node and asks whether the claim's ACCOUNT is allowed for the key.
+  It asks the key's type of the key's own bytes instead: it checks a key, and runs no
+  claim's code.
 
 FOUND, AND NOT TO BE COPIED: the rule of P0 is written twice in the Rust tree, in the
-node's `VerifyProver` and in a second `VerifyProver` of `psinode-prover` (`prover.rs`),
-whose own checker is marked as not for a node. The listed lookup is added to the node's
-only. The step that touches the second says what uses it, and removes it if nothing but
-its own tests does.
+node's `VerifyProver` and in a second `VerifyProver` of `psinode-prover` (`prover.rs`).
+The listed lookup is added to the node's only. What the second is used for beyond the
+check at start was not read; 5c says, and shares the rule or removes the copy.
 
 ### 5.6 The relay's four places
 
 Chain A SENDS and chain B RECEIVES. On B the node checks a relay transaction's claim by
 running the relay's checker, `verify-rly`. A's consensus record reaches B inside a proof,
-tied by hash to A's headers; with this step it names each producer's checker by id and
-lists the whole hash of each (5.2). The places are 3.3's.
+tied by hash to A's headers; with the width it names each producer's checker by the hash
+of its code, and lists that hash (5.2). The places are 3.3's.
 
-**Places 1 to 3: the relay's own code, by id.**
+**Places 1 to 3: the relay's own code, by hash.**
 
 | Place | Today (read) | With this step |
 |---|---|---|
-| 1 | `RelayClaim::to_claim()` names the account `verify-rly` (`packages/user/Relay/core/src/lib.rs`) | `to_claim(checker)`: the id of the code the account `verify-rly` holds ON B, read by whoever forms the transaction (the carrier, the test library) as it reads a key's checker (3.4) |
-| 2 | the chain service's `carried` asks `is_among` with the account (`service/src/lib.rs`) | `is_among(claims, id)`, with the id of the code the account holds at that moment: `checker_id` of 3.5, which asks the flag |
-| 3 | `verify-rly` compares the claim's 8 bytes with the account's number, and returns nothing (`verify/src/lib.rs`) | it compares them with the id it is entered under (3.2), and RETURNS `true` |
+| 1 | `RelayClaim::to_claim()` names the account `verify-rly` (`packages/user/Relay/core/src/lib.rs`) | `to_claim(hash)`: the hash of the code the account `verify-rly` holds ON B, read by whoever forms the transaction (the carrier, the test library) as it reads a key's checker (3.4) |
+| 2 | the chain service's `carried` asks `is_among` with the account (`service/src/lib.rs`) | `is_among(claims, hash)`, with the hash of the code the account holds at that moment: `checker_id` of 3.5, which asks the flag |
+| 3 | `verify-rly` compares the claim's 8 bytes with the account's number, and returns nothing (`verify/src/lib.rs`) | THE COMPARISON GOES: code named by its hash is told no name (H.5), and the node enters it only for a claim that names its hash. It RETURNS `true` |
 
 Place 2 holds, though the node checked the proof on the state at the block's start and
-the service reads the account's code row now. An id names one code on a chain for good
-(3.1). If the account's code was replaced since, the id read now is another than the
-claim's and the action is refused: nothing is accepted. If the claim names the id read
-now, the node ran the code of that id, and that is the code the account holds.
+the service reads the account's code row now. A hash names one code. If the account's
+code was replaced since, the hash read now is another than the claim's and the action is
+refused: nothing is accepted. If the claim names the hash read now, the node ran the code
+of that hash, and that is the code the account holds.
 
-**Place 4: A's producers' signatures, and the tie between the chains.**
+**Place 4: A's producers' signatures. The call is the tie.**
 
-`verify-rly` calls the code a producer's claim names, by the id A's record gives it
-(sender its own id, the action `verifySys`), and goes on only where the answer is `true`.
-Today it calls the account of that number, in three places, and takes "did not abort"
-(read). On B that id is looked up as every id is: in B's table 31. NOTHING IN THAT LOOKUP
-KNOWS A. B may never have bound the id, or may have bound it to other code, made to share
-8 bytes with A's. So the id is not trusted, and THE WHOLE HASH IS THE TIE:
+`verify-rly` calls the code a producer's claim names, by the hash A's record gives it (an
+action by hash, `verifySys`: H.5), and goes on only where the answer is `true`. Today it
+calls the account of that number, in three places, and takes "did not abort" (read). On B
+the node finds stored code of that hash, or none (H.3). NOTHING ELSE CAN ANSWER: there is
+no name between the two chains that B could have given to other code. So:
 
-1. A's record carries it. Each checker of A's producers is an entry of A's list, with its
-   whole hash. `verify-rly` finds the entry for a producer's claim by `Consensus::listed`;
-   a claim whose id A's own record does not list fails the proof, in today's words (`a
-   producer's key names a verify service the consensus does not`).
-2. The relay's claim names it. The claim that opens a channel (`DescentClaim`) carries
-   `checkers`: the whole hash of EVERY code by which a signature of its proof is checked,
-   and of every code under which a producer in force at its end has a key. At most 16, in
-   order, none twice. `verify-rly` fails a proof in which a signature is checked by code
-   whose hash the claim does not name (`a signature of the proof is checked by code the
-   claim does not name`). The claim's digest covers the list, so the chain service reads
-   from the claim what the proof was checked by.
-3. B keeps it with the channel. The channel's row holds `checkers`, the hashes its
-   opening claim named (today `verifiers`, pairs of an account and a hash).
-4. B refuses unless each is bound ON B to exactly that hash. For each hash `H` of the
-   list the chain service reads the row of native table 31 under `H`'s first 8 bytes:
+1. A's record carries the hash, and `verify-rly` holds A's record to A's own rule: it
+   finds the entry for a producer's claim by `listed`, and a claim whose hash A's own
+   record does not list fails the proof, in today's words (`a producer's key names a
+   verify service the consensus does not`). A's own nodes refuse a signature under such a
+   claim (P1), and B takes nothing A's nodes would not.
+2. The call names it. What runs on B for a signature of A's is code of the hash A's
+   record names, whoever stored it on B and under whichever account or none.
+3. That is all. B compares nothing, keeps no list of A's checkers, and asks nothing after
+   the proof was run.
 
-| # | Check | Refused with |
-|---|---|---|
-| T1 | B has bound the id | `this chain does not hold the code that chain's producers' signatures are checked by (<H as 64 hex digits>): store it here, then send this again` |
-| T2 | the row's `codeHash` is `H` | `this chain holds other code under the id of that chain's checker (<the id as 16 hex digits>): that chain's signatures cannot be checked here` |
+WHAT GOES, AND WHY EACH. These were there so that a second check, of the hash, covered
+every signature whose checker had been called by 8 bytes on trust. With the call by hash
+there is nothing left for them to cover:
 
-It is asked where today's comparison is asked (`require_verifiers`, `service/src/lib.rs`,
-two callers): in `register`, before the channel's row is written, and in the action that
-takes a checkpoint or a block of the channel. THE RULE: every action that takes a claim
-for whose proof a signature was checked asks them. (The action that takes events was NOT
-READ for whether a signature is checked for it. The service reads the status row of the native
-database in that function today; that it can read table 31 by the same handle is
-INFERRED, and no service was found that does.)
+- `checkers` in the claim that opens a channel (`DescentClaim`), and in the channel's row
+  (today `verifiers`, pairs of an account and a hash); the bound of 16, and the order;
+- `require_verifiers` of the chain service and its two callers, which compare A's list
+  with B's OWN list by account today (read): B need not list what A lists, nor hold it
+  under the same account;
+- the comparison in `check_descent`, of the claim's list with the last set's checkers.
+  That it left the checker of an early set uncompared (found when this step was first
+  written) was a hole only while lists were the tie;
+- the rule of a change of A's producers, that every checker of the new set is one of the
+  old set's, and its text `the chain's new producers use a verify service, or a version
+  of one, its old producers did not: register the chain again` (`check_change`; read);
+- T1 as a question of the chain service. The node says it, below.
 
-WHY ASKING AFTER THE PROOF WAS RUN IS ENOUGH. The node ran `verify-rly` before any action,
-on the state at the block's start, and `verify-rly` called whatever B holds under each
-id. The service reads table 31 afterwards. A binding is only ever added and is never
-changed (3.1). So if the id is bound to `H` when the service asks, it was bound to `H` or
-to nothing at the block's start; and under an id bound to nothing the node runs nothing,
-and the proof had failed. Where T2 passes, then, every signature checked under that id
-was checked by code of the hash A's record names. Where OTHER code sits under the id, the
-proof may well have PASSED, since that code answers what it likes, and T2 refuses the
-action: no channel is written and no message is taken. That is test 30 of 5.10.
+WHAT THE NODE SAYS, AND THE CURE. Where a signature of the proof needs code B does not
+store, the node refuses the transaction at the proof, with `verify code calls code this
+chain does not hold`, and no action runs. Which code: whoever sends the proof holds it,
+and A's records in it name each checker by its hash. The cure is anyone's: store the code
+on B, under any account (the flag is not needed: a call by hash asks whether code is
+HELD, 3.2), then send the same transaction again. Code whose hash only begins like the
+hash A names is not found (test 32).
 
-WHAT THE NODE SAYS BEFORE THE SERVICE IS ASKED. Where a signature of the proof needs code
-B has not bound, or whose bytes B no longer stores, the node refuses the transaction at
-the proof, with `verify code calls code this chain does not hold`, and no action runs. T1
-is reached for code the claim names and the proof did not run: the checker of a set that
-signed nothing in this proof. The cure is the same for both and anyone may apply it:
-store the code on B, under any account (the flag is not needed: a call by id asks
-whether code is HELD, 3.2), then send the same transaction again.
+A CHANGE OF A'S PRODUCERS IS FOLLOWED. Where A's producers move to other code (5.2's
+three steps, on A), the record that carries the change names the new hash, and the old
+producers signed that record. A channel follows where B holds the new code, and where it
+does not the node says so in the words above. A channel never follows anything but A's
+own signed record. The set that comes in with a pending change is checked by the code the
+PENDING record names (read by the second reading in `packages/user/Relay/core/src/lib.rs`):
+by its hash, like every other.
 
-FOUND IN THE CODE, AND CLOSED BY 2 ABOVE. Today `check_descent` compares the claim's list
-with the checkers of the LAST consensus of the descent only (read), while the proof's
-signatures are those of every set from the chain's first block on, and the rule of a
-change lets a later set use fewer checkers than an earlier one, never more
-(`check_change`, read). So the checker of an early set that a later set dropped is
-compared with nothing on B today (INFERRED from the two functions; not run).
+A CHECKER THAT CALLS CODE. On A a producer's checker calls listed code only (5.4). On B
+the same checker runs as code named by its hash, and what it calls need only be held. A
+callee is a hash wherever the caller runs, so the same code answers on both chains or on
+neither. One difference is left, and is to be said to whoever lists such code: a checker
+that calls code its own chain does not list, by a hash it takes out of the PROOF, say, is
+refused that call on its own chain and may be answered on another.
 
-WHAT A CHECKER CALLS IN ITS TURN IS NOT TIED BY THE ABOVE. It is tied by a step of its own
-(5.12, 5h). On A a producer's checker calls listed code only (5.4). On B the same checker
-is run as code named by its id, and what it calls is looked up in B's table 31, with
-nothing of A's list. So where a checker of A's calls code, what answers on B is whatever B
-bound the callee's id to: the same 8 bytes on trust, one call further in. No checker in
-the tree calls code (5.4), so nothing that runs today is open to it; but B cannot tell
-whether a checker of A's calls code, so until 5h B has no guard of its own. The rule of
-5h: a relay claim names, beside `checkers`, the whole hash of every other entry of the
-list of each record under which a signature of its proof is checked (`listed`); the
-channel keeps them; and wherever it asks T1 and T2 the chain service asks T2 of each
-WHERE B HAS BOUND THE ID, and nothing where it has not. That is enough. Where B has not
-bound a callee's id the node refuses the call and the proof fails; where B has bound it,
-it is bound to the code A lists. B need store only what a proof runs. A record of A's
-with a new list is carried the same way: the claim that carries it names the hashes new
-to the list. (Open after 5h too, and to be said to whoever lists such code: a checker
-that calls code its own chain does not list, by an id it takes out of the PROOF, say, is
-refused that call on its own chain and may be answered on another, where the callee need
-only be held.)
+KNOWN LIMIT, OLDER THAN THIS STEP, AND OPEN (5.11, 17): B GOES ON ACCEPTING UNDER A RECORD
+AND A CHECKER THAT A HAS LEFT. Anyone may register a channel at ANY consensus A ever had:
+a channel's id is the hash of the chain and that consensus, and a channel that is not
+carried forward stays where it is (second reading, `packages/user/Relay/service/src/lib.rs`).
+So where A's producers leave a checker because it is broken, nothing on B withdraws it. A
+channel at A's old record is still opened and fed under the old code, for as long as B
+holds that code. The whole hash does not change this, and this step does not mend it.
+What an app takes a channel for was not read.
 
-A CHANGE OF A'S PRODUCERS keeps today's rule, read by hash: every checker of the new
-set's keys is one of the old set's, else `the chain's new producers use a verify service,
-or a version of one, its old producers did not: register the chain again`. So every
-signature a channel ever takes is checked by code its opening claim named, for which T1
-and T2 passed. A CHANNEL DOES NOT YET FOLLOW A NEW CHECKER: where A's producers move to
-other code (5.2's three steps, on A), the change is refused on B in those words. The step
-that lets a channel follow is designed here and built last (5.12, 5l). The claim that
-carries the change names the hashes it adds, taken from the record A's old producers
-signed and from nothing else; `verify-rly` lets the change by where every new checker is
-named; the chain service asks T1 and T2 of each added hash and adds it to the channel's
-`checkers`. A channel then never follows anything but A's own signed record.
-
-What else moves with these places: `commits_of`, `key_services` and `check_change` look
-a claim's code up by `Consensus::listed` and compare whole hashes; the relay's query
-service, its plugin and its pages, wherever they show a channel's verifiers (NOT READ);
-the carrier and the test library (5.7). `verify-rly` keeps the flag `isVerify` for now,
-because place 2's function asks it; the node no longer needs the flag to run it (5.11).
+What else moves with these places: `commits_of`, `key_services` and `check_change` find a
+claim's code by `listed`; the relay's query service, its plugin and its pages, wherever
+they show a channel's verifiers (NOT READ); the carrier and the test library (5.7). The
+action that takes events checks no signature for an events claim (second reading), and
+the rule stands for it as for the others: what a claim's proof had checked, the node
+checked by hash. `verify-rly` keeps the flag `isVerify` for now, because place 2's
+function asks it; the node no longer needs the flag to run it (5.11, 10).
 
 ### 5.7 The budget of a relay proof
 
@@ -8015,24 +8779,27 @@ because place 2's function asks it; the node no longer needs the flag to run it 
 B1 to B4 (4.3). What its run uses is `Run::used` (`rust/psibase/src/claims.rs`): the count
 of the whole run, the called code's with it; one `setup` for each code it called,
 whatever the number of calls; and the price of a page for each page of every instance.
+The whole hash changes none of it. A relay transaction is 24 bytes longer for its claim.
 
 **What is measured, and what is not.** One test of the node, `the_relays_shape`
 (`rust/node/psinode-native/tests/nested_check_reuse.rs`), runs a TEST checker that calls
-the stored `verify-k1` by id once for each signature, 3 times and 15 times, with one key
-and one signed hash: 39,240,174 units for 3 and 196,047,153 for 15, about 13,070,000 a
+the stored `verify-k1` once for each signature, 3 times and 15 times, with one key and
+one signed hash: 39,240,174 units for 3 and 196,047,153 for 15, about 13,070,000 a
 signature, in a run of one called code and two pages (4.5, "WHAT IT IS FOR"). The units
-are printed and asserted nowhere; the shape of the run is asserted. It shows what a
-signature adds, and the shape of the charge. IT SHOWS NOTHING OF THE RELAY'S OWN WORK:
-decoding the proof, the merkle paths, hashing headers, and more than one called code
-where a set's keys are of more than one type. `verify-rly` has never been run under the
-meter.
+are printed and asserted nowhere; the shape of the run is asserted. These are counts of
+today's modules, called by id; the checkers are other code once the width has landed, and
+every figure here is measured again then (H.6). It shows what a signature adds, and the
+shape of the charge. IT SHOWS NOTHING OF THE RELAY'S OWN WORK: decoding the proof, the
+merkle paths, hashing headers, and more than one called code where a set's keys are of
+more than one type. `verify-rly` has never been run under the meter.
 
 **What the signing library states.** A need had two parts (`CheckNeed`: units and
 pages), and the rule that makes a need from a measured run stopped at a run that called
 code (`by_the_rule`, `rust/psibase/src/verifier.rs`, in the words "a checker that calls
 code needs a setup for each: a third part"). The first two points below are BUILT (5i;
-the test `a_need_has_a_third_part_for_the_codes_a_check_calls`, beside the rule). The
-other two are not:
+the test `a_need_has_a_third_part_for_the_codes_a_check_calls`, beside the rule), and
+stand as they are under the whole hash: nothing in them names code. The other two are not
+built:
 
 - `CheckNeed` has a third part, `called`: the number of codes the check calls, each
   priced at the pair's `setup` in `under(pair)`, as the node prices it;
@@ -8063,16 +8830,21 @@ Until it is measured and asserted (5.10, tests 37 and 38) the rule above is PROP
 NOT SHOWN, and the carrier and the test library go on stating by count: 50,000,000 a
 claim. With the claim of the sender's K1 key beside it, that covers the signatures of at
 most six K1 keys before the relay's own work is counted (by arithmetic on the figures
-above and no run): a proof of a small set and no more.
+above and no run): a proof of a small set and no more. THAT THE RELAY'S TESTS GO GREEN
+UNDER 50,000,000 A CLAIM IS LIKELY AND NOT SHOWN: the test chains have one producer
+(second reading), so a proof has few signatures, and nothing has measured the relay's own
+work against what is left.
 
 WHAT NO BUDGET CAN STATE. One transaction states at most `L`, 4,294,967,296 under the
 default pair. By arithmetic on the figures above and no run, the signatures of a proof
-alone reach it at about 328 of K1 and about 154 of R1 as measured, and at 241 and 118 by
-the needs the rule gives. The relay lets a proof carry 256 signatures (`MAX_SIGNATURES`).
-So a descent through many changes of a large set of producers does not fit one
-transaction, and for keys of R1 the relay's own limit is above the chain's. The function
-above says so before anything is signed (`the proof needs more than one transaction can
-state`). What lets such a chain be registered at all is 5.11's, point 11.
+alone reach it at about 328 of K1 and about 154 of R1 as measured. By the UNITS of the
+needs the rule gives, which is what each signature adds, it is 241 of K1 and 118 of R1;
+the whole need of a K1 key, its `setup` and its page with it, goes into `L` about 238
+times. The relay lets a proof carry 256 signatures (`MAX_SIGNATURES`). So a descent
+through many changes of a large set of producers does not fit one transaction, and for
+keys of R1 the relay's own limit is above the chain's. The function above says so before
+anything is signed (`the proof needs more than one transaction can state`). What lets
+such a chain be registered at all is 5.11's, point 11.
 
 ### 5.8 What a signer is told on each refusal
 
@@ -8083,16 +8855,30 @@ node names a block (a search of `psinode-native` and of the library), and no par
 text had it. With this step:
 
 - where the code of a TRANSACTION'S claim does not accept (V5: its abort, or `the claim's
-  code did not accept the proof`), the node's refusal ends with the block the
-  transaction's `refBlockIndex` named on this node: `: checked for block <number> <its id
-  as 64 hex digits>`. V5 is the only refusal that can come of another block than the
-  signer meant: the block's id is in what the key signed (2.3) and in nothing else the
-  check asks;
-- a sign-in names no block (2.3), and its refusal names none;
-- one function of the library forms that ending and one reads it back from a refusal's
-  text (`rust/psibase/src/claims.rs`), with a case in the vector file for the other half.
-  A signer compares the block it reads with the one it signed for. It reads nothing else
-  out of a refusal's words.
+  code did not accept the proof`), the refusal CARRIES the block the transaction's
+  `refBlockIndex` named on this node: its number, a u32, and its id, 32 bytes. They are
+  BYTES, in a member of the refusal beside its cause. V5 is the only refusal that can
+  come of another block than the signer meant: the block's id is in what the key signed
+  (2.3) and in nothing else the check asks;
+- THE WORDS OF A REFUSAL ARE FOR A PERSON, AND NOTHING READS THEM BACK. No function writes
+  a block's number or id into a refusal's text, and none takes one out. A signer compares
+  the member's 32 bytes with the id it signed for. It reads nothing out of a refusal's
+  words;
+- ONLY THE NODE SETS THE MEMBER, from the block it used. A checker's abort text sets
+  nothing, whatever it says, and a refusal of any other cause carries no such member. So
+  words that look like a block's name name no block (test 24a);
+- a sign-in names no block (2.3), and its refusal carries none.
+
+WHERE THE MEMBER RIDES (PROPOSED: the writer of the refusal was not read beyond its
+head). The node's trace of a transaction gains an optional member after `cause`,
+`checkedFor { number, id }` (`TransactionTrace`, `rust/psibase/src/trace.rs`; read). The
+refusal a pusher is handed (`PushRefusal`: made in one place, `makePushRefusal` of
+`RTransact`, and described in `host-api.md`, section 16) gains the same member, copied
+from the trace. In the packed reply it is the 4 bytes and the 32. In JSON a member of 32
+bytes is 64 hex digits, as every such member is: that is the member's form in JSON and no
+text to take apart. (`trxId` and `bytes` of that object are hex TEXT in both forms today.
+That is its own text's matter, marked there as proposed, and is not changed here.) One
+case in the vector file holds the other half to the same bytes.
 
 **Each refusal, and what a signer does.** "Sign again" means a new signature, which a
 wallet asks the person for as for any signature. "Send again" means the same bytes.
@@ -8105,36 +8891,38 @@ wallet asks the person for as for any signature. "Send again" means the same byt
 | `the budget is under the setup of its claims` (B2) | the pair in force is not the one the budget was stated under | read the head for the pair, state again, sign again |
 | the four texts of B2a to B2d | the chain's limits for proofs let no claim's code run | nothing: it is the chain's authority's to mend |
 | `a run is over the budget`, `the runs together are over the budget` (B3, B4) | a check used more than was stated for it | state each claim's need: a key's by its type (3.4), a relay proof's by its shape (5.7); sign again. Over `L`: a smaller proof |
-| `a transaction's claim names no code` (V1) | a claim of 8 zero bytes | a fault of the program that built it |
-| `the claim names code this chain does not hold` (V2, V3) | the id is not bound here, or its code is no longer stored: the id was read on another chain, or long ago | read the id again where the claim's kind has it (a key's from its auth service, the relay's from the account `verify-rly`); sign again |
-| what loading is refused with; the tail-call text (V4) | this chain cannot run that code as the code of a claim | nothing: the key's owner settles the key again under a current checker |
-| the checker's abort, or `the claim's code did not accept the proof`, each ending `: checked for block ...` (V5) | THE BLOCK IS THE ONE SIGNED FOR: a bad signature, or not this key. ANOTHER BLOCK: the chain went another way after the signature | the first: stop. The second: do not sign again without the person; a program run with a key file may, once (`claims.md`, section 8) |
-| `verify code calls code this chain does not hold` | for a relay proof: this chain has not bound, or no longer stores, the code that chain's producers' signatures are checked by | have the code stored here; send again |
-| the relay's T1 | the same, for a checker the proof named and did not run | the same |
-| the relay's T2 | other code sits under that id here | nothing a carrier can do: 5.11, the first point |
-| `a signature of the proof is checked by code the claim does not name` | the claim's list of checkers is short | a fault of the program that built the proof |
-| `... register the chain again` | that chain's producers moved to a checker the channel does not have | until 5l of 5.12: open a channel anew |
+| `a transaction's claim names no code` (V1) | a claim of 32 zero bytes | a fault of the program that built it |
+| `the claim names code this chain does not hold` (V3) | no code of that hash is stored here: the hash was read on another chain, or long ago | read the hash again where the claim's kind has it (a key's from its auth service, the relay's from the account `verify-rly`); sign again |
+| what admission refuses code with; the tail-call text (V4) | this chain cannot run that code as the code of a claim | nothing: the key's owner settles the key again under a current checker |
+| the checker's abort, or `the claim's code did not accept the proof`, each with the block as a member of the refusal (V5) | THE BLOCK IS THE ONE SIGNED FOR: a bad signature, or not this key. ANOTHER BLOCK: the chain went another way after the signature | the first: stop. The second: do not sign again without the person; a program run with a key file may, once (`claims.md`, section 8) |
+| `verify code calls code this chain does not hold` | for a relay proof: this chain does not store the code that chain's producers' signatures are checked by. The proof's records name it by its hash | have the code stored here, under any account; send again |
+| `a call that names code by its hash has service 0`; `a call that names code has the code's 32-byte hash before its arguments` (H.5) | a fault in a checker's code | nothing a signer can do |
 | `the proof needs more than one transaction can state` (the library's, before anything is signed) | the proof's need is over `L` | a smaller proof |
-| `a producer's claim names code the consensus does not list` | to a candidate, from `Producers`: the id is not that of a listed checker | read the id of the type's checker from this chain, register again |
-| `a producer's claim names this verify service` | to the chain's authority: the code it would replace or unflag checks the producers' signatures | 5.2's three steps |
+| `a producer's claim names code the consensus does not list` | to a candidate, from `Producers`: the hash is not that of a listed checker | read the hash of the type's checker from this chain, register again |
+| `a producer's claim names this verify service` | to the chain's authority: the write would take away code that checks the producers' signatures | 5.2's three steps |
+| `a producer's check is over the ceiling of a listed run` | to the chain's authority: listed code ran past what any listed run is given | list other code, by 5.2's three steps |
 
 ### 5.9 What moves in `claims.md`
 
 CHANGED WITH THIS TEXT, because this text makes it untrue:
 
-- section 9, "Not in this set": "The producers' own signatures change only in that a
-  producer's claim names its checker by `codeId`, which must be code of an account that
-  carries the flag `isVerify` ...". They change in more than that (5.3, 5.4), and the
-  sentence now says in what and points here.
+- the first lines: a notice that the whole hash is decided and not built, and where it is
+  written out. Sections 1, 2 and 5 go on describing the code as it stands, by id, until
+  the width lands (H.6);
+- section 9, "The producers' own signatures": by the hash, the ceiling, and where it is
+  written out.
 
-MOVES WHEN A STEP OF 5.12 IS BUILT, and not before:
+MOVES WHEN A STEP IS BUILT, and not before:
 
+- WITH THE WIDTH (Hc of H.9): sections 1, 2 and 5, wherever they speak of an id, of
+  native table 31 or of check 7a; section 10, the vector files; every vector's bytes;
 - section 5, the table "Built, and not yet", the row "the same in the relay and its
-  checker `verify-rly` (with step 5) ...": its Rust column, with 5g;
+  checker `verify-rly` (with step 5) ...": its Rust column, with the step that turns the
+  relay green (5f; 5.12);
 - section 9, "Written down, not built yet", the first point, "in the relay (with step
-  5)": with 5g;
-- section 9, the paragraph on the producers' own signatures, changed above: its "not
-  built" goes with 5c;
+  5)": with the same step;
+- section 9, the paragraph on the producers' own signatures: its "not built" goes with
+  5c;
 - section 8, the paragraph on what one proof needs: a relay proof's need by its shape,
   with 5j.
 
@@ -8142,136 +8930,199 @@ NOT TRUE OF THE CODE TODAY, and left as it is because this text does not make it
 
 - section 4, "The refusal names the block the node used, number and id, so a signer can
   tell ...", and section 8, point 6, which rests on it. Built by 5e (5.8). Until then no
-  refusal names a block.
+  refusal names a block. WITH 5e THE SENTENCE IS NARROWED: it reads as of every refusal,
+  and it is V5's only.
 
-`header-v2.md`, L5, speaks of a claim that names a listed SERVICE and of that service's
-flag and code row. With 5c it reads by id, as 5.2 has it, and gains the third write.
+IN THIS FILE, untrue once a step is built, and changed with that step:
+
+- 3.2, "A producer's claim still names the account of a listed verify service by its 8
+  bytes, and a block's signature is checked as before, until step 5", and its test 12, "A
+  producer's claim goes by account as before": with the width;
+- 4.1, its first paragraph: gas is counted for "not ... a producer's claim (a listed
+  verify service, run by its account)". With 5c a producer's claim IS such a run and is
+  counted, under the ceiling; what stays true is that it states and draws on no budget;
+- 4.6, "A producer's OWN claim, a listed verify service run by its account, is not
+  counted (4.1)": with 5c;
+- 4.3, line 19 of its table, and 3.2's V4: the compile step is the node's own failure
+  (H.3): with the width.
+
+`header-v2.md`: L4 says "names no service" of a claim whose first member is 0, and lays
+the claim out as `{service, rawData}`; L5 speaks of a claim that names a listed SERVICE
+and of that service's flag and code row; its list of what is signed between producers is
+the fuller one (5.3 has it now). With the width L4 and L5 read by hash and the record's
+layout moves; with it L5 has the rule of 5.2 in place of its two writes.
+
+`host-api.md`, section 16, gains the member of 5.8 with 5e.
 
 ### 5.10 Tests, failing first
 
 Each is written before what it tests and seen to fail for the reason given, where one is
-given. WHERE: (L) a unit test of the library, `rust/psibase`; (N) the node's own tests,
+given. Each can fail: for every rule below there is a fault of the node, the library or
+the service that turns its test red, and where the second reading found a test that
+passed whatever the node did, the test is written again here and says what it now holds.
+WHERE: (L) a unit test of the library, `rust/psibase`; (N) the node's own tests,
 `rust/node/psinode-native` and `rust/node/psinode`, of which `system_services` and
 `consensus_sim` run the built services; (C) a unit test of the relay's core,
 `packages/user/Relay/core`; (R) `rs-test-Relay`; (B) `rs-test-Bridge`; (P) the tests of
-`Producers`, in `system_services`.
+`Producers`, in `system_services`. The tests of the width itself are H.8's.
 
 The list and a producer's claim:
 
-1. (L) `listed_finds_an_entry_by_its_id`: `Consensus::listed` gives the entry whose hash
-   begins with the id; none for an id no entry has, for 8 zero bytes, for an entry of
-   another `vmType`.
-2. (N) `a_record_with_two_codes_of_one_id_is_refused`: `check_consensus_change` of a
-   record with two entries whose hashes differ and share 8 bytes; two entries of one hash
-   are taken.
-3. (N) `a_block_is_signed_under_a_claim_by_id`: a producer whose claim names the id of
+1. (L) `listed_finds_an_entry_by_its_hash`. BUILT by id (`listed_finds_an_entry_by_its_id`)
+   and written again with Ha: the entry whose hash IS the hash; none for a hash no entry
+   has, for one that shares its first 8 bytes or its first 31 with an entry's, for 32 zero
+   bytes, for an entry of another `vmType`; and the same of a bare list.
+1a. (L) `the_claims_rule_is_the_librarys`: `claims_are_listed` of a record whose claims
+   are all listed or name no code; of one with a producer's `auth` unlisted; a `finality`
+   unlisted; `aggregateFinality` unlisted. Fails first: there is no such function. The
+   node's and the service's own copies of the rule are removed in the same change, so a
+   fault planted in the library's turns 14, 15 and 21a red as well.
+2. STRUCK (two codes of one id).
+3. (N) `a_block_is_signed_under_a_claim_by_hash`: a producer whose claim names the hash of
    listed code signs a block, and it is taken. Fails first: the node looks for an account
    of that number.
-4. (N) `a_claim_by_account_checks_no_block`: the same producer with the checker's account
-   number in its claim: the record is refused by L5, and a signature under such a claim
-   by P1's text.
-5. (N) `stored_code_that_is_not_listed_checks_no_block`: code the chain holds and has
-   bound, under an account without the flag, named by a producer's claim: refused at the
-   write of the status row, and as a header.
+4. STRUCK (an account's number in the place of an id: nothing of 32 bytes is an account's
+   number, and a made-up hash is test 5's).
+5. (N) `stored_code_that_is_not_listed_checks_no_block`: code the chain holds, under an
+   account without the flag, named by a producer's claim: refused at the write of the
+   status row, and as a header. And the one place asked directly, with a claim whose hash
+   the list lacks: refused in P1's words, and not as a failure of the node's own.
 6. (N) `a_listed_checker_accepts_by_true_only`: listed code that returns nothing, and
    listed code that returns `00`: the signature is refused with `the claim's code did not
    accept the proof`. Fails first: both accept today.
-7. (N) `listed_code_runs_by_the_rules_of_code_named_by_its_id`: listed code with a tail
+7. (N) `listed_code_runs_by_the_rules_of_code_named_by_its_hash`: listed code with a tail
    call, and listed code with a float: each refused in the words a transaction's claim
-   that names it is refused with.
-8. (N) `a_producers_check_draws_on_no_budget`: the run of a producer's claim is counted
-   against nothing and no `setup` is drawn for code it calls.
+   that names it is refused with. Fails first: the float is taken in the listed mode.
+7a. (N) `listed_code_is_entered_as_code_named_by_its_hash`: a listed checker that answers
+   `01` only where `called` was handed sender 0 and `service` 0, and `start` 0.
+7b. (N) `a_compilers_failure_refuses_no_signature`: a failure after admission, made the
+   way 4.3's own test of line 19 makes one if it has one (NOT READ), and else with the
+   engines for claims left unmade, as the node's tests can leave them
+   (`new_without_claim_engines_for_test`; read): a block signed under a listed claim is
+   not refused as a block with a bad signature, and the error is of the node's own kind.
+   With nothing broken the same block is taken. (Which kind of error `fork_db.rs` has for
+   a failure of its own was not read; the test names it.)
+8. (N) `a_producers_check_is_counted_under_the_ceiling_and_no_budget`, in three parts.
+   The chain's pair is set so low that the listed checker's run is over the chain's `L`:
+   the block is checked. The run's shape, read where the node keeps it, has the counted
+   units of the checker and of the listed code it calls, and no `setup` and no page's
+   price in it. A listed checker made to use exactly the ceiling is taken, one made to
+   use one unit more is refused with the ceiling's text, and one that never ends is
+   refused with it. Fails first: nothing counts a listed run. (It asserted "counted
+   against nothing", which no budget would have changed.)
 9. (N) `listed_code_calls_listed_code_only`: a listed checker that calls listed code by
-   id is taken; one that calls code the chain holds and the list lacks, and one that
-   calls an id nothing has, are refused with C1's text.
-10. (N) `a_listed_callee_must_answer_true`: the test checker of 9 goes on only where its
-    callee answers `true`.
-11. (N) `the_auth_state_has_bindings_and_no_account`: after `copy_services` and after
-    `update_services` the auth state holds a binding and the stored code for each entry
-    and no code row by account; an entry that leaves the list takes its binding with it.
-12. (N) `the_listed_mode_holds_open_calls`: a listed checker that calls itself without
-    end is stopped, and the test says by which limit.
-13. (N) `the_code_under_a_producers_claim_is_not_replaced`: `setCode` on a flagged account
-    whose code's id a claim in office names is refused; the same for a pending claim;
-    taken where a second flagged account holds that code; taken once the producers have
-    moved. The flag's removal and the row's removal as today, by id. Fails first: the
-    replacement is taken today.
-14. (N) `a_change_of_the_set_names_listed_ids`: the status row written with a new set, one
-    claim naming an id the list lacks: refused; naming an entry whose account lost the
-    flag in the same block: refused.
-15. (N) `a_header_with_an_unlisted_claim_is_refused_as_it_arrives`: `newConsensus` whose
-    producer names an id its own `services` lacks.
-16. (N) `consensus_sim`, CFT and BFT: producers by id through a change of the set, and
-    through 5.2's three steps to another checker; the signatures of a `BlockConfirm` and
-    the commit of a set of state deltas are checked under claims by id.
-17. (N) `the_first_block_is_held_to_the_claims_rule`: a first block whose producer names
-    an id its list lacks is refused in L5's words; one whose producers name none, and the
-    tree's own boot, are taken.
-18. (N) `a_snapshot_by_id`: a snapshot of a chain whose producers' claims are by id is
-    loaded and its state signature is checked; one whose record names an unlisted id is
+   hash is taken; one that calls code the chain holds and the list lacks, and one that
+   calls a hash nothing has, are refused with C1's text.
+9a. (N) `a_listed_callee_is_admitted_as_its_caller_is`: a listed callee with a tail
+   call, and one with a float: refused in P3's words (C2).
+10. (N) `a_call_by_verify_code_takes_true_only`: a stored module built from the library's
+    function for a call by verify code (H.5) goes on where its callee returns `01`, and
+    fails where the callee returns nothing, `00`, two bytes, or aborts. (It tested the
+    test's own checker; it now holds the library's function, which every checker that
+    calls code is built from.)
+11. (N) `the_auth_state_has_the_lists_code_and_no_account`: after `copy_services` and
+    after `update_services` the auth state holds the stored code of each entry and no
+    code row by account. With two entries of one hash, the first that leaves the list
+    takes nothing with it, and a signature under that hash is still checked; the last
+    takes the code.
+12. (N) `the_listed_mode_holds_open_calls_to_14`: with the chain's own limit set to 8, a
+    listed checker that calls itself without end is refused with `call depth exceeded: at
+    most 14 nested calls`, and one 14 deep is taken.
+12a. (N) `the_listed_mode_counts_its_codes`: a listed checker that calls one more
+    different listed code than the count allows is refused in the count's words, and the
+    test says the number.
+13. (N) `the_code_under_a_producers_claim_stays`: every write of 5.2's rule, each through
+    the service that makes it and, where `setcode` would refuse first, by a write of the
+    row itself: the code replaced; the flag taken off; the code row removed; `vmType`
+    changed; the stored code removed. The two cases of 5.2: the first refused; the second
+    taken, then refused. A PENDING claim, with the set and the replacement asked in ONE
+    block (across blocks `setcode` aborts first, with `Cannot update verify services while
+    a consensus update is pending`, and the node's rule is not reached). Taken once the
+    producers have moved. Fails first: the replacement is taken today.
+14. (N) `a_change_of_the_set_names_listed_code`: the status row written with a new set by
+    a privileged test service that is not `Producers` (else the service's refusal comes
+    first and the node's rule is not reached): one claim naming a hash the list lacks,
+    refused; one naming an entry whose account lost the flag earlier in the same block,
     refused.
-19. (N) `a_prover_answers_for_its_key_under_any_id` (`psinode-prover`): for a claim with
-    its key and any id; not for another key.
-20. (P) `a_candidate_registers_by_id`: `regCandidate` with the id of listed code and a
-    good proof is taken; with the id of stored code that is not listed, and with the
-    checker's account number, refused with P1's text; with a good id and a bad proof,
-    `the claim's code did not accept the proof`.
-21. (P) `a_finality_key_is_proven_by_id`: `regFinality` the same way, by `verifyPop`.
+15. (N) `a_header_with_an_unlisted_claim_is_refused_as_it_arrives`: `newConsensus` whose
+    producer names a hash its own `services` lacks.
+15a. (N) the same for `aggregateFinality`: a record whose `aggregateFinality` names a
+    hash its list lacks is refused as a header and at the write of the status row.
+16. (N) `consensus_sim`, CFT and BFT: producers by hash through a change of the set, and
+    through 5.2's three steps to another checker; the signatures of a `BlockConfirm` and
+    the commit of a set of state deltas are checked under claims by hash.
+17. (N) `the_first_block_is_held_to_the_claims_rule`: a first block whose producer names
+    a hash its list lacks is refused in L5's words; one whose producers name none is
+    taken. THE TREE'S OWN BOOT, WITH A BLOCK SIGNING KEY, is taken, its producer's claim
+    names the hash of the stream the boot stored, and the second block is signed and
+    taken. (Without a key the boot's claim is empty, and the case passed for nothing.)
+18. (N) `a_loaded_record_is_held_to_the_claims_rule`: a snapshot whose HEADERS pass and
+    whose loaded status row names, in a producer's claim, a hash its list lacks: refused
+    by each loader, the file's and the peer's. (The header's rule, which is there today,
+    does not reach that record.) A snapshot of a chain whose producers' claims are by
+    hash is loaded and its state signature is checked. And the list a loader makes for a
+    state with a flagged account whose code is not stored is the block's list.
+19. (N) `a_prover_answers_for_its_key_under_any_code` (`psinode-prover`): for a claim
+    with its key and any hash; not for another key; and what a prover lists is keys.
+20. (P) `a_candidate_registers_by_hash`: `regCandidate` with the hash of listed code and a
+    good proof is taken; with the hash of stored code that is not listed, refused with
+    P1's text; with a good hash and a bad proof, `the claim's code did not accept the
+    proof`.
+21. (P) `a_finality_key_is_proven_by_hash`: `regFinality` the same way, by `verifyPop`.
+21a. (P) `a_set_and_a_sum_name_listed_code`: `setProducers` with one claim that names a
+    hash the list lacks, and `setFinality` with such a hash, are refused by the service in
+    the first text of 5.5.
 22. (P) the tests of the producers' authority that are there, unchanged and green.
 
 What a signer is told:
 
-23. (L) `a_refusal_names_its_block`: the ending is formed and read back; a text without
-    it reads as none; the case of the vector file.
-24. (N) `a_claim_not_accepted_names_the_block_checked_for`: a transaction signed for one
+23. (L) `a_refusal_carries_its_block`: the member is packed and read back as a number and
+    32 bytes; a refusal without it reads as none; the case of the vector file. No
+    function of the library takes a block out of words.
+24. (N) `a_claim_not_accepted_carries_the_block_checked_for`: a transaction signed for one
     block and sent where that slot holds another is refused with the other block's number
-    and id; one with a bad signature, with the block it signed for; a sign-in's refusal
-    names none. Fails first: no refusal names a block.
+    and id in the member; one with a bad signature, with the block it signed for; a
+    sign-in's refusal has none. Fails first: no refusal names a block.
+24a. (N) `words_that_look_like_a_block_name_none`: a checker that aborts with a text
+    ending in a number and 64 hex digits of its own choosing: the member is the node's
+    block, not the text's. A service's abort with such a text, in an action: the refusal
+    has no member.
 
 The relay:
 
-25. (C) `a_relay_claim_names_the_checker_it_is_given`: `to_claim(id)` and `is_among` by
-    id; a claim that names the account's number is not among.
-26. (C) `a_producers_checker_is_found_by_id_in_its_own_record`: `commits_of` gives the
-    whole hash of each signature's checker; a claim whose id the record lacks fails.
-27. (C) `a_descent_names_every_checker_it_is_checked_by`: a descent whose first set uses
-    a checker its last set dropped, with a claim that names the last set's only: refused.
-    Fails first: taken today.
-28. (C) `a_change_keeps_within_the_old_sets_checkers_by_hash`: the rule of a change, by
-    whole hash; another code under the same account's name is another checker.
+25. (C) `a_relay_claim_names_the_code_it_is_given`: `to_claim(hash)` and `is_among` by
+    hash; a claim that names another hash is not among.
+26. (C) `a_producers_checker_is_found_by_hash_in_its_own_record`: `commits_of` gives the
+    hash of each signature's checker; a claim whose hash the record's own list lacks
+    fails the proof.
+27. STRUCK (a descent names every checker: the list is gone).
+28. STRUCK (a change keeps within the old set's checkers: the rule is gone; 36 has what
+    takes its place).
 29. (R) the 30 tests that send a relay proof go green, the first of them
-    `a_block_is_proven_by_the_commits_of_a_later_block`. Until 5g they are red: before 5f
-    in the words of V2; after it in other words, which depend on whether 5c has landed
-    (INFERRED, not run), and each landing says which.
-30. (R) `other_code_under_the_sending_chains_id_opens_no_channel`: THE ATTACK. B holds
-    code under the id that A's record names, and A's record names another hash with the
-    same 8 bytes. The node's check of the proof PASSES, which is the test's point;
-    `register` is refused with T2's text; no channel's row is written; a message of A
-    sent next is refused, and nothing is accepted. (Code of a chosen id cannot be made
-    for a test, so A's record is made by the test with a hash that shares 8 bytes with
-    code B holds. Whether the test library can sign a record it made itself was NOT
-    READ; it boots real chains.)
+    `a_block_is_proven_by_the_commits_of_a_later_block`. Until 5f they are red, and each
+    landing before it says in which words (INFERRED, not run).
+30. STRUCK (other code under the sending chain's id: no code sits under another's name.
+    The look-alike is in 32.)
 31. (R) `a_checker_stored_by_a_third_party_serves`: A's checker stored on B by an account
-    that is no verify service and has no flag: the channel opens and a message is taken.
+    that is no verify service and has no flag, and listed nowhere on B: the channel opens
+    and a message is taken. Fails first: B's own list is compared.
 32. (R) `a_checker_not_held_here_is_asked_for_in_words`: the proof is refused by the node
     with `verify code calls code this chain does not hold` before any action; after the
-    code is stored the SAME transaction is taken.
-33. (R) `a_named_checker_that_signed_nothing_must_be_bound_too`: T1's text from
-    `register`.
+    code is stored the SAME transaction is taken. With it THE LOOK-ALIKE: B holds a row of
+    stored code whose hash shares its first 8 bytes with the hash A's record names (a
+    made-up row, as in H.8): the proof is refused in the same words.
+33. STRUCK (a named checker that signed nothing: no claim names checkers).
 34. (R) `a_checker_that_answers_false_fails_the_proof`: a sending chain whose producers'
     checker is a test code that returns `00` without an abort. Fails first on the tree
     before place 4: "did not abort" is taken.
 35. (R) `the_relays_checker_replaced_since_the_claim_was_formed`: the code of `verify-rly`
     on B is replaced after the claim is formed: the action is refused and nothing is
     accepted (place 2).
-36. (R) `a_new_checker_on_the_sending_chain`: until 5l, `register the chain again`; with
-    5l the channel follows where B holds the code, and is refused by T1 or T2 where not.
-36a. (R) `what_a_checker_calls_is_tied_too`: A's producers' checker is a test code that
-    calls a second listed code by id, and B holds other code under the second's id (made
-    as in 30). The node's check of the proof passes; `register` is refused with T2's
-    text. Fails first on the tree of 5g: the channel opens.
-36b. (R) `listed_code_this_chain_never_stored_stops_no_channel`: A lists code that B has
-    not bound and that no checker calls: the channel opens and a message is taken.
+36. (R) `a_new_checker_on_the_sending_chain`: A's producers move to other code by 5.2's
+    three steps. Where B holds the new code the channel follows and a message signed
+    under it is taken; where it does not, the proof is refused in 32's words, and taken
+    once the code is stored. Fails first: `register the chain again`.
+36a. STRUCK. 36b. STRUCK.
 37. (R) THE MEASUREMENTS, WITHOUT WHICH THE RULE OF 5.7 IS NOT SHOWN: `verify-rly` itself
     under the meter, with proofs of 1, 3 and 15 signatures of one key type, and with one
     proof whose signatures are of two key types (two called codes), for each kind of
@@ -8283,6 +9134,10 @@ The relay:
     stated one unit under its use is refused with `a run is over the budget`.
 39. (C) `a_proof_over_the_limit_is_said_before_it_is_signed`: 256 signatures of R1.
 40. (B) the four tests of `real_tests.rs` go green, each as it is written.
+
+RULES OF THE EARLIER TEXT THAT NEED NO TEST NOW, each because the rule is gone: place 3
+of the relay; "at most 16, in order, none twice", and a checker left out of the claim's
+list; what a checker calls, asked again after `register`.
 
 WHERE TEST 37 CAN LIVE. `verify-rly` is not one of the modules the node's tests store, and
 its proofs are made by the relay's test library on booted chains. So it lives in
@@ -8298,54 +9153,61 @@ parts are told apart by proofs that differ in one count.)
 The pages, and the whole run:
 
 41. The pages and plugins that form or show a producer's claim (5.5): a candidate
-    registers from the page with a claim by id, and the page shows the id and the account
-    that holds the code. The walks are written with step 5m.
+    registers from the page with a claim by hash, and the page shows the hash and the
+    account that holds the code. The walks are written with step 5m.
 42. The whole test run with no red entry that this text does not name.
 43. Both node programs in one network: the other half's, with its last row (5.12).
 
 ### 5.11 Open points
 
-FOR THE OWNER, ONE:
+FOR THE OWNER, OF THIS STEP: NONE. Point 1 as it stood, a chain shut out of another by one
+stored module, is answered by his decision and STRUCK. What goes to him with the whole
+hash is H.11's first point, the form of a call; and nothing of this step goes to head
+without his word.
 
-1. **A chain can be shut out of another by one stored module.** It belongs to the ask on
-   the relay across chains, which he has not answered. The first answer keeps a wrong
-   checker from ever being believed. What it costs: whoever first stores, on B, code that
-   shares its first 8 bytes with A's checker settles for good that B cannot check A's
-   signatures by that checker; T2 refuses every channel from A. Making such code takes
-   about 2^64 tries, and must be done before A's real checker is stored on B. The ask's
-   page says A's way out is to pack its checker again. That helps for what A's producers
-   use from then on, and NOT for a chain whose line of descent already runs through
-   signatures under the old checker: the proof that opens a channel is checked from A's
-   first block. Options: (a) stay with the first answer and prevent it: chains of one
-   release hold the same checkers from their first block, so the ids are bound on both
-   before anyone can act, and a chain that takes a checker of its own stores it on the
-   chains it talks to before its producers use it; (b) add a way for B's producers to
-   put a binding right; (c) the second answer of the ask, the relay's checker carrying
-   the signature rule itself. RECOMMENDED: (a). (b) gives a chain's producers a write
-   over the one table nothing may rewrite, and (c) puts every signature rule into the
-   relay. The question for him: is it acceptable that such an act, at that cost, can
-   keep two chains apart for good, with (a) as the only guard?
+OPEN, AND NOT SETTLED HERE:
+
+17. **B goes on accepting under a record and a checker that A has left** (5.6). Options:
+    (a) leave it, said plainly to whoever takes a channel for something; (b) B's
+    authority can WITHDRAW a code hash for the relay: the relay's chain service keeps the
+    withdrawn hashes and takes no claim whose proof was checked by one. (b) needs the
+    claim to say, under its digest, which codes checked its signatures: the exact list
+    that 5.6 took out of the claim, in the form the second reading asked of it (exactly
+    the set, in ascending order of the hashes' bytes, a claim with any other list
+    failing in `verify-rly`); (c) a channel names the newest record of A it has seen, and
+    B's authority can close channels behind it. RECOMMENDED: decide it with the relay's
+    ask and not inside this step, and take (b) then: it is the only one that answers a
+    checker found to be broken, and its list is the one 5k needs. Until it is decided,
+    (a) is what is so.
 
 OURS, AND SETTLED HERE (each can be reopened by whoever builds it, with a reason):
 
+1. STRUCK.
 2. Replacing the code that checks the producers' signatures. (i) The write is refused
    while a claim names the code, and the change goes in three steps (5.2). (ii) The node
    keeps replaced code listed while a claim names it. SETTLED: (i). (ii) needs entries of
    the list that no account holds any more and a rule for when they go; the checkers
    change rarely.
 3. The first block and the claims rule. SETTLED: held to it (5.2).
-4. What the auth state holds. SETTLED: bindings and stored code, no rows by account, so
-   that one lookup serves both kinds of claim (5.2).
+4. What the auth state holds. SETTLED: the list's stored code and the limits, no rows by
+   account, so that one lookup serves both kinds of claim (5.2).
 5. The words where listed code calls unlisted code. SETTLED: words of their own (5.4).
-6. For which claim a prover answers. SETTLED: for its key, whatever id (5.5).
-7. Which refusals name the block. SETTLED: V5's only, by one function each way (5.8).
-8. Does a channel follow a new checker, or is the chain registered again? SETTLED: it
-   follows, built last (5l); until then today's refusal stands (5.6).
+6. For which claim a prover answers, and what it names. SETTLED: for its key, whatever
+   code; a prover names keys and no code (5.5).
+7. Which refusals name the block, and how. SETTLED: V5's only, as bytes in a member of
+   the refusal; no text is read back (5.8). PROPOSED and not read against the writer: the
+   member's place in the trace and in the refusal object.
+8. Does a channel follow a new checker? SETTLED by the call by hash: it follows A's own
+   signed record wherever B holds the code (5.6). No step builds it.
 9. Does the relay hold the code of its channels' checkers, so that the bytes stay on B
    while a channel lives (`setcode`'s hold of code, 3.3)? RECOMMENDED: yes, as a step of
    its own (5k). Without it a channel stops when the last account that holds the checker
-   lets go of it, until someone stores the code again. Who is counted for the hold is
-   3.3's question and was NOT READ for a service that holds for others.
+   lets go of it, until someone stores the code again. The hold needs to know which codes
+   a channel's proofs are checked by, which no row has once `checkers` is gone: 5k brings
+   a list back for that one use, exact as point 17 has it, and says what happens at one
+   entry past its bound, since each release that changes a checker's stream adds a hash
+   to every descent from the first block. Who is counted for the hold is 3.3's question
+   and was NOT READ for a service that holds for others.
 10. `verify-rly` and the flag `isVerify`. The node no longer needs the flag to run it,
     and with the flag its code rides in every chain's list and headers. RECOMMENDED: keep
     the flag through 5g (place 2 uses 3.5's function, which asks it), then take it off in
@@ -8358,42 +9220,74 @@ OURS, AND SETTLED HERE (each can be reopened by whoever builds it, with a reason
     `descentProven`.)
 12. A checker the library's table has no number for (a sending chain's own). SETTLED for
     now: the carrier is given the number by whoever runs it, or says it has none.
-13. The second `VerifyProver` (5.5): removed or shared when 5c touches it.
-14. What a checker calls in its turn (5.6). Options: every entry of A's list must be
-    bound on B, which is sound and makes B store every code A ever listed before a
-    channel opens; each entry is asked T2 where B has bound its id, which is sound and
-    makes B store only what a proof runs; or it is left, with only the code a signature
-    is checked by tied. SETTLED: the second, as 5h, the relay's next step after 5g. FOUND
-    WHILE THIS WAS WRITTEN, and not in the ask.
+13. The second `VerifyProver` (5.5): the rule shared or the copy removed, when 5c touches
+    it.
+14. STRUCK.
+15. On which engines listed code runs, and under what. SETTLED: the engines that count,
+    with one fixed ceiling and no budget (5.3). The other way, the same admission asked
+    again on the engines that do not count, keeps two sets of engines for one kind of
+    code and leaves a listed run with no end of its own. THE NUMBER, 2^36, IS PROPOSED:
+    it is settled when test 8 is written, against the time a run to the ceiling takes.
+16. `checkers` in the relay's claim and in a channel's row. SETTLED: it goes, with what
+    5.6 lists. It comes back only as point 9 and point 17 say, for uses of their own.
+18. Does `verify-rly` hold A's record to A's own list? SETTLED: yes, as today (5.6, 1).
+    Without it B would take a signature under code A's record names and does not list,
+    which A's own nodes refuse.
 
 ### 5.12 The order of the build, and the other half
 
 Rust only. Each step lands by itself: after it the full test run has no red entry it did
-not have before. Sizes are of what changes, tests with it, and are estimates made from
-reading, with no line written.
+not have before, but for the width, whose red entries H.9 names. THE FLIP IS IN THE WIDTH
+LANDING (Hc of H.9): a block's claim gets its 32 bytes and its lookup by hash there, with
+everything that the bytes force, and no commit holds an account in the 32 bytes. What is
+left for 5c is the rules this step ADDS for listed code.
+
+Sizes are of what changes, tests with it. They are estimates made from searches and from
+reading, with no line written, and each can be off by a third either way. The second
+reading found the first sizes of this table too small on the whole hash, 5c's by more
+than two: what 5c was by id, about 2,500 lines, is about 3,500 inside the width and about
+1,600 after it.
 
 | Step | What | Tests of 5.10 | Size | Owed after it by the node program written in C++ |
 |---|---|---|---|---|
-| 5a | The library: `Consensus::listed`. No caller yet. BUILT (`rust/psibase/src/block.rs`, with test 1 beside it) | 1 | about 100 lines | the same function in its library, used by 5c's twin |
-| 5b | A listed checker accepts by `01` only; the tests' verify services return `true` | 6 | about 200 lines | the same in its listed mode; its builds of the checkers return `true` (3.3, owed already) |
-| 5c | THE FLIP, one landing: the auth state's bindings; P0 to P4; C1 to C3; L5 by id, with the third write and one id one code; `Producers`; `verifyAgg` returns `true`; a prover's answer; everything that forms a producer's claim | 2 to 5, 7 to 16, 18 to 22 | about 2,500 lines, half of them tests and what forms a claim; the largest step | all of it. Until its twin lands the two node programs make no network together: one reads a producer's 8 bytes as an id, the other as an account |
-| 5d | The first block held to the claims rule | 17 | about 150 lines | the same check at its first block |
-| 5e | A refusal at V5 names the block; the library's two functions and the vector; the Rust signers read it | 23, 24 | about 450 lines | the same ending, from the vector; its signers read it |
-| 5f | The relay's places 1 to 3; `verify-rly` returns `true`; the carrier and the test library read the id | 25 | about 500 lines | nothing in the node. The relay has a Rust build only |
-| 5g | Place 4 and the tie: `checkers` as whole hashes, every checker named, T1 and T2, a change by hash. `rs-test-Relay` and `rs-test-Bridge` GREEN | 26 to 35, 40 | about 1,400 lines | nothing in the node beyond what 3.1, 3.2 and 5c owe: table 31, a call by id, records by id |
-| 5h | What a checker calls in its turn: `listed` in the relay's claims and in the channel's row; T2 where bound, wherever T1 and T2 are asked | 36a, 36b | about 500 lines | nothing in the node |
-| 5i | The library: a need of three parts; the rule for a run that called code. BUILT (`rust/psibase/src/verifier.rs`, with its test beside it) | (L) the four standard needs unmoved; a need of a run that called one code | about 250 lines | the third part in its signing library |
+| 5a | The library: `Consensus::listed`. No caller yet. BUILT by id (`rust/psibase/src/block.rs`, with test 1 beside it); taken to the whole hash, and to a bare list, by Ha of H.9 | 1 | built: about 100 lines. Ha: about 60 | the same function in its library |
+| 5b | A listed checker accepts by `01` only; the tests' verify services return `true`. The five modules of the node's tests that return nothing (second reading, the last two bodies not read): `consensus_sim`'s `routing.rs`, `joint.rs` and `attest.rs`; `replaced_change.rs`; `light_records.rs` | 6 | about 300 lines | the same in its listed mode; its builds of the checkers return `true` (3.3, owed already) |
+| Hb, Hc | THE WIDTH, AND THE FLIP IN IT (H.9). Of this step: the record's three members; P0, P1, P2 and the entry of P4; the library's claims rule in the node and in `Producers`; the rule of 5.2 at every write; `Producers` by hash; the provers; the boot; everything that forms a producer's claim; and every line of the relay that reads a claim's first member (places 1 to 3; place 4's call; `listed` in its core) | 1a, 3, 5, 13 to 16, 19 to 22, 25, 26 | Hc is about 10,500 lines; about 3,500 of them are this step's | all of it (H.9). Until its twin lands the two node programs make no network together |
+| 5c | WHAT THE FLIP LEAVES. Listed code on the engines that count, under the ceiling (P3, P4); the compile step; C1's words, C2, C3; the auth state without its rows by account; the list made in one place; the two loaders hold a loaded record to the claims rule; `verifyAgg` returns `true`; the second `VerifyProver` | 7, 7a, 7b, 8, 9, 9a, 10, 11, 12, 12a, 18 | about 1,600 lines, more than half of them tests | the same rules in its listed mode; the ceiling's number; the constant 14; its loaders |
+| 5d | The first block held to the claims rule | 17 | about 200 lines | the same check at its first block |
+| 5e | A refusal at V5 carries the block, as bytes: the trace's member, the refusal's member and `RTransact`'s writer, the library, the vector; the Rust signers read the member | 23, 24, 24a | about 800 lines; the least certain of these sizes, since the writer was not read | the same member, from the vector; its signers read it |
+| 5f | The relay's answers: `verify-rly` returns `true`, and takes `true` only from a producer's checker (place 4). `rs-test-Relay` and `rs-test-Bridge` GREEN | 29, 34, 35, 40 | about 500 lines | nothing in the node. The relay has a Rust build only |
+| 5g | The lists go: `checkers` and `verifiers`, `require_verifiers`, the comparison in `check_descent`, the rule of a change; a channel follows A's record | 31, 32, 36 | about 900 lines, most of them removed lines and tests | nothing in the node beyond what the width owes |
+| 5h | STRUCK | | | |
+| 5i | The library: a need of three parts; the rule for a run that called code. BUILT (`rust/psibase/src/verifier.rs`, with its test beside it), and unchanged by the whole hash | (L) the four standard needs unmoved; a need of a run that called one code | about 250 lines | the third part in its signing library |
 | 5j | The measurements; the need by shape; the carrier and the test library state by it | 37 to 39 | about 600 lines | nothing in the node |
-| 5k | The relay holds the code of its channels' checkers | one test: the checker's last other holder lets go and a message is still taken | about 250 lines | nothing in the node |
-| 5l | A channel follows a new checker | 36 | about 650 lines | nothing in the node |
+| 5k | The relay holds the code of its channels' checkers, with the list that needs (5.11, 9) | one test: the checker's last other holder lets go and a message is still taken; one for a list that is not exact | about 600 lines | nothing in the node |
+| 5l | STRUCK as a step: a channel follows with 5g (test 36) | | | |
 | 5m | The pages and plugins that form or show a producer's claim or a channel's checkers; the walks | 41 | not estimated: NOT READ | nothing in the node |
 
-5c needs 5a and 5b. 5d, 5e and 5i need nothing of the others and can land at any time. 5f
-needs none of 5a to 5e. 5g needs 5c on the sending chain and 5f. 5h, 5k and 5l need 5g,
-and 5h is taken first of them: it closes what 5g leaves open (5.6). 5j needs 5g and 5i.
-The two red entries go green with 5g, and nothing before it makes them green.
-`verify-rly` loses its flag (5.11, 10) and a descent is taken in parts (5.11, 11) after
-this order, each as a step written out when it is taken.
+Together: about 360 lines before the width (5b, Ha), about 10,900 in it (Hb, Hc), and
+about 5,200 after it (5c to 5g, 5j, 5k). Of these about 9,100 are this step's: what is
+before the width, about 3,500 of the width, and what is after it. By id the same steps
+were about 7,200. The other 7,400 or so of the width are step 3, taken to the whole hash.
+
+5b and Ha need nothing and land first. The width needs both. 5c needs the width. 5d needs
+the width, since its test boots with a key. 5e and 5i need nothing of the others; 5e's
+tests that compare V5's whole text move with it. 5f needs the width. 5g needs 5f. 5j
+needs 5f and 5i. 5k needs 5g.
+
+WHEN THE TWO RED ENTRIES GO GREEN. With 5f, and nothing before it makes them green. That
+they go green with 5f, while the lists still compare A's entries with B's own, is
+INFERRED: the test chains are booted from one set of packages, so the two lists are
+equal. Where that does not hold they go green with 5g, and the landing of 5f says so.
+That they fit the budget stated by count is likely and not shown (5.7).
+
+`verify-rly` loses its flag (5.11, 10), a descent is taken in parts (5.11, 11) and the
+point that is open (5.11, 17) come after this order, each as a step written out when it
+is taken.
+
+WHAT TURNS RED AT THE WIDTH AND IS NOT THIS HALF'S TO MEND is in H.9: the entries of the
+full run that start the node program written in C++ on the packaged Rust `Producers` with
+a keyed producer.
 
 What stays the other half's alone: both node programs in one network (test 43), and the
 C++ build of `producers`, which no package carries and which still asks by account (3.3).
@@ -8403,6 +9297,8 @@ C++ build of `producers`, which no package carries and which still asks by accou
 - **Step 3.** Native table 31, the node's alone: code id to full hash (3.1 above, built in
   the Rust node). A claim names its checker by id: 3.2 above for the node, 3.3 and 3.4 for
   the services and the signers, 3.5 for a service that has a claim checked for itself.
+  DECIDED SINCE, and not built: a claim names its code by the whole hash, and table 31
+  leaves ("The whole hash", above).
   Code is one Brotli stream whose uploader states what it
   inflates to; the node
   holds the row to it when the row is written (in a transaction, in a state delta, in the
@@ -8415,8 +9311,13 @@ C++ build of `producers`, which no package carries and which still asks by accou
   node; the budget's rules; Transact hands the stated gas to billing in the call it already
   makes. (A size claim of a `setCode`, with a checker that reads its transaction, was planned
   here and is withdrawn: the node holds the size itself, in step 3.)
-- **Step 5.** Written out above ("Step 5"), not built: a producer's claim names listed code
-  by id; listed code calls listed code only; the relay's four places, with the whole hash
-  as the tie between chains; the need of a relay proof; what a signer is told on each
+- **The whole hash.** Written out above, before step 5; decided, and not built: a claim's
+  first member is the 32 bytes of its code's hash, in a transaction's claim and in a
+  block's; the node finds the code among the stored code by those bytes; an action names
+  code by its hash; native table 31 and the binding leave.
+- **Step 5.** Written out above ("Step 5"), read again on the whole hash, not built but
+  for 5a and 5i: a producer's claim names listed code by its hash; listed code calls listed
+  code only and runs counted, under one ceiling; the relay's four places, with the call by
+  hash as the tie between chains; the need of a relay proof; what a signer is told on each
   refusal. Both node programs in one network, the whole test set and the browser walks are
   its last tests (5.10, 41 to 43).
