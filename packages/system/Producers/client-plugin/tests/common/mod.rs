@@ -286,6 +286,10 @@ pub struct Host {
     /// it goes. Otherwise the node answers it at once and its next block
     /// follows.
     pub hold_subscriptions: bool,
+    /// A read is not answered when it is asked: the node is slow, and
+    /// answers when the test says (`answer_held_reads`).
+    pub hold_reads: bool,
+    held_reads: Vec<(u64, host::Query, Option<u32>)>,
     /// The replies that came, by the request they answer.
     replies: BTreeMap<u64, Envelope>,
     /// The items of the streams that are open, by request.
@@ -323,6 +327,8 @@ impl Host {
             other: Vec::new(),
             subscriptions: Vec::new(),
             hold_subscriptions: true,
+            hold_reads: false,
+            held_reads: Vec::new(),
             replies: BTreeMap::new(),
             items: BTreeMap::new(),
             next: 10,
@@ -399,16 +405,24 @@ impl Host {
                 if envelope.to != HOST || envelope.request == 0 {
                     continue;
                 }
-                let read = match envelope.method.as_str() {
+                let asked = match envelope.method.as_str() {
                     "read" => {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
-                        Some(self.read(a.request, None))
+                        Some((a.request, None))
                     }
                     "read_at" => {
                         let a: args::read_at = psio::from_pssz(&envelope.body).unwrap();
-                        Some(self.read(a.request, Some(a.at_least)))
+                        Some((a.request, Some(a.at_least)))
                     }
                     _ => None,
+                };
+                let read = match asked {
+                    Some((request, at_least)) if self.hold_reads => {
+                        self.held_reads.push((envelope.request, request, at_least));
+                        continue;
+                    }
+                    Some((request, at_least)) => Some(self.read(request, at_least)),
+                    None => None,
                 };
                 let body = match (read, envelope.method.as_str()) {
                     (Some(Ok(read)), _) => psio::to_pssz(&read),
@@ -501,6 +515,22 @@ impl Host {
         let request = self.subscriptions.last().expect("a subscription").0;
         let failure = psibase_client_plugin::failure(kind, "as the host says it");
         broker::reply(plugin, request, ERROR, psio::to_pssz(&failure));
+        self.serve();
+    }
+
+    /// How many reads the node has not answered yet (`hold_reads`).
+    pub fn reads_held(&self) -> usize {
+        self.held_reads.len()
+    }
+
+    /// The node answers the reads it was slow with, each as of now.
+    pub fn answer_held_reads(&mut self) {
+        for (request, query, at_least) in std::mem::take(&mut self.held_reads) {
+            match self.read(query, at_least) {
+                Ok(read) => broker::reply(plugin, request, OK, psio::to_pssz(&read)),
+                Err(failure) => broker::reply(plugin, request, ERROR, psio::to_pssz(&failure)),
+            }
+        }
         self.serve();
     }
 

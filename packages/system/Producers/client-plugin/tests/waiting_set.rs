@@ -195,3 +195,54 @@ fn a_key_taken_is_a_set_that_waits() {
     host.next_block(vec![]);
     host.held(&network);
 }
+
+/// An asker that is let go of while the node is slow with the read it
+/// asked for (a live query withdrawn, a page that closed) keeps nobody
+/// waiting: the next asker has the set read and is answered.
+///
+/// THE FAULT THIS CATCHES: the mark "the set is being read" left
+/// standing by an asker that was dropped where it waited for the node,
+/// so that everybody after it waits for a read nobody is making.
+#[test]
+fn an_asker_let_go_of_while_the_set_is_read_keeps_nobody_waiting() {
+    let mut host = Host::start_as("alice", chain_as("alice"));
+    let network = Prepared::new(NETWORK);
+    // The producers admit dave: a set waits from now.
+    let admit = Change::Admit(account("dave"));
+    let opened = said(host.opens(7, &admit, "bob"));
+    host.next_block(vec![opened]);
+    let voted = said(host.votes(7, "alice", YES));
+    host.waits(false, &["alice", "bob", "carol", "dave"]);
+    let ended = said(host.ends(7, &admit, APPLIED, 2, 0));
+    host.next_block(vec![voted, ended]);
+    host.read_since();
+
+    // A live query asks for the producers; the node is slow to answer.
+    host.hold_reads = true;
+    let watching = host.watch(&network);
+    assert_eq!(host.reads_held(), 1, "the set is being read");
+    assert!(host.items(watching).is_empty());
+    // It is let go of where it waits. The node's answer then comes for
+    // nobody.
+    host.withdraw(watching);
+    host.hold_reads = false;
+    host.answer_held_reads();
+    assert_eq!(host.read_since(), [at(&set_request(), host.block)]);
+
+    // The next asker: the set is read for it, and it is answered.
+    let answer = host.ask(&network).unwrap();
+    assert_eq!(host.read_since(), [at(&set_request(), host.block)]);
+    assert_eq!(answer, host.service_says(&network.request));
+    // Somebody who comes while a read is made waits for that one read,
+    // and both are answered of it.
+    host.next_block(vec![]);
+    host.hold_reads = true;
+    let (first, second) = (host.watch(&network), host.watch(&network));
+    assert_eq!(host.reads_held(), 1, "one read for the two");
+    host.hold_reads = false;
+    host.answer_held_reads();
+    let (one, other) = (host.item(first), host.item(second));
+    assert_eq!(one.answer, host.service_says(&network.request));
+    assert_eq!(other.answer, one.answer);
+    assert_eq!(host.read_since(), [at(&set_request(), host.block)]);
+}
