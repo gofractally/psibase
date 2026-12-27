@@ -10,7 +10,7 @@ import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
-import { fakeIndexedDBOver } from "./browser.testkit";
+import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
 import { type PrivateKey, publicPem } from "./keystore-codec";
@@ -122,16 +122,8 @@ describe("who is given P: the grant the vault's own page makes (enter/make-grant
     const made = async (k: ReturnType<typeof passkey>, app: string, legacy = false) => {
         browser().use();
         await open(k, "bob", legacy);
-        const jar = new Map<string, string>();
-        vi.stubGlobal("document", {
-            get cookie() {
-                return [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
-            },
-            set cookie(value: string) {
-                const [pair] = value.split(";");
-                jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-            },
-        });
+        // (The host's cookies: the jar the vault's tests share, browser.testkit.ts.)
+        vi.stubGlobal("document", fakeJar().document());
         await (await import("./keystore")).keepAccountKey("bob", signing(), (await import("./enter/epoch")).presentEpoch("bob"));
         const { newRequestKey, openWith } = await import("./enter/transport");
         const frame = await newRequestKey();
@@ -167,16 +159,9 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         const place = browser();
         place.use();
         await open(passkey(0x2a, "bob"), "bob");
-        const jar = new Map<string, string>();
-        vi.stubGlobal("document", {
-            get cookie() {
-                return [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
-            },
-            set cookie(value: string) {
-                const [pair] = value.split(";");
-                jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-            },
-        });
+        // (The host's cookies: the jar the vault's tests share, browser.testkit.ts.)
+        const jar = fakeJar();
+        vi.stubGlobal("document", jar.document());
         /** The account's signing key kept at its present epoch, as its passkey keeps it (passkey/ops.ts `keepActiveKey`); `at`: at that epoch instead, or with none. */
         const keep = async (at?: number | "none") =>
             (await import("./keystore")).keepAccountKey("bob", signing(), at === "none" ? undefined : (at ?? (await import("./enter/epoch")).presentEpoch("bob")));
@@ -207,7 +192,7 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         await give("tokens");
         const secret = hex(record("tokens")!.secret);
         await signOut();
-        expect(jar.get("__Host-VE-bob")).toBe("2");
+        expect(jar.value("__Host-VE-bob")).toBe("2");
         expect(record("tokens")?.epoch).toBe(1);
         await keep();
         await give("notes");
@@ -247,9 +232,9 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         await expect(none.give("tokens")).rejects.toThrow("no signing key for bob that stands");
 
         const unread = await own();
-        unread.jar.clear();
+        for (const name of unread.jar.names()) unread.jar.remove(name);
         await expect(unread.give("tokens")).rejects.toThrow("no signing key for bob that stands");
-        expect(unread.jar.size).toBe(0);
+        expect(unread.jar.names()).toEqual([]);
         expect(unread.record("tokens")).toBeUndefined();
     });
     it("THE GRANT SAYS THE EPOCH ITS KEY WAS KEPT AT, not the epoch as it reads when the grant is sealed: a sign-out that lands after the key was read out leaves a grant that is behind as it is made. Its record says that epoch too, and the frame it was made for does not keep it", async () => {
@@ -262,7 +247,7 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         };
         const grant = await (await give("tokens")).opened();
         expect(landed).toBeGreaterThan(0);
-        expect(jar.get("__Host-VE-bob")).toBe("2");
+        expect(jar.value("__Host-VE-bob")).toBe("2");
         expect(grant.epoch).toBe(1);
         expect(record("tokens")?.epoch).toBe(1);
         // (Under the app's pages, with the account's epoch as it reads there now: enter/kept.ts.)
@@ -549,16 +534,8 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
         const { place } = await placed(k, "home", true);
-        const jar = new Map<string, string>();
-        vi.stubGlobal("document", {
-            get cookie() {
-                return [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
-            },
-            set cookie(value: string) {
-                const [pair] = value.split(";");
-                jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-            },
-        });
+        // (The host's cookies: the jar the vault's tests share, browser.testkit.ts.)
+        vi.stubGlobal("document", fakeJar().document());
         const epoch = await import("./enter/epoch");
         const before = epoch.presentEpoch("bob");
         expect(grantRow(place)).toBeDefined();

@@ -14,7 +14,7 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fakeIndexedDBOver } from "../browser.testkit";
+import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
@@ -32,13 +32,11 @@ const text = (id: string) => elements.get(id)?.textContent ?? "";
 let posted: [unknown, string][];
 /** How often this window was told to close. */
 let closed: number;
-let cookies: Map<string, string>;
 
 beforeEach(() => {
     elements = new Map();
     posted = [];
     closed = 0;
-    cookies = new Map();
     (globalThis as { indexedDB?: unknown }).indexedDB = database(new Map());
     let hears: ((event: unknown) => void) | undefined;
     // THE INVITATION'S PAGE, as far as this window meets it: what it is told it keeps, and what it is asked it answers,
@@ -65,17 +63,14 @@ beforeEach(() => {
         origin: "https://vault.net.example",
         search: `?${new URLSearchParams({ do: "invite", account: "alice", app: "profiles", path: "/", return: `${INVITE}/i/abc1234` })}`,
     });
-    vi.stubGlobal("document", {
-        title: "",
-        getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(written: string) {
-            const [name, value] = written.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    vi.stubGlobal(
+        "document",
+        // (Its cookies are the jar the vault's tests share, ../browser.testkit.ts: no stand-in of this file's own.)
+        Object.assign(fakeJar().document(), {
+            title: "",
+            getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
+        }),
+    );
     vi.stubGlobal("fetch", async (url: string) => (url === "/common/chainid" ? new Response(JSON.stringify(bytesToHex(CHAIN))) : new Response("", { status: 404 })));
 });
 afterEach(() => {

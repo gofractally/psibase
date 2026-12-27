@@ -124,4 +124,11 @@ describe("the vault's code and cookies", () => {
             expect(code, path.relative(src, f)).not.toMatch(/__Host-TRANSIT|vault-key|vault-chosen/);
         }
     });
+    it("ONE FILE STANDS IN FOR THE HOST'S COOKIES IN THE VAULT'S TESTS (browser.testkit.ts, whose own test holds that its jar takes a cookie out as a browser does): no other file, test or not, declares a `cookie` setter of its own. A test may put the jar's document in the browser's place; one that read a cookie's write itself took no cookie out, and a sign-out's tests held on it whatever the sign-out removed", () => {
+        const every = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? every(path.join(dir, e.name)) : e.name.endsWith(".ts") ? [path.join(dir, e.name)] : []));
+        const all = every(src);
+        expect(all.filter((f) => f.endsWith(".test.ts")).length).toBeGreaterThan(20);
+        const withSetter = all.filter((f) => /\bset\s+cookie\s*\(|defineProperty\s*\([^)]*cookie/.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(src, f));
+        expect(withSetter).toEqual(["browser.testkit.ts"]);
+    });
 });
