@@ -114,7 +114,7 @@ pub fn key_id(claim: &psibase::Claim) -> psibase::Checksum256 {
 #[psibase::service_tables]
 #[allow(non_snake_case)]
 pub mod tables {
-    use producers_core::Change;
+    use producers_core::{Card, Change};
     use psibase::*;
 
     #[table(name = "CandidateInfoTable", index = 0)]
@@ -320,6 +320,30 @@ pub mod tables {
             self.account
         }
     }
+
+    /// WHAT AN ACCOUNT SAYS OF ITS NODE (`setCard`). An account that has
+    /// a registration has one at most. Erased when its account sets the
+    /// card that says nothing, and with the registration (`unregCand`).
+    #[table(name = "CardTable", index = 7)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CardRow {
+        pub account: AccountNumber,
+        pub card: Card,
+    }
+    impl CardRow {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -332,7 +356,7 @@ pub mod service {
     use crate::tables::*;
     use crate::{key_id, tally};
     use producers_core::{
-        change_bytes, Change, ProducersUi, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED,
+        change_bytes, Card, Change, ProducersUi, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED,
         MAX_ENDPOINT, MAX_EVENTS, MAX_SET, MIN_UI_EVENTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED,
         SERVICES, VOID, WITHDRAWN, YES,
     };
@@ -354,6 +378,7 @@ pub mod service {
     const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
+    const NO_REGISTRATION: &str = "only an account that has registered a node says who runs it";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
     // (of a kind that is declared and not built yet: gone with the last)
     const NOT_DECIDED_HERE_YET: &str = "this kind of change is not decided here yet";
@@ -933,6 +958,12 @@ pub mod service {
         table.erase(&sender);
         // (and the time it last took a key of its own, if it ever did)
         OwnKeyTable::read_write().erase(&sender);
+        // (and what it said of its node)
+        let cards = CardTable::read_write();
+        if cards.get_index_pk().get(&sender).is_some() {
+            cards.erase(&sender);
+            ProducersUi::CardGone { account: sender }.emit_public();
+        }
         ProducersUi::CandidateGone { account: sender }.emit_public();
         // A decision to admit it, if one is open, has nothing to decide.
         if let Some(decision) = DecisionTable::read()
@@ -1507,6 +1538,54 @@ pub mod service {
             keyService: claim.service,
             keyId: key_id(&claim),
             block,
+        }
+        .emit_public();
+    }
+
+    /// What the sender says of the node it offers or runs: alone, with
+    /// nobody's vote, and held to nothing but its form
+    /// (`producers_core::Card::refused`). It replaces what the sender
+    /// said before, whole, and is said whole; the same card again
+    /// writes and says nothing. The card that says nothing
+    /// (`Card::says_nothing`) leaves the sender with none. A card goes
+    /// with its account's registration (`unregCand`).
+    ///
+    /// The sender is an account that has registered a node
+    /// (`regCandidate`), a producer or not.
+    #[action]
+    fn setCard(card: Card) {
+        let sender = get_sender();
+        check(
+            CandidateInfoTable::read()
+                .get_index_pk()
+                .get(&sender)
+                .is_some(),
+            NO_REGISTRATION,
+        );
+        if let Some(why) = card.refused() {
+            abort_message(why)
+        }
+        let table = CardTable::read_write();
+        let held = table.get_index_pk().get(&sender);
+        if card.says_nothing() {
+            if held.is_some() {
+                table.erase(&sender);
+                ProducersUi::CardGone { account: sender }.emit_public();
+            }
+            return;
+        }
+        if held.is_some_and(|row| row.card == card) {
+            return;
+        }
+        table
+            .put(&CardRow {
+                account: sender,
+                card: card.clone(),
+            })
+            .unwrap();
+        ProducersUi::CardSet {
+            account: sender,
+            card,
         }
         .emit_public();
     }

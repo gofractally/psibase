@@ -1,7 +1,7 @@
 use crate as psibase;
 /// This service manages the active producers.
 use crate::{account, AccountNumber};
-use psio::pssz::BoundedList;
+use psio::pssz::{BoundedList, BoundedString};
 
 pub const ROOT: AccountNumber = account!("root");
 /// The joint account of the producers in force: it takes as many of
@@ -10,6 +10,15 @@ pub const PRODUCER_ACCOUNT_STRONG: AccountNumber = account!("producers+3");
 
 /// The most producers a set names, and the most `MaxProducers` allows.
 pub const MAX_SET: usize = 128;
+
+/// The most bytes of a node's address: a candidate's, and the one
+/// other nodes connect to ([`Card`]).
+pub const MAX_ENDPOINT: usize = 256;
+/// The most bytes of who runs a node, of its operator's own web site,
+/// and of how the operator is reached ([`Card`]).
+pub const MAX_OPERATOR: usize = 64;
+pub const MAX_SITE: usize = 64;
+pub const MAX_CONTACT: usize = 128;
 
 /// A vote: none (a vote taken back).
 pub const NONE: u8 = 0;
@@ -120,10 +129,60 @@ impl Change {
     }
 }
 
+/// WHAT AN ACCOUNT SAYS OF THE NODE IT OFFERS OR RUNS (`setCard`), for
+/// the other operators and for anybody who looks. It is what the
+/// account says: nothing here is checked against anything, and nothing
+/// of the chain depends on it. A member left empty (zeros, for the
+/// country and the software) is not said. Declared here, once, as
+/// [`Change`] is.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Card {
+    /// The address other nodes connect to.
+    pub peer: BoundedString<MAX_ENDPOINT>,
+    /// Who runs the node.
+    pub operator: BoundedString<MAX_OPERATOR>,
+    /// The country it runs in: two capital letters.
+    pub country: [u8; 2],
+    /// Its operator's own web site.
+    pub site: BoundedString<MAX_SITE>,
+    /// How its operator is reached.
+    pub contact: BoundedString<MAX_CONTACT>,
+    /// The node software it runs: the three numbers of its version.
+    pub software: [u16; 3],
+}
+
+impl Card {
+    /// Why this is no card the service takes, if it is none. The one
+    /// place its form is held (the lengths are its types').
+    pub fn refused(&self) -> Option<&'static str> {
+        let capital = |letter: &u8| letter.is_ascii_uppercase();
+        if self.country != [0, 0] && !self.country.iter().all(capital) {
+            return Some("a country is two capital letters");
+        }
+        None
+    }
+
+    /// Whether nothing is said: the card an account sets to have none.
+    pub fn says_nothing(&self) -> bool {
+        *self == Card::default()
+    }
+}
+
 #[crate::service(name = "producers", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::Change;
+    use super::{Card, Change};
     use crate::{services::transact::ServiceMethod, AccountNumber, Claim, Producer};
 
     #[derive(
@@ -241,6 +300,21 @@ mod service {
     /// pending; and within a day of the last key the sender took.
     #[action]
     fn takeKey() {
+        unimplemented!();
+    }
+
+    /// What the sender says of the node it offers or runs: alone, with
+    /// nobody's vote, and held to nothing but its form
+    /// ([`Card::refused`](super::Card::refused)). It replaces what the
+    /// sender said before, whole; the card that says nothing
+    /// ([`Card::says_nothing`](super::Card::says_nothing)) leaves the
+    /// sender with none. A card goes with its account's registration
+    /// (`unregCand`).
+    ///
+    /// The sender is an account that has registered a node
+    /// (`regCandidate`), a producer or not.
+    #[action]
+    fn setCard(card: Card) {
         unimplemented!();
     }
 
