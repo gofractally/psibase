@@ -97,7 +97,7 @@ import {
     unlockWith,
 } from "./passkey";
 import { WORDS as KEY_WORDS, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
-import { notMadeWords, unlockWords } from "../opened-with-words";
+import { notMadeWords, ownUnlockSays, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -956,8 +956,9 @@ const openVault = async () => {
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
                 // from its file): it is made for the account's passkey.
-                // An existing vault needs no such test: only its own
-                // passkey opens it.
+                // (A vault that is kept here: the passkey that opens one of its wrappers needs no test, and what
+                // one that opens none is given, and after which test, is the opening's own to decide: ops.ts
+                // `openOwnWith`.)
                 // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
                 // record can be read, or it says the account. Refused only where neither holds.
                 let read = true;
@@ -972,13 +973,12 @@ const openVault = async () => {
                     return await stop(why.title, why.detail, true);
                 }
             }
-            try {
-                await begun.open(unlocked, fresh);
-            } catch (e) {
-                // (A typed key that opens nothing may be typed again; a passkey that opens nothing is not mended by another try.)
-                if (e instanceof Error && e.message === "wrong-passkey") return await stop("The vault was not opened", unlockWords(keyUsed).notOpened(account), keyUsed);
-                throw e;
-            }
+            // THE VAULT'S OWN UNLOCK (ops.ts `openOwnWith`). Where what was used opens no wrapper of a vault that has
+            // something to give it (the vault is open; or its secret is held from its backup file), the opening reads
+            // the account's record from the chain to tell whose it is, and gives nothing to one that is not the
+            // account's. What is said where the vault was not opened: opened-with-words.ts `ownUnlockSays`.
+            const said = ownUnlockSays(await begun.openOwn(unlocked, fresh, () => readRecord(account)), keyUsed, account);
+            if (said) return await stop(said.title, said.detail, said.again);
             if (query.get("again") === "1" && back) {
                 // Sent here because something on that page needed the
                 // account's signature while its vault was locked. That was

@@ -371,7 +371,7 @@ describe("AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT: every lock 
         expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, open: false, proved: false })));
     });
 
-    it("A LOCK AT ANY MOMENT OF AN OPEN VAULT'S TAKING A NEW PASSKEY (the account's passkey was replaced; `openWith` wraps V for it): the vault is locked afterwards; and a lock that came before the wrapper was written leaves NO wrapper for the new passkey", async () => {
+    it("A LOCK AT ANY MOMENT OF AN OPEN VAULT'S TAKING A NEW PASSKEY (the account's passkey was replaced, and the new one found to be the account's; `openWith` wraps V for it): the vault is locked afterwards; and a lock that came before the wrapper was written leaves NO wrapper for the new passkey", async () => {
         /** Alice's vault, open, made by the passkey she had before. */
         const vaultOpen = async () => {
             const k = await lockedVault();
@@ -379,7 +379,7 @@ describe("AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT: every lock 
             expect(await isOpen()).toBe(true);
         };
         const later = passkey(LATER);
-        const take = () => throughDoor(later, { derived: later.p });
+        const take = () => throughDoor(later, { derived: later.p, foundOwn: true });
         const said: { nth: number; open: boolean; wrappers: number; ended: unknown }[] = [];
         const n = await readsOf(vaultOpen, take);
         expect(n).toBeGreaterThan(3);
@@ -449,11 +449,12 @@ describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK
     /**
      * THE OLD UNLOCK, in another tab: that vault's own passkey is answered on the vault's own page. (Said to be the
      * account's secret key, typed in a passkey's place: what opened the vault is then a thing the opening has to note
-     * on the record, as its other writes are things it has to keep.)
+     * on the record, as its other writes are things it has to keep. And said to be found the account's: the wrapper
+     * that an open vault gives such a passkey is then one more write for the count to hold back.)
      */
     const oldUnlock = () => {
         const k = passkey(OWN);
-        return throughDoor(k, { fresh: true, derived: k.p, byKey: true });
+        return throughDoor(k, { fresh: true, derived: k.p, byKey: true, foundOwn: true });
     };
 
     /** How far the new sign-up of the name has come when the old unlock reads the record. */

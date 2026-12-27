@@ -3,7 +3,7 @@
 // read before, word for word.
 import { describe, expect, it } from "vitest";
 
-import { notMadeWords, unlockWords, vaultPageWords } from "./opened-with-words";
+import { enterNotOpened, notMadeWords, ownUnlockSays, unlockWords, vaultPageWords } from "./opened-with-words";
 
 const page = vaultPageWords;
 const unlock = unlockWords;
@@ -88,5 +88,50 @@ describe("why no vault was made here from what was just used (no vault of the ac
     });
     it.each([true, false])("a passkey says whose it is: its words are the same whether the keys were read (%s) or not", (read) => {
         expect(notMadeWords(false, read, "kay")).toEqual({ title: "Not this account's passkey", detail: "That passkey is not kay's." });
+    });
+});
+
+describe("what the vault's own unlock says where it did not open the vault, by what became of it", () => {
+    const UNCHECKED = "alice's keys could not be read from the network just now, so the vault was not opened.";
+    it.each(["created", "restored", "unlocked"] as const)("the vault was %s: nothing is said", (outcome) => {
+        expect([ownUnlockSays({ outcome }, false, "alice"), ownUnlockSays({ outcome }, true, "alice")]).toEqual([undefined, undefined]);
+    });
+    it("WHAT WAS USED OPENS NOTHING OF A LOCKED VAULT: a passkey is told of the earlier passkey and is not asked again; a typed key is told it does not open the vault, and may be typed again", () => {
+        expect([ownUnlockSays({ outcome: "wrong-passkey" }, false, "alice"), ownUnlockSays({ outcome: "wrong-passkey" }, true, "alice")]).toEqual([
+            { title: "The vault was not opened", detail: "alice's vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.", again: false },
+            { title: "The vault was not opened", detail: "That secret key does not open alice's vault in this browser.", again: true },
+        ]);
+    });
+    it("THE ACCOUNT'S KEYS WERE READ AND WHAT WAS USED DOES NOT MAKE THEM: it is not the account's, and another may be used", () => {
+        expect([ownUnlockSays({ outcome: "not-its-passkey", read: true }, false, "alice"), ownUnlockSays({ outcome: "not-its-passkey", read: true }, true, "alice")]).toEqual([
+            { title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true },
+            { title: "Not this account's secret key", detail: "That secret key is not alice's.", again: true },
+        ]);
+    });
+    it("A SECRET WAS HELD FROM THE BACKUP FILE AND THE KEYS COULD NOT BE READ: a passkey that does not say the account is not the account's; a typed key could not be checked", () => {
+        expect([ownUnlockSays({ outcome: "not-its-passkey", read: false }, false, "alice"), ownUnlockSays({ outcome: "not-its-passkey", read: false }, true, "alice")]).toEqual([
+            { title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true },
+            { title: "This secret key could not be checked", detail: UNCHECKED, again: true },
+        ]);
+    });
+    it("AN OPEN VAULT AND THE KEYS COULD NOT BE READ: whatever was used could not be checked, and it is not said to be another account's; it may be tried again", () => {
+        expect([ownUnlockSays({ outcome: "not-checked" }, false, "alice"), ownUnlockSays({ outcome: "not-checked" }, true, "alice")]).toEqual([
+            { title: "This passkey could not be checked", detail: UNCHECKED, again: true },
+            { title: "This secret key could not be checked", detail: UNCHECKED, again: true },
+        ]);
+    });
+});
+
+describe("what the page on the way into an app says where the vault took nothing of the passkey", () => {
+    const EARLIER = { title: "The vault was not opened", detail: "alice's vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.", again: false };
+    it("AN OPEN VAULT, THE CHAIN UNREAD: the account could not be checked, and that may be tried again", () => {
+        expect(enterNotOpened("alice", false, true)).toEqual({ title: "Could not check the account", detail: "Could not ask the network which keys alice has now. Try again.", again: true });
+    });
+    it.each([
+        ["a locked vault, the chain unread", false, false],
+        ["a locked vault, the chain read", true, false],
+        ["an open vault, the chain read", true, true],
+    ])("%s: the passkey opens none of the vault's wrappers, and no other try mends that", (_what, chainRead, open) => {
+        expect(enterNotOpened("alice", chainRead, open)).toEqual(EARLIER);
     });
 });

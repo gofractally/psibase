@@ -234,8 +234,8 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the ope
         await store.lock(ID);
         await opened(OWN);
         const second = bytesOf(record()!.check);
-        // (The vault is open: the later passkey opens no wrapper and is given one.)
-        await opened(LATER);
+        // (The vault is open: the later passkey, found to be alice's, opens no wrapper and is given one.)
+        await opened(LATER, { foundOwn: true });
         expect([record()!.wrappers.length, second, bytesOf(record()!.check), keeping.mock.calls.length]).toEqual([2, first, first, 1]);
     });
 
@@ -501,11 +501,11 @@ describe("WHO TAKES WHAT IS HELD, AND WHAT ENDS IT", () => {
         expect(await ownUnlock(OWN, chain)).toEqual({ outcome: "unlocked" });
     });
 
-    it("THE SIGN-IN'S OPENING (`adopt`) DOES NOT TAKE WHAT IS HELD: a passkey that opens nothing adds nothing there, and the secret stays held for the vault's own unlock", async () => {
+    it("THE SIGN-IN'S OPENING (`adopt`) DOES NOT TAKE WHAT IS HELD, also where its caller found the passkey to be alice's: a passkey that opens nothing adds nothing there, and the secret stays held for the vault's own unlock", async () => {
         expect(await given(await lockedWithItsFile())).toBeUndefined();
         const before = copied();
         const kept = await used(LATER);
-        const adopted = await ops.adopt(kept, "alice", 0n, 0n, await ops.unlockBegins("alice")).finally(() => kept.wipe());
+        const adopted = await ops.adopt(kept, "alice", 0n, 0n, await ops.unlockBegins("alice"), true).finally(() => kept.wipe());
         expect([adopted.vault, record(), await held()]).toEqual(["wrong-passkey", before, true]);
     });
 

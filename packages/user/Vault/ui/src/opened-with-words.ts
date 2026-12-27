@@ -50,6 +50,16 @@ export const unlockWords = (byKey: boolean) => {
 };
 
 /**
+ * NOTHING IS KNOWN OF WHOSE IT IS: the account's keys could not be read from the network, and what was used is taken
+ * for the account's only by the key the network names. Said of a typed key wherever that is so, and of a passkey at
+ * an open vault, where what the passkey says of itself decides nothing (passkey/ops.ts `openOwnWith`).
+ */
+export const notCheckedWords = (byKey: boolean, account: string): { title: string; detail: string } => ({
+    title: `This ${openedWith(byKey)} could not be checked`,
+    detail: `${account}'s keys could not be read from the network just now, so the vault was not opened.`,
+});
+
+/**
  * WHY NO VAULT WAS MADE HERE FOR THE ACCOUNT from what was just used (passkey/page.ts `openVault`, where this browser
  * keeps no vault of the account and what was used was not taken for the account's: passkey/whose.ts). `byKey`: a
  * secret key was typed. `recordRead`: the account's keys were read from the network.
@@ -60,6 +70,37 @@ export const unlockWords = (byKey: boolean) => {
  * is either way, and its words are the same either way.
  */
 export const notMadeWords = (byKey: boolean, recordRead: boolean, account: string): { title: string; detail: string } =>
-    byKey && !recordRead
-        ? { title: "This secret key could not be checked", detail: `${account}'s keys could not be read from the network just now, so the vault was not opened.` }
-        : { title: unlockWords(byKey).notTheAccounts, detail: unlockWords(byKey).notTheAccountsDetail(account) };
+    byKey && !recordRead ? notCheckedWords(byKey, account) : { title: unlockWords(byKey).notTheAccounts, detail: unlockWords(byKey).notTheAccountsDetail(account) };
+
+/**
+ * WHAT THE VAULT'S OWN UNLOCK SAYS WHERE IT DID NOT OPEN THE VAULT (passkey/page.ts `openVault`), by what became of
+ * it (passkey/ops.ts `OwnOutcome`); nothing where the vault was made, restored or opened. `again`: whether the next
+ * try is offered at once. (A typed key that opens nothing may be typed again; a passkey that opens nothing is not
+ * mended by another try.)
+ */
+export const ownUnlockSays = (
+    opened: { outcome: "created" | "restored" | "unlocked" | "wrong-passkey" | "not-checked" } | { outcome: "not-its-passkey"; read: boolean },
+    byKey: boolean,
+    account: string,
+): { title: string; detail: string; again: boolean } | undefined => {
+    if (opened.outcome === "wrong-passkey") return { title: "The vault was not opened", detail: unlockWords(byKey).notOpened(account), again: byKey };
+    if (opened.outcome === "not-checked") return { ...notCheckedWords(byKey, account), again: true };
+    if (opened.outcome === "not-its-passkey") return { ...notMadeWords(byKey, opened.read, account), again: true };
+    return undefined;
+};
+
+/** The page on the way into an app could not ask the network which keys the account has (enter/page.ts). */
+export const couldNotCheckAccount = (account: string): { title: string; detail: string } => ({
+    title: "Could not check the account",
+    detail: `Could not ask the network which keys ${account} has now. Try again.`,
+});
+
+/**
+ * WHAT THE PAGE ON THE WAY INTO AN APP SAYS WHERE THE VAULT TOOK NOTHING OF THE PASSKEY (enter/page.ts; passkey/ops.ts
+ * `adopt` answered `"wrong-passkey"`). `chainRead`: the page read the account's record from the chain. `open`: the
+ * vault is open here. AN OPEN VAULT, THE CHAIN UNREAD: the vault gives a passkey nothing on its own word, and nothing
+ * is known of whose this one is; the account could not be checked, and that may be tried again. Else the vault is
+ * locked and the passkey opens none of its wrappers.
+ */
+export const enterNotOpened = (account: string, chainRead: boolean, open: boolean): { title: string; detail: string; again: boolean } =>
+    open && !chainRead ? { ...couldNotCheckAccount(account), again: true } : { title: "The vault was not opened", detail: unlockWords(false).notOpened(account), again: false };

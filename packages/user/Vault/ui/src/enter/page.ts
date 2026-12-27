@@ -89,6 +89,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readRecord } from "../cli-login/chain-record";
 import { accountKeyPublicId, forgetAccountKey, forgetStaleKeys, keepsAccountKey } from "../keystore";
+import { couldNotCheckAccount, enterNotOpened } from "../opened-with-words";
 import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
@@ -330,10 +331,11 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         // WHOSE THE PASSKEY IS (passkey/whose.ts), before anything of it is kept here. Where the chain's record was
         // read, the key decides: the passkey is the account's if it makes the signing key the chain names, whatever
         // name it was made for. Where it was not read and there is no vault here to test the passkey against, what
-        // the passkey says of itself is all there is. (A vault kept here, the chain unread: its own passkey opens it.)
-        if (chain || !record) {
-            const whose = whoseIs(kept, account, chain);
-            if (!whose.its && whose.why === "key") {
+        // the passkey says of itself is all there is. (A vault kept here, the chain unread: its own passkey opens it,
+        // and one that opens none of its wrappers is given nothing: `adopt` is told below what was found.)
+        const whose = chain || !record ? whoseIs(kept, account, chain) : undefined;
+        if (whose && !whose.its) {
+            if (whose.why === "key") {
                 await forgetAccountKey(account);
                 return await stop(
                     "Not a key this passkey makes",
@@ -341,24 +343,34 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
                     { label: "Use another passkey", run: toPasskey },
                 );
             }
-            if (!whose.its) return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, { label: "Use another passkey", run: toPasskey });
+            return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, { label: "Use another passkey", run: toPasskey });
         }
         // Which of the account's keys: the sign-in page says the numbers
         // the chain has (it read them a moment ago); else the chain is
         // asked through this host, where this browser is known to the node.
         let ownerSeq = chain?.owner.seq ?? seqOf("owner");
         let activeSeq = chain?.active.seq ?? seqOf("active");
+        const tryAgain = { label: "Try again", run: () => location.reload() };
         if (ownerSeq === undefined || activeSeq === undefined) {
-            if (!chain) return await stop("Could not check the account", `Could not ask the network which keys ${account} has now. Try again.`, { label: "Try again", run: () => location.reload() });
+            if (!chain) {
+                const said = couldNotCheckAccount(account);
+                return await stop(said.title, said.detail, tryAgain);
+            }
             ownerSeq = chain.owner.seq;
             activeSeq = chain.active.seq;
         }
-        const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun);
-        if (adopted.vault === "wrong-passkey")
-            return await stop(
-                "The vault was not opened",
-                `${account}'s vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.`,
-            );
+        // (FOUND TO BE THE ACCOUNT'S BY THE KEY: the test above passed it against the record read from the chain. Only
+        // then does an open vault give a passkey that opens none of its wrappers one. What the passkey says of itself,
+        // which is all the test has where the chain was not read, is not that: passkey/ops.ts `adopt`.)
+        const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun, whose?.its === true && whose.by === "key");
+        if (adopted.vault === "wrong-passkey") {
+            // (What is said: opened-with-words.ts `enterNotOpened`. An open vault that took nothing, the chain unread:
+            // the account could not be checked.)
+            const still = await store.recall(id);
+            still?.fill(0);
+            const said = enterNotOpened(account, chain !== undefined, still !== undefined);
+            return await stop(said.title, said.detail, said.again ? tryAgain : undefined);
+        }
     } finally {
         kept.wipe();
     }

@@ -26,8 +26,10 @@ export interface OpenedHow {
     stamp?: number;
     /** What the unlock read where it began, where the test read that itself. */
     begun?: Store.Begun;
-    /** This is the vault's own unlock, the passkey found to be the account's: a secret held from the vault's backup file is taken. */
+    /** This is the vault's own unlock, and the passkey passed the test a vault is made under: a secret held from the vault's backup file is taken. */
     takesHeld?: boolean;
+    /** The caller found the passkey to be the account's by the key the chain names: an open vault gives it a wrapper where it opens none. */
+    foundOwn?: boolean;
 }
 
 export const openVault = async (session: typeof Session, store: typeof Store, account: string, key: Uint8Array, credentialId: Uint8Array, how: OpenedHow = {}) => {
@@ -44,5 +46,6 @@ export const openVault = async (session: typeof Session, store: typeof Store, ac
         how.byKey ?? false,
         { ...begun, stamp: () => stamp },
         how.takesHeld ?? false,
+        how.foundOwn ?? false,
     );
 };

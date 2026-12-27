@@ -371,7 +371,7 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
     });
 
     it("SHE SIGNS IN ON THE VAULT'S OWN PAGE (`adopt`), the first time in this browser: her vault is open, and her signing key is kept and STANDS by her epoch", async () => {
-        await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"));
+        await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"), true);
         expect({ open: await isOpen(), keys: keysIn(own), stands: await stands(own) }).toEqual({ open: true, keys: 1, stands: true });
     });
 });
@@ -423,7 +423,7 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
                 if (fails !== undefined) throw new Error(fails);
             }
         };
-        const ended = await ending(place.ops.adopt(kept, "alice", 0n, 0n, begun));
+        const ended = await ending(place.ops.adopt(kept, "alice", 0n, 0n, begun, true));
         meanwhile = undefined;
         for (const id of place.rows.keys()) if (id.startsWith("key:")) look(id);
         return { landed, ended, then, lay };
@@ -532,7 +532,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
     for (const has of HAS) {
         it(`she has ${has}. WHEREVER IN THE SIGN-OUT THE ANSWER ARRIVES (right before each step of the store that the sign-out takes, the last of them after all that this storage held of her was taken away), her sign-in ends with the sentence; and when the sign-out has ended NO KEY OF HERS IS KEPT HERE, THE KEY STORE SIGNS NOTHING WITH IT, and her vault is not open. With no sign-out her key is kept and signs, and her vault is open`, async () => {
             await given(has);
-            await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"));
+            await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"), true);
             expect({ keys: keysIn(own), open: await isOpen(), signs: await signs() }).toEqual({ keys: 1, open: true, signs: true });
 
             // (The steps of its store that the sign-out takes where she has this, in order.)
@@ -554,7 +554,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
                 const kept = await used(own);
                 let ended: unknown;
                 const landed = rightBefore(sharing, nth, async () => {
-                    ended = await inPlace(own, () => ending(own.ops.adopt(kept, "alice", 0n, 0n, begun)));
+                    ended = await inPlace(own, () => ending(own.ops.adopt(kept, "alice", 0n, 0n, begun, true)));
                 });
                 await signOut(sharing);
                 said.push({ before: steps[nth - 1], landed: landed(), ended, keys: keysIn(own), open: await isOpen(), signs: await signs() });

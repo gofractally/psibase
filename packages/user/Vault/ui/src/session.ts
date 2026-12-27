@@ -141,8 +141,8 @@ export const openWith = async (
     fresh: boolean,
     /**
      * The passkey was just made for an account that does not exist yet
-     * (store.ts `provisional`). Otherwise the account exists and the
-     * passkey is known to be its own.
+     * (store.ts `provisional`). Otherwise the account exists; whether the
+     * passkey was found to be its own is `foundOwn`'s to say.
      */
     forNewAccount = false,
     /**
@@ -175,11 +175,20 @@ export const openWith = async (
      */
     began: store.Opens,
     /**
-     * THIS IS THE VAULT'S OWN UNLOCK, AND THE PASSKEY WAS FOUND TO BE THE ACCOUNT'S (passkey/ops.ts `openOwnWith`):
-     * where the key opens no wrapper of a LOCKED vault, the vault's secret that is held from its backup file
-     * (`restoreVault`) is taken. For every other caller it is not: what is held stays where it is.
+     * THIS IS THE VAULT'S OWN UNLOCK, AND THE PASSKEY PASSED THE TEST A VAULT IS MADE UNDER (passkey/ops.ts
+     * `openOwnWith`; passkey/whose.ts `mayMakeVault`): where the key opens no wrapper of a LOCKED vault, the vault's
+     * secret that is held from its backup file (`restoreVault`) is taken. For every other caller it is not: what is
+     * held stays where it is.
      */
     takesHeld: boolean,
+    /**
+     * THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S BY THE KEY: it makes the signing key the chain names for the
+     * account, the chain's record having been read (passkey/whose.ts `whoseIs`). Only then is a key that opens no
+     * wrapper of an OPEN vault given one, and its use taken for the proof (`fresh`). For every other caller it is
+     * not: at an open vault such a key opens nothing, as at a locked one, and the vault is left exactly as it is. A
+     * key that opens a wrapper is the vault's own, whatever is said here.
+     */
+    foundOwn: boolean,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     const found = await store.load(id);
@@ -213,10 +222,13 @@ export const openWith = async (
             }
             let fromFile = false;
             if (!v) {
-                // THE KEY OPENS NO WRAPPER: the account's passkey was replaced (it was recovered with a new one).
+                // THE KEY OPENS NO WRAPPER: the account's passkey was replaced (it was recovered with a new one), or
+                // the key is not the account's at all.
                 //
-                // If the vault is unlocked here, V is at hand: it is wrapped for the new passkey too, checked to open
-                // with it, and from now on the new passkey opens the vault (section 10).
+                // If the vault is unlocked here, V is at hand. WHERE THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S
+                // (`foundOwn`), V is wrapped for the new passkey too, checked to open with it, and from now on the
+                // new passkey opens the vault (section 10). Any other key opens nothing here: an open vault wraps its
+                // secret for none but the account's passkey, and it is left open as it was.
                 //
                 // If the vault is locked, nothing here can read V, and the vault is left exactly as it is. UNLESS
                 // THIS IS THE VAULT'S OWN UNLOCK AND THE VAULT'S SECRET IS HELD FROM ITS BACKUP FILE (`takesHeld`,
@@ -225,6 +237,10 @@ export const openWith = async (
                 // added: no caller can add one of a secret that was not checked here. One that is not this vault's,
                 // and any where the record has no check: the vault is left exactly as it is.
                 const open = await store.recall(id);
+                if (open && !foundOwn) {
+                    open.fill(0);
+                    throw new Error("wrong-passkey");
+                }
                 const held = open || !takesHeld ? undefined : await store.takeRestore(id);
                 const brought = open ?? held?.v;
                 if (!brought) throw new Error("wrong-passkey");

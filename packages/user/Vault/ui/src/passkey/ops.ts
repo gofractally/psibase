@@ -35,7 +35,7 @@ import {
     sealFor,
 } from "../enter/transport";
 import type { ChainRecord } from "../cli-login/chain-record";
-import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, holdsRestore, load, locksOf, putRecord, seesOwnPage, terminalNoteId } from "../store";
+import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, holdsRestore, load, locksOf, putRecord, recall, seesOwnPage, terminalNoteId } from "../store";
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
@@ -92,7 +92,7 @@ import {
     relabelPasskey,
     unlockWith,
 } from "./passkey";
-import { mayMakeVault } from "./whose";
+import { mayMakeVault, whoseIs } from "./whose";
 import { type Adopted, type Capabilities, type Described, GUEST_TEXTS, type KeySpec, type PasskeyOp, type TerminalNote } from "./wire";
 
 /** A refusal with a name Supervisor's page can act on. */
@@ -293,8 +293,9 @@ export const unlockBegins = async (account: string): Promise<UnlockBegun> => (aw
 /**
  * THE SAME, FOR A PAGE THAT ASKS FOR THE PASSKEY AND THEN OPENS THE VAULT: `record` is the vault's record as it is now
  * (the page names the passkey to ask for by it), and `open` opens the vault with what the passkey unlocked, held to
- * what was read here. `openOwn`: the same as the vault's own unlock, which alone takes a secret that is held from the
- * vault's backup file (`openOwnWith`).
+ * what was read here. `open` asks nobody whose the passkey is: one that opens no wrapper opens nothing, at an open
+ * vault as at a locked one. `openOwn`: the same as the vault's own unlock, which alone reads the chain to tell whose
+ * the passkey is, and alone takes a secret that is held from the vault's backup file (`openOwnWith`).
  */
 export const beginUnlock = async (account: string) => {
     const { record, begun } = await begins(account);
@@ -327,10 +328,26 @@ export const beginUnlock = async (account: string) => {
  * file is restored, and each is LEFT LOCKED; it opens at the next unlock once the browser keeps the cookie. (An opening
  * with no stamp would be locked by the very page the person comes back to, with no word of why.)
  *
- * `takesHeld`: said by the vault's own unlock alone, once it found the passkey to be the account's (`openOwnWith`): a
- * secret that is held from the vault's backup file is taken where the passkey opens no wrapper (session.ts `openWith`).
+ * `takesHeld`: said by the vault's own unlock alone, once the passkey passed the test a vault is made under
+ * (`openOwnWith`): a secret that is held from the vault's backup file is taken where the passkey opens no wrapper
+ * (session.ts `openWith`).
+ *
+ * `foundOwn`: THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S BY THE KEY THE CHAIN NAMES, the chain's record having
+ * been read. Only then does an OPEN vault give a passkey that opens no wrapper one of its own, and take its use for
+ * the proof (session.ts `openWith`). Said by the vault's own unlock once it read the chain (`openOwnWith`), by the
+ * page on the way into an app where it read the chain (`adopt`), and for the sign-in page (`FOUND_BY_SIGN_IN`). A
+ * sign-up's passkey is never the account's: its making says nothing.
  */
-export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, begun: UnlockBegun, forNewAccount = false, startAgain = forNewAccount, takesHeld = false) => {
+export const openVaultWith = async (
+    kept: Unlocked,
+    account: string,
+    fresh: boolean,
+    begun: UnlockBegun,
+    forNewAccount = false,
+    startAgain = forNewAccount,
+    takesHeld = false,
+    foundOwn = false,
+) => {
     if (signedOutSince(account, begun)) throw new LockedMeanwhile();
     const key = vaultWrapKey(kept.chainId, kept.root, numberOf(account));
     // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
@@ -357,6 +374,7 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
                 },
             },
             takesHeld,
+            foundOwn,
         );
     } finally {
         key.fill(0);
@@ -371,47 +389,72 @@ type ChainNames = Pick<ChainRecord, "owner" | "active">;
 
 /**
  * What became of the vault's own unlock (`openOwnWith`): the vault was made, restored or opened; or the passkey opens
- * nothing of it (`"wrong-passkey"`); or a secret is held from the vault's backup file and the passkey at hand is not
- * the account's (`"not-its-passkey"`; `read`: whether the chain's record of the account could be read).
+ * nothing of it (`"wrong-passkey"`); or the vault had something to give a passkey that opens no wrapper (it is open,
+ * or a secret is held from its backup file) and the passkey at hand is not the account's (`"not-its-passkey"`;
+ * `read`: whether the chain's record of the account could be read); or the vault is open and the chain's record
+ * could not be read, so that nothing is known of whose the passkey is (`"not-checked"`).
  */
-export type OwnOutcome = { outcome: Awaited<ReturnType<typeof openWith>> | "wrong-passkey" } | { outcome: "not-its-passkey"; read: boolean };
+export type OwnOutcome = { outcome: Awaited<ReturnType<typeof openWith>> | "wrong-passkey" } | { outcome: "not-its-passkey"; read: boolean } | { outcome: "not-checked" };
+
+/** Whether the vault is open in this storage. (What is read to tell is wiped.) */
+const isOpen = async (id: string): Promise<boolean> => {
+    const v = await recall(id);
+    v?.fill(0);
+    return v !== undefined;
+};
 
 /**
  * THE VAULT'S OWN UNLOCK (passkey/page.ts `openVault`): the vault is opened or made with what the passkey unlocked,
- * as `openVaultWith` does it. AND WHERE THE PASSKEY OPENS NO WRAPPER OF A VAULT THAT IS KEPT HERE, THIS UNLOCK ALONE
- * TAKES THE VAULT'S SECRET THAT IS HELD FROM ITS BACKUP FILE (session.ts `restoreVault`; gofractally/psibase#3461):
+ * as `openVaultWith` does it. A passkey that opens a wrapper is the vault's own, and nothing more is asked. WHERE THE
+ * PASSKEY OPENS NO WRAPPER OF A VAULT THAT IS KEPT HERE, the first try leaves the vault exactly as it is, and:
  *
- *   - nothing is held: the passkey opens nothing, as ever (`"wrong-passkey"`);
- *   - WHOSE THE PASSKEY IS, FIRST, by the test a vault is MADE under (whose.ts `mayMakeVault`: it makes the key the
- *     chain names for the account, or it says the account). The passkey opens nothing here, so that test is all that
- *     says it is the account's: without it anybody's passkey would be given a wrapper of the account's vault. Not the
- *     account's: nothing is taken, the record is as it was, and what is held stays for its minutes;
- *   - then the opening again, which takes what is held, checks it against the record and adds this passkey's wrapper
- *     beside the ones that are there (session.ts `openWith`).
+ *   - THE VAULT IS OPEN: it gives this passkey a wrapper of its own, and takes its use for the proof, ONLY WHERE THE
+ *     PASSKEY IS FOUND TO BE THE ACCOUNT'S BY THE KEY (whose.ts `whoseIs`: it makes the signing key the chain names
+ *     for the account, the chain's record having been read). What the passkey says of itself decides nothing here: a
+ *     passkey that says a name is made before any key of the account is set to it. The chain's record read, and not
+ *     its key: `"not-its-passkey"`. The record could not be read: `"not-checked"`. Nothing is added and nothing is
+ *     proved either way;
+ *   - THE VAULT IS LOCKED AND ITS SECRET IS HELD FROM ITS BACKUP FILE (session.ts `restoreVault`;
+ *     gofractally/psibase#3461): this unlock alone takes it, once the passkey passes the test a vault is MADE under
+ *     (whose.ts `mayMakeVault`: it makes the key the chain names for the account, or it says the account). Whoever
+ *     brought the file and its password has the vault's secret already; the test keeps another account's passkey off
+ *     this vault. Not the account's: nothing is taken, the record is as it was, and what is held stays for its
+ *     minutes. Then the opening again, which takes what is held, checks it against the record and adds this passkey's
+ *     wrapper beside the ones that are there (session.ts `openWith`);
+ *   - locked, and nothing held: the passkey opens nothing, as ever (`"wrong-passkey"`), and the chain is not asked.
  *
- * NO OTHER OPENING TAKES WHAT IS HELD: the sign-in's (`adopt`) and the frame's (`pk/open-vault`) run no such test
- * where a vault is kept, and for them a passkey that opens no wrapper opens nothing.
+ * NO OTHER OPENING TAKES WHAT IS HELD: for the sign-in's (`adopt`) and the frame's (`pk/open-vault`), a passkey that
+ * opens no wrapper of a locked vault opens nothing.
  *
  * `chainOf`: reads the account's record from the chain; where it fails, the record counts as not read.
  */
 export const openOwnWith = async (kept: Unlocked, account: string, fresh: boolean, begun: UnlockBegun, chainOf: () => Promise<ChainNames | undefined>): Promise<OwnOutcome> => {
-    const opens = (takesHeld: boolean): Promise<OwnOutcome> =>
-        openVaultWith(kept, account, fresh, begun, false, false, takesHeld).then(
+    const opens = (takesHeld: boolean, foundOwn: boolean): Promise<OwnOutcome> =>
+        openVaultWith(kept, account, fresh, begun, false, false, takesHeld, foundOwn).then(
             (outcome) => ({ outcome }),
             (e: unknown) => {
                 if (e instanceof Error && e.message === "wrong-passkey") return { outcome: "wrong-passkey" as const };
                 throw e;
             },
         );
-    const first = await opens(false);
-    if (first.outcome !== "wrong-passkey" || !(await holdsRestore(await idOf(account)))) return first;
+    const first = await opens(false, false);
+    if (first.outcome !== "wrong-passkey") return first;
+    const id = await idOf(account);
+    const open = await isOpen(id);
+    if (!open && !(await holdsRestore(id))) return first;
     let read = true;
     const chain = await chainOf().catch(() => {
         read = false;
         return undefined;
     });
+    if (open) {
+        if (!read) return { outcome: "not-checked" };
+        // (A chain that has no such account names no key: a label alone is never taken here.)
+        if (!chain || !whoseIs(kept, account, chain).its) return { outcome: "not-its-passkey", read };
+        return opens(false, true);
+    }
     if (!mayMakeVault(kept, account, chain)) return { outcome: "not-its-passkey", read };
-    return opens(true);
+    return opens(true, false);
 };
 
 /** The account's active private key under what `kept` holds: used here, and wiped by the caller. */
@@ -452,8 +495,16 @@ export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: b
  * this unlock read where it began (`unlockBegins`): the opening and the
  * keeping are both held to it, and where the account was signed out since,
  * nothing of this is left here and it fails (`LockedMeanwhile`).
+ *
+ * `foundOwn`: WHETHER THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S BY THE KEY THE CHAIN NAMES, the chain's record
+ * having been read (`openVaultWith`). Every caller says which: where it did not, an open vault gives a passkey that
+ * opens no wrapper none, and the answer is `"wrong-passkey"` as at a locked vault.
+ *
+ * A KEY IS KEPT AS THE ACCOUNT'S ONLY WHERE THE PASSKEY WAS FOUND TO BE THE ACCOUNT'S OR IT OPENED THE VAULT HERE (it
+ * opened one of the vault's wrappers, or the vault was made or restored with it). A passkey nobody tested leaves
+ * nothing behind, at an open vault and at a locked one: no wrapper, and no key.
  */
-export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, begun: UnlockBegun): Promise<Adopted> => {
+export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, begun: UnlockBegun, foundOwn: boolean): Promise<Adopted> => {
     let vault: Adopted["vault"] = "unlocked";
     // THE VAULT IS MADE AND OPENED IN THE VAULT'S OWN STORAGE ONLY. A frame
     // that does not see it (place.ts: under Supervisor's sign-in page, in a
@@ -466,17 +517,34 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
         try {
             // (Where the vault was locked since the unlock began, this fails and NO KEY IS KEPT below: the account
             // was signed out meanwhile.)
-            vault = await openVaultWith(kept, account, false, begun);
+            vault = await openVaultWith(kept, account, false, begun, false, false, false, foundOwn);
         } catch (e) {
             if (!(e instanceof Error && e.message === "wrong-passkey")) throw e;
             vault = "wrong-passkey";
         }
+    }
+    // NO KEY OF A PASSKEY THAT NOBODY TESTED AND THAT OPENED NOTHING HERE: the key it makes is the account's by
+    // nobody's word. (The account's epoch is asked as the keeping asks it: where the account was signed out since
+    // this unlock began, the unlock gives up as it does on every other road.)
+    if (vault === "wrong-passkey" && !foundOwn) {
+        if (signedOutSince(account, begun)) return givesUpSignedOut(account);
+        return { ...publicKeys(kept, account, ownerSeq, activeSeq), vault };
     }
     // (Here too where no vault was opened above: a frame kept apart looks at no vault's count, and its key is held
     // to the account's epoch alone.)
     await keepActiveKey(kept, account, ownerSeq, activeSeq, begun, vault === "wrong-passkey");
     return { ...publicKeys(kept, account, ownerSeq, activeSeq), vault };
 };
+
+/**
+ * WHAT THE FRAME'S TWO OPENINGS SAY OF WHOSE THE PASSKEY IS (`pk/adopt`, `pk/open-vault`; `openVaultWith`'s
+ * `foundOwn`): THE SIGN-IN PAGE FOUND IT TO BE THE ACCOUNT'S, BY THE KEY, BEFORE IT ASKED. That page asks for either
+ * only where the passkey makes a key the chain has for the account: one it read in the account's record (Supervisor
+ * ui sign-in/device.ts `keysFor`), or one the chain took from it a moment before (the account's making, a key's
+ * replacing). And the frame takes these requests from that page's origin alone (../frame.ts). The frame reads no
+ * chain itself.
+ */
+const FOUND_BY_SIGN_IN = true;
 
 /** The one request a frame keeps for an account's signing key to be carried to it (`pk/key-begin`). */
 const KEY_REQUEST = "signer-key";
@@ -870,7 +938,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             }
             case "pk/adopt":
                 // (Awaited here: what `kept` holds is wiped when this returns.)
-                return await adopt(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq), begun!);
+                return await adopt(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq), begun!, FOUND_BY_SIGN_IN);
             case "pk/list-locator":
                 return { locator: bytesToHex(listLocator(kept.chainId, kept.root)) };
             case "pk/list-open": {
@@ -893,7 +961,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
                 // (Only in the vault's own storage: see `adopt`.)
                 if (!(await seesOwnPage())) return { outcome: "unlocked" };
                 try {
-                    return { outcome: await openVaultWith(kept, request.account, false, begun!) };
+                    return { outcome: await openVaultWith(kept, request.account, false, begun!, false, false, false, FOUND_BY_SIGN_IN) };
                 } catch (e) {
                     if (e instanceof Error && e.message === "wrong-passkey") return { outcome: "wrong-passkey" };
                     throw e;

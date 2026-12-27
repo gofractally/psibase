@@ -151,7 +151,11 @@ per-browser, as they were; they travel by the backup file.
   nodeCopy` are the hooks; `nodeCopy` still stores nothing.
 - *A passkey replaced* (the account recovered with a new one). Where the
   vault is unlocked when the new passkey is first used, V is wrapped for the
-  new passkey and P stands: nothing is lost on that browser. Where it is
+  new passkey and P stands: nothing is lost on that browser. An unlocked
+  vault takes as the account's only a passkey that makes the signing key
+  the chain names for the account, the chain's record read: what a passkey
+  says of itself decides nothing there, and where the record cannot be read
+  nothing is wrapped. Where the vault is
   locked, the old vault cannot be read and is left as it is (it comes back
   from its backup file, as before). On every OTHER device the new passkey
   makes a new V: app secrets and settings made under the old passkey are
