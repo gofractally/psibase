@@ -616,8 +616,9 @@ mod tests {
     /// types. Its accounts stand in the order of their numbers, each
     /// once, so the same release is the same bytes whoever writes it;
     /// each is a primary account; of an account's code each file is for
-    /// another of its accounts, is named as the folder's rule names the
-    /// code of that account, and names its hash.
+    /// another of its accounts and names its hash. A FILE'S NAME DOES NOT
+    /// SAY WHOSE CODE IT IS: the release says that beside it, as the
+    /// folder's own statement does, and the name is where the file is.
     ///
     /// Fault it catches: accounts taken in any order (two producers
     /// that name the same release get two ids, and vote on two
@@ -625,7 +626,6 @@ mod tests {
     #[test]
     fn a_release_is_held_to_its_form() {
         const ORDER: &str = "a release names its accounts in the order of their numbers, each once";
-        const NAME: &str = "a code file is named as the code of its account is";
         assert_eq!(a_release().refused(), None);
         let with = |change: &dyn Fn(&mut Release)| {
             let mut release = a_release();
@@ -660,16 +660,12 @@ mod tests {
             with(&|release| coded(release, &|files| files[1].sub = 0)),
             Some("an account is given one code file")
         );
-        for name in [
-            "server/query.wasm",
-            "service.wasm",
-            "site/index.html",
-            "server/nodelocal.wasm",
-            "",
-        ] {
+        // (a code file named for its project, whichever account's code
+        // the release says it is, and one named for another kind)
+        for name in ["server/tokens-rs.wasm", "server/query.wasm"] {
             assert_eq!(
                 with(&|release| coded(release, &|files| files[0].name.0 = name.into())),
-                Some(NAME),
+                None,
                 "{name}"
             );
         }
