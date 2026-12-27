@@ -77,7 +77,10 @@ chain on which a service uses handle 0 or 1 as the two it starts with, which a s
 built with the Rust library does for its own tables. The tests of the C++ side that end
 otherwise meanwhile are named in `NEXT.md` ("Two database handles open from the start").
 They are not marked yet: the marks are made from the first run of them on an x86-64 Linux
-machine.
+machine. OWED LATER: a recorded case for the empty table of a verify run, when the node
+program written in C++ has call flag 3 (the row "A service has a claim checked" above). The
+recorded cases of both programs (`doc/consensus/host-api-vectors/conformance.json`) hold
+the rest of the rule and not this clause; the Rust node program's own tests hold it.
 
 What is being built ahead of this branch, with what the C++ side lacks there, is in
 `NEXT.md` on the branch `bytemaster/next`.
