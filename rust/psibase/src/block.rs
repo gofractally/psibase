@@ -723,6 +723,47 @@ impl Consensus {
             .iter()
             .find(|entry| entry.vmType == 0 && entry.codeHash == *hash)
     }
+
+    /// THE CODE THE RECORD'S CLAIMS NAME: of each producer's `auth`, of its
+    /// `finality` where it has one, and `aggregateFinality`, in that order
+    /// of the record, each hash once. A claim of 32 zero bytes names no
+    /// code and gives none.
+    ///
+    /// THE ONE PLACE THAT SAYS WHICH CLAIMS A RECORD HAS: the claims rule
+    /// below is asked of these, and so is whatever holds the code under a
+    /// producer's claim in place (doc/consensus/claims-build.md, 5.2). A
+    /// member of the record that names code is added here and nowhere else.
+    pub fn claimed_code(&self) -> Vec<Checksum256> {
+        let mut named: Vec<Checksum256> = Vec::new();
+        let mut name = |hash: &Checksum256| {
+            if *hash != [0; 32] && !named.contains(hash) {
+                named.push(*hash);
+            }
+        };
+        for producer in self.data.producers() {
+            name(&producer.auth.verifier);
+            if let Some(finality) = &producer.finality {
+                name(&finality.verifier);
+            }
+        }
+        if let Some(aggregate) = &self.aggregateFinality {
+            name(aggregate);
+        }
+        named
+    }
+
+    /// THE CLAIMS RULE (doc/consensus/claims-build.md, 5.2; header-v2.md,
+    /// L5): every claim of the record names listed code of the record's
+    /// own list ([`Consensus::listed`]), or names no code.
+    ///
+    /// The rule is here and nowhere else: a node asks it of a header's
+    /// record, of a first block's and of a record a service writes, and a
+    /// service asks it of the set it is about to ask for.
+    pub fn claims_are_listed(&self) -> bool {
+        self.claimed_code()
+            .iter()
+            .all(|hash| self.listed(hash).is_some())
+    }
 }
 
 #[derive(
