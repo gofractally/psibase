@@ -455,7 +455,9 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
             await fileGiven();
             let seen = 0;
             reads = (id) => {
-                // (A vault that is started again carries its count of locks over: store.ts `create`.)
+                // (Put there WITH THE COUNT OF THE VAULT IT REPLACES, which a vault that is started again moves: store.ts
+                // `create`. So it is the look at the record's check inside the write that leaves this record alone,
+                // and not the count.)
                 if (id === ID && ++seen === nth) rows.set(ID, { ...structuredClone(theirs), locks: record()!.locks });
             };
             await ending(opened(LATER, { takesHeld: true }));

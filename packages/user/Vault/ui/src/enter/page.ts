@@ -283,7 +283,12 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         // app the account was made for in that same visit (passkey/page.ts):
         // this page was not come by then. The chain names the key kept
         // beside it, so the account exists and the vault is its own.
-        if (record.provisional && chain && keptId !== undefined && keptId === safeKeyId(chain.active.key)) await store.confirm(id);
+        // (Said of the record as it was read above, and held to its count: where that moved since, nothing is
+        // marked here, and the passkey's next opening of the vault marks it. session.ts `openWith`.)
+        if (record.provisional && chain && keptId !== undefined && keptId === safeKeyId(chain.active.key))
+            await store.confirm(id, store.locksOf(record)).catch((e: unknown) => {
+                if (!(e instanceof store.LockedMeanwhile)) throw e;
+            });
         return { v, whole: true };
     }
     v?.fill(0);

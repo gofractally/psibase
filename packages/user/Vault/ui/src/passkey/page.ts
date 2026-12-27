@@ -698,11 +698,14 @@ const signUp = async (via: Channel) => {
     let keys: ReturnType<typeof publicKeys>;
     // (With a gift invite: the active key once more, for the account's first transaction; wiped when that is signed.)
     let firstKey: Uint8Array | undefined;
+    // (The count of the vault made below, as its making tells it: what this page's own later mark on that vault is
+    // held to. store.ts `Begun.made`.)
+    const vault: { madeAt?: number } = {};
     try {
         keys = publicKeys(unlocked, account, 0n, 0n);
         // The account's vault, made with its passkey before the account
         // itself, and its signing key beside it (as `create` does).
-        const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain());
+        const made = await openVaultWith(unlocked, account, false, { ...begun, made: (locks) => void (vault.madeAt = locks) }, true, await mayStartAgain());
         if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
         // (Held to what was read before the device was asked, as the vault is.)
         await keepActiveKey(unlocked, account, 0n, 0n, begun);
@@ -774,9 +777,15 @@ const signUp = async (via: Channel) => {
         outcome = await make();
     }
 
-    // The account exists, with this passkey's keys: the vault is its own.
+    // The account exists, with this passkey's keys: the vault is its own. THE VAULT THIS VISIT MADE, which is what
+    // its count says: where the count moved since the making (the vault was locked, or a later sign-up of the name
+    // made it anew while this page waited for the account), nothing is marked here. A vault that is still this
+    // passkey's is marked the next time the passkey opens it (session.ts `openWith`).
     screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
-    await store.confirm(await idOf(account));
+    if (vault.madeAt !== undefined)
+        await store.confirm(await idOf(account), vault.madeAt).catch((e: unknown) => {
+            if (!(e instanceof store.LockedMeanwhile)) throw e;
+        });
     // WITH A GIFT INVITE: the account's first transaction, by which it takes the gift that waits for it. The
     // invite's page says which two actions; they are signed here and handed back for it to send. If any of it
     // fails the gift goes on waiting for the account, which takes it in its wallet: the sign-up goes on.

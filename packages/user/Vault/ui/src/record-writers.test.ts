@@ -154,17 +154,31 @@ const signedUp = async () => {
     await throughDoor(k, { fresh: true, forNewAccount: true });
 };
 
-/** One writer of the record: what it does, and whether its write is in the record. */
+/**
+ * One writer of the record: what it does, and whether its write is in the record. (Those of an unlock are held to the
+ * count of the vault as `signedUp` leaves it: never locked, 0.)
+ */
 interface Writer {
     name: string;
     run: () => Promise<unknown>;
     landed: (r: VaultRecord) => boolean;
+    /**
+     * How many of its reads of the record come BEFORE the transaction that writes, in a writer that holds its write to
+     * the vault's count: a lock at one of those came before the write, which is then refused in words.
+     */
+    readsBeforeItsWrite?: number;
 }
 const WRITERS: Writer[] = [
     { name: "a passkey's wrapper is added (`addWrapper`)", run: () => store.addWrapper(ID, wrapper(LATER), 0), landed: (r) => r.wrappers.length === 2 },
-    { name: "what opened the vault is noted (`noteOpenedBy`)", run: () => store.noteOpenedBy(ID, true), landed: (r) => r.byKey === true },
-    { name: "P is kept beside V (`keepPortable`)", run: () => store.keepPortable(ID, new Uint8Array(32).fill(3), new Uint8Array(32).fill(4)), landed: (r) => r.portable !== undefined },
-    { name: "the vault is made the account's own (`confirm`)", run: () => store.confirm(ID), landed: (r) => r.provisional === undefined },
+    { name: "what opened the vault is noted (`noteOpenedBy`)", run: () => store.noteOpenedBy(ID, true, 0), landed: (r) => r.byKey === true },
+    {
+        name: "P is kept beside V (`keepPortable`)",
+        run: () => store.keepPortable(ID, new Uint8Array(32).fill(3), new Uint8Array(32).fill(4), 0),
+        landed: (r) => r.portable !== undefined,
+        // (It looks whether there is anything to keep, seals P, and then writes: the sealing takes longer than a lock does.)
+        readsBeforeItsWrite: 1,
+    },
+    { name: "the vault is made the account's own (`confirm`)", run: () => store.confirm(ID, 0), landed: (r) => r.provisional === undefined },
     { name: "a sub-seed is made in the state (`createErasable`)", run: () => session.createErasable("alice", "notes", `${ERASABLE}one`), landed: (r) => r.state !== undefined },
     { name: "the passkey's freshness is spent (`takeProved`)", run: () => store.takeProved(ID), landed: (r) => r.proved === undefined },
 ];
@@ -254,25 +268,32 @@ describe("TWO WRITERS OF ONE RECORD LOSE NEITHER WRITE: the second is started as
 
 describe("A LOCK THAT LANDS WHILE A WRITER IS AT WORK LEAVES THE VAULT LOCKED, and the writer's write is not lost: the lock is started as the writer reads the record, at each of its reads", () => {
     for (const writer of WRITERS)
-        it(`${writer.name}, and meanwhile the account is signed out (the lock a sign-out makes): the vault is locked, and the write is in the record`, async () => {
+        it(`${writer.name}, and meanwhile the account is signed out (the lock a sign-out makes): the vault is locked, and the write is in the record${writer.readsBeforeItsWrite ? "; where the lock came before the transaction that writes, the write is refused with the sentence a lock has, and nothing of it is in the record" : ""}`, async () => {
             const said: unknown[] = [];
             const n = await readsOf(signedUp, writer.run);
+            expect(n).toBeGreaterThan(writer.readsBeforeItsWrite ?? 0);
             for (let nth = 1; nth <= n; ++nth) {
                 await signedUp();
                 const lock = asItIsRead(nth, () => store.lock(ID, false));
-                await ending(writer.run());
+                const ended = await ending(writer.run());
                 await lock();
-                said.push({ nth, open: await isOpen(), landed: writer.landed(record()!) });
+                said.push({ nth, open: await isOpen(), refused: ended === LOCKED_MEANWHILE, landed: writer.landed(record()!) });
             }
-            expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, open: false, landed: true })));
+            expect(said).toEqual(
+                said.map((_, i) => {
+                    const lockedFirst = i < (writer.readsBeforeItsWrite ?? 0);
+                    return { nth: i + 1, open: false, refused: lockedFirst, landed: !lockedFirst };
+                }),
+            );
         });
 
     // THE OTHER WAY ROUND: THE LOCK IS A WRITER TOO, and must not write back a record it read before another's write.
-    // (For the two writers that write at once, need no open vault and hold themselves to no count. A wrapper is not
-    // added after a lock and a sub-seed is not made in a locked vault: those are refused, not lost, and have their
-    // own tests below. P is sealed before it is written, which takes longer than the lock does.)
+    // (For the two writers that write at once and need no open vault.) A writer that is started as the lock reads the
+    // record comes AFTER the lock, which reads and writes in one transaction, and is held to the count the lock moved:
+    // IT IS REFUSED IN WORDS. A lock that read in one transaction and wrote in another would let the writer land
+    // between the two, answer that it was done, and then write the record back without it.
     for (const writer of WRITERS.filter((w) => /`(noteOpenedBy|confirm)`/.test(w.name)))
-        it(`the account is signed out, and meanwhile ${writer.name} (started as the lock reads the record, at each of its reads): the vault is locked, and the write is in the record`, async () => {
+        it(`the account is signed out, and meanwhile ${writer.name} (started as the lock reads the record, at each of its reads): the vault is locked, and the write is refused with the sentence a lock has. It is not answered as done and then gone from the record`, async () => {
             const said: unknown[] = [];
             const n = await readsOf(signedUp, () => store.lock(ID, false));
             expect(n).toBeGreaterThan(0);
@@ -280,10 +301,9 @@ describe("A LOCK THAT LANDS WHILE A WRITER IS AT WORK LEAVES THE VAULT LOCKED, a
                 await signedUp();
                 const other = asItIsRead(nth, writer.run);
                 await store.lock(ID, false);
-                await other();
-                said.push({ nth, open: await isOpen(), landed: writer.landed(record()!) });
+                said.push({ nth, ended: await other(), open: await isOpen(), landed: writer.landed(record()!) });
             }
-            expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, open: false, landed: true })));
+            expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, ended: LOCKED_MEANWHILE, open: false, landed: false })));
         });
 
     it("A PHRASE IS BROUGHT IN (`importPhrase`, which leaves the vault usable at once), and meanwhile the account is signed out: THE VAULT IS LOCKED whichever read the lock came at; the phrase is kept where the vault's secret was read before the lock, and where it was not the import says that the passkey is needed", async () => {
@@ -382,7 +402,7 @@ describe("AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT: every lock 
         expect(record()!.wrappers.length).toBe(2);
     });
 
-    it("A SIGN-UP'S VAULT THAT IS STARTED AGAIN (it was made for an account that never came to be, and a new sign-up of the name makes it anew): locked since the new sign-up's passkey was asked for, NOTHING IS MADE ANEW and the making fails with the sentence. Made anew, the vault keeps the count of the one it replaces: an unlock begun before a lock of that one does not land on the new one", async () => {
+    it("A SIGN-UP'S VAULT THAT IS STARTED AGAIN (it was made for an account that never came to be, and a new sign-up of the name makes it anew): locked since the new sign-up's passkey was asked for, NOTHING IS MADE ANEW and the making fails with the sentence. Made anew, the vault's count goes on from the one it replaces: an unlock begun before a lock of that one does not land on the new one", async () => {
         const first = passkey(OWN);
         const again = passkey(LATER);
         /** A sign-up's vault as it is left where the sign-up was given up. */
@@ -406,6 +426,133 @@ describe("AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT: every lock 
         expect({ ended: await signUpAgain(), madeFor: madeFor() }).toEqual({ ended: "created", madeFor: [LATER] });
         // (The other tab's unlock would keep ITS secret for a vault that is another's now.)
         expect(await ending(store.remember(ID, new Uint8Array(32).fill(9), early, false, 1))).toBe(LOCKED_MEANWHILE);
+    });
+});
+
+describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK DOES (store.ts `create`): the vault it replaces is gone, and nothing that an unlock of THAT one still has to write lands on the new one", () => {
+    /** Where the secret of the vault that was left is from: its passkey (P itself), or not (a vault from before a passkey made its vault's secret). */
+    const LEFT = ["its secret is its passkey's own", "its secret is not its passkey's"] as const;
+    /**
+     * A SIGN-UP'S VAULT AS IT LIES WHERE THE SIGN-UP WAS GIVEN UP: made for an account that never came to be, locked
+     * since, and with no check value yet (it was made before one was kept). An unlock of it with its own passkey has
+     * every one of an unlock's writes to make.
+     */
+    const leftBySignUp = async (left: (typeof LEFT)[number]) => {
+        reads = undefined;
+        rows.clear();
+        const k = passkey(OWN);
+        await throughDoor(k, { forNewAccount: true, ...(left === LEFT[0] ? { derived: k.p } : {}) });
+        await store.lock(ID, false);
+        const { check: _none, ...lies } = record()!;
+        rows.set(ID, lies);
+    };
+    /**
+     * THE OLD UNLOCK, in another tab: that vault's own passkey is answered on the vault's own page. (Said to be the
+     * account's secret key, typed in a passkey's place: what opened the vault is then a thing the opening has to note
+     * on the record, as its other writes are things it has to keep.)
+     */
+    const oldUnlock = () => {
+        const k = passkey(OWN);
+        return throughDoor(k, { fresh: true, derived: k.p, byKey: true });
+    };
+
+    /** How far the new sign-up of the name has come when the old unlock reads the record. */
+    const NEW = ["it has made the vault anew and written nothing more yet", "it is through: the vault is made anew and open"] as const;
+    /**
+     * THE RECORD OF THE NEW SIGN-UP, made by the store over the vault that was left (which is set up first, and is put
+     * back here): kept to be put in that vault's place at a read of the old unlock, as the row the new sign-up wrote.
+     *
+     * (The first is made with no P handed: it is neither rooted nor keeps a P, and the old unlock's two writes that
+     * keep P have something to write to it. A sign-up of today hands P and its vault is rooted as it is made: those
+     * two writes leave such a record alone, whatever they hold themselves to.)
+     */
+    const theirsOver = async (done: (typeof NEW)[number]): Promise<VaultRecord> => {
+        const left = record()!;
+        const k = passkey(LATER);
+        if (done === NEW[0]) await store.create(ID, wrapper(LATER), undefined, true, false, { locks: locks() });
+        else await throughDoor(k, { forNewAccount: true, derived: k.p });
+        const theirs = record()!;
+        rows.set(ID, left);
+        return theirs;
+    };
+    /**
+     * What was written to alice's record since `theirs` was put there. Nothing: it is the very row (the storage copies
+     * a row as it is written, so any write leaves another). Else the names of what differs.
+     */
+    const writtenTo = (theirs: VaultRecord): string => {
+        const now = record()!;
+        if (now === theirs) return "nothing";
+        const bytes = (value: unknown) => JSON.stringify(value, (_, v: unknown) => (v instanceof ArrayBuffer ? [...new Uint8Array(v)] : v instanceof Uint8Array ? [...v] : v));
+        const differs = [...new Set([...Object.keys(now), ...Object.keys(theirs)])].filter((name) => bytes(now[name as keyof VaultRecord]) !== bytes(theirs[name as keyof VaultRecord]));
+        return differs.sort().join(", ") || "the same again";
+    };
+
+    /** The steps of the store that an opening takes and that read the vault's record. */
+    const STEPS = ["load", "recall", "addWrapper", "markRooted", "keepPortable", "keepCheck", "confirm", "noteOpenedBy", "remember"] as const;
+    /** Which step of the store each read of alice's record belongs to while `run` runs: one name for each read, in order. */
+    const readsBy = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const steps = store as unknown as Record<string, (...args: unknown[]) => unknown>;
+        const by: string[] = [];
+        let now = "";
+        const noted = STEPS.map((step) => {
+            const real = steps[step];
+            return vi.spyOn(steps, step).mockImplementation((...args: unknown[]) => {
+                now = step;
+                return real(...args);
+            });
+        });
+        reads = (id) => void (id === ID && by.push(now));
+        await ending(run());
+        reads = undefined;
+        for (const spy of noted) spy.mockRestore();
+        return by;
+    };
+
+    it("THE VAULT IS MADE ANEW BY A NEW SIGN-UP OF THE NAME RIGHT BEFORE EACH READ THE OLD UNLOCK MAKES OF THE RECORD (its first look, and the read inside each of its writes): THE OLD UNLOCK WRITES NOTHING TO THE NEW VAULT, which stays byte for byte the new sign-up's, and it ends with the sentence a lock has. Not the wrapper its passkey would be given of a new vault that is open, not P, not the check value, not the mark that the account came to be, not what opened it, and not the opening", async () => {
+        const said: unknown[] = [];
+        const expected: unknown[] = [];
+        for (const left of LEFT) {
+            await leftBySignUp(left);
+            const by = await readsBy(oldUnlock);
+            expect(by).toEqual(left === LEFT[0] ? ["load", "markRooted", "keepCheck", "confirm", "noteOpenedBy", "remember"] : ["load", "keepPortable", "keepPortable", "keepCheck", "confirm", "noteOpenedBy", "remember"]);
+            for (const done of NEW)
+                // (Made anew and not open yet before the old unlock's first look, the vault is to that unlock one that
+                // its passkey opens nothing of: the wrong passkey's road, which writes nothing.)
+                for (let nth = done === NEW[0] ? 2 : 1; nth <= by.length; ++nth) {
+                    await leftBySignUp(left);
+                    const theirs = await theirsOver(done);
+                    let seen = 0;
+                    reads = (id) => {
+                        if (id === ID && ++seen === nth) rows.set(ID, theirs);
+                    };
+                    const ended = await ending(oldUnlock());
+                    reads = undefined;
+                    const row = { left, done, before: `read ${nth}, of \`${by[nth - 1]}\`` };
+                    said.push({ ...row, ended, written: writtenTo(theirs) });
+                    expected.push({ ...row, ended: LOCKED_MEANWHILE, written: "nothing" });
+                }
+        }
+        expect(said).toEqual(expected);
+    });
+
+    it("THE NEW SIGN-UP ITSELF GOES ON UNDER THE COUNT ITS MAKING WROTE: the count moved by one, its maker is told the new one, the vault has the check value of its new secret and is open with it. THE MARK THAT THE ACCOUNT CAME TO BE (the sign-up's page, once the account exists) lands where it is held to the count the maker was told, and not where it is held to the count from before the making, which is what the page of a sign-up whose vault was made anew by another still holds", async () => {
+        await leftBySignUp(LEFT[0]);
+        const was = locks();
+        const k = passkey(LATER);
+        const told: number[] = [];
+        const ended = await throughDoor(k, { forNewAccount: true, derived: k.p, begun: { locks: was, made: (count) => void told.push(count) } });
+        const made = record()!;
+        const v = await store.recall(ID);
+        expect({
+            ended,
+            moved: locks() - was,
+            told,
+            madeFor: made.wrappers.map((w) => w.credentialId[0]),
+            checkOfItsSecret: await store.opensCheck(ID, stateKey(k.p, { chainId: CHAIN, account: "alice" }), made.check),
+            openWithItsSecret: v !== undefined && bytesToHex(v) === bytesToHex(k.p),
+        }).toEqual({ ended: "created", moved: 1, told: [was + 1], madeFor: [LATER], checkOfItsSecret: true, openWithItsSecret: true });
+        expect([await ending(store.confirm(ID, was)), record()!.provisional]).toEqual([LOCKED_MEANWHILE, true]);
+        expect([await ending(store.confirm(ID, told[0])), record()!.provisional]).toEqual([undefined, undefined]);
     });
 });
 

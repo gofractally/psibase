@@ -168,9 +168,9 @@ export const openWith = async (
     /**
      * WHAT THIS UNLOCK READ WHERE IT BEGAN: where the person was asked for the passkey, or, where the passkey was
      * answered on another page, before what it unlocked was read from where it is held (passkey/ops.ts
-     * `unlockBegins`). EVERY WRITE BELOW THAT OPENS THE VAULT, MAKES IT, OR GIVES A PASSKEY A WRAPPER OF ITS V HOLDS
-     * ITSELF TO IT, inside its own transaction (store.ts `Begun`): a lock since then, a sign-out's too, and the
-     * opening gives up with `LockedMeanwhile` and the vault stays locked (gofractally/psibase#3462). AND THE STAMP OF
+     * `unlockBegins`). EVERY WRITE BELOW TO THE VAULT'S RECORD HOLDS ITSELF TO IT, inside its own transaction
+     * (store.ts `Begun`): a lock since then, a sign-out's too, or a sign-up that made the vault anew, and the opening
+     * gives up with `LockedMeanwhile`, the vault as the other left it (gofractally/psibase#3462). AND THE STAMP OF
      * THE OPENING (store.ts `Opens`): an opening is written with one or not at all.
      */
     began: store.Opens,
@@ -188,6 +188,9 @@ export const openWith = async (
     const record = found?.provisional && forNewAccount && startAgain ? undefined : found;
     let outcome: "created" | "restored" | "unlocked" = "unlocked";
     let v: Uint8Array | undefined;
+    // THE COUNT EVERY WRITE BELOW IS HELD TO: the one this unlock read where it began; and, once it has made the
+    // vault itself, the one that making wrote (over a vault a sign-up left it moves the count: store.ts `create`).
+    let since = began.locks;
     try {
         if (!record) {
             const restoring = forNewAccount ? undefined : await store.takeRestore(id);
@@ -196,7 +199,8 @@ export const openWith = async (
             v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
             // (Wrapped BEFORE the vault is made: the making reads and writes in one transaction, which waits for
             // nothing. It makes nothing where what this unlock read as it began no longer stands.)
-            await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived), began);
+            since = await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived), began);
+            began.made?.(since);
             outcome = restoring ? "restored" : "created";
         } else {
             for (const wrapper of record.wrappers) {
@@ -242,7 +246,7 @@ export const openWith = async (
                 // (Added BESIDE the wrappers that are there, and only where the vault was not locked since this
                 // unlock began. A secret from the file: only where the record still has the check it opened, inside
                 // the write. store.ts `addWrapper`.)
-                if (!(await store.addWrapper(id, added, began.locks, fromFile ? record.check : undefined))) throw new Error("wrong-passkey");
+                if (!(await store.addWrapper(id, added, since, fromFile ? record.check : undefined))) throw new Error("wrong-passkey");
             }
             // AN UNLOCK THAT HAD NO NEED OF IT ENDS WHAT IS HELD FROM A BACKUP FILE FOR THIS VAULT: the key at hand
             // opens the vault, and a secret that waits for a passkey has nothing left to wait for. (A key that opened
@@ -252,11 +256,12 @@ export const openWith = async (
         // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
         // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
         // on every device (the settings key) comes from P. Kept once: a later passkey's P does not take its place.
-        // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use.)
+        // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use. Nor
+        // is it kept where the vault's count moved since this unlock began: the opening then ends further down.)
         if (derived) {
             try {
-                if (same(v, derived)) await store.markRooted(id);
-                else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived);
+                if (same(v, derived)) await store.markRooted(id, since);
+                else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived, since);
             } catch {
                 // Not kept this time.
             }
@@ -268,23 +273,25 @@ export const openWith = async (
         if (!record?.check) {
             const checkKey = stateKey(v, { chainId: await chainId(), account });
             try {
-                await store.keepCheck(id, checkKey);
+                await store.keepCheck(id, checkKey, since);
             } catch {
                 // Not kept this time.
             } finally {
                 checkKey.fill(0);
             }
         }
-        if (!forNewAccount) await store.confirm(id);
+        // (FROM HERE A COUNT THAT MOVED ENDS THE OPENING, `LockedMeanwhile`: the vault was locked since this unlock
+        // began, or a sign-up made it anew and the record is another vault's.)
+        if (!forNewAccount) await store.confirm(id, since);
         // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
-        await store.noteOpenedBy(id, byKey);
+        await store.noteOpenedBy(id, byKey, since);
         // V IS KEPT, AND THE VAULT OPEN FROM HERE, ONLY WHERE IT WAS NOT LOCKED SINCE THIS UNLOCK BEGAN: where it was,
         // this fails with `LockedMeanwhile` and the vault stays locked. That the passkey was just used (`fresh`) is
         // said in the same write, and so is the account's epoch this opening is held to (`Opens.stamp`, asked for
         // here and not before: a key that opened nothing has left by now). WHERE THE ONE WHO OPENS THE VAULT HAS NO
         // EPOCH TO HOLD IT TO, the asking fails here in that one's own words, and no opening is written: the vault,
         // made a moment ago or there before, stays locked (passkey/ops.ts `openVaultWith`).
-        await store.remember(id, v, began.locks, fresh, began.stamp());
+        await store.remember(id, v, since, fresh, began.stamp());
         return outcome;
     } finally {
         v?.fill(0);
