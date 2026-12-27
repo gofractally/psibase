@@ -12,8 +12,8 @@
 PACKAGE LINES (CMakeLists.txt unless a file is named)
 cut now  :2396 Minimal names VirtualServer
 cut      Transact named VirtualServer (for its plugin's import, below)
-cut now  :1543 AuthSig names VirtualServer (for its plugin's import, below). AuthSig is in
-         Minimal's closure through Host and Producers: the closure reaches billing by it too
+cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig is in
+         Minimal's closure through Host and Producers: the closure reached billing by it too
 cut now  :1906 Supervisor names Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
 stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
@@ -30,8 +30,8 @@ cut      packages/system/Transact/plugin/admin (wit/impl.wit, Cargo.toml, src/li
          imported `virtual-server:plugin/transact` for `auto-fill-gas-tank`, called in
          `finish-tx`. The helper adds nothing (it answers Ok and no more, at
          packages/system/VirtualServer/plugin/src/lib.rs:311). A person loses nothing
-cut now  packages/system/AuthSig/plugin: wit/impl.wit:9, Cargo.toml:39, src/lib.rs:217.
-         `virtual-server:plugin/imports`: `billing.fuel-new-account`, the last step of
+cut      packages/system/AuthSig/plugin (wit/impl.wit, Cargo.toml, src/lib.rs) imported
+         `virtual-server:plugin/imports` for `billing.fuel-new-account`, the last step of
          `create-account-with`. What a person loses ON A CHAIN THAT BILLS: an account made
          that way is not given fuel by its maker in the same transaction. Without: nothing
 stays    the plugins of Config and Explorer import `virtual-server:plugin`, `tokens:plugin`

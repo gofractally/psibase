@@ -1536,11 +1536,10 @@ psibase_package(
         SITE ${ROLES_UI_AUTH_SIG_CLIENT} /client/client-plugin.wasm
         SITE ${ROLES_UI_AUTH_SIG_CLI} /cli/cli.wasm
     DEPENDS ${Plugins_DEP} RolesUiClientPlugins
-    # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
-    # creator fuels an account it creates), and a plugin's imports are
-    # resolved to service accounts through the exports of the packages its
-    # own package depends on (PackagedService::link).
-    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    # (A plugin's imports are resolved to service accounts through the
+    # exports of the packages its own package depends on. This plugin
+    # imports no billing plugin, and the package names none.)
+    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)

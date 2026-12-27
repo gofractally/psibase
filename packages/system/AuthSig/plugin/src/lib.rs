@@ -205,16 +205,16 @@ impl Actions for AuthSig {
         if sender != "supervisor" && sender != "host" {
             return Err(Unauthorized("create-account-with".to_string()).into());
         }
+        // NOTHING IS PAID IN FOR THE NEW ACCOUNT HERE: the base has no
+        // billing, and this plugin asks no billing plugin. On a network
+        // that bills, an account with no fuel can send nothing: giving a
+        // new account its first fuel is that network's own to do (its
+        // billing plugin's `fuel-new-account` was called from here).
         add_creation(
             &name,
             key_spec(&owner_key, owner_seq)?,
             key_spec(&active_key, active_seq)?,
-        )?;
-        // On a network that bills, an account with no fuel can send nothing:
-        // whoever creates it gives it enough to act, in the same transaction.
-        // (Nothing happens while billing is off; if the creator cannot pay,
-        // this fails and no account is made.)
-        bindings::virtual_server::plugin::billing::fuel_new_account(&name)
+        )
     }
 }
 
