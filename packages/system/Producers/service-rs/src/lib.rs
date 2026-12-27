@@ -1550,12 +1550,16 @@ pub mod service {
             decision.no = votes.no;
             DecisionTable::read_write().put(&decision).unwrap();
             // Opened here, for a release: that is not past its time
-            // while the decision is open.
+            // while the decision is open. Said to anybody, once, with
+            // the release's id and nothing of the decision: anybody
+            // reads how long a release stays named, and the decision's
+            // own events go to the producers.
             if let (false, Change::Upgrade { release }) = (stored, &decision.change) {
                 let table = ReleaseTable::read_write();
                 if let Some(mut named) = table.get_index_pk().get(release) {
                     named.until = NEVER;
                     table.put(&named).unwrap();
+                    ProducersUi::ReleaseHeld { id: *release }.emit_public();
                 }
             }
         }
