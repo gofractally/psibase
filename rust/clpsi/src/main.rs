@@ -667,6 +667,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
         dev: context.dev.clone(),
         node: context.args.clone(),
         home: context.home.clone(),
+        nobody: false,
         running: Default::default(),
     };
     let user = context.session.user.clone().unwrap_or_default();

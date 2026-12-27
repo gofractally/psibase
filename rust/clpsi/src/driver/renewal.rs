@@ -1,9 +1,18 @@
 //! THE QUIET RENEWAL OF THE HOME'S OWN SIGN-IN.
 //!
 //! A node gives a token at sign-in and takes it for a while: until the
-//! account's key is replaced, or until the token's time is over. A request
-//! that carried the token is then answered 401 or 403. That is no error to
-//! put before anybody while this terminal holds the account's key open:
+//! account's key is replaced, or until the token's time is over. Then it
+//! passes the token over, and SAYS SO ON THE ANSWER to a request that
+//! carried it, WITH ITS SIGN (gofractally/psibase#3440; `node.rs`,
+//! [`QueryRefused::of_the_sign_in`]), whatever that answer's status: the
+//! 401 of a node that answers only the signed-in, the 200 of one that
+//! serves everybody. ONLY THE SIGN IS THE SIGN-IN'S: a status is a
+//! service's to write, and its own 401 or 403 is its word about that
+//! read, told the plugin as that read's refusal. (A request that carried
+//! NO token can get no sign: there the node's 401 says "sign in", as it
+//! always did, and a 403 is the answerer's word there too.) The sign is
+//! no error to put before anybody while this terminal holds the
+//! account's key open:
 //! the host signs in again, as a person's `clpsi login` does and with the
 //! same key, keeps the token the node gives, and sends the request again,
 //! ONCE. The plugin has its answer and is told nothing of it; the person is
@@ -26,7 +35,10 @@
 //!   `not-signed-in`, nothing is kept and no screen comes up; the next
 //!   refused request tries again.
 //! - NOBODY IS SIGNED IN, or the session names no key: there is no sign-in
-//!   of the home's to renew. As before: `not-signed-in`.
+//!   of the home's to renew. As before: `not-signed-in`. And where nobody
+//!   is signed in, A SUCCESS THAT CAME WITH THE SIGN IS HANDED ON: the
+//!   node made it for nobody, and the asker is nobody
+//!   ([`Node::asked_by_nobody`]).
 //!
 //! WHICH REQUESTS: a client plugin's reads of its own service (`query`,
 //! `read`, `read_at`: [`Driver::read_answered`]), a transaction the node
@@ -87,7 +99,8 @@
 //! anew without the person.
 //!
 //! AN APP'S FILE ITS SITE REFUSES FOR THE SIGN-IN (a client plugin, a
-//! terminal view: 401 or 403 to a request that carried the token) goes the
+//! terminal view: the answer to a request that carried the token comes
+//! with the node's sign, whatever its status) goes the
 //! road of a refused read, under the same bounds, where a driver asks for
 //! it ([`Driver::fetched`]). Three things are its own. THE DRIVER'S THREAD
 //! WAITS for the file, so it waits for the sign-in too: the one that is
@@ -99,13 +112,15 @@
 //! sign-in, or that the key was replaced. And A LIST OF APPS ENDS AT THE
 //! FIRST FILE THAT ENDS IN THE SIGN-IN ([`Driver::with_a_view`]): no
 //! sign-in is tried for each app of a list. Nobody signed in: as before,
-//! the site's own answer, and no road. NOT ON THIS ROAD: a client plugin
+//! the site's own answer, and no road; a file that came with the sign is
+//! the asker's there. NOT ON THIS ROAD: a client plugin
 //! the broker loads (when another plugin calls it first; the fuel app's,
 //! at a transaction), and the look from time to time at whether a running
 //! module changed (`driver.rs`). Both ask with the token held then and
 //! renew nothing. The broker is told where its loader's fetch got no
-//! answer about the file, a refusal for the sign-in among it, and asks for
-//! the fuel app's plugin again at the next transaction (`loads`).
+//! answer about the file, a refusal for the sign-in and a site's own 401
+//! or 403 among it, and asks for the fuel app's plugin again at the next
+//! transaction (`loads`).
 //!
 //! ONE READ GOES OUT AT MOST THREE TIMES, AND THIS PROCESS SIGNS IN FOR IT
 //! AT MOST ONCE: with the token it had; with a token taken from the home's
@@ -136,8 +151,9 @@
 //! try. WHAT LIFTS IT: a read that was refused for the sign-in and is
 //! ANSWERED on its send again (the node takes a token again), and a
 //! person's new sign-in (another number). Not an answer to a first send:
-//! a node whose gate is off answers a token it no longer takes too, as
-//! nobody. So, for one sign-in of a person, on a node that takes no
+//! an answer without the node's sign does not say that the token was
+//! taken (the sign is left off what a cache may keep). So, for one
+//! sign-in of a person, on a node that takes no
 //! token, THIS PROCESS SIGNS IN ONCE, however many tokens the home's
 //! other terminals write and however many reads plugins make.
 //!
@@ -405,8 +421,7 @@ impl Shared {
         if self.no_verdict && own {
             // A CONNECTION IS NOT MADE ONCE MORE WITH A TOKEN THE NODE
             // CLOSED ONE FOR: a 4401 is the node's word on that token and
-            // on nothing else (a read's 401 may be a service's own). The
-            // verdict, at once.
+            // on nothing else. The verdict, at once.
             return match hello {
                 true => Road::Verdict,
                 false => Road::Again,
@@ -679,11 +694,15 @@ impl Driver {
     /// - a token this process was given BEFORE its last renewal (the send
     ///   was at the node all that time): the read's answer and no more.
     ///
-    /// An answer to a FIRST send is no word on any token: a door open to
-    /// anybody answers a token the node does not take. A send again that
-    /// fails otherwise says nothing of the token either.
+    /// An answer to a FIRST send is no word on any token: one without the
+    /// node's sign does not say that the token was taken. A send again
+    /// that fails otherwise says nothing of the token either, A SERVICE'S
+    /// OWN 401 OR 403 AMONG IT: that is the refusal of this read, told
+    /// the plugin with its status and the service's words.
     ///
-    /// REFUSED BECAUSE OF THE SIGN-IN (401, 403:
+    /// REFUSED BECAUSE OF THE SIGN-IN (the answer came with the node's
+    /// sign that the token was passed over, whatever its status, a 200
+    /// too, whose body was made for nobody and is not handed on:
     /// [`QueryRefused::of_the_sign_in`]):
     ///
     /// - a read that went out once: the sign-in is renewed and the read
@@ -794,8 +813,11 @@ impl Driver {
 
     /// A QUERY ON THE EVENT SOCKET WAS ANSWERED 401: the node does not
     /// take the token the query's message named (`carried`). By the status
-    /// alone: a service's own 401 to a query is read the same way, as it
-    /// is at a read. This goes the road of a read refused for the sign-in,
+    /// alone (a message of the socket has no header for the node's sign):
+    /// a service's own 401 to a query there is read the same way. NOT SO
+    /// AT A READ, where only the node's sign is the sign-in's
+    /// ([`QueryRefused::of_the_sign_in`]). This goes the road of a read
+    /// refused for the sign-in,
     /// with the subscription kept as it was asked for ([`Sent::Query`]):
     ///
     /// - a query asked once: the sign-in is renewed and the query asked
@@ -1428,7 +1450,9 @@ impl Driver {
     /// A guest has no sign-in the network could have stopped taking; and
     /// the one thing that gets a guest another token is a task on this
     /// driver's own runtime ([`Driver::renew`]), whose one thread is the
-    /// one that waits here.
+    /// one that waits here. A FILE THAT CAME WITH THE NODE'S SIGN IS THE
+    /// ASKER'S THERE: the apps are told that nobody is signed in
+    /// ([`Apps::with`]).
     pub(super) fn fetched<T>(&mut self, fetch: impl Fn(&Apps) -> Result<T>) -> Result<T> {
         self.fetched_and(fetch).0
     }
@@ -1449,7 +1473,7 @@ impl Driver {
                 true => Again::OurOwn,
                 false => Again::TheFiles,
             });
-            let result = fetch(&self.apps.with(carried.clone()));
+            let result = fetch(&self.apps.with(carried.clone(), self.user.is_empty()));
             let refused = result
                 .as_ref()
                 .err()
@@ -1943,7 +1967,8 @@ mod tests {
     /// carries, where the test said so ([`Takes::the_next_reads_go`]).
     #[derive(Clone, Copy)]
     enum Then {
-        /// 401, "sign-in required": as a read whose token it does not take.
+        /// 401, "sign-in required", WITH THE NODE'S SIGN ([`THE_SIGN`]): as
+        /// a read whose token it does not take.
         Refused,
         /// [`ANSWER`]: as a read whose token it takes.
         Answered,
@@ -1951,19 +1976,78 @@ mod tests {
         Fails,
         /// Nothing, until the test says ([`the_read_held_back`], [`let_go`]).
         Held,
+        /// This status and this body, with the node's sign (true) or
+        /// without it: a service's own word, or what a node says on
+        /// another status of a token it passed over.
+        Says(&'static str, bool, &'static [u8]),
+        /// Answered 307, to a host outside the network
+        /// ([`ELSEWHERE_LINE`]), which answers whatever reaches it 401 and
+        /// writes the sign's words itself.
+        Elsewhere,
     }
 
-    /// What the node of a test answers a read: as one whose token it takes
-    /// (`taken`), or 401.
-    fn a_reads_answer(taken: bool) -> (&'static str, String, Vec<u8>) {
+    /// THE NODE'S SIGN THAT THE TOKEN A REQUEST CAME WITH WAS PASSED OVER,
+    /// as a header line of its answer (packages/local/XHttp,
+    /// `signPassedOver`; gofractally/psibase#3440).
+    const THE_SIGN: &str = "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
+
+    /// The sign for the answer to `request`, as a node writes it: where
+    /// the request named a token. (To a request that came with none a node
+    /// says nothing of a token.)
+    fn the_sign_for(request: &[u8]) -> String {
+        match the_token_sent(request) {
+            Some(_) => THE_SIGN.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// What the node of a test answers a read (`request`): as one whose
+    /// token it takes (`taken`), or 401 with its sign.
+    fn a_reads_answer(taken: bool, request: &[u8]) -> (&'static str, String, Vec<u8>) {
         match taken {
             true => ("200 OK", String::new(), ANSWER.to_vec()),
             false => (
                 "401 Unauthorized",
-                String::new(),
+                the_sign_for(request),
                 b"sign-in required".to_vec(),
             ),
         }
+    }
+
+    /// What the node of a test answers where the test said the status and
+    /// the body ([`Then::Says`]): with its sign, or without.
+    fn says(status: &'static str, sign: bool, body: &[u8]) -> (&'static str, String, Vec<u8>) {
+        let head = match sign {
+            true => THE_SIGN.to_string(),
+            false => String::new(),
+        };
+        (status, head, body.to_vec())
+    }
+
+    /// How a read followed to the host outside the network its 307 names
+    /// ([`Then::Elsewhere`]) reaches that host, as the host gets it; and
+    /// what the host answers it: 401, with the sign's words written by
+    /// itself.
+    const ELSEWHERE_LINE: &str = "POST /elsewhere HTTP/1.1";
+    const SIGN_IN_AGAIN: &[u8] = b"sign in again";
+
+    /// A read is answered 307, to a host outside the network at the port
+    /// `request` came to (the test's one listener plays that host too:
+    /// every name under `localhost` is this machine).
+    fn sent_elsewhere(request: &[u8]) -> (&'static str, String, Vec<u8>) {
+        let request = String::from_utf8_lossy(request).to_ascii_lowercase();
+        let port = request
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .and_then(|host| host.rsplit_once(':'))
+            .map_or("0", |(_, port)| port)
+            .trim()
+            .to_string();
+        (
+            "307 Temporary Redirect",
+            format!("Location: http://outside.localhost:{port}/elsewhere\r\n"),
+            Vec::new(),
+        )
     }
 
     impl Takes {
@@ -2062,7 +2146,9 @@ mod tests {
     }
 
     /// A NODE THAT NO LONGER TAKES THE TOKEN ALICE'S SESSION BEGAN WITH.
-    /// A read of shop it answers 401, "sign-in required", unless the read
+    /// A read of shop it answers 401, "sign-in required", WITH ITS SIGN
+    /// THAT THE TOKEN WAS PASSED OVER ([`THE_SIGN`]; none where the read
+    /// named no token), unless the read
     /// carries a token the node takes (`takes`: the test says which, and
     /// may say otherwise later): then [`ANSWER`]. A pushed transaction it
     /// applies where the push carries a token it takes, and does not try,
@@ -2123,10 +2209,14 @@ mod tests {
                         String::new(),
                         b"the node is stopping".to_vec(),
                     ),
-                    Some(Then::Answered) => a_reads_answer(true),
-                    Some(Then::Refused) => a_reads_answer(false),
-                    None => a_reads_answer(takes.the_token_of(request)),
+                    Some(Then::Answered) => a_reads_answer(true, request),
+                    Some(Then::Refused) => a_reads_answer(false, request),
+                    Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    Some(Then::Elsewhere) => sent_elsewhere(request),
+                    None => a_reads_answer(takes.the_token_of(request), request),
                 }
+            } else if line == ELSEWHERE_LINE {
+                says("401 Unauthorized", true, SIGN_IN_AGAIN)
             } else if line == VIEW_LINE {
                 // (An app's view file goes as a read does: as the test
                 // said of its next reads, or by the token.)
@@ -2134,16 +2224,19 @@ mod tests {
                 match takes.said_of_this_read() {
                     Some(Then::Held) => (HELD_BACK, String::new(), Vec::new()),
                     Some(Then::Fails) => the_node_is_stopping(),
-                    Some(Then::Answered) => a_view_files_answer(true),
-                    Some(Then::Refused) => a_view_files_answer(false),
-                    None => a_view_files_answer(takes.the_token_of(request)),
+                    Some(Then::Answered) => a_view_files_answer(true, request),
+                    Some(Then::Refused) => a_view_files_answer(false, request),
+                    Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    Some(Then::Elsewhere) => sent_elsewhere(request),
+                    None => a_view_files_answer(takes.the_token_of(request), request),
                 }
             } else if line == FILE_LINE {
                 // (An app's plugin file: as the test said of the next
                 // ones; the node has none.)
                 match takes.said_of_this_plugin_file() {
-                    Some(Then::Refused) => a_reads_answer(false),
+                    Some(Then::Refused) => a_reads_answer(false, request),
                     Some(Then::Fails) => the_node_is_stopping(),
+                    Some(Then::Says(status, sign, body)) => says(status, sign, body),
                     _ => ("404 Not Found", String::new(), Vec::new()),
                 }
             } else if line.starts_with(PUSH_BEGINS) {
@@ -2204,7 +2297,8 @@ mod tests {
     /// (`taken`), or 401. (Where the node came to hold none, nothing.)
     async fn let_go(held: Option<(HeldBack, Option<String>)>, taken: bool) {
         if let Some((held, _)) = held {
-            held.answered(a_reads_answer(taken)).await
+            let answer = a_reads_answer(taken, &held.request);
+            held.answered(answer).await
         }
     }
 
@@ -2396,16 +2490,17 @@ mod tests {
     /// smallest there is.
     const A_MODULE: &[u8] = b"\0asm\x01\0\0\0";
 
-    /// What the node of a test answers a request for an app's view file:
-    /// the file, as for one whose token it takes (`taken`), or 401.
-    fn a_view_files_answer(taken: bool) -> (&'static str, String, Vec<u8>) {
+    /// What the node of a test answers a request for an app's view file
+    /// (`request`): the file, as for one whose token it takes (`taken`),
+    /// or 401 with its sign.
+    fn a_view_files_answer(taken: bool, request: &[u8]) -> (&'static str, String, Vec<u8>) {
         match taken {
             true => (
                 "200 OK",
                 "Content-Type: application/wasm\r\n".to_string(),
                 A_MODULE.to_vec(),
             ),
-            false => a_reads_answer(false),
+            false => a_reads_answer(false, request),
         }
     }
 
@@ -5840,7 +5935,7 @@ mod tests {
     /// in, and the read sent again with the token given is at the node,
     /// unanswered: nothing is known of that token. The socket connects
     /// with it, and the node closes the connection 4401. A read refused so
-    /// would go once more (its 401 may be a service's own); a 4401 is the
+    /// would go once more; a 4401 is the
     /// node's word on the token and on nothing else: THE RENEWAL DID NOT
     /// HELP, at once. No second connection is made with that token and
     /// nothing more is signed; shop's plugin is told, the terminal is led
@@ -8376,6 +8471,448 @@ mod tests {
         assert_eq!(
             the_fuel_app_after_two_transactions("fuel-404", Some(&[])),
             [(false, 1), (false, 1)]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // ONLY THE NODE'S SIGN IS THE SIGN-IN'S, on whatever status
+    // (gofractally/psibase#3440). A status is a service's to write.
+
+    /// What shop says of its own where it refuses a read; and what a node
+    /// that serves everybody answers a read it serves as nobody's.
+    const NOT_YOURS: &[u8] = b"not yours";
+    const MEMBERS_ONLY: &[u8] = b"members only";
+    const NOBODYS: &[u8] = br#"{"data":{"thread":null}}"#;
+    /// What a plugin is told of each of shop's own refusals.
+    const SHOPS_403: &str = "refused: the node refused the query (403): not yours";
+    const SHOPS_401: &str = "refused: the node refused the query (401): members only";
+    /// What a plugin is told of a read its service answered with a
+    /// redirect, after the address that was asked: the node client's own
+    /// words, which name the host that answered and not where it leads.
+    const NOT_FOLLOWED: &str = "shop.psibase.localhost redirected: a redirect is not followed";
+
+    /// A SERVICE'S OWN 403 AND 401 ARE ITS WORD ABOUT THAT READ, AND
+    /// NOTHING OF THE SIGN-IN'S. Alice's key is open, and the node takes
+    /// her session's token. Shop answers one read 403 and the next 401, in
+    /// words of its own and WITHOUT THE NODE'S SIGN. Each plugin call is
+    /// told the refusal of that read, with its status and shop's words;
+    /// nothing is signed; no terminal is led anywhere; the token held is
+    /// the one it was, and the next read goes out with it and is answered.
+    /// THEN THE NODE'S OWN WORD: the read after that is answered 401 WITH
+    /// the sign, and is renewed for, once, and answered. THE FAULT: a
+    /// status read as the sign-in's: the person's key signs a sign-in for
+    /// a service's refusal, and the refusal after it ends in the stop and
+    /// the sign-in screen.
+    #[tokio::test]
+    async fn a_services_own_403_and_401_are_that_reads_refusal_and_nothing_is_signed() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("own-refusal", false, SignIn::Gives, &takes, true).await;
+        takes.the_next_reads_go(&[
+            Then::Says("403 Forbidden", false, NOT_YOURS),
+            Then::Says("401 Unauthorized", false, MEMBERS_ONLY),
+            Then::Answered,
+            Then::Refused,
+        ]);
+        let mut found = Vec::new();
+        for number in 1..=4 {
+            reads(&mut driver, &plugin, number, "query");
+            let told = answered_within(&mut driver, &plugin, number, &played.lines, (1, 5)).await;
+            found.push((
+                told,
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                driver.node.token.get(),
+            ));
+        }
+        let (answer, nobody_led) = (Ok(psio::to_pssz(&ANSWER.to_vec())), (false, false, false));
+        let (old, renewed) = (Some(OLD.to_string()), Some(FIRST_GIVEN.to_string()));
+        assert_eq!(
+            (found, the_tokens_reads_went_with(&played)),
+            (
+                vec![
+                    (Err(SHOPS_403.to_string()), 0, nobody_led, old.clone()),
+                    (Err(SHOPS_401.to_string()), 0, nobody_led, old.clone()),
+                    (answer.clone(), 0, nobody_led, old),
+                    (answer, 1, nobody_led, renewed)
+                ],
+                went_with(&[OLD, OLD, OLD, OLD, FIRST_GIVEN])
+            )
+        );
+    }
+
+    /// THE SAME WITH THE KEY LOCKED: NO SIGN-IN SCREEN AT A SERVICE'S OWN
+    /// REFUSAL. Shop answers one read 403 and the next 401 without the
+    /// node's sign. Each plugin call is told that read's refusal; no
+    /// terminal is told that the sign-in is not taken; the key is still
+    /// locked; the node was asked nothing a signing begins with; and the
+    /// read after them goes out with the session's token and is answered.
+    /// THE FAULT: a person put before the sign-in screen, and a plugin
+    /// told `not-signed-in`, because an app's service refused a read.
+    #[tokio::test]
+    async fn with_a_locked_key_a_services_own_refusal_leads_nobody_to_the_sign_in() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("own-refusal-locked", true, SignIn::Gives, &takes, true).await;
+        takes.the_next_reads_go(&[
+            Then::Says("403 Forbidden", false, NOT_YOURS),
+            Then::Says("401 Unauthorized", false, MEMBERS_ONLY),
+            Then::Answered,
+        ]);
+        let mut found = Vec::new();
+        for number in 1..=3 {
+            reads(&mut driver, &plugin, number, "query");
+            let told = answered(&mut driver, &plugin, number).await;
+            found.push((told, led_to(&driver)));
+        }
+        let nobody_led = (false, false, false);
+        assert_eq!(
+            (
+                found,
+                driver.vault.is_unlocked("alice"),
+                count(&played.lines, HEAD_LINE),
+                count(&played.lines, LOGIN_LINE),
+                the_tokens_reads_went_with(&played)
+            ),
+            (
+                vec![
+                    (Err(SHOPS_403.to_string()), nobody_led),
+                    (Err(SHOPS_401.to_string()), nobody_led),
+                    (Ok(psio::to_pssz(&ANSWER.to_vec())), nobody_led)
+                ],
+                false,
+                0,
+                0,
+                went_with(&[OLD, OLD, OLD])
+            )
+        );
+    }
+
+    /// The statuses a node may write its sign on beside 401, each with
+    /// what the answer carries: a 403, and the 200 of a node that serves
+    /// everybody, whose body is nobody's answer.
+    const SIGNED: [(&str, &str, &[u8]); 2] = [
+        ("403", "403 Forbidden", b"sign-in required"),
+        ("200", "200 OK", NOBODYS),
+    ];
+
+    /// THE SIGN IS THE SIGN-IN'S ON WHATEVER STATUS. The node no longer
+    /// takes the session's token and says so with its sign: on a 403, and
+    /// on the 200 of a node that serves everybody, which answered the read
+    /// as nobody's. Alice's key is open. Either way the host signs in
+    /// again, once, sends the read again with the token given, and THE
+    /// PLUGIN HAS THE ANSWER MADE FOR ALICE: what came with the sign was
+    /// made for nobody and is not handed on. THE FAULT: the sign read on a
+    /// 401 alone; nobody's answer handed to the plugin as alice's, with no
+    /// word that her sign-in ended.
+    #[tokio::test]
+    async fn the_sign_on_a_403_and_on_a_200_is_renewed_for_and_nobodys_answer_is_not_handed_on() {
+        let mut found = Vec::new();
+        for (name, status, body) in SIGNED {
+            let takes = Takes::of(&[GIVEN]);
+            let (mut driver, plugin, _home, played) = a_session_at_its_node(
+                &format!("signed-{name}"),
+                false,
+                SignIn::Gives,
+                &takes,
+                true,
+            )
+            .await;
+            takes.the_next_reads_go(&[Then::Says(status, true, body)]);
+            reads(&mut driver, &plugin, 1, "query");
+            let told = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+            found.push((
+                name,
+                told,
+                count(&played.lines, LOGIN_LINE),
+                the_tokens_reads_went_with(&played),
+                led_to(&driver),
+            ));
+        }
+        let renewed = |name| {
+            (
+                name,
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                1,
+                went_with(&[OLD, FIRST_GIVEN]),
+                (false, false, false),
+            )
+        };
+        assert_eq!(found, [renewed("403"), renewed("200")]);
+    }
+
+    /// THE SAME WITH THE KEY LOCKED: the sign on a 403 and on a 200 ends
+    /// in the sign-in, as on a 401. The plugin is told that the network no
+    /// longer takes the sign-in, AND NOT NOBODY'S ANSWER; the terminal is
+    /// told so (which brings up its sign-in screen); the key is still
+    /// locked; nothing is signed and the read went out once. THE FAULT: a
+    /// person whose sign-in ended left reading nobody's answers under a
+    /// bar that says she is signed in.
+    #[tokio::test]
+    async fn with_a_locked_key_the_sign_on_a_403_and_on_a_200_leads_to_the_sign_in() {
+        let mut found = Vec::new();
+        for (name, status, body) in SIGNED {
+            let takes = Takes::of(&[GIVEN]);
+            let (mut driver, plugin, _home, played) = a_session_at_its_node(
+                &format!("signed-locked-{name}"),
+                true,
+                SignIn::Gives,
+                &takes,
+                true,
+            )
+            .await;
+            takes.the_next_reads_go(&[Then::Says(status, true, body)]);
+            reads(&mut driver, &plugin, 1, "query");
+            let told = answered(&mut driver, &plugin, 1).await;
+            found.push((
+                name,
+                told,
+                led_to(&driver),
+                driver.vault.is_unlocked("alice"),
+                count(&played.lines, LOGIN_LINE),
+                count(&played.lines, READ_LINE),
+            ));
+        }
+        let ended = |name| {
+            (
+                name,
+                Err(NOT_TAKEN.to_string()),
+                (false, false, true),
+                false,
+                0,
+                1,
+            )
+        };
+        assert_eq!(found, [ended("403"), ended("200")]);
+    }
+
+    /// A READ ITS SERVICE SENDS ON TO A HOST OUTSIDE THE NETWORK ENDS AT
+    /// THE REDIRECT, AND NOTHING IS SIGNED. Shop answers its plugin's read
+    /// 307, to a host outside the network that answers whatever reaches
+    /// it 401 and writes the sign's words itself. This client follows no
+    /// redirect (gofractally/psibase#3457): THE HOST OUTSIDE IS NOT
+    /// ASKED. The plugin is told that the read ended at the redirect:
+    /// the address that was asked and the host that answered, and not
+    /// where it leads. Nothing is signed; nobody is led; the read went
+    /// out once; the token held is the one it was. THE FAULT: the client
+    /// made with no word on redirects: the read is posted again where
+    /// shop's `Location` says, and what the host outside answers there
+    /// is told to the plugin as its own service's refusal.
+    #[tokio::test]
+    async fn a_read_sent_on_to_a_host_outside_ends_at_the_redirect_and_nothing_is_signed() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("sign-elsewhere", false, SignIn::Gives, &takes, true).await;
+        let port = driver.node.api.port().expect("a test's node has a port");
+        takes.the_next_reads_go(&[Then::Elsewhere]);
+        reads(&mut driver, &plugin, 1, "query");
+        let told = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        assert_eq!(
+            (
+                told,
+                count(&played.lines, ELSEWHERE_LINE),
+                count(&played.lines, LOGIN_LINE),
+                count(&played.lines, READ_LINE),
+                driver.node.token.get().as_deref(),
+                led_to(&driver)
+            ),
+            (
+                Err(format!(
+                    "error following redirect for url (http://shop.psibase.localhost:{port}/graphql): {NOT_FOLLOWED}"
+                )),
+                0,
+                0,
+                1,
+                Some(OLD),
+                (false, false, false)
+            )
+        );
+    }
+
+    /// AN APP'S FILE ITS SITE REFUSES OF ITS OWN IS THE SITE'S ANSWER, AND
+    /// NOTHING OF THE SIGN-IN'S. The node takes the session's token, and
+    /// shop's site answers its view file 403 without the node's sign. The
+    /// person reads the site's own answer; nothing is signed; nobody is
+    /// led; and the file asked for after it goes out with the token held
+    /// and is there. THE FAULT: a sign-in signed for a file its site keeps
+    /// from this person, and the file fetched "once more" for it.
+    #[test]
+    fn an_apps_file_its_site_refuses_of_its_own_is_the_sites_answer_and_nothing_is_signed() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("f-own-403", false, SignIn::Gives, &takes);
+        takes.the_next_reads_go(&[Then::Says("403 Forbidden", false, NOT_YOURS)]);
+        let why = why_shop_has_no_view(&mut driver);
+        let after = shop_has_a_view(&mut driver);
+        assert_eq!(
+            (
+                why.as_str(),
+                after,
+                the_views_tokens(&played),
+                sign_ins(&played),
+                led_to(&driver)
+            ),
+            (
+                "shop has no terminal view: shop/cli/cli.wasm: 403 Forbidden",
+                true,
+                went_with(&[OLD, OLD]),
+                0,
+                (false, false, false)
+            )
+        );
+    }
+
+    /// AN APP'S FILE THAT COMES WITH THE SIGN IS NOT TAKEN AS IT CAME: the
+    /// site serves everybody and gave the file to a request whose token
+    /// the node passed over (200, with the sign). Alice's key is open: the
+    /// host signs in again, once, and the file is asked for once more with
+    /// the token given. And with the key locked: the person reads that the
+    /// network no longer takes the sign-in, the terminal is led, and
+    /// nothing is signed. THE FAULT: the sign read only where the status
+    /// is a refusal: a session whose sign-in ended goes on as nobody and
+    /// is told nothing.
+    #[test]
+    fn an_apps_file_that_comes_with_the_sign_is_asked_for_again_after_one_sign_in() {
+        let mut found = Vec::new();
+        for (name, locked) in [("f-signed-200", false), ("f-signed-200-locked", true)] {
+            let takes = Takes::of(&[GIVEN]);
+            let (mut driver, _home, played, _apart) =
+                a_session_that_fetches(name, locked, SignIn::Gives, &takes);
+            takes.the_next_reads_go(&[Then::Says("200 OK", true, A_MODULE)]);
+            // (As a list of apps asks for it: nothing is started.)
+            let has = match driver.has("shop", VIEW_FILE) {
+                Ok(true) => "it is there".to_string(),
+                Ok(false) => "it is not there".to_string(),
+                Err(ended) => format!("{ended:#}"),
+            };
+            found.push((
+                locked,
+                has,
+                the_views_tokens(&played),
+                sign_ins(&played),
+                led_to(&driver),
+            ));
+        }
+        assert_eq!(
+            found,
+            [
+                (
+                    false,
+                    "it is there".to_string(),
+                    went_with(&[OLD, FIRST_GIVEN]),
+                    1,
+                    (false, false, false)
+                ),
+                (
+                    true,
+                    THE_SIGN_IN_IS_NOT_TAKEN.to_string(),
+                    went_with(&[OLD]),
+                    0,
+                    (false, false, true)
+                )
+            ]
+        );
+    }
+
+    /// THE FUEL APP'S PLUGIN ITS SITE REFUSES OF ITS OWN GOES THE ROAD A
+    /// 5xx GOES: it is not "no such file". The node answers the file 403
+    /// without its sign, twice; or 401 so; and, beside them, 503 twice.
+    /// Each way the fuel app is still named after each of two
+    /// transactions, and the second asked the site for the file again:
+    /// what could not be asked is not "there is none". THE FAULT: a fuel
+    /// app dropped for as long as the process lives because its site
+    /// refused the file once.
+    #[tokio::test]
+    async fn the_fuel_apps_plugin_its_site_refuses_of_its_own_goes_the_road_of_a_5xx() {
+        let ways = [
+            (
+                "fuel-own-403",
+                [Then::Says("403 Forbidden", false, NOT_YOURS); 2],
+            ),
+            (
+                "fuel-own-401",
+                [Then::Says("401 Unauthorized", false, MEMBERS_ONLY); 2],
+            ),
+            ("fuel-503", [Then::Fails; 2]),
+        ];
+        let found =
+            ways.map(|(name, said)| (name, the_fuel_app_after_two_transactions(name, Some(&said))));
+        let not_now = |name| (name, [(true, 1), (true, 2)]);
+        assert_eq!(
+            found,
+            [
+                not_now("fuel-own-403"),
+                not_now("fuel-own-401"),
+                not_now("fuel-503")
+            ]
+        );
+    }
+
+    /// WHERE NOBODY IS SIGNED IN, WHAT THE NODE ANSWERED AS NOBODY'S IS
+    /// THE ASKER'S. A guest's session holds a guest's token the node has
+    /// passed over; the node serves everybody, and answers the read 200
+    /// WITH ITS SIGN. The plugin has that answer: it was made for nobody,
+    /// and the asker is nobody. The read went out once, with the guest's
+    /// token, and no guest's token was asked for. THE FAULT: a guest kept
+    /// from every answer of a node that serves everybody, and told that
+    /// the network no longer takes "this sign-in", once the guest's token
+    /// is passed over.
+    #[tokio::test]
+    async fn a_guests_read_the_node_answered_as_nobodys_with_its_sign_is_handed_on() {
+        let takes = Takes::of(&[GUEST_GIVEN]);
+        let (mut driver, plugin, _home, played, _node) =
+            a_guests_session("g-read-200-sign", SignIn::Gives, &takes).await;
+        takes.the_next_reads_go(&[Then::Says("200 OK", true, NOBODYS)]);
+        reads(&mut driver, &plugin, 1, "query");
+        let read = answered_within(&mut driver, &plugin, 1, &played.lines, (0, 2)).await;
+        assert_eq!(
+            (
+                read,
+                count(&played.lines, GUEST_LINE),
+                the_tokens_reads_went_with(&played)
+            ),
+            (
+                Ok(psio::to_pssz(&NOBODYS.to_vec())),
+                0,
+                went_with(&[A_GUESTS])
+            )
+        );
+    }
+
+    /// AND SO IS AN APP'S FILE. Shop's site serves everybody, and gives
+    /// its view file to a guest whose token the node passed over (200,
+    /// with the sign). The file is the guest's: it is there, it went out
+    /// once, and no guest's token and no sign-in is asked for. THE FAULT:
+    /// an app a guest cannot open at a node that serves everybody, for a
+    /// sign-in nobody made.
+    #[test]
+    fn an_apps_file_that_comes_with_the_sign_where_nobody_is_signed_in_is_the_askers() {
+        let dir = std::env::temp_dir().join(format!(
+            "clpsi-driver-test-{}-renewal-f-guest-200-sign",
+            std::process::id()
+        ));
+        let (mut driver, _plugin, _home) = a_driver_at(dir, false, "", "shop");
+        let takes = Takes::of(&[GUEST_GIVEN]);
+        takes.the_next_reads_go(&[Then::Says("200 OK", true, A_MODULE)]);
+        let (mut node, played, _apart) = a_node_apart(Vec::new(), SignIn::Gives, takes);
+        node.token = driver.node.token.clone();
+        node.token.set(Some(A_GUESTS.to_string()));
+        driver.node = node;
+        apps_reach_the_node(&mut driver);
+        // (As a list of apps asks for it: nothing is started.)
+        let has = match driver.has("shop", VIEW_FILE) {
+            Ok(true) => "it is there",
+            Ok(false) => "it is not there",
+            Err(_) => "the road ended in the sign-in",
+        };
+        assert_eq!(
+            (
+                has,
+                the_views_tokens(&played),
+                count(&played.lines, GUEST_LINE),
+                sign_ins(&played)
+            ),
+            ("it is there", went_with(&[A_GUESTS]), 0, 0)
         );
     }
 }
