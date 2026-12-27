@@ -409,6 +409,12 @@ def sum_of(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def top_of(given):
+    """SOURCE_DIR as a whole path. The builder is started inside each module's folder, where
+    a path given from the place the tool was called at (".") would name nothing."""
+    return os.path.realpath(given)
+
+
 def self_test():
     def module(parts):
         out = b'\0asm\x01\0\0\0'
@@ -451,10 +457,14 @@ def self_test():
         if agrees(script.replace(gone, 'no'), 'x-service', module_path) == []:
             failed += 1
             say('self-test: a build.sh without "%s" was taken for the table\'s build' % gone)
+    if not os.path.isabs(os.path.join(top_of('.'), BUILDER)):
+        failed += 1
+        say('self-test: a SOURCE_DIR given as "." leaves the builder\'s path relative; started '
+            'inside a module\'s folder it would not be found')
     if failed:
         return 1
-    say('check-stored-modules: self-test passed (%d differences worded, 5 build scripts judged)'
-        % len(cases))
+    say('check-stored-modules: self-test passed (%d differences worded, 5 build scripts judged, '
+        'a relative SOURCE_DIR made whole)' % len(cases))
     return 0
 
 
@@ -482,7 +492,7 @@ def main(argv):
     if len(plain) != (1 if listing else 2):
         sys.stderr.write(__doc__)
         return 2
-    top = plain[0]
+    top = top_of(plain[0])
     if run(['git', '-C', top, 'rev-parse', '--is-inside-work-tree'], None) != 'true':
         say('check-stored-modules: %s is not a git checkout, or git is not installed; nothing was '
             'checked' % top)
