@@ -5,8 +5,10 @@
 //! - THE OPEN FOLDER: `open_folder` reads one folder of one account's
 //!   files; `entries` lists it (a connection over the plugin's table
 //!   `Entry`). The plugin keeps it current: after each change it makes,
-//!   and when the service says the account's files changed elsewhere.
-//!   `folder_changed` tells the views to list again.
+//!   when the service says the account's files changed elsewhere, and,
+//!   for a folder of the account's website, when it says that what is
+//!   published for the account did. `folder_changed` tells the views to
+//!   list again.
 //! - A FILE IS STORED COMPRESSED WHERE THAT SAVES 5% (gofractally/psibase#2430):
 //!   the plugin compresses it with Brotli while it is hashed, and what is
 //!   stored, named by the content id and paid for is the compressed bytes.
