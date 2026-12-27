@@ -2052,8 +2052,7 @@ fn a_limit_is_decided_within_its_floor_and_ceiling(
         ),
     ];
     for (kind, floor, ceiling, what) in bounds {
-        propose(&chain, A, kind(floor - 1))
-            .match_error(&format!("{what} is at least {floor}"))?;
+        propose(&chain, A, kind(floor - 1)).match_error(&format!("{what} is at least {floor}"))?;
         propose(&chain, A, kind(ceiling + 1))
             .match_error(&format!("{what} is at most {ceiling}"))?;
     }
@@ -2326,10 +2325,7 @@ fn a_candidate_says_who_runs_its_node(chain: psibase::Chain) -> Result<(), psiba
     unregister(&chain, E).get()?;
     assert_eq!(
         said(&chain),
-        vec![to_anybody(
-            block,
-            ProducersUi::CandidateGone { account: E }
-        )]
+        vec![to_anybody(block, ProducersUi::CandidateGone { account: E })]
     );
 
     // A producer that is removed keeps its registration, and its card.
@@ -2371,9 +2367,8 @@ fn with_a_producer_whose_auth_fails(
     keyed(chain, good[1], &keys[1]);
     let both = [&keys[0], &keys[1]];
     let by = |one: usize, action: Action| push_signed(chain, vec![action], &[&keys[one]]);
-    let proposed_by = |one: usize, change: &Change| {
-        Proposed(by(one, proposing(good[one], change))).get()
-    };
+    let proposed_by =
+        |one: usize, change: &Change| Proposed(by(one, proposing(good[one], change))).get();
 
     // While all three answer, a transaction of the joint account that
     // carries the claims of the two is taken.
@@ -2543,6 +2538,9 @@ fn bytes_after_an_actions_arguments_are_refused(
     // The same without the 64 bytes are taken.
     send(&chain, vote).get()?;
     assert_eq!(most(&chain), Some(20));
-    assert_eq!(Proposed(push_signed(&chain, vec![another], &[])).get()?, id + 1);
+    assert_eq!(
+        Proposed(push_signed(&chain, vec![another], &[])).get()?,
+        id + 1
+    );
     Ok(())
 }

@@ -275,9 +275,7 @@ mod service {
                 Change::GoBack(result) => ChangeView::GoBack(GoBack { result }),
                 Change::MaxBlockSize(bytes) => ChangeView::MaxBlockSize(MaxBlockSize { bytes }),
                 Change::MaxCallDepth(depth) => ChangeView::MaxCallDepth(MaxCallDepth { depth }),
-                Change::MaxServices(services) => {
-                    ChangeView::MaxServices(MaxServices { services })
-                }
+                Change::MaxServices(services) => ChangeView::MaxServices(MaxServices { services }),
                 Change::MaxUiEvents(events) => ChangeView::MaxUiEvents(MaxUiEvents { events }),
                 Change::Freeze(account) => ChangeView::Freeze(Freeze { account }),
                 Change::Unfreeze(account) => ChangeView::Unfreeze(Unfreeze { account }),

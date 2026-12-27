@@ -486,7 +486,9 @@ mod tests {
             },
             MaxProducers(u8),
             SnapshotInterval(u32),
-            Upgrade { release: [u8; 32] },
+            Upgrade {
+                release: [u8; 32],
+            },
             GoBack(u32),
             MaxBlockSize(u32),
             MaxCallDepth(u32),
