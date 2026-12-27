@@ -1224,6 +1224,133 @@ mod listed_tests {
         assert_eq!(Consensus::default().listed(&k1), None);
         assert_eq!(Consensus::listed_in(&[], &k1), None);
     }
+
+    fn claim(verifier: Checksum256) -> Claim {
+        Claim {
+            verifier,
+            rawData: vec![1, 2, 3],
+        }
+    }
+
+    fn producer(name: &str, auth: Checksum256, finality: Option<Checksum256>) -> Producer {
+        Producer {
+            name: AccountNumber::from_str(name).unwrap(),
+            auth: claim(auth),
+            finality: finality.map(claim),
+        }
+    }
+
+    /// doc/consensus/claims-build.md, 5.10, test 1a: the claims rule
+    /// (5.2; header-v2.md, L5). Every claim of a record names an entry of
+    /// the record's own list, or names no code.
+    #[test]
+    fn the_claims_rule_is_the_librarys() {
+        const NONE: Checksum256 = [0; 32];
+        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
+        let bls: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
+        let other_vm: Checksum256 = [5; 32];
+        let unlisted: Checksum256 = [9; 32];
+        let services = vec![
+            entry("verify-k1", k1, 0),
+            entry("verify-bls", bls, 0),
+            entry("verify-vm1", other_vm, 1),
+        ];
+        type Case = (
+            &'static str,
+            Vec<Producer>,
+            Option<Checksum256>,
+            // what the claims name, each code once in the order of the
+            // record, and whether the rule holds
+            Vec<Checksum256>,
+            bool,
+        );
+        let cases: Vec<Case> = vec![
+            ("no producer", vec![], None, vec![], true),
+            (
+                "every claim listed",
+                vec![producer("alice", k1, Some(bls)), producer("bob", k1, None)],
+                Some(bls),
+                vec![k1, bls],
+                true,
+            ),
+            (
+                "claims that name no code",
+                vec![
+                    producer("alice", NONE, Some(NONE)),
+                    producer("bob", k1, None),
+                ],
+                Some(NONE),
+                vec![k1],
+                true,
+            ),
+            (
+                "a producer's auth names code the list lacks",
+                vec![producer("alice", k1, None), producer("bob", unlisted, None)],
+                None,
+                vec![k1, unlisted],
+                false,
+            ),
+            (
+                "a producer's finality names code the list lacks",
+                vec![producer("alice", k1, Some(unlisted))],
+                None,
+                vec![k1, unlisted],
+                false,
+            ),
+            (
+                "aggregateFinality names code the list lacks",
+                vec![producer("alice", k1, Some(bls))],
+                Some(unlisted),
+                vec![k1, bls, unlisted],
+                false,
+            ),
+            (
+                "a claim names the code of an entry of another vmType",
+                vec![producer("alice", other_vm, None)],
+                None,
+                vec![other_vm],
+                false,
+            ),
+            (
+                "a claim shares its first 31 bytes with an entry's hash",
+                vec![producer("alice", sharing(&k1, 31), None)],
+                None,
+                vec![sharing(&k1, 31)],
+                false,
+            ),
+        ];
+        for (what, producers, aggregate, named, holds) in cases {
+            for bft in [false, true] {
+                let data = if bft {
+                    ConsensusData::BftConsensus(BftConsensus {
+                        producers: producers.clone(),
+                    })
+                } else {
+                    ConsensusData::CftConsensus(CftConsensus {
+                        producers: producers.clone(),
+                    })
+                };
+                let record = Consensus {
+                    data,
+                    services: services.clone(),
+                    aggregateFinality: aggregate,
+                    ..Consensus::default()
+                };
+                assert_eq!(record.claimed_code(), named, "{what} (bft: {bft})");
+                assert_eq!(record.claims_are_listed(), holds, "{what} (bft: {bft})");
+            }
+        }
+
+        // The list asked is the record's own: with no entry, any claim
+        // that names code breaks the rule
+        let record = Consensus {
+            data: ConsensusData::CftConsensus(CftConsensus {
+                producers: vec![producer("alice", k1, None)],
+            }),
+            ..Consensus::default()
+        };
+        assert!(!record.claims_are_listed());
+    }
 }
 
 #[cfg(test)]
