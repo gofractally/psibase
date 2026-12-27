@@ -1185,7 +1185,7 @@ const NOTHING_KEPT: AutoFillKept = { on: true, thresholdPercent: 20, topUp: 0n }
 export const readAutoFill = async (
     user: string,
     ask: (service: string, query: string) => Promise<string | undefined>,
-    kept: () => Promise<string | null>,
+    kept: () => Promise<Uint8Array | null>,
 ): Promise<AutoFillRead> => {
     const no = (why: string): AutoFillRead => ({ ok: false, why });
     if (accountNumber(user) === undefined) return no(COULD_NOT_ASK);

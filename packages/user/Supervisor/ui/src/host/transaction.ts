@@ -208,22 +208,13 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
  */
 const AutoFillRow = record("AutoFill", { id: u8, on: bool, threshold_percent: u8, top_up: u64, at: u64 });
 export const AUTO_FILL_TABLE = "AutoFill";
-export const AUTO_FILL_KEY = "00";
+export const AUTO_FILL_KEY = Uint8Array.of(0);
 /** What the device keeps: whether auto-fill is on, below what percent, and the top-up level in the smallest unit (0: the account's first fuel). */
 export type AutoFillKept = { on: boolean; thresholdPercent: number; topUp: bigint };
-/**
- * The row from its bytes as hex, as the host's tables hold a row: the plugin's runtime writes the digits A to F
- * as capitals (seen on a chain, 2026-12-11: a reader that took small letters only refused every transaction
- * that carried a fill), and hex is read in either case. Undefined: not exactly that row.
- */
-export const autoFillRowOf = (hex: string): AutoFillKept | undefined => {
+/** Read the plugin's packed AutoFill row directly from the table. */
+export const autoFillRowOf = (data: Uint8Array): AutoFillKept | undefined => {
     try {
-        if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) return undefined;
-        const data = Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-        if (!AutoFillRow.validate(data).ok) return undefined;
-        const row = AutoFillRow.decode(data);
-        const again = AutoFillRow.encodeChecked(row);
-        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        const row = AutoFillRow.decode(data, { rejectUnknown: true });
         if (row.id !== 0 || row.threshold_percent < 1 || row.threshold_percent > 100) return undefined;
         return { on: row.on, thresholdPercent: row.threshold_percent, topUp: row.top_up };
     } catch {

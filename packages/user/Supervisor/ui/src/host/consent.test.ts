@@ -936,7 +936,8 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         };
         return { ask, asked };
     };
-    const kept = (row: string | null) => async () => row;
+    const fixture = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
+    const kept = (row: string | null) => async () => row === null ? null : fixture(row);
 
     it("NOTHING KEPT on the device: on, below 20%, up to the account's FIRST FUEL, which the token service's history says in whole units", async () => {
         const { ask, asked } = node();
@@ -961,7 +962,7 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         expect(asked).toEqual([]);
     });
     it("a row that is not the plugin's row, or cannot be read, is refused: never the defaults in its place", async () => {
-        for (const row of ["", "00", ROW.slice(2), ROW + "00", ROW.replace("0123", "0100"), ROW.replace("0123", "0165"), ROW.replace("130001", "130101"), "zz"]) {
+        for (const row of ["", "00", ROW.slice(2), ROW + "00", ROW.replace("0123", "0100"), ROW.replace("0123", "0165"), ROW.replace("130001", "130101"), "ffff"]) {
             const read = await readAutoFill("alice", node().ask, kept(row));
             expect(!read.ok && read.why, row).toMatch(/is not one: it is not guessed/);
         }
@@ -1028,14 +1029,14 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
     it("the row's bytes and key are the plugin's own, pinned in its test", () => {
         const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
         expect(source).toContain(`const AUTO_FILL_ROW: &str = "${ROW}";`);
-        expect(source).toContain(`const AUTO_FILL_KEY: &str = "${AUTO_FILL_KEY}";`);
+        expect(source).toContain(`const AUTO_FILL_KEY: &str = "${Buffer.from(AUTO_FILL_KEY).toString("hex")}";`);
         expect(source).toContain("table!(AutoFill, persistent, u8, |row| row.id);");
         expect(AUTO_FILL_TABLE).toBe("AutoFill");
-        expect(autoFillRowOf(ROW)).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
-        expect(autoFillRowOf(OFF)).toEqual({ on: false, thresholdPercent: 35, topUp: 405000n });
-        // (As the plugin's runtime writes it into the host's table: capitals. Read from a browser's table on a chain.)
-        expect(autoFillRowOf("13000164E0C8100000000000CA62EC66A2010000")).toEqual({ on: true, thresholdPercent: 100, topUp: 1100000n });
-        expect(autoFillRowOf(ROW.toUpperCase())).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
+        expect(autoFillRowOf(fixture(ROW))).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
+        expect(autoFillRowOf(fixture(OFF))).toEqual({ on: false, thresholdPercent: 35, topUp: 405000n });
+        const live = fixture("13000164E0C8100000000000CA62EC66A2010000");
+        expect(autoFillRowOf(live)).toEqual({ on: true, thresholdPercent: 100, topUp: 1100000n });
+        expect(autoFillRowOf(new TextEncoder().encode(ROW))).toBeUndefined();
     });
 });
 

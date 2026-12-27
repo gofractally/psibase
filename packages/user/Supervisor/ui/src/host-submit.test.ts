@@ -54,8 +54,8 @@ vi.mock("./guest-session", async (original) => ({
 // The sealed record of who another app is entered as (the app that keeps a permission).
 const sealed = vi.hoisted(() => ({ users: {} as Record<string, string | undefined> }));
 // The host's tables on this device: what the resource app's plugin keeps of the user's auto-fill setting (one row).
-const kept = vi.hoisted(() => ({ row: null as string | null }));
-vi.mock("./host/tables", () => ({ indexedDbBackend: () => () => ({ get: async () => kept.row }) }));
+const kept = vi.hoisted(() => ({ row: null as Uint8Array | null }));
+vi.mock("./host/tables", async (original) => ({ ...(await original<typeof import("./host/tables")>()), indexedDbBackend: () => () => ({ get: async () => kept.row }) }));
 vi.mock("./host/session-reader", () => ({
     readSession: async (app: string) => ({ ok: true, session: { user: sealed.users[app] ?? null, accounts: [] }, names: undefined }),
 }));
@@ -764,11 +764,11 @@ describe("Supervisor.hostSubmit", () => {
             /more than the user's auto-fill setting allows/,
         );
         // The user's own level on this device (405000 units, below 35%) stands over the first fuel: 801 passes again.
-        kept.row = "13000123082e0600000000007bf2ec40a2010000";
+        kept.row = Uint8Array.from(Buffer.from("13000123082e0600000000007bf2ec40a2010000", "hex"));
         await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
         expect(pushed).toHaveLength(2);
         // Turned off on this device (the same row, `on` false): no refill is signed.
-        kept.row = "13000023082e0600000000007bf2ec40a2010000";
+        kept.row = Uint8Array.from(Buffer.from("13000023082e0600000000007bf2ec40a2010000", "hex"));
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(/has not turned auto-fill on/);
         kept.row = null;
         expect(pushed).toHaveLength(2);

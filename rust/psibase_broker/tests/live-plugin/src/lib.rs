@@ -3,7 +3,12 @@
 //! contract (the same module, for the refusal a host gives a module that
 //! does not say it answers more than once).
 
-use psibase_client_plugin::{self as pcp, host, interface, live, live::Live, Result, Signal};
+use psibase_client_plugin::{
+    self as pcp, host, interface, live,
+    live::Live,
+    store::{Store, Write},
+    Page, Result, Signal,
+};
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -28,6 +33,10 @@ interface! {
         /// The bytes given, last first, with how many they are and the name
         /// given: a call that takes bytes and answers with bytes.
         fn turned(image: Vec<u8>, name: String) -> Turned;
+        /// Write one binary row and fetch it back. Only the result crosses the page boundary.
+        fn table_probe(size: u32, run: u32) -> bool;
+        /// Compare paginated host reads against the plugin's own ordered store after a failed batch.
+        fn table_pages() -> bool;
         // ---- sending in the background, as a plugin does it
         // (packages/user/Supervisor/BACKGROUND-SEND.md) ----
         /// Whether the host says the person's switch is on (`host::background`).
@@ -134,6 +143,78 @@ impl ApiHandler for Board {
         let count = image.len() as u32;
         image.reverse();
         Ok(Turned { name, count, image })
+    }
+    async fn table_probe(&self, size: u32, run: u32) -> Result<bool> {
+        let table = "Probe".to_string();
+        let key = vec![0xff, 0, 0x80];
+        let mut row = vec![0x80 | (run as u8 & 0x3f); size as usize];
+        for (dst, byte) in row.iter_mut().skip(1).zip(run.to_le_bytes()) {
+            *dst = byte;
+        }
+        let write = Write {
+            table: table.clone(),
+            key: key.clone(),
+            value: Some(row.clone()),
+            ..Write::default()
+        };
+        let proxy = host::proxy();
+        if !proxy.table_apply(vec![write]).await? {
+            return Ok(false);
+        }
+        Ok(proxy.table_get(table, key).await? == Some(row))
+    }
+    async fn table_pages(&self) -> Result<bool> {
+        const TABLE: &str = "ProbePages";
+        let write = |key, value| Write {
+            table: TABLE.to_string(),
+            key,
+            value: Some(value),
+            ..Write::default()
+        };
+        let rows = vec![
+            write(vec![0xff], vec![0x80, 2]),
+            write(vec![0, 0xff], vec![]),
+            write(vec![0x80], vec![0xff, 0, 1]),
+            write(vec![0x80, 0], vec![0x80]),
+        ];
+        let proxy = host::proxy();
+        let mut expected = Store::default();
+        expected.apply(&rows);
+        if !proxy.table_apply(rows).await? {
+            return Ok(false);
+        }
+        let conflict = Write {
+            check: true,
+            expect: Some(vec![0x80, 3]),
+            ..write(vec![0xff], vec![])
+        };
+        if proxy
+            .table_apply(vec![write(vec![0x80], vec![]), conflict])
+            .await?
+        {
+            return Ok(false);
+        }
+        for forward in [true, false] {
+            let mut page = if forward {
+                Page::first(2)
+            } else {
+                Page::last(2)
+            };
+            for _ in 0..3 {
+                let wanted = expected.range(TABLE, &page)?;
+                let received = proxy.table_range(TABLE.to_string(), page).await?;
+                if received != wanted {
+                    return Ok(false);
+                }
+                let info = received.page_info;
+                page = if forward {
+                    Page::after(2, info.end_cursor)
+                } else {
+                    Page::before(2, info.start_cursor)
+                };
+            }
+        }
+        Ok(true)
     }
     async fn may(&self) -> Result<bool> {
         host::background().await
