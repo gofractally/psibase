@@ -62,7 +62,7 @@ import { keysFacts } from "./keys-here";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
+import { type Login, type QuietEntry, afterFailedEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
 import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 import { notSignedOutWords, signOutAll } from "./remove-here";
 import type { GuestSigner } from "./signup";
@@ -1347,6 +1347,9 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         show("done");
         await new Promise((r) => setTimeout(r, 900));
     }
+    // (Whether this page's record has the app entered as the account, AS IT STANDS before the login is tried: what
+    // the round was, for the rule below.)
+    const entered = choiceFor(destination.app) === account;
     try {
         // (An account that arrived at this app a moment ago is signed in there already: arrived-list.ts `arrivedAt`.)
         await enterApp(session, account, arrivedAt(arrivedNow, destination.app, account));
@@ -1355,20 +1358,31 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // replaced elsewhere, or the network refused). Say so and let the
         // visitor choose.
         console.warn(e);
-        // The vault holds no key for the account in this browser: the
-        // account's passkey puts that right, so it is asked for, as when
-        // the name is typed on the first screen. By itself only once for
-        // one key (`keyAgain`); if that did not help, the failure is said.
-        // "quiet": an app that serves visitors (the network's front page)
-        // sent a signed-in browser here by itself, to be entered with no
-        // question. Nobody asked for anything, so nothing is asked: the
-        // visitor goes back to the page they opened, as a visitor.
-        if (isQuiet()) {
-            window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
-            return;
-        }
-        if (await keyAgain(e, account)) return;
-        go("account", { failed: account });
+        // WHAT THE PAGE DOES THEN IS ONE RULE, held by a test away from the page (quiet-entry.ts `afterFailedEntry`);
+        // this line hands it the round and the page's own doings, and decides nothing.
+        // - The vault holds no key for the account in this browser: the account's passkey puts that right, so it
+        //   is asked for, as when the name is typed on the first screen. By itself only once for one key
+        //   (`keyAgain`); if that did not help, the failure is said.
+        // - "quiet": an app that serves visitors (the network's front page) sent a signed-in browser here by
+        //   itself, to be entered with no question. Nobody asked for anything, so nothing is asked: the visitor
+        //   goes back to the page they opened, as a visitor.
+        // - EXCEPT, in the dock's quiet round at an app's place, where the key kept here was replaced on another
+        //   device (gofractally/psibase#3411): the page sends itself to its screen for that state (`showReplaced`,
+        //   by the line its accounts send a visitor by: account.ts `enter`). Still nothing is asked by itself.
+        await afterFailedEntry(e, {
+            round: { quiet: isQuiet(), entered },
+            going: { app: destination.app, path: destination.path },
+            account,
+            keptKey,
+            tab: window.sessionStorage,
+            pathname: window.location.pathname,
+            enter: enterParams,
+            word: reloginParams,
+            replace: (address) => window.location.replace(address),
+            back: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),
+            keyAgain,
+            accounts: (failed) => go("account", { failed }),
+        });
     }
 };
 
@@ -2235,8 +2249,9 @@ const begin = async () => {
     startName.addEventListener("change", onNameChange);
     // THE KEYS OF `account` WERE REPLACED, AND THIS BROWSER'S ARE THE OLD ONES: said on the first screen, with the
     // account's name filled in and its passkey offered. ONE SCREEN FOR THE STATE, whoever found it: the accounts
-    // (sent here with `why=replaced`) and the page an app sent the visitor straight back to (once-more.ts). The
-    // log-in pressed on it is noted as such (`signIn`).
+    // (sent here with `why=replaced`), the page an app sent the visitor straight back to (once-more.ts), and the
+    // dock's quiet round at an app's place (quiet-entry.ts rule 6, sent here the accounts' way). The log-in pressed
+    // on it is noted as such (`signIn`).
     // (The sentence names what that log-in asks for: the secret key of an account that signs in here with its key,
     // the passkey of every other. once-more.ts `replacedWords`.)
     const showReplaced = (account: string) => {

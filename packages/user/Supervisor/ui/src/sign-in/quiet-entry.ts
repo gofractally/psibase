@@ -62,6 +62,37 @@
 //    extended to it (it does not go on without a login, a login is taken
 //    back as in any round a person pressed for, and it is never sent
 //    straight back).
+//
+// 6. A KEY KEPT HERE THAT WAS REPLACED ELSEWHERE: THE DOCK'S QUIET ROUND AT AN APP'S PLACE ENDS ON THIS PAGE'S
+//    SCREEN FOR THAT STATE, and not back at the dock (`staysForReplaced`, `afterFailedEntry`;
+//    gofractally/psibase#3411).
+//    A device was signed out from another one: the account's signing key was replaced there, and the node takes
+//    no sign-in made before that. The dock's host then says nobody, the dock's page starts the quiet round, the
+//    sign-in kept for the dock is refused, a new one cannot be signed (the key kept here is the one from before),
+//    and by the rule at the top the visitor was sent back: to the dock as nobody, over an app's page that said it
+//    could not load. Nothing said why and nothing led on.
+//    THE PAGE STILL ASKS NOTHING BY ITSELF. It shows the one screen it has for the state (once-more.ts rule 0,
+//    main.ts `showReplaced`): the account's name filled in, the sentence that its keys were replaced on another
+//    device, and "Log in". It sends ITSELF there on its own word, by the line its accounts send a visitor by
+//    (account.ts `enter`; switch-sent.ts `reloginParams`), for the same app and the same path: after the log-in
+//    the visitor is where they were going.
+//    ONLY WHERE ALL OF THIS HOLDS; anything else goes back as it did:
+//    - nobody pressed for the round, and this page's record had the app entered as the account. (A sign-out the
+//      person pressed leaves no such record, and no quiet round is started for it: probe-answer.ts.)
+//    - the app is THE DOCK and the path is AN APP'S PLACE in it (`appPlaceInDock`). The dock's own page and the
+//      network's front page are a visitor's pages too: they stay as they are.
+//    - the login failed FOR WANT OF THE KEY.
+//    - the vault's frame keeps a key of the account AND THAT KEY WAS REPLACED (device.ts `keptKeyReplaced`). Asked
+//      last, and only where the rest holds. No key kept, a vault that does not answer, a key that was brought in,
+//      a network that does not say: back, as it was. A device that keeps nothing of the account is not shown a
+//      log-in nobody asked for.
+//    THE QUIET ROUND IS OVER where the screen is shown: its note for the tab goes (quiet.ts), so the log-in pressed
+//    on that screen is a round a person pressed for.
+//    NOT REACHED in a browser that keeps the vault's storage apart: there rule 2 goes first, and the round goes on
+//    by the vault's own page.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { DOCK_APP } from "../host/origin";
+import { QUIET_KEY } from "./quiet";
 
 /** What kind of round it is, for these rules. */
 export interface QuietEntry {
@@ -126,3 +157,107 @@ export const takesLoginBack = (round: QuietEntry, login: Login): boolean => logi
 
 /** Whether a round ends at once, back at the page it came from: nobody pressed for it, and this page holds no `session` of its own to go on with. */
 export const goesStraightBack = (quiet: boolean, session: boolean): boolean => quiet && !session;
+
+// ------------------------------------------------------------------ rule 6
+
+/** Where a round is going, as the address says it and destination.ts took it: the app, and the path with its query. */
+export interface Going {
+    app: string;
+    path: string;
+}
+
+/**
+ * Whether `path` is AN APP'S PLACE IN THE DOCK: `/@<app>` and whatever follows it, the app's name being one an app
+ * can have and what follows being a route the dock takes (its own path, not another host's, of no more than the
+ * dock's length). The dock's own page (`/`) is not one, and nothing else is. THE DOCK'S OWN RULE FOR ITS ADDRESS
+ * (Home ui desk.ts `parse`, `isRoute`), said again here because this page imports nothing of the dock's; a test holds
+ * the two the same.
+ */
+export const appPlaceInDock = (path: string): boolean => {
+    const cut = path.search(/[?#]/);
+    const named = /^\/@([^/]+)(\/.*)?$/.exec(cut < 0 ? path : path.slice(0, cut));
+    if (!named || !appNamePattern.test(named[1])) return false;
+    const route = `${named[2] ?? "/"}${cut < 0 ? "" : path.slice(cut)}`;
+    // eslint-disable-next-line no-control-regex
+    return route.length <= 2000 && !route.startsWith("//") && !route.includes("\\") && !/[\u0000-\u001f]/.test(route);
+};
+
+/**
+ * RULE 6, ALL OF IT BUT THE KEY: whether the vault's frame is asked what it keeps for the account. Nobody pressed
+ * for the round, this page's record had the app entered as the account, the app is the dock, the path is an app's
+ * place in it, and the login failed for want of the key.
+ */
+export const asksOfKeptKey = (round: QuietEntry, going: Going, failure: unknown): boolean =>
+    round.quiet && round.entered && going.app === DOCK_APP && appPlaceInDock(going.path) && forWantOfKey(failure);
+
+/**
+ * RULE 6: whether the round ends on this page's screen for a kept key that was replaced, and not back at the dock.
+ * `replaced`: the vault's frame keeps a key of the account and it is one the account no longer has (device.ts
+ * `keptKeyReplaced`, which is false wherever one of its facts is missing).
+ */
+export const staysForReplaced = (round: QuietEntry, going: Going, failure: unknown, replaced: boolean): boolean => asksOfKeptKey(round, going, failure) && replaced;
+
+/**
+ * THE ADDRESS THE PAGE SENDS ITSELF TO FOR THAT SCREEN: its own (`pathname`), for the same app and the same path,
+ * with what the round carried of the app's entering page (`enter`: enter.ts `enterParams`), this page's own word for
+ * the account (`word`: switch-sent.ts `reloginParams`, which leaves the note the arrival is known by) and
+ * `why=replaced`. Nothing of the quiet round goes with it.
+ */
+export const replacedAddress = (pathname: string, going: Going, enter: Record<string, string>, word: Record<string, string>): string =>
+    `${pathname}?${new URLSearchParams({ app: going.app, path: going.path, ...enter, ...word, why: "replaced" })}`;
+
+/** What the page did with a login that failed on the way into the app (`afterFailedEntry`). */
+export type FailedEntry = "replaced" | "back" | "key-again" | "accounts";
+
+/** What `afterFailedEntry` is told of the round, and what of the page it is handed. */
+export interface EntryPage {
+    /** `quiet`: as the page says it now (quiet.ts). `entered`: as this page's record stood BEFORE the login was tried. */
+    round: QuietEntry;
+    going: Going;
+    /** The account the login was for. */
+    account: string;
+    /** What the vault's frame keeps for `account` (main.ts `keptKey`). */
+    keptKey(account: string): Promise<{ replaced: boolean }>;
+    /** The tab's own storage. */
+    tab: Pick<Storage, "removeItem">;
+    /** This page's own path. */
+    pathname: string;
+    /** enter.ts `enterParams`. */
+    enter(): Record<string, string>;
+    /** switch-sent.ts `reloginParams`: the note is left, and what the address carries of it is answered. */
+    word(app: string, account: string): Record<string, string>;
+    /** The tab goes to `address`, in this page's place. */
+    replace(address: string): void;
+    /** The visitor goes back to the page they opened, as a visitor. */
+    back(): Promise<void> | void;
+    /** main.ts `keyAgain`: true where the passkey was asked for, or the page said why it was not. */
+    keyAgain(failure: unknown, account: string): Promise<boolean>;
+    /** The accounts, with the failure said of `account`. */
+    accounts(account: string): void;
+}
+
+/**
+ * THE APP'S LOGIN COULD NOT BE MADE ON THE WAY INTO IT (main.ts `goToDestination`): what the page does.
+ *
+ * - A ROUND NOBODY PRESSED FOR goes back to the page the visitor opened, with nothing asked: "back". EXCEPT by rule
+ *   6: the quiet round's note for the tab goes and the page sends itself to its screen for a kept key that was
+ *   replaced: "replaced". Nothing else is done there: nobody is sent on to the app, and no passkey is asked for. The
+ *   vault is asked only where the rest of the rule holds; where it cannot be asked, back.
+ * - A ROUND A PERSON PRESSED FOR is as it was: the account's passkey by the page's own guard ("key-again"), and
+ *   where that does not apply the accounts, with the failure said ("accounts").
+ */
+export const afterFailedEntry = async (failure: unknown, page: EntryPage): Promise<FailedEntry> => {
+    if (page.round.quiet) {
+        const kept = asksOfKeptKey(page.round, page.going, failure) ? await page.keptKey(page.account).catch(() => ({ replaced: false })) : { replaced: false };
+        if (staysForReplaced(page.round, page.going, failure, kept.replaced)) {
+            page.tab.removeItem(QUIET_KEY);
+            page.replace(replacedAddress(page.pathname, page.going, page.enter(), page.word(page.going.app, page.account)));
+            return "replaced";
+        }
+        await page.back();
+        return "back";
+    }
+    if (await page.keyAgain(failure, page.account)) return "key-again";
+    page.accounts(page.account);
+    return "accounts";
+};
