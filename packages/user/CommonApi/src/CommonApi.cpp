@@ -7,6 +7,7 @@
 #include <psibase/nativeTables.hpp>
 #include <psio/json.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
@@ -686,16 +687,85 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // "x-admin" as written.
       constexpr std::string_view noSessionWords =
           "No session is set at a host of the node's own services";
-      bool takesNoSession(const HttpRequest& request)
+
+      // The label of a request's host under the network's name, as it is
+      // written (a view of the request's own host). Nothing at the
+      // network's own name, and at a host that is not under it.
+      std::string_view hostLabel(const HttpRequest& request)
       {
          std::string      root{to<XHttp>().rootHost(request.host)};
          std::string_view host{request.host};
          if (root.empty() || host.size() <= root.size() + 1 || !host.ends_with(root) ||
              host[host.size() - root.size() - 1] != '.')
+            return {};
+         return host.substr(0, host.size() - root.size() - 1);
+      }
+
+      // A name of the node's own services, in either case (THE LETTERS).
+      bool namesNodeService(std::string_view label)
+      {
+         return label.size() >= 2 && (label[0] == 'x' || label[0] == 'X') && label[1] == '-';
+      }
+
+      bool takesNoSession(const HttpRequest& request)
+      {
+         auto label = hostLabel(request);
+         return namesNodeService(label) && label != "x-admin";
+      }
+
+      // WHETHER AN ACCOUNT HOLDS A NAME (gofractally/psibase#3443): the
+      // one place in this service that says so, for the answer a page asks
+      // (/common/account-exists) and for the doors (heldByNoAccount).
+      //
+      // An account's name AS IT IS WRITTEN is `text`. It is the sign-up
+      // service's rule (XSignup.cpp, serveCheckName): a text that can be
+      // an account's, the row its number names, and that row's own
+      // spelling. So a name too long for a number, which is kept as a
+      // hash, is compared as it is written; and an account's number
+      // written out ("#" and 13 characters) is nobody's name.
+      //
+      // Asked of the chain's account service as the head is now, by both
+      // copies of this code. A node with no chain has no such service: the
+      // call fails there and the request with it, which is no answer.
+      bool accountExists(std::string_view text)
+      {
+         if (text.empty() || text.starts_with('#') || !isAccountNumberText(text))
             return false;
-         auto label = host.substr(0, host.size() - root.size() - 1);
-         return label.size() >= 2 && (label[0] == 'x' || label[0] == 'X') && label[1] == '-' &&
-                label != "x-admin";
+         auto row = to<Accounts>().getAccount(AccountNumber{text});
+         return row && row->displayName() == text;
+      }
+
+      // NO SESSION AT A NAME NO ACCOUNT HOLDS (gofractally/psibase#3443).
+      // The chain's copy of the doors answers at any well-formed name
+      // under the network's, held or not. A session set at a name nobody
+      // holds would wait there for whoever makes an account of that name
+      // later: their pages would find browsers already entered, as other
+      // people's accounts, by a choice made before the name was anybody's.
+      // So no door sets one there. What stays answered is what stays
+      // answered at a host of the node's services, above.
+      //
+      // Not asked of the network's own name (no label), which is as it
+      // was; nor of a name of the node's services, which is ruled above
+      // and of which only x-admin's host passes: the chain holds no
+      // account so named, and that host's session is the node's matter.
+      constexpr std::string_view noAccountWords = "No account holds this host's name";
+
+      bool heldByNoAccount(const HttpRequest& request)
+      {
+         auto label = hostLabel(request);
+         return !label.empty() && !namesNodeService(label) && !accountExists(label);
+      }
+
+      // What a door that is asked to set this host's session refuses with,
+      // or nothing where it may be set: a host of the node's services
+      // first, as before, then a name no account holds.
+      std::string_view sessionRefusal(const HttpRequest& request)
+      {
+         if (takesNoSession(request))
+            return noSessionWords;
+         if (heldByNoAccount(request))
+            return noAccountWords;
+         return {};
       }
 
       // How much may be in transit on one host at once, in characters of
@@ -960,8 +1030,11 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             auto cookies = sessionCookies(request, body);
             if (!cookies || !isLocalPath(e.path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
-            if (setsSession(body) && takesNoSession(request))
-               return plain(HttpStatus::forbidden, noSessionWords);
+            if (setsSession(body))
+            {
+               if (auto words = sessionRefusal(request); !words.empty())
+                  return plain(HttpStatus::forbidden, words);
+            }
             // Switching in place (gofractally/psibase#2390), `mode=switch`:
             // the visitor pressed another account in the supervisor's
             // frame, and that frame posted this form to the top window.
@@ -1066,6 +1139,35 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          {
             return to_json(getStatus().chainId);
          }
+         // WHETHER AN ACCOUNT HOLDS A NAME (gofractally/psibase#3443):
+         // `/common/account-exists?name=<name>`, the bare JSON `true` or
+         // `false` (accountExists: the name as it is written; a text that
+         // cannot be an account's name is nobody's). A page asks before it
+         // offers to enter an app of that name, and the doors below refuse
+         // by the same function. No name, or an empty one, is no question.
+         //
+         // Answered at every host, to anybody: whether a name is taken is
+         // what the sign-up service tells whoever picks one. Never out of
+         // a cache: a name is free until the block that makes its account.
+         // And no page is named as a reader of the answer: each page asks
+         // at its own host.
+         if (std::string_view target{request.target};
+             target.substr(0, target.find('?')) == "/common/account-exists")
+         {
+            auto name = queryField(target, "name");
+            if (!name || name->empty())
+            {
+               std::string_view msg = "Expected /common/account-exists?name=<name>";
+               return HttpReply{.status      = HttpStatus::badRequest,
+                                .contentType = "text/plain",
+                                .body        = std::vector(msg.begin(), msg.end()),
+                                .headers     = {{"Cache-Control", "no-store"}}};
+            }
+            std::string_view answer = accountExists(*name) ? "true" : "false";
+            return HttpReply{.contentType = "application/json",
+                             .body        = std::vector(answer.begin(), answer.end()),
+                             .headers     = {{"Cache-Control", "no-store"}}};
+         }
       }
 
       if (request.method == "OPTIONS")
@@ -1160,8 +1262,11 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // The destination stays on this host.
             if (!cookies || !isLocalPath(path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
-            if (setsSession(body) && takesNoSession(request))
-               return plain(HttpStatus::forbidden, noSessionWords);
+            if (setsSession(body))
+            {
+               if (auto words = sessionRefusal(request); !words.empty())
+                  return plain(HttpStatus::forbidden, words);
+            }
 
             // Not a redirect: the cookie is SameSite=Strict, so it is only
             // sent on a navigation this host starts itself. This page is
@@ -1292,12 +1397,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // any request's token. Removing it (maxAge 0) needs none.
             if (data.name == "SESSION" && data.maxAge > 0)
             {
-               if (takesNoSession(request))
+               if (auto words = sessionRefusal(request); !words.empty())
                {
                   headers.push_back({"Cache-Control", "no-store"});
                   return HttpReply{.status      = HttpStatus::forbidden,
                                    .contentType = "text/plain",
-                                   .body        = {noSessionWords.begin(), noSessionWords.end()},
+                                   .body        = {words.begin(), words.end()},
                                    .headers     = headers};
                }
                auto session = to<SystemService::RTransact>().getSession(
