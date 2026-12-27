@@ -739,12 +739,8 @@ fn speculative_run(
     // A posted run names its mode. The two a node posts for a transaction:
     // the check of a claim (mode `verify`) and the transaction itself
     // (`transact::execTrx`, mode `speculative`, which `callRun` runs as
-    // `transaction`). A claim's run is known by THE FORM of its action,
-    // which names code by its hash: `service` 0 and `sender` 0
-    // (doc/consensus/claims-build.md, H.5). Not by a method's name: a run
-    // of `verifyPop` is one too.
-    let verify = action.service == psibase::AccountNumber::default()
-        && action.sender == psibase::AccountNumber::default();
+    // `transaction`).
+    let verify = claims_run(&action);
     let tc = TransactionContext::new(
         &bc,
         Rc::new(psibase::SignedTransaction::default()),
@@ -782,6 +778,15 @@ fn speculative_run(
         psinode_native::error::fail_trace(&mut trace, &e);
     }
     Ok(trace)
+}
+
+/// Whether a recorded run is the check of a claim. It is known by THE FORM
+/// of its action, which names code by its hash: `service` 0 and `sender` 0
+/// (doc/consensus/claims-build.md, H.5). Not by a method's name: a run of
+/// `verifyPop` is one too.
+fn claims_run(action: &psibase::Action) -> bool {
+    action.service == psibase::AccountNumber::default()
+        && action.sender == psibase::AccountNumber::default()
 }
 
 /// The root action of a recorded trace, if it is not `processTransaction`.
