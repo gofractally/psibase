@@ -77,4 +77,6 @@ without the store; nothing of the smallest set asks it (the dock does, where the
 THE BROWSER SIDE'S (files that are no test, walk or document, naming `vserver` / `tokens`)
 browser  Supervisor ui/src: 5 / 6. supervisor.ts named the billing plugin to switch the legacy
          refill off: cut, since nothing calls it once the transact plugin's import is cut
-browser  Home: 7 / 6, and 2 name `appstore`. Vault: 0 / 1. The Host plugins: 0 / 1
+browser  Home: 7 / 6, and 2 name `appstore`. The Host plugins: 0 / 1
+browser  Vault: 0 / 0. Its passkey page signed a new account's first transaction, two actions
+         of `tokens`, for the invitation's page that opened it: cut. It signs no transaction now
