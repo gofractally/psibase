@@ -213,6 +213,29 @@ services and their packages are by hash (the Rust node `psinode-rs` and its tool
 It cannot be done before the services are by hash: the chain of a capture boots from the
 packages.
 
+THE FIRST LINE OF THE JOB, on that machine, before anything else:
+
+```sh
+python3 -c 'import cryptography'
+```
+
+Nothing is installed there. It decides whether `doc/consensus/vectors/delta-attest-rules.json`
+turns in this job. That file still names a key's checker by an account, in the member
+`claim` of each of its keys; its maker `delta-attest-rules.py` needs that package (43 or
+later). No test of the Rust node reads the member: the one reader is
+`libraries/psibase/native/tests/DeltaAttestRulesTests.cpp:267`, of the node program
+written in C++, which asks `claim["service"]`.
+
+- IF THE LINE PASSES: in the maker, the member `claim` that `key_of` writes becomes
+  `verifier`, the hash `checkers.json` gives the account `verify-k1`, and `rawData` as it
+  is. The maker is run (`python3 doc/consensus/vectors/delta-attest-rules.py <repository
+  root>`) and the file's diff is read: the member `claim` of each key is expected to move
+  and nothing else, since no signature of the file covers it. The entries of the file
+  and of its maker leave the list of `tools/check-code-by-hash.py`, item 13 of
+  `vectors/README.md` loses the file, and the C++ reader above gets a row on this page.
+- IF IT FAILS: the file and its maker stay as they are, and the file gets its row on this
+  page for the follow-up of the node program written in C++.
+
 THE COMMANDS, from `rust/node`, `<build>` being that build tree and `<out>` a new folder
 outside the tree (about 12 minutes and 750 MB):
 
