@@ -37,10 +37,12 @@ import {
     type PasskeyOp,
     type TerminalNote,
 } from "../../../../Vault/ui/src/passkey/wire";
+import { forgetAskerLeft } from "../left-list";
 import type { SignsInBy } from "../opened-by";
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { leave, topAddress } from "./in-dock";
+import { personChoseBy } from "./person-chose";
 import { noteMark } from "./quiet-entry";
 
 export {
@@ -138,9 +140,15 @@ export const keepBroughtInVault = (account: string, privateKey: string): Promise
 export const dropBroughtInVault = (account: string, publicKey: string): Promise<void> => ask<unknown>({ op: "pk/drop-brought", account, publicKey }).then(() => undefined);
 
 /**
- * Whether the vault's frame in this page sees the vault's own storage. Where
- * it does not (or does not answer), the visitor goes through the vault's
- * own page on the way into an app (main.ts `handOver`).
+ * Whether the vault's frame in this page sees the vault's own storage, BY THE FRAME'S OWN WORD (`pk/place`, Vault ui
+ * passkey/ops.ts). `false`, kept apart, ONLY WHERE THE FRAME ANSWERS AND DOES NOT SAY "shared": the visitor then goes
+ * through the vault's own page on the way into an app (main.ts `submitSession`).
+ * WHERE THE FRAME CANNOT BE ASKED IT IS TAKEN FOR SHARED, the ordinary road: it did not load or answer within its bound
+ * (../vault-client.ts answers "unavailable" then), or it refused (this page is itself in a frame, where the vault
+ * answers no `pk/` request: Vault ui frame.ts). So a frame that was only slow sends nobody to the vault's own page for
+ * nothing, and "this browser keeps apps from seeing it" is said only on the frame's word (key-again.ts `refreshed`).
+ * What that costs where storage IS kept apart and the frame gave no answer: that round places no keys for the app's
+ * pages. (vault-shares-storage.test.ts.)
  */
 export const vaultSharesStorage = (): Promise<boolean> =>
     ask<{ shared?: boolean }>({ op: "pk/place" }).then(
@@ -148,11 +156,6 @@ export const vaultSharesStorage = (): Promise<boolean> =>
         () => true,
     );
 
-/**
- * The visitor PRESSED `account` for `app` on this page, just now. Only ever
- * called from such a press: the vault's own page takes it as the visitor's
- * choice and does not ask again (gofractally/psibase#2334, section 2a).
- */
 /**
  * Whether the vault's frame in `app`'s entering page has left its one-time key with the node (gofractally/
  * psibase#2390): asked of the vault's frame here, which reads the vault's own slot. False where it cannot be asked.
@@ -163,18 +166,33 @@ export const vaultHoldsRequestFor = (app: string): Promise<boolean> =>
         () => false,
     );
 
-export const tellVaultChosen = (app: string, account: string): Promise<void> =>
+/**
+ * The visitor CHOSE `account` for `app` on this page, just now: the vault's own page takes it as the visitor's choice
+ * and does not ask again (gofractally/psibase#2334, section 2a). NOT EXPORTED: the page says a choice by `personChose`
+ * below and by nothing else, so that no place of a choice can tell the vault and leave the rest of the door out.
+ */
+const tellVaultChosen = (app: string, account: string): Promise<void> =>
     ask<unknown>({ op: "pk/chosen", app, account }).then(
         () => undefined,
         (e) => console.warn("The vault was not told of the choice:", e),
     );
 
 /**
+ * THE PERSON CHOSE `account` FOR `app` ON THIS PAGE, just now, by their own doing: a log-in they pressed for, an
+ * account they made, recovered or brought in, a row they pressed. Only ever called from such a doing. THE PAGE'S ONE
+ * DOOR FOR IT (./person-chose.ts, which says why; gofractally/psibase#3452): the standing note that the dock was left
+ * is dropped where the rule says so (../left-list.ts `forgetAskerLeft`; ../host/entered-as.ts `askerEnteredByPerson`),
+ * at once, and then the vault's own page is told. `quiet`: whether the round is a quiet one, as the page reads it
+ * (main.ts `isQuiet`): asked when the door is passed.
+ */
+export const personChose = (app: string, account: string, quiet: () => boolean): Promise<void> => personChoseBy({ drop: forgetAskerLeft, tell: tellVaultChosen, quiet })(app, account);
+
+/**
  * This page GOES ON BY ITSELF into `app` as `account`, and ITS OWN RECORD
  * has the app entered as that account (quiet-entry.ts `leavesNote`: a round
  * nobody pressed for, or the dock's own round that came with the vault's
  * request). Never called for a choice made on this page: that is
- * `tellVaultChosen`. The vault's own page gives
+ * `personChose`. The vault's own page gives
  * the app's pages again what they were given before, where its own records
  * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
  * vault could not be told, its page asks as ever. Answers the mark of the

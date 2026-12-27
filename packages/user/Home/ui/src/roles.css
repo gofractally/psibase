@@ -87,6 +87,8 @@ body[data-width="narrow"] #ask-layer { height: 260px; }
 #ask-approve-list li { padding: 8px 0; border-top: 1px solid var(--line); }
 #ask-approve-list li:first-child { border-top: 0; }
 #ask-approve-list .what { display: block; font-weight: 600; overflow-wrap: anywhere; }
+/* Under an action another app's plugin added: the dock's own line of who added it (approvals.ts `approvalBody`). */
+#ask-approve-list .added-by { display: block; padding-top: 2px; color: var(--soft); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 #ask-approve-list summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--acc); cursor: pointer; }
 /* A send that was refused: the reason somebody else gave, under the dock's line of who gave it. */
 #ask-said { display: grid; gap: 6px; }
