@@ -26,6 +26,11 @@
 // Where the account `invite` holds no code, x-signup asks none of this and
 // answers that sign-up is not available (XSignup.cpp: giftOf, termsNow).
 //
+// A `favor` service is NOT asked for: x-signup calls none and gives terms
+// on a network that has none. What an invite gives is its fuel and its
+// gift; where a network has no favor service, no favor is recorded of an
+// invite and that part of a gift is none.
+//
 // Nothing here is checked against an invite service in this tree: there is
 // none. It is held to the service where the service lives
 // (tools/basesdk/untested-in-the-base.txt).
@@ -95,7 +100,9 @@ namespace LocalService
          UserService::Quantity fuel;
          /// What the new account is given to spend, in the token's smallest unit
          UserService::Quantity gift;
-         /// The favor shown by it; 0 for an invite a host's sign-up made
+         /// The favor shown by it; 0 for an invite a host's sign-up made,
+         /// and on a network with no favor service. X-signup does not read
+         /// it.
          std::uint64_t favor;
          /// From when on the invite cannot be used
          psibase::TimePointSec expires;
@@ -132,7 +139,12 @@ namespace LocalService
          static constexpr UserService::TokensKind kindDeposit = UserService::TokensKind::own(0);
 
          /// The most an invite may give, as fuel or to spend, in the
-         /// token's smallest unit
+         /// token's smallest unit. The number is a favor service's: the
+         /// most it records as one amount, and so the most an invite of a
+         /// network WITH favor may give. X-signup needs no favor service,
+         /// and holds what a node is set to give under this number on
+         /// every network: a node's setting then stays good where its
+         /// network adds favor.
          static constexpr std::uint64_t favorMax = 9'000'000'000'000'000ull;
 
          /// What an invite made now takes from the inviter's deposit beyond

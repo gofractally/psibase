@@ -45,6 +45,15 @@ why:   One case of packages/local/XSignup/test/XSignup-test.cpp, which rests on 
        having made the account (Genesis and Invite, as above). Owed where the invite
        service lives.
 
+path:  packages/local/XSignup/src/XSignup.cpp
+what:  That terms are given on a network with an invite service and no favor service
+       (`termsNow` asks for code on the billing, invite and token services and no longer
+       on the account `favor`).
+why:   Never tested here: terms are given only after a call to the invite service
+       (getGiftCost), and the eleven cases of packages/local/XSignup/test/XSignup-test.cpp
+       run on a chain that has none (Invite left). Owed where the invite service lives: a
+       case that boots it without a favor service and reads the terms.
+
 path:  packages/system/Credentials/service/src/lib.rs
 what:  The theft of a reserve from a credential that the invite service issued: a service
        that holds a credential of its own names the key of an invite's credential, to have
