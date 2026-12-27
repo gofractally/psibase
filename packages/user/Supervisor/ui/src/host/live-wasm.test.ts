@@ -12,11 +12,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { bytes, record, u32, utf8 } from "../../../../../../external/psio/js/src/types";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import { createTableStore, memoryBackend } from "./tables";
 import type { HostCall } from "./broker";
+import { serviceArgs } from "./service-wire";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
@@ -586,12 +588,12 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
                 return text({ data: { keysOf: [{ account: "alice", state: "no-account", kind: 0, key: "", firstContact: "" }] } });
             },
         } as unknown as Partial<HostDeps>);
-        /** THE REAL BROKER'S RECORD `own` in each `submit` it handed this host, as its JSON says it: read here on the way to the host, which reads the same text. */
+        /** Read the same typed ownership indices the host receives from the broker. */
         const owns: unknown[] = [];
         const inner = host as unknown as { hostCall(call: HostCall): void };
         const hostCall = inner.hostCall.bind(host);
         inner.hostCall = (call) => {
-            if (call.method === "submit") owns.push((JSON.parse(call.json) as { own?: unknown }).own);
+            if (call.method === "submit") owns.push(serviceArgs(call.method, call.packed).own);
             hostCall(call);
         };
         const channel: Channel = { app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) };
@@ -638,4 +640,28 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
         ]);
         h.host.end();
     });
+});
+
+it.skipIf(!built)("passes raw PSSZ through the live broker, rejecting malformed input", async () => {
+    const h = made(PLUGIN);
+    try {
+        const board = await h.page();
+        board.channel.page = true;
+        h.host.schema(board.channel, 1);
+        const args = record("Turn", { image: bytes, name: utf8 });
+        const result = record("Turned", { name: utf8, count: u32, image: bytes });
+        h.host.call(board.channel, 2, "turned", args.encodeChecked({ image: QUERY, name: "one" }));
+        h.host.call(board.channel, 3, "turned", new Uint8Array([0xff]));
+        await turns();
+        const replies = board.of("reply");
+        const schema = replies.find((r) => r.id === 1);
+        expect(schema?.ok && schema.packed?.length).toBeGreaterThan(0);
+        expect(replies.find((r) => r.id === 2)).toEqual({
+            kind: "reply", id: 2, ok: true, json: "",
+            packed: result.encodeChecked({ name: "one", count: QUERY.length, image: QUERY.slice().reverse() }),
+        });
+        expect(replies.find((r) => r.id === 3)).toMatchObject({ ok: false, code: "bad-arguments" });
+    } finally {
+        h.host.end();
+    }
 });

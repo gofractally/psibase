@@ -18,9 +18,10 @@
 //   - A page holds no credential and opens no connection: the token, every
 //     query, the event socket and the user's keys stay in the supervisor.
 //     A view needs no `fetch`, no GraphQL and no other plugin.
-//   - Arguments and results are JSON, typed by the plugin's schema. The
-//     supervisor converts to and from the plugin's packed form; a page
-//     never packs anything.
+//   - Pass { transport: "pssz" } on first use to pack arguments and read
+//     results and event arguments with the current plugin's binary schema.
+//     This mode requires host support. It never retries as a text call.
+//   - The default below is the existing JSON transport.
 //   - BYTES: where a method takes bytes the page gives a `Uint8Array`. It
 //     travels as bytes, beside the JSON, and is never text or numbers on
 //     the way. A call that gives a `Uint8Array` is answered in kind: every
@@ -202,6 +203,7 @@
 import { raiseReadFloor } from "./read-floor";
 import {
     type Beside,
+    CALL_BYTES_MAX,
     type ClientHostAnswer,
     CLIENT_HOST_PAGE,
     CLIENT_HOST_PROTOCOL,
@@ -220,6 +222,7 @@ import {
     transferOfBeside,
     unpackBeside,
 } from "./messaging/client-plugin";
+import { binaryArguments, packedPlugin, type PackedPlugin } from "./packed-plugin";
 import { dock, dockOrigin } from "./dock";
 import { lacksPreferences, learnPreferences } from "./preferences";
 import { siblingUrl } from "./rpc";
@@ -458,6 +461,8 @@ export interface ClientPluginPresent {
 type Target = { frame: Window; origin: string; answers: string[] };
 
 type Waiting = {
+    unpack?: (bytes: Uint8Array) => unknown;
+    schema?: boolean;
     resolve: (value: unknown) => void;
     reject: (error: ClientPluginError) => void;
 };
@@ -469,7 +474,7 @@ const HOST_FRAME_QUIET_MS = 2000;
 /** How long the host-only frame is waited for at all. */
 const HOST_FRAME_WAIT_MS = 15000;
 
-const connect = (): ClientPlugin => {
+const connect = (packed: boolean): ClientPlugin => {
     const channel =
         window.crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
     let state: ClientPluginState = {
@@ -480,6 +485,9 @@ const connect = (): ClientPlugin => {
         session: 0,
     };
     let lastId = 0;
+    let generation = 0;
+    let codec: PackedPlugin | undefined;
+    let loading: Promise<PackedPlugin> | undefined;
     const waiting = new Map<number, Waiting>();
     /** This page asked the supervisor to proceed to another app's approval page: a `go` is expected. */
     let proceeding = false;
@@ -547,6 +555,9 @@ const connect = (): ClientPlugin => {
                 (told && before.user !== state.user);
             told = true;
             if (over) {
+                ++generation;
+                codec = undefined;
+                loading = undefined;
                 // What was open was asked of a session that is over.
                 const ended = [...waiting.values()];
                 waiting.clear();
@@ -576,7 +587,12 @@ const connect = (): ClientPlugin => {
                 // (The result's byte values came beside its JSON, as bytes: each is put at its place as it came.)
                 try {
                     // (An answer with none beside it is its JSON alone.)
-                    if (payload.beside === undefined) call.resolve(JSON.parse(payload.json));
+                    if (call.unpack) {
+                        if (!isBytes(payload.packed, CALL_BYTES_MAX) || payload.beside !== undefined || payload.json)
+                            throw Error("Expected a packed plugin reply.");
+                        call.resolve(call.unpack(payload.packed));
+                    } else if (payload.packed !== undefined) throw Error("Unexpected packed plugin reply.");
+                    else if (payload.beside === undefined) call.resolve(JSON.parse(payload.json));
                     else if (!isBeside(payload.beside)) throw new Error("what came with the answer is not its byte values (or is more than 8 MiB)");
                     else call.resolve(unpackBeside(payload.json, payload.beside));
                 } catch (e) {
@@ -591,7 +607,7 @@ const connect = (): ClientPlugin => {
                         payload.needsUser && typeof payload.needsUser.app === "string" && typeof payload.needsUser.hop === "string" ? payload.needsUser : undefined,
                     ),
                 );
-            answeredAt = Date.now();
+            if (!call.schema) answeredAt = Date.now();
         } else if (payload.kind === "live") {
             const id = payload.id;
             const query = lives.get(id);
@@ -628,12 +644,26 @@ const connect = (): ClientPlugin => {
             window.location.assign(to.href);
         } else if (payload.kind === "event") {
             if (payload.session !== state.session) return;
-            const args = JSON.parse(payload.json);
-            // THE BLOCK THE HOST SAYS THE EVENT IS OF: the page's reads are of it or after from now on
-            // (read-floor.ts), BEFORE any handler runs; and the handler is given it.
-            raiseReadFloor(payload.block);
-            const of: ClientPluginEventOf = typeof payload.block === "number" ? { block: payload.block } : {};
-            handlers.get(payload.name)?.forEach((h) => safely(() => h(args, of)));
+            const deliver = (args: unknown) => {
+                if (payload.session !== state.session) return;
+                raiseReadFloor(payload.block);
+                const of: ClientPluginEventOf = typeof payload.block === "number" ? { block: payload.block } : {};
+                handlers.get(payload.name)?.forEach((h) => safely(() => h(args, of)));
+            };
+            if (packed) {
+                const { packed: bytes, name } = payload;
+                if (!isBytes(bytes, CALL_BYTES_MAX) || payload.json) return;
+                const epoch = generation;
+                const emit = (schema: PackedPlugin) => {
+                    if (epoch === generation) deliver(schema.event(name, bytes));
+                };
+                const ready = codec;
+                if (ready) safely(() => emit(ready));
+                else void schemaForSession().then(emit).catch(error => console.error("Invalid plugin event", error));
+                return;
+            }
+            if (payload.packed !== undefined) return;
+            deliver(JSON.parse(payload.json));
         } else if (payload.kind === "present") {
             if (payload.session !== state.session) return;
             const { route, request, asker, origin } = payload;
@@ -789,7 +819,7 @@ const connect = (): ClientPlugin => {
         const hello = await dock.ready;
         // (`carries`: what else this dock carries to its frame for a page, said in its hello: `seal`. An older dock says none.)
         const origin = dockOrigin();
-        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal" || a === "live" || a === "signed")] } : undefined;
+        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal" || a === "live" || a === "signed" || a === "packed")] } : undefined;
     };
     /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
     const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));
@@ -814,7 +844,9 @@ const connect = (): ClientPlugin => {
             : ownFrame().then((found) => found ?? legacyFrame())
     ).then((found) => {
         target = found;
-        post({ action: "open" });
+        if (packed && !found.answers.includes("packed"))
+            throw Error("This supervisor does not support packed plugin calls.");
+        post(packed ? { action: "open", packed: true } : { action: "open" });
     });
     opened.catch((e) => {
         state = {
@@ -827,7 +859,9 @@ const connect = (): ClientPlugin => {
 
     const post = (
         request:
-            | { action: "open" }
+            | { action: "open"; packed?: true }
+            | { action: "schema"; id: number }
+            | { action: "call"; id: number; method: string; args: Uint8Array; as?: string; beside?: never }
             | { action: "close" }
             | { action: "call"; id: number; method: string; args: string; as?: string; beside?: Beside }
             | { action: "live"; id: number; query: Uint8Array }
@@ -846,14 +880,65 @@ const connect = (): ClientPlugin => {
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
             target!.origin,
             // (A call's byte values are handed over, not copied: they are this library's own copies.)
-            request.action === "call" ? transferOfBeside(request.beside) : [],
+            request.action !== "call" ? [] :
+                typeof request.args === "string" ? transferOfBeside(request.beside) :
+                    [request.args.buffer as ArrayBuffer],
         );
 
     window.addEventListener("pagehide", () => {
         if (target) post({ action: "close" });
     });
 
+    const sendPacked = <T>(request: {action: "schema"} | {action: "call"; method: string; args: Uint8Array; as?: string},
+        unpack: (bytes: Uint8Array) => T): Promise<T> => new Promise((resolve, reject) => {
+        const id = ++lastId;
+        waiting.set(id, {schema: request.action === "schema", unpack, resolve: value => resolve(value as T), reject});
+        try {
+            post({...request, id});
+        } catch (e) {
+            waiting.delete(id);
+            reject(new ClientPluginError("host", (e as Error).message, "unavailable"));
+        }
+    });
+
+    // A single in-flight schema request for this host session. Ended sessions
+    // invalidate it along with calls so stale methods cannot reach a new user.
+    function schemaForSession(): Promise<PackedPlugin> {
+        if (loading) return loading;
+        const epoch = generation;
+        loading = opened.then(() => {
+            if (epoch !== generation) throw new ClientPluginError("host", "The plugin session ended.", "session-ended");
+            return sendPacked({action: "schema"}, packedPlugin);
+        }).then(schema => {
+            if (epoch !== generation) throw new ClientPluginError("host", "The plugin session ended.", "session-ended");
+            return codec = schema;
+        }).catch(error => {
+            if (epoch === generation) loading = undefined;
+            throw error instanceof ClientPluginError ? error : new ClientPluginError("host", error.message, "unavailable");
+        });
+        return loading;
+    }
+    async function packedCall(method: string, args: object = {}, as?: string) {
+        const epoch = generation;
+        // Never retain the caller's mutable data over a schema fetch. Once
+        // loaded we can encode synchronously, without a snapshot or copy.
+        const snapshot = codec ? args : structuredClone(args);
+        const schema = codec ?? await schemaForSession();
+        if (epoch !== generation) throw new ClientPluginError("host", "The plugin session ended.", "session-ended");
+        let bytes: Uint8Array, binary: boolean;
+        try {
+            binary = binaryArguments(snapshot);
+            bytes = schema.encode(method, snapshot);
+            if (bytes.length > CALL_BYTES_MAX) throw Error("The packed arguments exceed 8 MiB.");
+        } catch (e) {
+            throw new ClientPluginError("host", (e as Error).message, "bad-arguments");
+        }
+        return sendPacked({action: "call", method, args: bytes, ...(as === undefined ? {} : {as})},
+            result => schema.decode(method, result, binary));
+    }
+
     const call = (method: string, args?: object, as?: string): Promise<unknown> =>
+        packed ? packedCall(method, args, as) :
         new Promise((resolve, reject) => {
             const id = ++lastId;
             // THE ARGUMENTS AS THEY ARE NOW: their JSON, and every `Uint8Array` among them BESIDE it, as bytes.
@@ -916,7 +1001,7 @@ const connect = (): ClientPlugin => {
      * One request to the frame itself, if it said it answers such; the
      * answer's payload, or undefined: it does not, or cannot be reached.
      */
-    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live" | "signed">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
+    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live" | "signed" | "packed">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
         opened.then(
             () =>
                 new Promise<P | undefined>((resolve) => {
@@ -1093,6 +1178,7 @@ const connect = (): ClientPlugin => {
 };
 
 let connected: ClientPlugin | undefined;
+let packedConnection = false;
 
 /**
  * This page's app's client plugin. One connection per page, made when
@@ -1101,5 +1187,10 @@ let connected: ClientPlugin | undefined;
 export const clientPlugin = <
     M extends MethodMap = MethodMap,
     E extends EventMap = EventMap,
->(): ClientPlugin<M, E> =>
-    (connected ??= connect()) as unknown as ClientPlugin<M, E>;
+>(options?: { transport: "pssz" }): ClientPlugin<M, E> => {
+    if (options?.transport === "pssz") {
+        if (connected && !packedConnection) throw Error("Select PSSZ on the first clientPlugin call.");
+        packedConnection = true;
+    }
+    return (connected ??= connect(packedConnection)) as unknown as ClientPlugin<M, E>;
+};

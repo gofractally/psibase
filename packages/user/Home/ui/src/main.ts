@@ -63,6 +63,7 @@ import { introLink } from "./intro-link";
 import { isAccount, peerRouter, type PeerRouter } from "./peer";
 import { erasePrivacy, openPrivacy } from "./peer-preferences";
 import { peerPermission, type PeerPermission } from "./peer-permission";
+import { accessUpdates, retainedPages } from "./peer-retention";
 import { livePeers } from "./peer-live";
 import { showIncomingCall } from "./incoming-call";
 import { privacyView } from "./privacy-view";
@@ -715,6 +716,7 @@ const unloadAll = () => {
     slots.clear();
     left.clear();
     opens.clear();
+    retained.clear();
 };
 
 // ---------------------------------------------------------------------
@@ -1190,19 +1192,50 @@ const live: ReturnType<typeof livePeers> = livePeers({
     },
     open: app => show(app, undefined, true, undefined, "pressed"),
 });
+// A retained app uses its regular sandboxed frame and peer channels. Only
+// start after the current account's app list arrives from the store.
+const retained = retainedPages({
+    front: () => active,
+    open: app => frames.has(app),
+    launch: app => frameFor(app, "/"),
+    drop(app) {
+        dropOnTop(other => other === app);
+        opens.drop(app);
+    },
+});
+const accessUpdate = accessUpdates();
+function refreshPages(approved: string[]) {
+    retained.sync(appsRead && dockRead
+        ? approved.filter(app => app !== DOCK_APP && app !== KEYS_APP && mayShow(app) && privacy.stateOf(app).retained)
+        : []);
+    for (const [app, frame] of frames) {
+        const update = accessUpdate(frame, privacy.stateOf(app));
+        if (update) tell(app, update);
+    }
+}
 let liveChain = "";
 const privacy: PeerPermission = peerPermission({
     user: () => who,
     apps: () => peerReady() && !rolePath.length ? apps.map(a => a.app) : [],
+    present: ({ app, id }) => {
+        const page = pages.get(id);
+        return !!page && !page.asked && page.app === app && frames.get(app) === page.frame;
+    },
     front: ({ app, id }) => {
         const page = pages.get(id);
         return !!page && !page.asked && page.app === app && shownNow(page) && !underBackground && !asking && !panel && !page.frame.inert;
     },
+    hidden: ({ app, id }) => {
+        const page = pages.get(id);
+        return !!page && !page.asked && page.app === app && frames.get(app) === page.frame && !shownNow(page);
+    },
+    mention: (app, account) => privacyUi.announce(app, account, "mention"),
     contact: name => peer.contact(name),
     ask: privacyUi.ask,
     settings: () => openSettingsPage("apps"),
     refresh: (user, approved) => {
         carry?.backgroundPeers(user, approved);
+        refreshPages(approved);
         live.refresh();
     },
     flush: (user, app) => carry?.peerFlush(user, app),
@@ -1212,7 +1245,10 @@ const privacy: PeerPermission = peerPermission({
         drawTop();
         drawPanels();
     },
-    reset: privacyUi.reset,
+    reset() {
+        privacyUi.reset();
+        refreshPages([]);
+    },
     connect: openPrivacy,
 });
 let contactUpdate = false;
@@ -1375,6 +1411,7 @@ const draw = () => {
     // (What was asked or said of erasing what this browser kept stays only while its section is in view: erase-core.ts `seen`.)
     eraseModel.seen(eraseInView());
     // (The open apps are listed by which was in front last: open-apps.ts.)
+    retained.seen();
     opens.seen(active);
     drawTop();
     drawPanels();
@@ -2744,6 +2781,7 @@ const netPanel = (): (Node | string)[] => {
 const closeApp = (app: string, byKey: boolean) => {
     const closes = () => [...$("panel-net").querySelectorAll<HTMLElement>(`[${NET_CLOSE}]`)];
     const at = closes().findIndex((one) => one.getAttribute(NET_CLOSE) === app);
+    if (frames.has(app)) retained.closed(app);
     if (!opens.close(app) || !byKey) return;
     const now = closes();
     (now[Math.min(Math.max(at, 0), now.length - 1)] ?? $("panel-net").querySelector<HTMLElement>("button, a"))?.focus({ preventScroll: true });

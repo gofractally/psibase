@@ -3,9 +3,10 @@
 // the real host, THE REAL CHECK (consent.ts) and the real publication suffix (publications.ts). Whoever signs and
 // pushes is stood in for: it records the transaction it was handed and says what each action of it answered.
 //
-// THE BROKER'S SUBMIT IS MADE BY HAND HERE (the JSON the broker's wasm side writes of `Submit`,
+// THE BROKER'S SUBMIT IS MADE BY HAND HERE (the PSSZ the broker's Wasm side writes of `Submit`,
 // rust/psibase_broker): `own`, the places of the actions the submitting plugin itself added, is written as the
 // member is specified; no broker that says it was run.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
@@ -22,11 +23,10 @@ const PLAIN = "02" + hexOf(new TextEncoder().encode("plain this".padEnd(32, ".")
 const EXTENDED = "03" + hexOf(new TextEncoder().encode("extended this".padEnd(64, ".")));
 /** What the action at place `i` of the pushed transaction answered: its place, and what it was. */
 const answerOf = (action: { service: string; method: string }, i: number) => new TextEncoder().encode(`${i} ${action.service}.${action.method}`);
-const said = (i: number, name: string) => hexOf(new TextEncoder().encode(`${i} ${name}`));
+const said = (i: number, name: string) => new TextEncoder().encode(`${i} ${name}`);
 /**
  * What the host tells the broker where it hands NO answers: the block as ever, and no member `answers` at all (what
- * the broker reads as none), which is the answer as it was before the member existed. (The answer is parsed JSON:
- * a member that is null is not one that is absent, and this is not equal to it.)
+ * the broker reads as none), which is the answer as it was before the member existed.
  */
 const NONE = { id: "", block: { number: 101, id: "" } };
 
@@ -38,7 +38,7 @@ const made = (options: { vault?: boolean } = {}) => {
         answers: ((request: SubmitRequest) => request.actions.map(answerOf)) as (request: SubmitRequest) => unknown,
     };
     const submitted: SubmitRequest[] = [];
-    const answers: { id: number; method: string; json: string }[] = [];
+    const answers: { id: number; method: string; value: any }[] = [];
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
@@ -76,9 +76,9 @@ const made = (options: { vault?: boolean } = {}) => {
         clearTimeout: () => undefined,
         log: () => undefined,
     } as unknown as HostDeps);
-    const inner = host as unknown as { open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    const inner = host as unknown as { open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
     // (No broker runs here: everything the host would answer it is recorded.)
-    inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    inner.answer = (id, method, body) => void answers.push({ id, method, value: unpackAnswer(inner, id, method, body) });
     let last = 100;
     let roots = 0;
     /**
@@ -90,16 +90,16 @@ const made = (options: { vault?: boolean } = {}) => {
         const root = ++roots;
         inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
         const id = ++last;
-        const json = JSON.stringify({
-            actions: actions.map((name, i) => ({ service: name.split(".")[0], method: name.split(".")[1], data: hexOf(Uint8Array.of(1, 2, i)) })),
+        const packet = frame("submit", {
+            actions: actions.map((name, i) => ({ service: name.split(".")[0], method: name.split(".")[1], data: Uint8Array.of(1, 2, i) })),
             ...(own === undefined ? {} : { own }),
         });
         const before = submitted.length;
-        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", json, ...extra } as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", ...packet, ...extra } as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         const sent = submitted[before];
-        return { id, method: answer?.method, value: answer && JSON.parse(answer.json), pushed: sent?.actions.map((a) => `${a.service}.${a.method}`) };
+        return { id, method: answer?.method, value: answer?.value, pushed: sent?.actions.map((a) => `${a.service}.${a.method}`) };
     };
     return { world, answers, submit };
 };
@@ -121,7 +121,8 @@ describe("the answers a plugin is handed with `Applied` are those of the actions
         const h = made();
         const sent = await h.submit("bridge", ["bridge.receive", "tokens.transfer", "bridge.settle"], [0, 2], { joined: [{ service: "tokens", how: "once" }] } as Partial<HostCall>);
         // (Everything the host told the broker in this session, for whichever call: the one answer, and the joined action's bytes nowhere in it.)
-        expect([h.answers.map((a) => a.id), JSON.stringify(h.answers).includes(said(1, "tokens.transfer"))]).toEqual([[sent.id], false]);
+        expect(h.answers.map((a) => a.id)).toEqual([sent.id]);
+        expect(sent.value.answers).not.toContainEqual(said(1, "tokens.transfer"));
     });
 
     it("AN OPENER THAT ADDED NOTHING ITSELF is handed an empty list, and nothing of the action that is there", async () => {
@@ -147,7 +148,7 @@ describe("the answers a plugin is handed with `Applied` are those of the actions
         const h = made();
         h.world.answers = (request) => request.actions.map((a, i) => (i === 1 ? new Uint8Array(0) : answerOf(a, i)));
         const sent = await h.submit("shop", ["shop.buy", "shop.note", "shop.pay"], [0, 1, 2]);
-        expect(sent.value.answers).toEqual([said(0, "shop.buy"), "", said(2, "shop.pay")]);
+        expect(sent.value.answers).toEqual([said(0, "shop.buy"), new Uint8Array(), said(2, "shop.pay")]);
     });
 
     it("A COUNT THAT DOES NOT MATCH the pushed transaction's: no answers at all, never the ones that would fit", async () => {

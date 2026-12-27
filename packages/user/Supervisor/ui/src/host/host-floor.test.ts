@@ -6,6 +6,7 @@
 // (it answers at once from its head, as every node did before #2425) and one
 // that honours it as the issue says (it parks the request until the block
 // is published or its wait runs out, and says `Psibase-Waited`).
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
@@ -110,13 +111,13 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
     const inner = host as unknown as {
         open: Map<number, { channel: Channel; id: number }>;
         hostCall(call: HostCall): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
     };
-    inner.answer = (id, method, json) => void replies.push({ id, method, value: JSON.parse(json) });
+    inner.answer = (id, method, body) => void replies.push({ id, method, value: unpackAnswer(inner, id, method, body) });
     let last = 100;
     const call = (method: string, args: unknown, app = "tokens", root = 0) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method, json: JSON.stringify(args) } as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method, ...frame(method,args) } as HostCall);
         return id;
     };
     const answerTo = async (id: number) => {
@@ -149,7 +150,7 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
     };
     /** The node delivers `sub`'s events of `block` (as a node does when a transaction is applied: before the block is its head). */
     const event = (sub: number, block: number, bodies = [text("escrowChanged")]) => say({ type: "events", sub, block, bodies });
-    const body = (reply: { value: any } | undefined) => new TextDecoder().decode(Uint8Array.from((reply!.value.body as string).match(/../g)!.map((b) => parseInt(b, 16))));
+    const body = (reply: { value: any } | undefined) => new TextDecoder().decode(reply!.value.body);
     return { pauses, release, host, inner, call, answerTo, page, subscribe, event, say, replies, waits, logs, sockets, clock, body, askedAgain: () => waits.filter((ms) => ms === ASK_AGAIN.ms).length };
 };
 
@@ -313,7 +314,7 @@ describe("THE WALLET'S CASE: an event of block N reaches the page while the node
         node.publish(50);
         h.release();
         const got = await h.answerTo(read);
-        expect(new TextDecoder().decode(Uint8Array.from((got!.value as string).match(/../g)!.map((b) => parseInt(b, 16))))).toBe("groups as of block 50");
+        expect(new TextDecoder().decode(got!.value)).toBe("groups as of block 50");
         expect(node.asked.map((a) => a.atLeast)).toEqual([50, 50]);
         expect(h.askedAgain()).toBe(1);
         // Nothing told the page to reload or that anything was lost.

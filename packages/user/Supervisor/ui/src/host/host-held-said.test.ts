@@ -10,10 +10,11 @@
 // told once, when the host's turn is over. The dock's own channel to the app's plugin is not told (the dock takes
 // "not live" there for a host that lost the network), and a guest's page is not. While the socket's own word is not
 // "live", that word is what a page is told. No timer says anything.
+import { frame, update } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, toHex } from "./host";
+import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
 
@@ -115,6 +116,11 @@ const made = ({ user = "alice", compiler = false } = {}) => {
             live: taken,
             cancel: () => nothing,
             // THE HOST ANSWERS A CALL OF THE PLUGIN'S: the plugin hears it, and what it does about it is in this outcome.
+            serviceReply: (id: number, failed: boolean, body: Uint8Array) => {
+                const reply = { id, method: failed ? "error" : "next", value: failed ? new TextDecoder().decode(body) : update.decode(body) };
+                replies.push(reply);
+                return { ...nothing, hostCalls: plugin.heard?.(reply) ?? [] };
+            },
             hostReply: (id: number, method: string, json: string) => {
                 const reply = { id, method, value: JSON.parse(json) };
                 replies.push(reply);
@@ -124,7 +130,10 @@ const made = ({ user = "alice", compiler = false } = {}) => {
     let last = 100;
     const hostCall = (id: number, method: string, json: string, notification: boolean) => ({ id, from: APP, app: APP, origin: APP, root: 0, notification, confirm: false, method, json }) as unknown as HostCall;
     /** The plugin's call to subscribe to `text`, OF ITS OWN ACCORD (no page's call is at its root). */
-    const subscribes = (text: string) => hostCall(++last, "subscribe", JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(text)) } }), false);
+    const subscribes = (text: string) => ({
+        ...hostCall(++last, "subscribe", "", false),
+        ...frame("subscribe", { request: { content_type: "application/graphql", body: new TextEncoder().encode(text) } }),
+    });
     /** The broker's word that the plugin let go of the stream of `call`. */
     const letsGo = (call: HostCall) => hostCall(call.id, "cancelled", '{"unreadable":"no method cancelled"}', true);
     /** The plugin's call for a service this host does not have (a plugin written for a newer host): the host answers it AT ONCE, inside the turn. */

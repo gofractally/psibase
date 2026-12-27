@@ -35,14 +35,15 @@ const turns = () => new Promise((r) => setTimeout(r, 5));
 const MARK = "00112233445566778899AABBCCDDEEFF";
 const BYTES = new Uint8Array([0, 0xff, 0x80, 0xc3, 0x28, 0xfe]);
 
-const setup = () => {
-    const called: { channel: Channel; id: number; method: string; args: string; beside: Beside | undefined; count: number }[] = [];
+const setup = (typed = false) => {
+    const called: { channel: Channel; id: number; method: string; args: string | Uint8Array; beside: Beside | undefined; count: number }[] = [];
     const connect = serveHost(
         async () =>
             ({
                 attach: () => undefined,
                 detach: () => undefined,
-                call: (...given: [Channel, number, string, string, Beside | undefined]) => void called.push({ channel: given[0], id: given[1], method: given[2], args: given[3], beside: given[4], count: given.length }),
+                schema: (channel: Channel, id: number) => channel.send({ kind: "reply", id, ok: true, json: "", packed: BYTES.slice() }),
+                call: (...given: [Channel, number, string, string | Uint8Array, Beside | undefined]) => void called.push({ channel: given[0], id: given[1], method: given[2], args: given[3], beside: given[4], count: given.length }),
                 notBelow: () => undefined,
                 end: () => undefined,
             }) as unknown as ClientHost,
@@ -52,7 +53,7 @@ const setup = () => {
     connect(ports.host);
     const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({ id: "" }), async () => "t", () => undefined);
     const got: Payload[] = [];
-    const page: Channel = { app: "shop", send: (payload) => void got.push(payload) };
+    const page: Channel = { app: "shop", ...(typed ? { page: true, packed: true as const } : {}), send: (payload) => void got.push(payload) };
     frame.attach(page);
     return { frame, page, got, called, crossed: ports.crossed };
 };
@@ -107,4 +108,21 @@ describe("the byte values of a page's call between a frame and the shared host (
         expect(transferOf({ t: "payload", ch: "1", payload: { kind: "reply", id: 1, ok: true, json: "1" } } as FromHost)).toEqual([]);
         expect(transferOf({ t: "payload", ch: "1", payload: { kind: "reply", id: 1, ok: false, source: "host", message: "no" } } as FromHost)).toEqual([]);
     });
+});
+
+
+it("carries a typed channel and PSSZ requests across real structured clones", async () => {
+    const s = setup(true);
+    s.frame.schema(s.page, 1);
+    s.frame.call(s.page, 2, "read", BYTES);
+    await turns();
+    expect(s.called[0]).toMatchObject({ channel: { packed: true, page: true, app: "shop" }, args: BYTES, id: 2 });
+    expect(s.called[0].args).not.toBe(BYTES);
+    expect(s.got).toContainEqual({ kind: "reply", ok: true, id: 1, packed: BYTES, json: "" });
+    const answer = BYTES.slice();
+    s.called[0].channel.send({ kind: "reply", ok: true, id: 2, packed: answer, json: "" });
+    await turns();
+    expect(answer.length).toBe(0);
+    expect(s.got.at(-1)).toEqual({ kind: "reply", ok: true, id: 2, packed: BYTES, json: "" });
+    expect(s.crossed.handedOver).toBe(2);
 });

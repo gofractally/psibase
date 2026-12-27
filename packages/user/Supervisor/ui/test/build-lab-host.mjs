@@ -17,6 +17,7 @@ export {failure} from "./packages/user/Supervisor/ui/src/host/events";
 export {observePlugin} from "./packages/user/Supervisor/ui/src/host/wasm-module";
 export {carrier} from "./packages/user/Home/ui/src/carry";
 export {fromHex,toHex} from "./external/psio/js/src/hex";
+export {packedPlugin,binaryArguments} from "./packages/user/CommonApi/common/packages/common-lib/src/packed-plugin";
 export {packBeside,unpackBeside} from "./packages/user/CommonApi/common/packages/common-lib/src/messaging/client-plugin";
 export {accountName,accountNumberFromString} from "./packages/shared-ui/lib/account-codec";
 `;

@@ -19,10 +19,11 @@
 // with the reason "lost: the sign-in was renewed"), so the wallet's and the
 // shop's pages went stale for a second, and the third app's page, whose
 // plugin started inside that second, was told that state FIRST.
+import { frame } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
-import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 10));
@@ -109,7 +110,7 @@ const made = () => {
             notification: false,
             confirm: false,
             method: "subscribe",
-            json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } }),
+            ...frame("subscribe", { request: { content_type: "application/graphql", body: new TextEncoder().encode("{ q }") } }),
         } as unknown as HostCall);
     return { host, page, subscribe, connections, timers, asked, retire: () => retired.add(token), token: () => token };
 };

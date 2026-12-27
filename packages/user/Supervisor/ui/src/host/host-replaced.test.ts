@@ -14,10 +14,11 @@
 // whatever they ask (a plugin that changes its query in every turn does not ask the node in every turn). One that
 // was kept ends the row. One the node refused, and one whose query could not be made ready, hold the app's next
 // ones whatever they ask, as before. No timer asks for anything.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -105,7 +106,7 @@ const made = ({ compiler = false } = {}) => {
     const taken = () => ({ ...nothing, error: null, request: ++requests });
     /** The live queries pages opened on the plugin, by the broker's numbers of them. */
     const opened: number[] = [];
-    const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void; process(outcome: Outcome): void };
+    const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void; process(outcome: Outcome): void };
     inner.start = async () =>
         void (inner.broker = {
             listen: () => undefined,
@@ -120,8 +121,8 @@ const made = ({ compiler = false } = {}) => {
             },
             cancel: () => nothing,
         });
-    inner.answer = (id, method, json) => {
-        const reply = { id, method, value: JSON.parse(json) };
+    inner.answer = (id, method, body) => {
+        const reply = { id, method, value: unpackAnswer(inner, id, method, body) };
         replies.push(reply);
         plugin.heard?.(reply);
     };
@@ -129,7 +130,7 @@ const made = ({ compiler = false } = {}) => {
     /** The plugin makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
     const call = (method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, confirm: false, method, ...frame(method, args) } as unknown as HostCall);
         return id;
     };
     /** The plugin dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
@@ -177,7 +178,7 @@ const made = ({ compiler = false } = {}) => {
 type Made = ReturnType<typeof made>;
 
 /** A request to subscribe to `text`, as a plugin makes it. */
-const ask = (text: string) => ({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(text)) } });
+const ask = (text: string) => ({ request: { content_type: "application/graphql", body: new TextEncoder().encode(text) } });
 const LIST = ask("{ markets }");
 const WIDER = ask("{ markets mine: orders }");
 /** What a page was shown by a live query's answer, as text. */
@@ -195,8 +196,8 @@ const shown = async (h: Made) => {
     const [query] = h.opened;
     h.plugin.heard = (reply) => {
         if (reply.method !== "next") return;
-        const told = reply.value as { block: number; answer: string };
-        h.shows(query, told.block, fromHex(told.answer));
+        const told = reply.value as { block: number; answer: Uint8Array };
+        h.shows(query, told.block, told.answer);
     };
     const first = h.call("subscribe", LIST);
     await h.up();
@@ -272,7 +273,7 @@ describe("a plugin lets go of a subscription as soon as it was answered", () => 
         expect(h.asked()).toEqual([1, 2, 3, 4]);
         expect(h.stops()).toBe(3);
         h.answers(4, 10, "with market 2");
-        expect(h.replies.filter((r) => r.id === two).map((r) => [r.method, new TextDecoder().decode(fromHex((r.value as { answer: string }).answer))])).toEqual([["next", "with market 2"]]);
+        expect(h.replies.filter((r) => r.id === two).map((r) => [r.method, new TextDecoder().decode((r.value as { answer: Uint8Array }).answer)])).toEqual([["next", "with market 2"]]);
         expect(h.timers).toEqual([]);
     });
 

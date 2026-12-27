@@ -3,6 +3,7 @@
 // as the node gave it, handed on UNREAD. First what the host is given for it (deps.ts, over a played node: the
 // request, and what each answer of the node becomes); then the host call itself (host.ts, over a played reading),
 // driven as the broker drives the host: a call stamped with the asking app, the answer as the JSON the broker packs.
+import { frame, unpackAnswer } from "./service-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HostCall } from "./broker";
@@ -114,14 +115,14 @@ describe("the list of key checkers as the host is given it (deps.ts `keyCheckers
 
 describe("a plugin's key_checkers (host.ts)", () => {
     /** What a plugin's own read of its service asks (any query). */
-    const A_READ = JSON.stringify({ request: { content_type: "application/graphql", body: hexOf(new TextEncoder().encode("{ any }")) } });
+    const A_READ = frame("read", { request: { content_type: "application/graphql", body: new TextEncoder().encode("{ any }") } });
 
     /**
      * A host over a played reading of the list; none: a host made without the call. The host's waits are kept,
      * not run. `more`: what else the host is given.
      */
     const made = (reading?: () => Promise<Uint8Array>, more: Partial<HostDeps> = {}) => {
-        const replies: { id: number; method: string; json: string }[] = [];
+        const replies: { id: number; method: string; value: unknown }[] = [];
         const waits: { run: () => void; after: number }[] = [];
         const read = vi.fn(reading ?? (async () => LIST));
         const host = new ClientHost({
@@ -135,16 +136,16 @@ describe("a plugin's key_checkers (host.ts)", () => {
             log: () => undefined,
             ...more,
         } as unknown as HostDeps);
-        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
+        inner.answer = (id, method, body) => void replies.push({ id, method, value: unpackAnswer(inner, id, method, body) });
         let last = 100;
         /** `app`'s plugin asks the host, as the broker hands the call on, with the call's body as it is (`json`); its answer, where one came. */
-        const call = async (app: string, json = "{}", notification = false, method = "key_checkers") => {
+        const call = async (app: string, args: string | typeof A_READ = "{}", notification = false, method = "key_checkers") => {
             const id = ++last;
-            inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, confirm: false, method, json } as HostCall);
+            inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, confirm: false, method, ...(typeof args === "string" ? { json: args } : args) } as HostCall);
             for (let i = 0; i < 20 && !replies.some((reply) => reply.id === id); ++i) await turns();
             const reply = replies.find((one) => one.id === id);
-            return reply && { method: reply.method, value: JSON.parse(reply.json) as unknown };
+            return reply && { method: reply.method, value: reply.value };
         };
         return { call, read, waits };
     };

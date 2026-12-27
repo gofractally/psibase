@@ -154,7 +154,11 @@ export function createBackgroundClient(
     state.apps.set(app, { decision: config.enabled ? "allowed" : "denied", reason: "Test", notify: !config.muted });
     state.away = !!config.away;
     if (config.hidden) state.presence = "nobody";
-    const counts = { rings: 0, events: 0, receipts: 0, invites: 0, messages: 0, signals: 0 };
+    let retained = false, shown = true, allowed = config.enabled;
+    const accessStatus = (id: number) => config.live?.postMessage({
+        dock: 1, type: "background-access-reply", id, status: allowed ? "allowed" : "denied", retained,
+    });
+    const counts = { mentions: 0, rings: 0, events: 0, receipts: 0, invites: 0, messages: 0, signals: 0 };
     state.receipts = config.receipts ? "contacts" : "nobody";
     for (const name of config.blocked) state.people.set(name, { blocked: true });
     const service = peerSession({
@@ -195,7 +199,14 @@ export function createBackgroundClient(
         config.live.onmessage = ({ data: m }) => {
             if (!m || m.dock !== 1 || !Number.isSafeInteger(m.id)) return;
             if (m.type === "background-access") {
-                config.live?.postMessage({ dock: 1, type: "background-access-reply", id: m.id, status: config.enabled ? "allowed" : "denied" });
+                if (m.op === "request" && m.retain === true && shown && allowed && typeof m.reason === "string" && m.reason.trim())
+                    retained = true;
+                if (m.op === "release") retained = false;
+                if (m.op === "mention" && !shown && retained && allowed && typeof m.account === "string" && m.account !== user) {
+                    const rights = access(state, app, m.account, config.contacts.includes(m.account), false);
+                    if (rights.receive && rights.notify) counts.mentions++;
+                }
+                accessStatus(m.id);
             } else if (m.type === "peer-live") {
                 service.command({
                     op: "live",
@@ -218,6 +229,17 @@ export function createBackgroundClient(
             service.active(true);
         },
         online: service.active,
+        shown(value: boolean) {
+            shown = value;
+            config.live?.postMessage({ dock: 1, type: "visibility", visible: shown });
+        },
+        backgroundAllowed(value: boolean) {
+            allowed = value;
+            if (!allowed) retained = false;
+            state.apps.set(app, { decision: allowed ? "allowed" : "denied", reason: "Test", notify: !config.muted });
+            service.command({ op: "apps", user, chain, apps: backgroundApps(state, [app]) });
+            accessStatus(0);
+        },
         flush() {
             service.command({ op: "flush", user, chain, app });
         },
@@ -225,7 +247,7 @@ export function createBackgroundClient(
             return service.attached(app);
         },
         get stats() {
-            return { ...(service.stats ?? peerCounters()), ...counts };
+            return { ...(service.stats ?? peerCounters()), ...counts, retained: Number(retained) };
         },
         close: service.close,
     };

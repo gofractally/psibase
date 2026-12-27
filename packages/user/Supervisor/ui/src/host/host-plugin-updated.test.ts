@@ -9,13 +9,14 @@
 // its content id (`ETag`) and the block the answer is of, and that tells of a
 // changed site on the event socket, in the bytes the services write; and a
 // broker that says which module answers a call.
+import { frame, update } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountNumber } from "../sign-in/account-keys";
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
-import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
+import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords } from "./host";
 import { SHELL_APP } from "./shell";
 import { memorySubscribed } from "./subscribed";
 
@@ -155,6 +156,10 @@ const made = (user = "alice") => {
             broker.answered.push(`${id} error "${psio.utf8.decode(body)}"`);
             return outcome();
         },
+        serviceReply: (id: number, failed: boolean, body: Uint8Array) => {
+            broker.answered.push(failed ? `${id} error "${psio.utf8.decode(body)}"` : `${id} next ${update.view(body).get("block")}`);
+            return outcome();
+        },
         hostReply: (id: number, method: string, json: string) => (broker.answered.push(`${id} ${method} ${json}`), outcome()),
         loaded: [] as string[],
         pluginLoaded: (app: string, added: boolean) => (broker.loaded.push(`${app} ${added}`), outcome()),
@@ -240,7 +245,7 @@ const made = (user = "alice") => {
     const socket = {
         /** A plugin follows the chain's head: the host opens its one connection, and the node says from which block on it is told. */
         open: (block = node.head, app = "shop") => {
-            inner.hostCall({ id: 900 + connections.length, from: app, app, origin: app, root: 0, own: false, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/x-psibase-head", body: "" } }) });
+            inner.hostCall({ id: 900 + connections.length, from: app, app, origin: app, root: 0, own: false, notification: false, confirm: false, method: "subscribe", ...frame("subscribe", { request: { content_type: "application/x-psibase-head", body: new Uint8Array() } }) });
             connections.at(-1)!.onopen({});
             tell("EventsSubscribed", { block });
         },
@@ -259,9 +264,9 @@ const made = (user = "alice") => {
 
     /** A module makes a host call (as the broker hands it out). */
     const hostCall = (app: string, id: number, method: string, args: unknown, from = app) =>
-        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, json: JSON.stringify(args) });
+        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, ...frame(method, args) });
     /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
-    const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
+    const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: new TextEncoder().encode("{ q }") } });
     /** A TURN OF `app`'s PLUGIN in which it lets go of the stream of its call `id` (the broker's word for it): one outcome, as the broker hands it over. */
     const letsGo = (app: string, id: number) =>
         inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, confirm: false, method: "cancelled", json: "{}" }] }));
@@ -428,7 +433,7 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
         expect(await next.call()).toBe('1 ok "v2"');
         // The Files plugin was told of the event of block 12, as its subscription asked.
         const said = h.broker.answered.slice(answered).filter((line) => line.startsWith("41 next "));
-        expect(said.map((line) => JSON.parse(line.slice("41 next ".length)).block)).toEqual([12]);
+        expect(said.map((line) => Number(line.slice("41 next ".length)))).toEqual([12]);
     });
 
     it("A GUEST'S HOST asks the node for no such events (the node tells a guest of blocks only, and closes the socket of one that asks more); a user's asks for these two and no other", async () => {

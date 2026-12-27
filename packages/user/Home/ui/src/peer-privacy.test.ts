@@ -80,3 +80,16 @@ describe("Home privacy", () => {
         expect(() => encode(rules)).toThrow();
     });
 });
+
+it("preserves a separate page opt-in and explicit refusal in typed app permissions", () => {
+    const rules = defaults();
+    decide(rules, "discuss", "Follow conversations", "allowed");
+    decide(rules, "calendar", "Receive alerts", "allowed");
+    rules.apps.get("discuss")!.retain = true;
+    const enabled = decode(encode(rules));
+    expect(enabled.apps.get("discuss")?.retain).toBe(true);
+    expect(enabled.apps.get("calendar")?.retain).toBeUndefined();
+    grant(enabled, "discuss", false);
+    grant(enabled, "discuss", true);
+    expect(decode(encode(enabled)).apps.get("discuss")?.retain).toBe(false);
+});

@@ -2,10 +2,11 @@
 // The event socket's connection is opened AHEAD of a plugin's first
 // subscription only for an app whose plugin subscribed the last time it ran
 // here (subscribed.ts): what the host remembers, and what it does with it.
+import { frame } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
-import { ClientHost, type HostDeps, toHex } from "./host";
+import { ClientHost, type HostDeps } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -36,7 +37,7 @@ const made = (user: string, known: string[], over: Partial<HostDeps> = {}) => {
         log: () => undefined,
         ...over,
     } as unknown as HostDeps);
-    const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
     inner.answer = () => undefined;
     const subscribe = (app: string) =>
         inner.hostCall({
@@ -48,7 +49,7 @@ const made = (user: string, known: string[], over: Partial<HostDeps> = {}) => {
             notification: false,
             confirm: false,
             method: "subscribe",
-            json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } }),
+            ...frame("subscribe", { request: { content_type: "application/graphql", body: new TextEncoder().encode("{ q }") } }),
         } as unknown as HostCall);
     return { host, connections, subscribed, subscribe };
 };

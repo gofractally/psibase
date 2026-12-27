@@ -100,3 +100,29 @@ describe("the byte values of a page's call through the dock", () => {
         );
     });
 });
+
+describe("packed page calls", () => {
+    it("binds schema and request to the opened page and keeps typed replies byte-exact", () => {
+        const {carry, posted, told} = made();
+        carry.frameUp(["packed"]);
+        carry.from(1,"profiles",ask("open",{packed:true,view:"chat"}));
+        carry.from(1,"profiles",ask("schema",{id:3,app:"chat"}));
+        carry.from(1,"profiles",ask("call",{id:4,method:"get",args:BYTES,view:"chat"}));
+        const channel="profiles:1:c1";
+        expect(posted[0]).toMatchObject({channel,view:"profiles",packed:true});
+        expect(posted[1]).toEqual({type:REQUEST,action:"schema",channel,id:3});
+        expect(posted[2]).toEqual({type:REQUEST,action:"call",channel,id:4,method:"get",args:BYTES});
+        carry.back(back(channel,{kind:"reply",id:4,ok:true,packed:BYTES.subarray(1)}));
+        const bytes=told[0].message.payload.packed as Uint8Array;
+        expect(bytes).toEqual(BYTES.slice(1));
+        expect(bytes.buffer.byteLength).toBe(bytes.length);
+    });
+    it("rejects mixed, oversized and delegated input without sending to the frame", () => {
+        const {carry, posted, told} = made();
+        carry.from(1,"profiles",ask("open",{packed:true}));
+        for(const extra of [{args:new Uint8Array(CALL_BYTES_MAX+1)},{as:"bob"},{beside:{marker:MARK,bytes:[BYTES]}}])
+            carry.from(1,"profiles",ask("call",{id:1,method:"get",args:BYTES,...extra}));
+        expect(posted).toHaveLength(1);
+        expect(told.map(x=>x.message.payload.ok)).toEqual([false,false,false]);
+    });
+});

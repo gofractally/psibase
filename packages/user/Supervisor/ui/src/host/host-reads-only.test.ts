@@ -11,6 +11,7 @@
 // The broker here is a stand-in: it gives each call a request number and hands the host the host calls the PLAYED
 // PLUGIN makes while it answers, stamped as the broker stamps them (the request at the root, whose chain it is).
 // Everything else is the host's own code: the page that asked, the check of what is signed (consent.ts), the lists.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
@@ -104,12 +105,12 @@ const made = (person: string) => {
         channels: Set<Channel>;
         open: Map<number, unknown>;
         process(outcome: Outcome): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
         pendingKeys: unknown;
     };
     // (No broker runs here: what the host would answer a plugin's host call is recorded.)
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    inner.answer = (id, method, body) => {
+        const answer = { method, value: unpackAnswer(inner, id, method, body) as unknown };
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
@@ -147,7 +148,7 @@ const made = (person: string) => {
     const plays_ = (app: string, method: string, ...does: Does[]): number[] => {
         const ids = does.map(() => ++lastCall);
         plays.set(`${app} ${method}`, (root) =>
-            does.map((one, i) => ({ id: ids[i], from: app, app, origin: app, root, own: true, method: one.method, json: JSON.stringify(one.args ?? {}), notification: false, confirm: false, ...one.stamps })),
+            does.map((one, i) => ({ id: ids[i], from: app, app, origin: app, root, own: true, method: one.method, ...frame(one.method, one.args ?? {}), notification: false, confirm: false, ...one.stamps })),
         );
         return ids;
     };
@@ -189,14 +190,14 @@ const made = (person: string) => {
     /** A host call the plugin makes later, in the chain of the request `root` (0: of its own accord). */
     const later = (app: string, root: number, does: Does): number => {
         const id = ++lastCall;
-        inner.process(none({ hostCalls: [{ id, from: app, app, origin: app, root, own: root !== 0, method: does.method, json: JSON.stringify(does.args ?? {}), notification: false, confirm: false, ...does.stamps }] }));
+        inner.process(none({ hostCalls: [{ id, from: app, app, origin: app, root, own: root !== 0, method: does.method, ...frame(does.method, does.args ?? {}), notification: false, confirm: false, ...does.stamps }] }));
         return id;
     };
     const answerTo = (id: number) => new Promise<Answer>((resolve) => (answers.has(id) ? resolve(answers.get(id)!) : void waiting.set(id, resolve)));
     return { host, inner, store, outsideStore, submitted, outside, keys, published, requests, answers, plays: plays_, dockOwn, carried, ownAddress, call, live, over, later, answerTo };
 };
 
-/** The broker's `submit` body: bytes in hex text. */
+/** The action fixtures are packed when the broker hands them to the host. */
 const tx = (...actions: [string, string, string?][]) => ({ actions: actions.map(([service, method, data]) => ({ service, method, data: data ?? "010203" })), evidence: null, evidence_by: null });
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 /** A write into `app`'s own folder of the person's files, as the file store's plugin builds it. */

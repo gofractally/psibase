@@ -2,6 +2,7 @@
 // PENDING PUBLICATIONS (publications.ts) as the host runs them (host.ts `submit`, `app_publish`): what is added to
 // a transaction the user makes, that THE REAL CHECK (consent.ts) passes it, and every case where nothing is added
 // and the user's transaction goes exactly as it was.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import { optional, record, u8, u64, variant } from "../../../../../../external/psio/js/src/types";
@@ -34,7 +35,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, gone: false, block: 100, roots: null as { enc: string; sig: string } | null, rootsSaid: undefined as unknown };
     const world = { now: 1_000_000, roots: options.roots ?? false, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: { off: true } as Fuel };
     const submitted: SubmitRequest[] = [];
-    const answers: { id: number; method: string; json: string }[] = [];
+    const answers: { id: number; method: string; value: unknown }[] = [];
     const queries: { query: string; atLeast: number }[] = [];
     const fuelAsked: string[] = [];
     const vaultAsked: { op: string; page?: Channel }[] = [];
@@ -129,8 +130,8 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         clearTimeout: () => undefined,
         log: (line: string) => void logged.push(line),
     } as unknown as HostDeps);
-    const inner = host as unknown as { channels: Set<Channel>; open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-    inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    const inner = host as unknown as { channels: Set<Channel>; open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
+    inner.answer = (id, method, body) => void answers.push({ id, method, value: unpackAnswer(inner, id, method, body) });
     let last = 100;
     let roots = 0;
     const pages = new Map<string, Channel>();
@@ -143,7 +144,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     const answerOf = async (id: number) => {
         await turns();
         const answer = answers.find((a) => a.id === id);
-        return answer && { method: answer.method, value: JSON.parse(answer.json) };
+        return answer && { method: answer.method, value: answer.value };
     };
     /** `app`'s plugin submits `count` actions of its own from `app`'s page; answers what left for the key store (or the refusal). */
     const submit = async (app: string, count = 1, extra: Partial<HostCall> = {}, change: Partial<Channel> = {}) => {
@@ -152,8 +153,8 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         inner.open.set(root, { channel, id: 1 });
         const id = ++last;
         const before = submitted.length;
-        const actions = Array.from({ length: count }, (_, i) => ({ service: app, method: "act", data: hexOf(Uint8Array.of(1, 2, i)) }));
-        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions }), ...extra } as HostCall);
+        const actions = Array.from({ length: count }, (_, i) => ({ service: app, method: "act", data: Uint8Array.of(1, 2, i) }));
+        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", ...frame("submit", { actions }), ...extra } as HostCall);
         const answer = await answerOf(id);
         const sent = submitted[before];
         return { answer, sent, methods: sent?.actions.map((a) => `${a.service}.${a.method}`) ?? [], suffix: sent?.actions.slice(count) ?? [], channel };
@@ -454,7 +455,7 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
         await h.publish("shop", KEY_PLAIN);
         for (let i = 0; i < 3; ++i) {
             // (An action of another service, unasked: refused by this host's own check, nothing signed, nothing pushed.)
-            const refused = await h.submit("shop", 1, { json: JSON.stringify({ actions: [{ service: "tokens", method: "transfer", data: "01" }] }) });
+            const refused = await h.submit("shop", 1, frame("submit", { actions: [{ service: "tokens", method: "transfer", data: Uint8Array.of(1) }] }));
             expect(refused.answer?.method).toBe("error");
             expect(refused.sent).toBeUndefined();
         }

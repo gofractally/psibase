@@ -1,4 +1,5 @@
-import { list, utf8 } from "../../../../../../external/psio/js/src/types";
+import { isServiceMethod, serviceArgs, serviceResult } from "./service-wire";
+import { list, record, utf8 } from "../../../../../../external/psio/js/src/types";
 // The HOST of client plugins in a browser: what rust/clpsi/src/driver.rs is
 // in a terminal. One `ClientHost` is ONE USER on one network: one broker
 // (`supervisor.wasm`), one start of each app's `/client/client-plugin.wasm`, one
@@ -120,7 +121,7 @@ export type Payload =
     /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
     | { kind: "live-end"; id: number; message?: string }
     /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
-    | { kind: "event"; session: number; name: string; json: string; block?: number }
+    | { kind: "event"; session: number; name: string; json: string; packed?: Uint8Array; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
     /**
@@ -244,6 +245,7 @@ export const HOST_EVENT = "host:";
  * from shop is waiting") and must NOT navigate on it.
  */
 export const REQUEST_WAITING = "host:request-waiting";
+const waitingEvent = record("RequestWaiting", { route: utf8, request: utf8, asker: utf8, origin: utf8 });
 /** What `REQUEST_WAITING` carries: the asked plugin's own route and id, and who asked as the broker stamped it. Nothing of the asker's own words. */
 export type RequestWaiting = {
     route: string;
@@ -270,7 +272,7 @@ export type RequestWaiting = {
  * plugin (`dock/<app>`: no page of the app is behind it) and not the terminal page's. Absent: not known to be one.
  * Only a background transaction and a wake ask it (`appPage`).
  */
-export type Channel = { app: string; shell?: string; terminal?: boolean; page?: boolean; send(payload: Payload): void };
+export type Channel = { app: string; shell?: string; terminal?: boolean; page?: boolean; packed?: true; send(payload: Payload): void };
 /** Whether `channel` is the terminal page's, at its own address or in the dock: what only the terminal page is served, it is served. */
 export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
 /** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
@@ -484,7 +486,7 @@ const accountNumberOf = (value: unknown): bigint | undefined => {
 /** The most bytes one `read_file` gives (psibase_client_plugin::host::MAX_READ). */
 export const MAX_READ = 4 << 20;
 /** `psibase_client_plugin::stamp::Stamped` as the broker reads it: the bytes in hex, the block if the node said one. */
-const stampedJson = (answer: Stamped) => ({ body: toHex(answer.body), block: answer.block > 0 ? { number: answer.block, id: answer.id ?? "" } : null });
+const stampedResult = (answer: Stamped) => ({ body: answer.body, block: answer.block > 0 ? { number: answer.block, id: answer.id ?? "" } : null });
 const GRAPHQL = "application/graphql";
 
 export const toHex = (bytes: Uint8Array) => {
@@ -542,7 +544,7 @@ type Sub = {
     /** When its query was answered (the host's clock). */
     at?: number;
     /** What its plugin asked for, as the plugin made the request (`sameAs`): how the same query asked again is known. */
-    request: string;
+    request: SubscriptionKey;
     /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */
     compiled?: Compiled;
     /** Messages queued behind a directory lookup on this subscription. */
@@ -565,7 +567,12 @@ export const SHORT_ROW = 8;
  * for a service that takes pql, is known only after it was decided whether the request is held, and follows from
  * the text and the service's schema: it tells no more apart.)
  */
-export const sameAs = (request: { content_type: string; body: string }): string => `${request.content_type}\n${request.body}`;
+type SubscriptionKey = {content_type:string; body:Uint8Array};
+export const sameAs = (request: SubscriptionKey): SubscriptionKey => request;
+// There are at most SHORT_ROW entries. Avoid stringifying or hashing the
+// query. Its packed body is an immutable subarray of the received message.
+const includesSubscription = (list: SubscriptionKey[], key: SubscriptionKey) =>
+    list.some(q=>q.content_type===key.content_type && q.body.length===key.body.length && q.body.every((v,i)=>v===key.body[i]));
 /**
  * WHY a page is told "not live" while a subscription of its app's is held (`saysHeld`), in the words a page puts
  * after its own ("What is shown is not being kept current: ...").
@@ -611,7 +618,16 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
  * read public keys (`app_pub`, `app_xpub`), and what `key_ask`, `key_answer_open`, `dismiss`, `dismiss_to`,
  * `wake_at` do, which sign nothing and tell nobody.
  */
-type Open = { channel: Channel; id: number; live?: true; reads?: true };
+type Open = { channel: Channel; id: number; live?: true; reads?: true; packed?: true };
+
+// Only an own-page channel may use the direct binary ABI. A background
+// callback is entered by the host itself and never selected by page bytes.
+const peerMethods = new Set(["peer_pending", "peer_next", "peer_receive", "peer_delivered", "peer_chunk"]);
+const ownPage = (channel: Channel) => channel.page === true && !isTerminal(channel);
+// A view into a broker buffer must never expose unrelated bytes to an app.
+const pageBytes = (bytes: Uint8Array) =>
+    bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes);
+
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
 /** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it, and when it is over. */
@@ -742,7 +758,7 @@ export class ClientHost {
      * (each a request the plugin let go of as soon as it was answered: `letGo`, `sameAs`). `short`: how many of the
      * row were answered and let go of at once (`SHORT_ROW`).
      */
-    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string> }>();
+    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: SubscriptionKey[] }>();
     /**
      * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
      * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
@@ -1009,14 +1025,34 @@ export class ClientHost {
         channel.send({ kind: "go", app: hop.app, path: `/approve.html?${new URLSearchParams({ request: hop.request, user: this.deps.user })}` });
     }
 
-    /**
-     * A page calls its own app's plugin. Answered by a `reply` with `id`. `beside`: the call's BYTE VALUES, as the
-     * page gave them (common-lib messaging, THE BYTE VALUES OF A CALL AND OF ITS RESULT): they are passed to the
-     * broker as bytes, and the reply's come back beside its JSON. Without: the call and its reply are JSON alone.
-     * `reads`: THE CALL ONLY READS, by the frame's word (`Open.reads`): kept with the open call.
+    /** Return only the schema installed by this channel's running plugin.
+     * Keep the host's copy intact when the reply buffer transfers to the page.
      */
-    call(channel: Channel, id: number, method: string, args: string, beside?: Beside, reads?: true) {
-        if (typeof args !== "string") {
+    schema(channel: Channel, id: number) {
+        const fail = (message: string) =>
+            channel.send({ kind: "reply", id, ok: false, source: "host", code: "unavailable", message });
+        if (!ownPage(channel) || !this.channels.has(channel)) return fail("Expected an attached app page");
+        channel.packed = true;
+        void this.pluginFor(channel).then((there) => {
+            if (this.ended || !this.channels.has(channel)) return;
+            const apart = this.apart.get(channel);
+            if (apart !== undefined) return fail(apart);
+            const schema = there && this.schemas.get(channel.app);
+            if (!schema) return fail("No running client plugin schema");
+            channel.send({ kind: "reply", id, ok: true, json: "", packed: schema.slice() });
+        }, (error) => fail(String(error)));
+    }
+
+    /** A page calls its own plugin. Binary PSSZ carries every argument
+     * in one packet. Legacy calls may still have separate byte values.
+     * The frame's read-only restriction travels with either kind of call.
+     */
+    call(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside, reads?: true) {
+        if (peerMethods.has(method) || method === "shared_changed" ||
+            (typeof args !== "string" && (
+                !ownPage(channel) || !this.channels.has(channel) || beside !== undefined ||
+                !(args instanceof Uint8Array) || !(args.buffer instanceof ArrayBuffer) || args.byteLength > CALL_BYTES_MAX
+            ))) {
             return channel.send({ kind: "reply", id, ok: false, source: "host", code: "bad-arguments", message: "expected page arguments" });
         }
         this.invoke(channel, id, method, args, beside, reads);
@@ -1030,7 +1066,7 @@ export class ClientHost {
                 !this.deps.user ||
                 !(args instanceof Uint8Array) ||
                 args.length > 2097152 ||
-                !["peer_pending", "peer_next", "peer_receive", "peer_delivered", "peer_chunk"].includes(method)
+                !peerMethods.has(method)
             )
                 return reject(Error("Invalid background operation"));
             const timer = setTimeout(() => reject(Error("Background operation timed out")), 15000);
@@ -1044,11 +1080,11 @@ export class ClientHost {
                     reject(Error(payload.ok ? "Missing peer response" : payload.message));
                 },
             };
-            this.invoke(channel, 0, method, args, undefined, true);
+            this.invoke(channel, 0, method, args, undefined, true, "peer");
         });
     }
 
-    private invoke(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside, reads?: true) {
+    private invoke(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside, reads?: true, internal?: "peer" | "shared") {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
@@ -1065,23 +1101,27 @@ export class ClientHost {
                     // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
                     const broker = this.broker!;
                     const now = this.deps.now();
+                    const packed = typeof args !== "string" && !internal;
+                    if (packed && !this.channels.has(channel)) return;
                     const outcome =
                         typeof args !== "string"
-                            ? method === "shared_changed"
+                            ? internal === "shared"
                                 ? broker.sharedChanged(channel.app, args, now)
-                                : broker.peerCall(channel.app, method, args, now)
+                                : internal === "peer"
+                                  ? broker.peerCall(channel.app, method, args, now)
+                                  : broker.pageCall(channel.app, method, args, now, isDocked(channel))
                             : beside
                               ? broker.callBeside(channel.app, method, args, beside, isDocked(channel), now)
                               : isDocked(channel)
                                 ? broker.callShown(channel.app, method, args, now)
                                 : broker.call(channel.app, method, args, now);
                     if (outcome.error !== null) {
-                    const none = /no method|has no method|unknown method/i.test(outcome.error);
-                    fail(none ? "no-method" : "bad-arguments", outcome.error);
-                } else {
-                    this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}) });
-                    this.underWay.add(outcome.request);
-                }
+                        const none = /no method|has no method|unknown method/i.test(outcome.error);
+                        fail(none ? "no-method" : "bad-arguments", outcome.error);
+                    } else {
+                        this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}), ...(packed ? { packed: true as const } : {}) });
+                        this.underWay.add(outcome.request);
+                    }
                     this.process(outcome);
                 },
                 (e) => fail("unavailable", String((e as Error)?.message ?? e)),
@@ -1304,7 +1344,7 @@ export class ClientHost {
             for (let offset = 0; offset < changed.length; offset += 64) {
                 await new Promise<void>((done) => {
                     const channel: Channel = { app, send: () => done() };
-                    this.invoke(channel, 0, "shared_changed", tableWire.changed.encode({ table, keys: changed.slice(offset, offset + 64) }), undefined, true);
+                    this.invoke(channel, 0, "shared_changed", tableWire.changed.encode({ table, keys: changed.slice(offset, offset + 64) }), undefined, true, "shared");
                 });
             }
         }
@@ -1759,9 +1799,11 @@ export class ClientHost {
                 } else if (message.method === "error") {
                     let text: string;
                     try {
-                        text = message.json ? String(JSON.parse(message.json)) : "plugin refresh failed";
+                        text = message.packed ? utf8.decode(message.packed)
+                            : asked.packed ? "Missing packed error"
+                            : message.json ? String(JSON.parse(message.json)) : "plugin refresh failed";
                     } catch {
-                        text = message.json;
+                        text = asked.packed ? "Invalid packed error" : message.json;
                     }
                     const timeout = text === "timeout" || text.startsWith("unknown-outcome");
                     // ANOTHER APP'S `needs-user` ended this call, and this host saw that app's plugin ask for its
@@ -1783,7 +1825,13 @@ export class ClientHost {
                 } else {
                     this.refused.delete(message.inReplyTo);
                     if (message.packed) {
-                        asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: "", packed: message.packed });
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: "", packed: pageBytes(message.packed) });
+                        told();
+                        continue;
+                    }
+                    if (asked.packed) {
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable", message: "Missing packed reply" });
+                        told();
                         continue;
                     }
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
@@ -1820,9 +1868,26 @@ export class ClientHost {
             } else {
                 // (A page set apart is not this instance's, and is sent nothing of it: `apart`. Asked again when the
                 // names are there, since a page may be set apart while they are looked up.)
-                const pages = [...this.channels].filter((channel) => channel.app === app && !this.apart.has(channel));
+                const eligible = [...this.channels].filter((channel) => channel.app === app && !this.apart.has(channel));
+                const pages = eligible.filter((channel) => !channel.packed);
+                if (message.packed) {
+                    const packed = pageBytes(message.packed);
+                    for (const page of eligible) {
+                        if (page.packed && ownPage(page))
+                            page.send({ kind: "event", session: this.deps.session, name: message.method, json: "", packed, ...eventBlock(this.floors.get(page)) });
+                    }
+                }
                 if (!pages.length) continue;
-                const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf(pages)) ?? message.json;
+                let legacy = message.json;
+                if (message.packed) {
+                    try {
+                        legacy = this.broker!.eventJson(app, message.method, message.packed);
+                    } catch {
+                        this.deps.log(app + ": cannot display event to legacy clients");
+                        continue;
+                    }
+                }
+                const body = this.deps.pql?.displayAccounts(app, legacy, this.floorOf(pages)) ?? legacy;
                 const epoch = this.epoch;
                 const send = (json: string) => {
                     if (epoch !== this.epoch) return;
@@ -1860,13 +1925,17 @@ export class ClientHost {
     // without a turn in between, each further one waits for a turn.
     private burst = 0;
     private burstReset: unknown;
+    private readonly serviceCalls = new Map<number,string>();
     private answer(id: number, method: "ok" | "next" | "error", body: string | Uint8Array) {
+        const service = this.serviceCalls.has(id);
+        if (method !== "next") this.serviceCalls.delete(id);
         const give = () => {
             if (this.ended) return;
             // (A subscription that was held and passed on is answered now, or failed: `saysHeld`, when this turn is over.)
             this.passedOn.delete(id);
             this.process(typeof body === "string"
                 ? this.broker!.hostReply(id, method, body, this.deps.now())
+                : service ? this.broker!.serviceReply(id, method === "error", body, this.deps.now())
                 : this.broker!.tableReply(id, method === "error", body, this.deps.now()));
         };
         if (this.burstReset === undefined)
@@ -1878,10 +1947,18 @@ export class ClientHost {
         else give();
     }
     private reply(id: number, method: "ok" | "next", value: unknown) {
+        const kind=this.serviceCalls.get(id);
+        if (kind) {
+            let body:Uint8Array;
+            try { body=serviceResult(kind,value); }
+            catch { return this.fail(id,"Invalid packed service reply"); }
+            this.answer(id,method,body);
+            return;
+        }
         this.answer(id, method, JSON.stringify(value));
     }
     private fail(id: number, text: string) {
-        this.answer(id, "error", JSON.stringify(text));
+        this.answer(id, "error", this.serviceCalls.has(id) ? utf8.encode(text) : JSON.stringify(text));
     }
 
     // ---------------------------------------------- the host's services
@@ -1936,6 +2013,7 @@ export class ClientHost {
         // here, before the arguments are looked at. (Looked at after them it was never heard: a subscription a
         // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
         if (call.method === "cancelled") {
+            this.serviceCalls.delete(id);
             // (One that is HELD was not asked for, and now never is: `due`. One that was passed on and is not answered
             // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.)
             this.held.delete(id);
@@ -1950,6 +2028,8 @@ export class ClientHost {
         }
         // A MODULE WHOSE APP HAS NO CLIENT PLUGIN ANY MORE (`gone`; the broker cannot end it): it is given nothing here.
         const gone = call.from !== "host" && this.files.get(call.app)?.runs === false;
+        const serviceRequest = isServiceMethod(call.method);
+        if(serviceRequest && !call.notification) this.serviceCalls.set(id,call.method);
         if (isTableMethod(call.method)) {
             const fail = (text: string) => {
                 if (!call.notification) this.answer(id, "error", tableWire.error.encode(text));
@@ -1967,7 +2047,7 @@ export class ClientHost {
         if (call.method === "key_checkers") return this.keyCheckers(call);
         let args: any;
         try {
-            args = JSON.parse(call.json);
+            args = serviceRequest ? serviceArgs(call.method,call.packed) : JSON.parse(call.json);
         } catch {
             return call.notification || this.fail(id, failure("host", `${call.method}: unreadable arguments`));
         }
@@ -1983,12 +2063,12 @@ export class ClientHost {
             // floor: a client reads its own writes), and says its block.
             // (the floor of the page views it is for: `readFor`, floor.ts.)
             case "query":
-                return void settle(this.readFor(call, args.request, 0).then((answer) => toHex(answer.body)));
+                return void settle(this.readFor(call, args.request, 0).then((answer) => answer.body));
             case "read":
-                return void settle(this.readFor(call, args.request, 0).then(stampedJson));
+                return void settle(this.readFor(call, args.request, 0).then(stampedResult));
             case "read_at":
                 // Of block `at_least` or later: an event of that block, or the plugin's own write in it.
-                return void settle(this.readFor(call, args.request, blockNumber(Number(args.at_least))).then(stampedJson));
+                return void settle(this.readFor(call, args.request, blockNumber(Number(args.at_least))).then(stampedResult));
             case "subscribe":
                 return this.subscribe(call, args.request);
             case "submit": {
@@ -2006,12 +2086,8 @@ export class ClientHost {
                 if (typeof background === "string") return this.fail(id, notInBackground(background));
                 const channel = background ? background.page : asked;
                 if (typeof channel === "string") return this.fail(id, failure("host", channel));
-                // The broker's own record: its bytes are hex text or a list of numbers.
-                const actions = (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) => ({
-                    service: a.service,
-                    method: a.method,
-                    data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
-                }));
+                // Each action body is the authenticated service's PSSZ arguments.
+                const actions = args.actions as { service:string; method:string; data:Uint8Array }[];
                 // HOW MANY ACTIONS THE BROKER HANDED OVER, before this host adds its own (the publication suffix, below).
                 // The host adds AFTER them and nowhere else, so place i of the broker's list is place i of the transaction
                 // that is pushed: the places the broker names (`Submit.own`) need no shifting (./answers.ts `ownAnswers`).
@@ -2020,7 +2096,7 @@ export class ClientHost {
                 let evidence: Evidence[] | undefined;
                 if (args.evidence !== undefined && args.evidence !== null) {
                     const bytes = (b: unknown) =>
-                        typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined;
+                        b instanceof Uint8Array ? b : undefined;
                     // Who attached each piece (`Submit.evidence_by`, the broker's word): as long as the evidence.
                     const by: unknown[] | undefined = Array.isArray(args.evidence_by) ? args.evidence_by : undefined;
                     const read =
@@ -2134,7 +2210,7 @@ export class ClientHost {
                             // (A reply that names no block gave its own stamp: the node's head was there.)
                             if (!number) this.saw(from);
                             // WHAT THE SUBMITTING PLUGIN'S OWN ACTIONS ANSWERED (`Applied.answers`): the entries at the places
-                            // the BROKER says that plugin added (`Submit.own`), in the order it added them, as hex text. Every
+                            // the BROKER says that plugin added (`Submit.own`), in the order it added them. Every
                             // one of them or none: a broker that does not say, a reply that did not, a list that is
                             // not the pushed transaction's, a place outside what the broker handed. Nothing of an action
                             // another app's plugin added, nor of one this host or the broker added, is in it.
@@ -2142,7 +2218,7 @@ export class ClientHost {
                             // `Applied { id, block, answers }`: the block is published; its number is what `submit` hands on (the reply's block id is not carried here).
                             // `answers` is LEFT OUT where none are handed (the broker reads a member that is not there as none):
                             // the answer to a broker that does not say `own` is what it was before the member existed.
-                            return { id, block: number ? { number, id: "" } : null, ...(own ? { answers: own.map(toHex) } : {}) };
+                            return { id, block: number ? { number, id: "" } : null, ...(own ? { answers: own } : {}) };
                         }),
                 );
             }
@@ -2443,8 +2519,10 @@ export class ClientHost {
                     // (`process` drops a plugin's event of a `host:` name), and NOT `present`:
                     // a page that navigated on it would let another app steer the user's view.
                     const hint: RequestWaiting = { route: String(args.route), request: String(args.request), asker: String(args.asker), origin: call.origin };
-                    for (const channel of pages)
-                        channel.send({ kind: "event", session: this.deps.session, name: REQUEST_WAITING, json: JSON.stringify(hint) });
+                    for (const channel of pages) {
+                        const data = channel.packed ? { json: "", packed: waitingEvent.encodeChecked(hint) } : { json: JSON.stringify(hint) };
+                        channel.send({ kind: "event", session: this.deps.session, name: REQUEST_WAITING, ...data });
+                    }
                     return (
                         call.notification ||
                         this.fail(id, failure("host", `${call.app}'s page is not brought to the front from a page of ${call.origin}: the request waits in ${call.app}`))
@@ -3085,7 +3163,7 @@ export class ClientHost {
             throw error;
         }
     }
-    private readFor(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
+    private readFor(call: { app: string; root: number }, request: { content_type: string; body: Uint8Array }, explicit: number): Promise<Stamped> {
         return this.counted(call.app, () => this.readNow(call, request, explicit));
     }
     /**
@@ -3114,8 +3192,8 @@ export class ClientHost {
             (e) => this.fail(call.id, String((e as Error)?.message ?? e)),
         );
     }
-    private async readNow(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
-        const body = fromHex(request.body);
+    private async readNow(call: { app: string; root: number }, request: { content_type: string; body: Uint8Array }, explicit: number): Promise<Stamped> {
+        const body = request.body;
         const epoch = this.epoch;
         const pages = this.pagesFor(call.app, call.root);
         const held = this.floorOf(pages);
@@ -3216,10 +3294,10 @@ export class ClientHost {
     // answers on this subscription stay ordered. Never stall another app or
     // deliver to a replacement subscription if this one has ended.
     // `time`: the block's, seconds since 1970; none where the host does not know it.
-    private next(number: number, sub: Sub, block: number, time: number | null, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
+    private next(number: number, sub: Sub, block: number, time: number | null, answer: Uint8Array | Promise<Uint8Array> | null, events: readonly Uint8Array[]) {
         const send = (bytes: Uint8Array | null) => {
             if (this.subs.get(number) === sub)
-                this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events, time });
+                this.reply(sub.call, "next", { block, answer: bytes, events, time });
         };
         if (!sub.pending && !(answer instanceof Promise)) return send(answer);
         const failed = () => {
@@ -3364,7 +3442,7 @@ export class ClientHost {
                     if (bodies.length > 0) this.raise(this.channels, block);
                     // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
                     if (!tellsOf(sub, block, bodies.length)) return;
-                    this.next(number, sub, block, time, null, bodies.map(toHex));
+                    this.next(number, sub, block, time, null, bodies);
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself),
                 // and what each app's file was known to be of, and what was told of its site, were of that branch.
@@ -3415,12 +3493,12 @@ export class ClientHost {
         const before = this.failedSubs.get(sub.app);
         const short = (before?.short ?? 0) + 1;
         const all = short >= SHORT_ROW || (before !== undefined && !before.passed && before.same === undefined);
-        const grows = before === undefined || before.same === undefined || before.same.has(sub.request);
+        const grows = before === undefined || before.same === undefined || includesSubscription(before.same, sub.request);
         this.failedSubs.set(sub.app, {
             count: (before?.count ?? 0) + (grows ? 1 : 0),
             at: this.deps.now(),
             short,
-            ...(all ? {} : { same: new Set(before?.same).add(sub.request) }),
+            ...(all ? {} : { same: [...(before?.same ?? []), sub.request] }),
         });
     }
 
@@ -3469,9 +3547,9 @@ export class ClientHost {
      * pql.ts `ask`, a request in every turn, as fast as the browser could turn), and one that is answered and let go
      * of at once (`letGo`). Each is failed, its plugin subscribes again at once, and that one is held: one turn.
      */
-    private due(call: HostCall, request: string, pass: () => void) {
+    private due(call: HostCall, request: SubscriptionKey, pass: () => void) {
         const failed = this.failedSubs.get(call.app);
-        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) {
+        if (failed && !failed.passed && (failed.same === undefined || includesSubscription(failed.same, request))) {
             this.held.set(call.id, { app: call.app, pass });
             this.saysHeld();
         } else pass();
@@ -3500,14 +3578,14 @@ export class ClientHost {
         this.saysHeld();
     }
 
-    private subscribe(call: HostCall, request: { content_type: string; body: string }) {
+    private subscribe(call: HostCall, request: SubscriptionKey) {
         const sub = ++this.nextSub;
         if (request.content_type === HEAD) {
             // The chain's head, which is on the socket for everybody:
             // nothing is asked of the node for it.
             this.events().start();
-            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head, request: "" });
-            return this.reply(call.id, "next", { block: this.head, answer: "", events: [], time: this.headTime });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head, request });
+            return this.reply(call.id, "next", { block: this.head, answer: new Uint8Array(), events: [], time: this.headTime });
         }
         const asks = sameAs(request);
         if (!this.deps.user) {
@@ -3525,7 +3603,7 @@ export class ClientHost {
         const to = request.content_type === GRAPHQL ? undefined : door(request.content_type);
         if (request.content_type !== GRAPHQL && to?.method !== "POST")
             return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type}`));
-        let query: string | Uint8Array = to ? fromHex(request.body) : new TextDecoder().decode(fromHex(request.body));
+        let query: string | Uint8Array = to ? request.body : new TextDecoder().decode(request.body);
         let queryDoor = to ? { target: to.path, contentType: to.contentType ?? PQL } : undefined;
         // GraphQL text for a service that takes pql is compiled here, as for a read (pql.ts): the
         // compiled query goes to `/pql`, and its answer is read back into a GraphQL answer when it comes.
@@ -3559,7 +3637,7 @@ export class ClientHost {
         start();
     }
 
-    private subscribeWith(call: HostCall, sub: number, asks: string, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
+    private subscribeWith(call: HostCall, sub: number, asks: SubscriptionKey, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
         // Remembered for the next time this app's plugin is started (see `plugin`).
         if (this.deps.user && !this.subscribers.has(call.app)) {
             this.subscribers.add(call.app);

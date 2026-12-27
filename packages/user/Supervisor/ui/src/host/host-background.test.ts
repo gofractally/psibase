@@ -6,6 +6,7 @@
 //
 // No broker runs here: the host is handed the broker's host calls as records, and what it would answer is recorded.
 // Nothing waits on a clock: the clock and the timers are the test's own, and every wait is for the thing itself.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import { REASON_MAX, TIMER_MAX_MS, WORDS_MAX, notInBackground } from "./background";
@@ -68,12 +69,12 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         open: Map<number, { channel: Channel; id: number }>;
         channels: Set<Channel>;
         hostCall(call: HostCall): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
         process(outcome: Outcome): void;
         pendingKeys: unknown;
     };
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    inner.answer = (id, method, body) => {
+        const answer = { method, value: unpackAnswer(inner, id, method, body) as unknown };
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
@@ -102,7 +103,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     /** A host call as the broker stamps one that `ex`'s plugin makes of its own accord (no page's call at its root). */
     const call = (method: string, args: unknown = {}, change: Partial<HostCall> = {}) => {
         const id = ++last;
-        inner.hostCall({ id, from: "ex", app: "ex", origin: "ex", root: 0, own: false, method, json: JSON.stringify(args), notification: false, confirm: false, ...change });
+        inner.hostCall({ id, from: "ex", app: "ex", origin: "ex", root: 0, own: false, method, ...frame(method,args), notification: false, confirm: false, ...change });
         return id;
     };
     /** The same, made inside the call `root` that `channel`'s page made of its own app's plugin. */

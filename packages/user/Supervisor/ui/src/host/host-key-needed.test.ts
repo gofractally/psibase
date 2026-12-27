@@ -17,6 +17,7 @@
 //
 // No broker runs here: the host is handed the broker's host calls and outcomes as records. (The stand-in is the one of
 // the host's test of what a page is told when it must sign in again, and of host-background.test.ts.)
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import { memoryBackground } from "./background-store";
@@ -75,13 +76,13 @@ const made = () => {
         open: Map<number, { channel: Channel; id: number; live?: true }>;
         channels: Set<Channel>;
         hostCall(call: HostCall): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
         process(outcome: Outcome): void;
         gone(app: string, asOf: number): void;
         pendingKeys: unknown;
     };
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    inner.answer = (id, method, body) => {
+        const answer = { method, value: unpackAnswer(inner, id, method, body) as unknown };
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
@@ -99,14 +100,14 @@ const made = () => {
         if (inner.open.get(root)?.channel !== channel) inner.open.set(root, { channel, id: root });
         const id = 100 + root;
         const args = { actions: [{ service: channel.app, method, data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: channel.app, app: channel.app, origin: channel.app, root, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false } as unknown as HostCall);
+        inner.hostCall({ id, from: channel.app, app: channel.app, origin: channel.app, root, own: true, method: "submit", ...frame("submit",args), notification: false, confirm: false } as unknown as HostCall);
         return answerTo(id);
     };
     /** `app`'s plugin sends a transaction of its own accord (no page's call at its root), as the broker stamps a `submit_under`. */
     const submitInBackground = (app: string) => {
         const id = 900;
         const args = { actions: [{ service: app, method: "cancel", data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], fuel: 0, permission: "cancel order 7 at its time" } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", ...frame("submit",args), notification: false, confirm: false, under: app, joined: [], fuel: 0, permission: "cancel order 7 at its time" } as unknown as HostCall);
         return answerTo(id);
     };
     /** The plugin ends the page's call `root`: with a failure's `text` (what the broker hands out when a plugin fails a request), or with `ok`. */

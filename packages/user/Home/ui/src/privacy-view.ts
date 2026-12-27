@@ -43,11 +43,11 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
         sheet = dlg;
         return dlg;
     };
-    const ask = ({ app, user, reason, signal }: { app: string; user: string; reason: string; signal: AbortSignal }) => {
+    const ask = ({ app, user, reason, signal, retain }: { app: string; user: string; reason: string; signal: AbortSignal; retain?: boolean }) => {
         if (sheet || signal.aborted) return Promise.resolve("ask" as const);
         return new Promise<Decision>((resolve) => {
             const cancel = () => dialog.close("ask");
-            const title = "Allow background access?";
+            const title = retain ? "Keep this app running while Home is open?" : "Allow background access?";
             const dialog = popup(title, () => {
                 signal.removeEventListener("abort", cancel);
                 const answer = dialog.returnValue;
@@ -59,9 +59,11 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
             const later = button("Not now", cancel);
             later.autofocus = true;
             dialog.append(nameOf(app), el("h2", {}, title),
-                el("p", {}, "While Home is open, this app can exchange data in the background as ", acct(user), " on this device."),
+                el("p", {}, retain
+                    ? "Home will open this app in the background on this device. It can keep running and exchange data as "
+                    : "While Home is open, this app can exchange data in the background on this device as ", acct(user), "."),
                 el("blockquote", { dir: "auto" }, reason),
-                el("p", { class: "fine" }, "This may use data and storage. It doesn’t allow transactions, microphone or camera access."),
+                el("p", { class: "fine" }, "This may use battery, data and storage. It grants no new permissions for transactions, microphone or camera access."),
                 el("p", { class: "fine" }, "Change your choice in Home → Settings → Apps. If you choose Don’t allow, this app can’t ask again."),
                 el("div", { class: "pp-actions" }, allow, later, button("Don’t allow", () => dialog.close("denied"))));
             dialog.showModal();
@@ -241,6 +243,12 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
                 return [
                     toggle("Background access for " + name, on, () => save(rules => grant(rules, name, !on)),
                         nameOf(name), el("small", { class: "pp-reason", dir: "auto" }, entry.reason)),
+                    ...(on && entry.retain !== undefined ? [
+                        toggle("Keep " + name + " running while Home is open", entry.retain, () => save(rules => {
+                            const app = rules.apps.get(name);
+                            if (app?.decision === "allowed" && app.retain !== undefined) app.retain = !entry.retain;
+                        }), el("span", {}, "Keep ", deps.appName(name), " running while Home is open")),
+                    ] : []),
                     toggle("Notifications for " + name, entry.notify, () => save(rules => {
                         const app = rules.apps.get(name);
                         if (app) app.notify = !entry.notify;
@@ -268,9 +276,9 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
             notice = undefined;
             result = undefined;
         },
-        announce(app: string, from: string, kind: "message" | "read" | "online" | "away" | "hidden") {
-            if (kind === "message" || kind === "read") {
-                const line = el("span", {}, el("strong", {}, deps.appName(app)), kind === "message" ? " · New message from " : " · Read by ", acct(from));
+        announce(app: string, from: string, kind: "mention" | "message" | "read" | "online" | "away" | "hidden") {
+            if (kind === "mention" || kind === "message" || kind === "read") {
+                const line = el("span", {}, el("strong", {}, deps.appName(app)), kind === "message" ? " · New message from " : kind === "mention" ? " · Mention from " : " · Read by ", acct(from));
                 showNotice(line, app);
             } else result?.(app, from, kind);
         },

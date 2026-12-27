@@ -5,11 +5,12 @@
 // own last applied transaction (the floor), a receipt names its block, and
 // a service the host does not have is refused in the one form a plugin
 // recognises. The rules are those of rust/clpsi/src/driver.rs.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
 import { ASK_AGAIN as READ_AGAIN } from "./floor";
-import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD, toHex } from "./host";
+import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -20,7 +21,7 @@ const ID = "ab".repeat(32);
 const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) => {
     const reads: string[] = [];
     const waits: number[] = [];
-    const replies: { id: number; method: string; json: string }[] = [];
+    const replies: { id: number; method: string; value: any }[] = [];
     let next = 0;
     /** The node's head as `headStamp` answers it, turn by turn (the last one again), and what was asked and sent. */
     const extra = { heads: [0] as number[], stamps: 0, submits: 0 };
@@ -47,24 +48,24 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     const inner = host as unknown as {
         open: Map<number, { channel: Channel; id: number }>;
         hostCall(call: HostCall): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
     };
-    inner.answer = (id, method, json) => void replies.push({ id, method, json });
+    inner.answer = (id, method, body) => void replies.push({ id, method, value: unpackAnswer(inner, id, method, body) });
     let last = 100;
     const call = (method: string, args: unknown, from = { app: "tokens", origin: "tokens", root: 7 }) => {
         const id = ++last;
-        inner.hostCall({ id, from: from.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...from } as HostCall);
+        inner.hostCall({ id, from: from.app, notification: false, confirm: false, method, ...frame(method,args), ...from } as HostCall);
         return id;
     };
     const answerTo = async (id: number) => {
         for (let i = 0; i < 200 && !replies.some((a) => a.id === id); ++i) await turns();
         const found = replies.find((a) => a.id === id)!;
-        return { method: found.method, value: JSON.parse(found.json) };
+        return { method: found.method, value: found.value };
     };
     const page = (app: string, root: number) => inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
     return { call, answerTo, reads, waits, page, extra, host };
 };
-const request = { content_type: "application/graphql", body: toHex(text("{ balances }")) };
+const request = { content_type: "application/graphql", body: text("{ balances }") };
 /** The pauses before asking again: a read's (floor.ts) and the head's before a write (host.ts). */
 const waitsToAskAgain = (waits: number[]) => waits.filter((ms) => ms === READ_AGAIN.ms || ms === ASK_AGAIN.ms).length;
 
@@ -72,16 +73,16 @@ describe("a plugin's read says its block", () => {
     it("`read`: the answer's bytes with the block and its id, as the node stamped them", async () => {
         const h = made([{ body: text("answer"), block: 41, id: ID }]);
         const got = await h.answerTo(h.call("read", { request }));
-        expect(got).toEqual({ method: "ok", value: { body: toHex(text("answer")), block: { number: 41, id: ID } } });
+        expect(got).toEqual({ method: "ok", value: { body: text("answer"), block: { number: 41, id: ID } } });
         expect(h.reads).toEqual(["tokens application/graphql { balances }"]);
     });
     it("`read` of a node that says no block: the bytes, and no block (never block 0)", async () => {
         const h = made([{ body: text("answer"), block: 0 }]);
-        expect((await h.answerTo(h.call("read", { request }))).value).toEqual({ body: toHex(text("answer")), block: null });
+        expect((await h.answerTo(h.call("read", { request }))).value).toEqual({ body: text("answer"), block: null });
     });
     it("`query` is the same read, answered with the bytes alone", async () => {
         const h = made([{ body: text("answer"), block: 41, id: ID }]);
-        expect(await h.answerTo(h.call("query", { request }))).toEqual({ method: "ok", value: toHex(text("answer")) });
+        expect(await h.answerTo(h.call("query", { request }))).toEqual({ method: "ok", value: text("answer") });
     });
     it("a read the node refuses fails with the node's reason", async () => {
         const refused = new ClientHost({
@@ -94,11 +95,11 @@ describe("a plugin's read says its block", () => {
             clearTimeout: () => undefined,
             log: () => undefined,
         } as unknown as HostDeps);
-        const replies: { method: string; json: string }[] = [];
-        (refused as unknown as { answer(id: number, method: string, json: string): void }).answer = (_id, method, json) => void replies.push({ method, json });
-        (refused as unknown as { hostCall(call: HostCall): void }).hostCall({ id: 1, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: false, confirm: false, method: "read", json: JSON.stringify({ request }) } as HostCall);
+        const replies: { method: string; value: unknown }[] = [];
+        (refused as unknown as { answer(id: number, method: string, body: string | Uint8Array): void }).answer = (id, method, body) => void replies.push({ method, value: unpackAnswer(refused, id, method, body) });
+        (refused as unknown as { hostCall(call: HostCall): void }).hostCall({ id: 1, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: false, confirm: false, method: "read", ...frame("read", { request }) } as HostCall);
         await turns();
-        expect(replies).toEqual([{ method: "error", json: JSON.stringify("refused: the node refused the query (400): bad") }]);
+        expect(replies).toEqual([{ method: "error", value: "refused: the node refused the query (400): bad" }]);
     });
 });
 
@@ -117,14 +118,14 @@ describe("`read_at`: a read of a block or later", () => {
             { body: text("new"), block: 51, id: ID },
         ]);
         const got = await h.answerTo(h.call("read_at", { request, at_least: 50 }));
-        expect(got.value).toEqual({ body: toHex(text("new")), block: { number: 51, id: ID } });
+        expect(got.value).toEqual({ body: text("new"), block: { number: 51, id: ID } });
         expect(h.reads).toHaveLength(3);
         expect(waitsToAskAgain(h.waits)).toBe(2);
     });
     it("is BOUNDED: after the last asking the answer is given as it is, and its stamp says it is earlier", async () => {
         const h = made([{ body: text("old"), block: 48, id: ID }]);
         const got = await h.answerTo(h.call("read_at", { request, at_least: 50 }));
-        expect(got).toEqual({ method: "ok", value: { body: toHex(text("old")), block: { number: 48, id: ID } } });
+        expect(got).toEqual({ method: "ok", value: { body: text("old"), block: { number: 48, id: ID } } });
         expect(h.reads).toHaveLength(1 + READ_AGAIN.times);
         expect(waitsToAskAgain(h.waits)).toBe(READ_AGAIN.times);
     });
@@ -163,7 +164,7 @@ describe("the session's floor: nothing is read below the block of its own last a
             await h.answerTo(send(h));
             const got = await h.answerTo(h.call(method, args));
             expect(h.reads, method).toHaveLength(3);
-            expect(method === "query" ? got.value : got.value.body, method).toBe(toHex(text("after")));
+            expect(method === "query" ? got.value : got.value.body, method).toEqual(text("after"));
         }
     });
     it("a receipt that names no block but says where to read from (the node named none: the reply's stamp): no block in the receipt, and reads are not below that block", async () => {
@@ -283,7 +284,7 @@ describe("a host told the block of the user's transaction of a moment ago (a fra
             const got = await h.answerTo(h.call(method, args));
             expect(h.reads, method).toHaveLength(3);
             expect(waitsToAskAgain(h.waits), method).toBe(2);
-            expect(method === "query" ? got.value : got.value.body, method).toBe(toHex(text("what was saved")));
+            expect(method === "query" ? got.value : got.value.body, method).toEqual(text("what was saved"));
         }
     });
     it("holds nothing once the node is there: a read at that block or later is answered at once, and so is every read after it", async () => {

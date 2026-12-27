@@ -3,6 +3,7 @@
 // The keys that wait to be published ride the person's next transaction, as actions added after what the plugins
 // built. While this host's plugins are TOLD a role (`deps.told`) the transaction is wrapped and sent AS THE ROLE:
 // the person's key actions must not be in it, and they must still be due for the person's next own transaction.
+import { frame } from "./service-fixture";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall } from "./broker";
@@ -34,7 +35,7 @@ const made = (told: string | undefined) => {
         pendingKeys: unknown;
         reachedFloor(): Promise<void>;
         hostCall(call: HostCall): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
         fail(id: number, failure: unknown): void;
     };
     inner.answer = () => undefined;
@@ -57,7 +58,7 @@ const made = (told: string | undefined) => {
     inner.open.set(7, { channel, id: 1 });
     let last = 100;
     const submit = async () => {
-        inner.hostCall({ id: ++last, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions: [{ service: "shop", method: "act", data: "00" }] }), from: "shop", app: "shop", origin: "shop", root: 7, fuel: 0 } as unknown as HostCall);
+        inner.hostCall({ id: ++last, notification: false, confirm: false, method: "submit", ...frame("submit", { actions: [{ service: "shop", method: "act", data: "00" }] }), from: "shop", app: "shop", origin: "shop", root: 7, fuel: 0 } as unknown as HostCall);
         await turns();
     };
     return { sent, due, submit, host };

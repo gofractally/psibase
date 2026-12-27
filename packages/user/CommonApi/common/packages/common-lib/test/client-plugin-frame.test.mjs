@@ -25,6 +25,10 @@ register(
         const RPC = standIn("export const siblingUrl = (_base, app) => { const at = globalThis.window.location; return at.protocol + '//' + app + '.' + at.host.slice(at.host.indexOf('.') + 1); };");
         export async function resolve(specifier, context, next) {
             const from = context.parentURL ?? "";
+            if (from.includes("/external/psio/js/src/") && specifier.endsWith(".js"))
+                return next(specifier.slice(0, -3) + ".ts", context);
+            if (specifier.includes("external/psio/js/src/") && !specifier.endsWith(".ts"))
+                return next(specifier + ".ts", context);
             if (from.includes("/src/client-plugin.ts")) {
                 if (specifier === "./supervisor") return { url: OLDER, shortCircuit: true };
                 if (specifier === "./rpc") return { url: RPC, shortCircuit: true };
@@ -36,7 +40,7 @@ register(
         // (client-plugin.ts declares an error's members in its constructor's parameters: more than Node takes out by
         // itself, so that one file is handed to Node's own transform.)
         export async function load(url, context, next) {
-            if (!url.includes("/src/client-plugin.ts")) return next(url, context);
+            if (!url.includes("/src/client-plugin.ts") && !url.includes("/external/psio/js/src/")) return next(url, context);
             return { format: "module", shortCircuit: true, source: stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" }) };
         }
     `)}`,
@@ -263,4 +267,157 @@ timed("at its own address, a page that uses only its client plugin makes the hos
     p.hostReady();
     await settle();
     assert.deepEqual([requests(p.made[0].posted), p.supervisor.preloads], [[["open", SUPERVISOR]], 0], "the channel is opened to it once it said it is ready, and the older supervisor is not asked for");
+});
+
+// One transport through the real CommonApi page module and the same psio
+// implementation the page bundles. The fixture is a binary plugin schema.
+const { PsszSchema } = await import("../../../../../../../external/psio/js/src/pssz.ts");
+const { buildClientPluginMessage, isClientPluginRequest } = await import("../src/messaging/client-plugin.ts");
+const fixture = () => {
+    const U8 = {Int: {bits: 8, isSigned: false}};
+    const bytes = {Custom: {id: "hex", type: {List: U8}}};
+    const number = {Int: {bits: 64, isSigned: false}};
+    const text = {Custom: {id: "utf8", type: {List: U8}}};
+    const {ir} = new PsszSchema({
+        File: {Object: {data: bytes, id: number}},
+        RequestWaiting: {Object: {route: text, request: text, asker: text, origin: text}},
+    });
+    const type = {value: {type: "Type", value: {type: "File"}}};
+    const fx = {name: "put", params: [{name: "file", type, attributes: []}], result: type, attributes: []};
+    const schema = new PsszSchema({...ir, interfaces: [
+        {name: "files", type_names: [], funcs: [fx, {name: "stop", params: [], result: null, attributes: []}], attributes: []},
+        {name: "files.events", type_names: [], funcs: [{...fx, result: null}], attributes: []},
+    ]});
+    return {schema, method: schema.interface("files").method("put")};
+};
+async function typedPage() {
+    const p = await page({ above: [DOCK] });
+    const plugin = p.clientPlugin({transport: "pssz"});
+    await settle();
+    p.greet({...CARRIES, carries: [...CARRIES.carries, "packed"]});
+    await settle();
+    const messages = () => p.told.map(([message]) => message).filter(m => m.type === CLIENT_PLUGIN_REQUEST);
+    const channel = messages()[0].channel;
+    const send = payload => window.fire("message", {origin: DOCK, source: window.parent, data: buildClientPluginMessage(channel, payload)});
+    const reply = (id, packed) => send({kind: "reply", id, ok: true, json: "", packed});
+    const state = (session, user) => send({kind: "state", state: {status: "live", reason: "", user, session, service: "files"}});
+    return {plugin, messages, send, reply, state};
+}
+
+timed("packed calls share one schema, snapshot arguments, carry exact PSSZ and never parse or stringify JSON", async () => {
+    const {schema, method} = fixture();
+    const {plugin, messages, send, reply, state} = await typedPage();
+    state(4, "alice");
+    const seen = [];
+    plugin.on("put", (args, of) => seen.push([args, of]));
+    const bytes = Uint8Array.of(255, 2), id = "18446744073709551615";
+    const original = {data: bytes.slice(), id: BigInt(id)};
+    const result = method.resultToPsszChecked(original);
+    const saved = {parse: JSON.parse, stringify: JSON.stringify};
+    let writes, replies;
+    try {
+        JSON.parse = JSON.stringify = () => { throw Error("Unexpected text conversion"); };
+        const first = plugin.call("put", {file: {data: bytes, id}});
+        bytes.fill(0);
+        const second = plugin.callAs("alice", "put", {file: {data: "ff02", id}});
+        await settle();
+        const [, request] = messages();
+        reply(request.id, schema.encode());
+        await settle();
+        writes = messages();
+        reply(writes[3].id, result);
+        reply(writes[2].id, result);
+        replies = await Promise.all([first, second]);
+        const packed = schema.interface("files.events").method("put").args.encodeChecked({file: original});
+        send({kind: "event", name: "put", session: 3, block: 9, json: "", packed});
+        send({kind: "event", name: "put", session: 4, block: 10, json: "", packed});
+    } finally {
+        Object.assign(JSON, saved);
+    }
+    assert.deepEqual(writes.map(m => m.action), ["open", "schema", "call", "call"]);
+    assert.equal(writes[0].packed, true);
+    assert.equal(writes[3].as, "alice");
+    for (const request of writes.slice(2)) {
+        assert.ok(isClientPluginRequest(request));
+        assert.ok(!("beside" in request));
+        assert.deepEqual(request.args, method.args.encodeChecked({file: original}));
+        assert.equal(isClientPluginRequest({...request, beside: {marker: "0".repeat(32), bytes: []}}), false);
+    }
+    assert.deepEqual(replies, [{data: original.data, id}, {data: "ff02", id}]);
+    assert.deepEqual(seen, [[{file: {data: "ff02", id}}, {block: 10}]]);
+});
+
+timed("a packed host event arriving before the first call waits for the channel schema", async () => {
+    const {schema} = fixture();
+    const {plugin, messages, state, send, reply} = await typedPage();
+    const seen = [];
+    const name = "host:request-waiting";
+    plugin.on(name, (args, of) => seen.push([args, of]));
+    state(1, "alice");
+    const event = {route: "inbox", request: "first", asker: "bob", origin: DOCK};
+    const packed = schema.type("RequestWaiting").encodeChecked(event);
+    send({kind: "event", name, session: 1, block: 7, packed, json: ""});
+    await settle();
+    assert.deepEqual(messages().map(m => m.action), ["open", "schema"]);
+    assert.deepEqual(seen, []);
+    reply(messages().at(-1).id, schema.encode());
+    await settle();
+    assert.deepEqual(seen, [[event, {block: 7}]]);
+});
+
+timed("packed calls accept no JSON reply and refuse bad inputs locally", async () => {
+    const {schema} = fixture();
+    const {plugin, messages, reply, send} = await typedPage();
+    const first = plugin.call("stop");
+    await settle();
+    reply(messages().at(-1).id, schema.encode());
+    await settle();
+    send({kind: "reply", id: messages().at(-1).id, ok: true, json: "null"});
+    await assert.rejects(first, {code: "unavailable"});
+    const count = messages().length;
+    for (const args of [{}, {file: {data: "0", id: 12}}, {file: {data: "cc", id: -1}}, {file: {data: "01", id: 1, extra: true}}]) {
+        await assert.rejects(plugin.call("put", args), {code: "bad-arguments"});
+    }
+    await assert.rejects(plugin.call("absent"), {code: "bad-arguments"});
+    assert.equal(messages().length, count);
+    const second = plugin.call("stop");
+    reply(messages().at(-1).id, new Uint8Array());
+    assert.equal(await second, null);
+    const third = plugin.attempt("stop");
+    reply(messages().at(-1).id, Uint8Array.of(0));
+    assert.equal((await third).error.code, "unavailable");
+});
+
+timed("packed requests cannot cross accounts during schema fetch or reuse a previous session's schema", async () => {
+    const {schema} = fixture();
+    const {plugin, messages, reply, state} = await typedPage();
+    state(4, "alice");
+    const old = plugin.call("stop");
+    await settle();
+    const stale = messages().at(-1);
+    state(5, "bob");
+    reply(stale.id, schema.encode());
+    await assert.rejects(old, {code: "session-ended"});
+    const current = plugin.call("stop");
+    await settle();
+    reply(messages().at(-1).id, schema.encode());
+    await settle();
+    assert.deepEqual(messages().map(m => m.action), ["open", "schema", "schema", "call"]);
+    state(6, "bob");
+    await assert.rejects(current, {code: "session-ended"});
+    const next = plugin.call("stop");
+    await settle();
+    assert.equal(messages().at(-1).action, "schema");
+    reply(messages().at(-1).id, Uint8Array.of(1, 2, 3));
+    await assert.rejects(next, {code: "unavailable"});
+});
+
+timed("packed mode does not fall back to text when the dock lacks the capability", async () => {
+    const p = await page({above: [DOCK]});
+    const plugin = p.clientPlugin({transport: "pssz"});
+    const call = plugin.call("stop");
+    await settle();
+    p.greet(CARRIES);
+    await assert.rejects(call, {code: "unavailable"});
+    assert.deepEqual(requests(p.told), []);
 });

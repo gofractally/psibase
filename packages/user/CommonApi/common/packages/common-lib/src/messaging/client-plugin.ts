@@ -125,7 +125,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed", "packed"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 /**
@@ -273,6 +273,8 @@ export type ClientPluginRequest = {
      */
     | {
           action: "open";
+          /** Ask the host to send events as PSSZ from the first attachment. */
+          packed?: true;
           view?: string;
           /**
            * THE DOCK ONLY (gofractally/psibase#2444): this channel is for the network's TERMINAL PAGE, which the
@@ -286,6 +288,9 @@ export type ClientPluginRequest = {
     /** The terminal page asks for its channel's app's terminal view and plugin schema (`view-module`), or which of `apps` have a view (`views`). */
     | { action: "view-module"; id: number }
     | { action: "views"; id: number; apps: string[] }
+    /** Own-channel calls and events use the running plugin’s binary schema. */
+    | { action: "schema"; id: number }
+    | { action: "call"; id: number; method: string; args: Uint8Array; as?: string; beside?: never }
     | { action: "call"; id: number; method: string; args: string; as?: string; beside?: Beside }
     /**
      * THE DOCK ONLY (gofractally/psibase#2444): the page it put on top for `app`'s request `request`, at the
@@ -360,7 +365,7 @@ export type ClientPluginRequest = {
 export type ClientPluginPayload =
     | { kind: "state"; state: ClientPluginState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with `beside`. */
-    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside }
+    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside; packed?: Uint8Array }
     | {
           kind: "reply";
           id: number;
@@ -381,7 +386,7 @@ export type ClientPluginPayload =
     /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
     | { kind: "go"; to: string }
     /** `block`: where the host says it, the block the event is of: a read made because of it is of that block or after. */
-    | { kind: "event"; session: number; name: string; json: string; block?: number }
+    | { kind: "event"; session: number; name: string; json: string; packed?: Uint8Array; block?: number }
     | {
           kind: "present";
           session: number;
@@ -442,7 +447,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     !!data &&
     data.type === CLIENT_PLUGIN_REQUEST &&
     typeof data.channel === "string" &&
-    ((data.action === "open" && (data.view === undefined || typeof data.view === "string") && (data.terminal === undefined || typeof data.terminal === "boolean")) ||
+    ((data.action === "open" && (data.packed === undefined || data.packed === true) && (data.view === undefined || typeof data.view === "string") && (data.terminal === undefined || typeof data.terminal === "boolean")) ||
         data.action === "close" ||
         (data.action === "view-module" && typeof data.id === "number") ||
         (data.action === "views" && typeof data.id === "number" && Array.isArray(data.apps) && data.apps.every((a: unknown) => typeof a === "string")) ||
@@ -472,11 +477,12 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "live" && typeof data.id === "number" && isBytes(data.query, LIVE_QUERY_MAX_BYTES)) ||
         (data.action === "live-stop" && typeof data.id === "number") ||
+        (data.action === "schema" && typeof data.id === "number" && data.view === undefined && data.app === undefined && data.args === undefined && data.beside === undefined) ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&
-            typeof data.args === "string" &&
-            (data.beside === undefined || isBeside(data.beside)) &&
+            ((typeof data.args === "string" && (data.beside === undefined || isBeside(data.beside))) ||
+                (isBytes(data.args, CALL_BYTES_MAX) && data.beside === undefined)) &&
             (data.as === undefined || typeof data.as === "string")));
 
 export const isClientPluginMessage = (data: any): data is ClientPluginMessage =>

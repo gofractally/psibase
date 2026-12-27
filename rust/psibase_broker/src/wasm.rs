@@ -119,18 +119,22 @@
 //! `outside` is what goes to a page: a reply
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
+//! `page_call(app,method,body,shown,now)` and `listen_packed(app)` keep
+//! typed page replies, errors and events at `packed`, with `json` empty.
+//! `event_json(app,method,body)` explicitly projects one legacy event.
 //! Envelopes between modules are packed (pssz) and pass through untouched;
 //! table calls carry PSSZ arguments at `table` (ptr, len) with empty `json`.
+//! query/read/read_at/subscribe/submit use `packed`, with typed `service_reply` only.
 //! The host copies the arguments before the next call into this module.
 //!
 //! A plugin another plugin addresses must have been added before: loading
 //! is the host's and is not synchronous in a browser. One that was not is
 //! answered "no client plugin"; the host may add it and the caller retry.
 
-use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
+use crate::broker::{Broker, HostCall, ModuleIo, Outside, SUBMIT};
 use crate::live::{LiveCalls, LiveViewOut};
-use crate::reflect::{quoted, Reflect};
-use crate::table_wire;
+use crate::reflect::{peer_callback, quoted, Reflect, MAX_PAGE_BYTES};
+use crate::{service_wire, table_wire};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psibase_client_plugin::live::LivePsszAccessors;
@@ -200,6 +204,9 @@ struct State {
     /// (`call_beside`).
     beside: HashSet<u64>,
     packed: HashSet<u64>,
+    /// Kept apart from peer callbacks, whose authority and bounds differ.
+    page_calls: HashSet<u64>,
+    packed_events: HashSet<String>,
 }
 
 #[derive(Default, PsszPack)]
@@ -225,6 +232,7 @@ struct HostCallOut {
     fuel: u32,
     /// `submit` only: the words a `submit_under` was sent under (`Broker::permission_of`); none for any other.
     permission: Option<String>,
+    packed: Option<BytesAt>,
 }
 
 #[derive(Default, PsszPack)]
@@ -315,20 +323,13 @@ fn give(outcome: &Outcome) -> u64 {
 impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
         let mut table = None;
+        let mut packed = None;
         let json = if table_wire::is_table(&call.method) {
-            table = table_wire::request(&call.method, call.body).map(|bytes| {
-                let at = BytesAt {
-                    ptr: bytes.as_ptr() as u32,
-                    len: bytes.len() as u32,
-                };
-                ANSWERS.with(|kept| kept.borrow_mut().push(bytes));
-                at
-            });
+            table = table_wire::request(&call.method, call.body).map(keep_body);
             Ok(String::new())
-        } else if call.method == SUBMIT {
-            psio::from_pssz::<Submit>(&call.body)
-                .map(|s| psio::to_json(&s))
-                .map_err(|e| e.to_string())
+        } else if service_wire::is_service(&call.method) {
+            packed = service_wire::request(&call.method, call.body).map(keep_body);
+            Ok(String::new())
         } else if call.method == crate::broker::LOAD_FUEL
             || call.method == crate::broker::VERIFIERS
             || (call.method == crate::broker::LOAD_PLUGIN
@@ -352,7 +353,9 @@ impl State {
                 .request_json(&call.method, &call.body)
                 .map_err(|e| format!("{e:#}"))
         };
-        if !call.notification {
+        if call.method == crate::broker::CANCELLED {
+            self.host_calls.remove(&call.id);
+        } else if !call.notification {
             self.host_calls.insert(call.id, call.method.clone());
         }
         let permission = (call.method == SUBMIT)
@@ -382,6 +385,7 @@ impl State {
                 .collect(),
             fuel: call.fuel,
             permission,
+            packed,
         }
     }
 
@@ -441,6 +445,41 @@ impl State {
                     };
                 }
                 let asked = asked.flatten();
+                if self.page_calls.contains(&id) {
+                    let mut method = message.method;
+                    let mut body = message.body;
+                    let valid = match method.as_str() {
+                        ERROR => {
+                            body.len() <= MAX_PAGE_BYTES && psio::from_pssz::<String>(&body).is_ok()
+                        }
+                        "ok" | NEXT => asked.as_ref().is_some_and(|(app, method)| {
+                            self.plugins
+                                .get(app)
+                                .is_some_and(|p| p.check_page_result(method, &body).is_ok())
+                        }),
+                        _ => false,
+                    };
+                    if !valid {
+                        if method == NEXT {
+                            self.broker.cancel_as(&message.to, id);
+                            self.calls.remove(&id);
+                            self.broker.forget_shown(id);
+                        }
+                        method = ERROR.to_string();
+                        body = psio::to_pssz(&"invalid packed page reply".to_string());
+                    }
+                    if method != NEXT {
+                        self.page_calls.remove(&id);
+                    }
+                    return OutsideOut {
+                        to: message.to,
+                        from: message.from,
+                        in_reply_to: Some(id),
+                        method,
+                        packed: Some(keep_body(body)),
+                        ..OutsideOut::default()
+                    };
+                }
                 if self.packed.remove(&id) && message.method != ERROR {
                     let mut result = OutsideOut {
                         to: message.to,
@@ -551,6 +590,27 @@ impl State {
                 break;
             }
             for message in said {
+                if message.in_reply_to.is_none() {
+                    let app = psibase_client_plugin::envelope::app_of(&message.to);
+                    if self.packed_events.contains(app) {
+                        if self.plugins.get(app).is_some_and(|p| {
+                            p.check_page_event(&message.method, &message.body).is_ok()
+                        }) {
+                            outcome.outside.push(OutsideOut {
+                                to: message.to,
+                                from: message.from,
+                                method: message.method,
+                                packed: Some(keep_body(message.body)),
+                                ..OutsideOut::default()
+                            });
+                        } else {
+                            self.broker
+                                .log
+                                .push(format!("{app}: dropped invalid page event"));
+                        }
+                        continue;
+                    }
+                }
                 let out = self.outside(message);
                 outcome.outside.push(out);
             }
@@ -619,6 +679,8 @@ pub unsafe extern "C" fn start(
             live: LiveCalls::default(),
             beside: HashSet::new(),
             packed: HashSet::new(),
+            page_calls: HashSet::new(),
+            packed_events: HashSet::new(),
         })
     });
 }
@@ -828,6 +890,7 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
             state.broker.cancel_as(&view_address(&app), request);
             state.calls.remove(&request);
             state.beside.remove(&request);
+            state.page_calls.remove(&request);
             state.broker.forget_shown(request);
         }
         state.settle(now, Outcome::default())
@@ -976,11 +1039,110 @@ fn request(
     })
 }
 
-fn peer_callback(method: &str) -> bool {
-    matches!(
-        method,
-        "peer_pending" | "peer_next" | "peer_receive" | "peer_delivered" | "peer_chunk"
-    )
+/// A packed request is still a call by the app's own view. The page cannot
+/// set an origin, a target address, an authority, or a host envelope.
+#[no_mangle]
+pub unsafe extern "C" fn page_call(
+    app: *mut u8,
+    app_len: usize,
+    method: *mut u8,
+    method_len: usize,
+    ptr: *mut u8,
+    len: usize,
+    shown: u32,
+    now: u64,
+) -> u64 {
+    let app = String::from_utf8(Vec::from_raw_parts(app, app_len, app_len.max(1)));
+    let method = String::from_utf8(Vec::from_raw_parts(method, method_len, method_len.max(1)));
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    with(|state| {
+        let fail = |msg: String| {
+            give(&Outcome {
+                error: Some(msg),
+                ..Outcome::default()
+            })
+        };
+        let (Ok(app), Ok(method)) = (app, method) else {
+            return fail("invalid page address".into());
+        };
+        if !crate::broker::valid_app(&app) {
+            return fail("invalid page app".into());
+        }
+        let Some(plugin) = state.plugins.get(&app) else {
+            return fail(format!("{app} has no client plugin here"));
+        };
+        if let Err(e) = plugin.check_page_request(&method, &body) {
+            return fail(format!("{e:#}"));
+        }
+        state.broker.set_now(now);
+        let request = state
+            .broker
+            .request_as(&view_address(&app), &app, &method, body);
+        if shown != 0 {
+            state.broker.show_others_for(request);
+        }
+        state.calls.insert(request, Some((app, method)));
+        state.page_calls.insert(request);
+        state.settle(
+            now,
+            Outcome {
+                request,
+                ..Outcome::default()
+            },
+        )
+    })
+}
+
+fn keep_body(body: Vec<u8>) -> BytesAt {
+    let span = BytesAt {
+        ptr: body.as_ptr() as u32,
+        len: body.len() as u32,
+    };
+    ANSWERS.with(|kept| kept.borrow_mut().push(body));
+    span
+}
+
+/// Opt-in so older hosts using listen() keep their existing representation.
+#[no_mangle]
+pub unsafe extern "C" fn listen_packed(app: *mut u8, app_len: usize) {
+    let Ok(app) = String::from_utf8(Vec::from_raw_parts(app, app_len, app_len.max(1))) else {
+        return;
+    };
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.listen(&app);
+            state.packed_events.insert(app);
+        }
+    })
+}
+
+/// Only for a legacy page subscribed to this event. Returns a borrowed
+/// UTF-8 range in OUT, never a host request and never re-enters a plugin.
+#[no_mangle]
+pub unsafe extern "C" fn event_json(
+    app: *mut u8,
+    app_len: usize,
+    method: *mut u8,
+    method_len: usize,
+    ptr: *mut u8,
+    len: usize,
+) -> u64 {
+    let app = String::from_utf8(Vec::from_raw_parts(app, app_len, app_len.max(1)));
+    let method = String::from_utf8(Vec::from_raw_parts(method, method_len, method_len.max(1)));
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    let json = STATE
+        .with(|state| {
+            let state = state.borrow();
+            let plugin = state.as_ref()?.plugins.get(app.as_ref().ok()?)?;
+            (len <= MAX_PAGE_BYTES)
+                .then(|| plugin.event_args_json(method.as_deref().unwrap_or(""), &body))
+        })
+        .unwrap_or_else(|| "null".to_owned());
+    OUT.with(|out| {
+        *out.borrow_mut() = json.into_bytes();
+        let out = out.borrow();
+        ((out.as_ptr() as u64) << 32) | out.len() as u64
+    })
 }
 
 /// Only the trusted host can dispatch an authenticated peer callback.
@@ -1077,7 +1239,25 @@ pub unsafe extern "C" fn shared_changed(
     })
 }
 
-/// The reply belongs to a pending table operation, never a presentation or transaction.
+/// A service reply can answer only its matching outstanding method. A
+/// malformed answer consumes the request once and fails it closed.
+#[no_mangle]
+pub unsafe extern "C" fn service_reply(
+    id: u64,
+    failed: u32,
+    ptr: *mut u8,
+    len: usize,
+    now: u64,
+) -> u64 {
+    binary_reply(
+        id,
+        failed,
+        Vec::from_raw_parts(ptr, len, len.max(1)),
+        now,
+        false,
+    )
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn table_reply(
     id: u64,
@@ -1086,27 +1266,51 @@ pub unsafe extern "C" fn table_reply(
     len: usize,
     now: u64,
 ) -> u64 {
-    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    binary_reply(
+        id,
+        failed,
+        Vec::from_raw_parts(ptr, len, len.max(1)),
+        now,
+        true,
+    )
+}
+
+fn binary_reply(id: u64, failed: u32, body: Vec<u8>, now: u64, table: bool) -> u64 {
     with(|state| {
-        if let Some(method) = state
-            .host_calls
-            .get(&id)
-            .filter(|m| table_wire::is_table(m))
-            .cloned()
-        {
-            state.host_calls.remove(&id);
+        let (kind, belongs, validate): (
+            &str,
+            fn(&str) -> bool,
+            fn(&str, Vec<u8>) -> Option<Vec<u8>>,
+        ) = if table {
+            ("table", table_wire::is_table, table_wire::reply)
+        } else {
+            ("service", service_wire::is_service, service_wire::reply)
+        };
+        if let Some(method) = state.host_calls.get(&id).filter(|m| belongs(m)).cloned() {
+            // Each successful update keeps its subscription open. Errors,
+            // malformed results and cancellation all consume it exactly once.
+            let streaming = method == "subscribe" && failed == 0;
+            if !streaming {
+                state.host_calls.remove(&id);
+            }
             if failed != 0 {
                 if psio::validate_pssz::<String>(&body).is_ok() {
                     state.broker.host_reply(id, ERROR, body);
                 } else {
-                    state.broker.host_fail(id, "invalid table error");
+                    state.broker.host_fail(id, &format!("invalid {kind} error"));
                 }
-            } else if let Some(reply) = table_wire::reply(&method, body) {
+            } else if let Some(reply) = validate(&method, body) {
+                let answer = if streaming {
+                    psibase_client_plugin::envelope::NEXT
+                } else {
+                    psibase_client_plugin::envelope::OK
+                };
+                state.broker.host_reply(id, answer, reply);
+            } else {
+                state.host_calls.remove(&id);
                 state
                     .broker
-                    .host_reply(id, psibase_client_plugin::envelope::OK, reply);
-            } else {
-                state.broker.host_fail(id, "invalid table result");
+                    .host_fail(id, &format!("invalid {kind} result"));
             }
         }
         state.settle(now, Outcome::default())
@@ -1127,7 +1331,7 @@ pub unsafe extern "C" fn host_reply(
         let Some(asked) = state.host_calls.get(&id).cloned() else {
             return state.settle(now, Outcome::default());
         };
-        if table_wire::is_table(&asked) {
+        if table_wire::is_table(&asked) || service_wire::is_service(&asked) {
             return state.settle(now, Outcome::default());
         }
         if method != psibase_client_plugin::envelope::NEXT {
@@ -1155,12 +1359,6 @@ pub unsafe extern "C" fn host_reply(
             state.broker.host_fail(id, &why);
             return state.settle(now, Outcome::default());
         }
-        // `submit` is the broker's word for the plugin's `submit` or `tx_submit`: both give `Applied`.
-        let asked = if asked == SUBMIT {
-            "tx_submit".to_string()
-        } else {
-            asked
-        };
         match state.host.result_body(&asked, &json) {
             Ok(body) => {
                 state.broker.host_reply(id, &method, body);

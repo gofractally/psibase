@@ -6,6 +6,7 @@
 // with the floor, the answer's bytes as they are and the block they are of;
 // and on the event socket for a subscription. The rules are those of
 // rust/clpsi (node.rs `read`, driver.rs `subscription`).
+import { frame, unpackAnswer } from "./service-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
@@ -108,7 +109,7 @@ describe("a pql query over HTTP (deps.ts)", () => {
 /** A host whose node answers every read with `answer`, and whose event socket keeps what it is sent. */
 const made = (answer: Stamped) => {
     const reads: { app: string; contentType: string; body: Uint8Array }[] = [];
-    const replies: { id: number; method: string; json: string }[] = [];
+    const replies: { id: number; method: string; value: any }[] = [];
     const sockets: { onopen: ((e: unknown) => void) | null; sent: any[] }[] = [];
     const host = new ClientHost({
         user: "alice",
@@ -134,18 +135,18 @@ const made = (answer: Stamped) => {
         clearTimeout: () => undefined,
         log: () => undefined,
     } as unknown as HostDeps);
-    const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-    inner.answer = (id, method, json) => void replies.push({ id, method, json });
+    const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
+    inner.answer = (id, method, body) => void replies.push({ id, method, value: unpackAnswer(inner, id, method, body) });
     let last = 100;
     const call = (method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method, ...frame(method,args) } as unknown as HostCall);
         return id;
     };
     const answerTo = async (id: number) => {
         for (let i = 0; i < 200 && !replies.some((a) => a.id === id); ++i) await turns();
         const found = replies.find((a) => a.id === id)!;
-        return { method: found.method, value: JSON.parse(found.json) };
+        return { method: found.method, value: found.value };
     };
     return { call, answerTo, reads, sockets, replies };
 };
@@ -155,8 +156,8 @@ describe("a plugin's pql query through the host (host.ts)", () => {
 
     it("`read`: the request's bytes go to the plugin's own service as pql, and the answer's bytes come back with their block", async () => {
         const h = made({ body: new Uint8Array([0, 9, 8]), block: 41, id: ID });
-        expect(await h.answerTo(h.call("read", { request }))).toEqual({ method: "ok", value: { body: "000908", block: { number: 41, id: ID } } });
-        expect(await h.answerTo(h.call("read_at", { request, at_least: 40 }))).toEqual({ method: "ok", value: { body: "000908", block: { number: 41, id: ID } } });
+        expect(await h.answerTo(h.call("read", { request }))).toEqual({ method: "ok", value: { body: Uint8Array.of(0, 9, 8), block: { number: 41, id: ID } } });
+        expect(await h.answerTo(h.call("read_at", { request, at_least: 40 }))).toEqual({ method: "ok", value: { body: Uint8Array.of(0, 9, 8), block: { number: 41, id: ID } } });
         expect(h.reads).toEqual([
             { app: "forum", contentType: PQL, body: compiled },
             { app: "forum", contentType: PQL, body: compiled },
@@ -164,7 +165,7 @@ describe("a plugin's pql query through the host (host.ts)", () => {
     });
     it("`query` of the schema: the schema's bytes", async () => {
         const h = made({ body: new Uint8Array([7, 7]), block: 41, id: ID });
-        expect(await h.answerTo(h.call("query", { request: { content_type: PQL_SCHEMA, body: "" } }))).toEqual({ method: "ok", value: "0707" });
+        expect(await h.answerTo(h.call("query", { request: { content_type: PQL_SCHEMA, body: "" } }))).toEqual({ method: "ok", value: Uint8Array.of(7, 7) });
         expect(h.reads).toEqual([{ app: "forum", contentType: PQL_SCHEMA, body: new Uint8Array() }]);
     });
     it("`subscribe`: the socket is asked for the service's `/pql` with the request's bytes; text is asked as it always was", async () => {

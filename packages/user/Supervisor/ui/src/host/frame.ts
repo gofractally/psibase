@@ -49,7 +49,6 @@ import {
     type ClientPluginRequest,
     isClientPluginRequest,
 } from "@psibase/common-lib/messaging";
-import { transferOfBeside } from "./beside";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
@@ -75,7 +74,7 @@ import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
 import type { Channel, Payload, SubmitRequest } from "./host";
-import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
+import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost, transferOfPayload } from "./remote";
 import { HOST_IDENTITY_KEY, eraseHostKept } from "./storage-keys";
 import { type DockEraseRequest, dockEraseMessage, dockErasing, isDockEraseRequest } from "./erase-dock";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
@@ -748,7 +747,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 },
                 event.origin,
                 // (A live query's answer is bytes: handed over to the page's window, not copied. A reply's byte values as well.)
-                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : payload.kind === "reply" && payload.ok ? transferOfBeside(payload.beside) : [],
+                transferOfPayload(payload),
             );
         };
         if (request.action === "open") {
@@ -769,7 +768,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 key,
                 // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
                 // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), send: post },
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), ...(isPage && request.packed === true ? { packed: true as const } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -1011,6 +1010,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const found = user && legacy.preferences ? await legacy.preferences(user, tokenOf(page.origin, user)).catch(() => undefined) : undefined;
             if (page.closed || page.user !== user) return;
             return post(found ? { kind: "user-preferences", id: request.id, ok: true, preferences: found } : { kind: "user-preferences", id: request.id, ok: false });
+        }
+        if (request.action === "schema") {
+            // The window and origin above identify the plugin. A page has
+            // no authority to name a different app or supply its own schema.
+            if (page.host && page.channel.page === true) page.host.schema(page.channel, request.id);
+            else post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "No running app page" });
+            return;
         }
         if (request.action === "live") {
             // A LIVE QUERY ON THE PAGE'S OWN APP'S PLUGIN: which app is this frame's word (the channel it made from

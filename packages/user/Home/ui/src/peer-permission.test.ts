@@ -3,12 +3,15 @@ import { peerPermission } from "./peer-permission";
 import { defaults, type Decision, type Privacy } from "./peer-privacy";
 
 function fixture() {
-    const state = { user: "alice", front: true, apps: ["mail", "chat"], asked: 0, settings: 0, decision: "allowed" as Decision, ads: [] as string[][], flushes: [] as string[][] };
+    const state = { user: "alice", front: true, present: true, defer: false, notices: [] as string[][], apps: ["mail", "chat"], asked: 0, settings: 0, decision: "allowed" as Decision, ads: [] as string[][], flushes: [] as string[][] };
     const ledger = new Map<string, Privacy>();
     const control = peerPermission({
         user: () => state.user,
         apps: () => state.apps,
+        present: () => state.present,
         front: () => state.front,
+        hidden: () => state.present && !state.front,
+        mention: (app, account) => state.notices.push([app, account]),
         contact: async who => who === "bob",
         ask: async () => { state.asked++; return state.decision; },
         settings: () => { state.settings++; },
@@ -20,7 +23,7 @@ function fixture() {
             const rules = ledger.get(key) ?? defaults();
             ledger.set(key, rules);
             queueMicrotask(() => changed(rules));
-            return { close() {}, refresh() {}, edit: async (change) => { change(rules); changed(rules); } };
+            return { close() {}, refresh() {}, edit: async (change) => { if (state.defer) await Promise.resolve(); change(rules); changed(rules); } };
         },
     });
     const send = (op: string, fields: object = {}, app = "mail") => new Promise<object>((resolve) =>
@@ -185,5 +188,99 @@ describe("live listener permissions", () => {
         state.apps = [];
         expect((await live("bob")).receive).toBe(false);
         expect(control.approved()).toEqual([]);
+    });
+});
+
+describe("approved background pages", () => {
+    const open = async () => {
+        const held = fixture();
+        held.control.change("test");
+        await Promise.resolve();
+        return held;
+    };
+    it("requires fresh consent to keep a page running after a plugin-only approval", async () => {
+        const { control, state, send } = await open();
+        expect(await send("request", { retain: "yes" })).toMatchObject({ status: "unavailable", retained: false });
+        expect(await send("request")).toMatchObject({ status: "allowed", retained: false });
+        state.front = false;
+        expect(await send("request", { retain: true })).toMatchObject({ status: "unavailable", retained: false });
+        state.front = true;
+        state.decision = "denied";
+        expect(await send("request", { retain: true })).toMatchObject({ status: "denied", retained: false });
+        expect(control.stateOf("mail")).toEqual({ status: "allowed", retained: false });
+        await send("release");
+        await send("request", { retain: true });
+        expect(state.asked).toBe(2);
+        expect(control.approved()).toEqual(["mail"]);
+    });
+    it("retains only the sender and permits a hidden release without revoking plugin access", async () => {
+        const { control, state, send } = await open();
+        expect(await send("request", { app: "chat", retain: true })).toMatchObject({ status: "allowed", retained: true });
+        expect(control.stateOf("chat")).toEqual({ status: "ask", retained: false });
+        state.front = false;
+        await send("release", { app: "mail" }, "chat");
+        expect(await send("status")).toMatchObject({ status: "allowed", retained: true });
+        expect(await send("release")).toMatchObject({ status: "allowed", retained: false });
+        expect(control.approved()).toEqual(["mail"]);
+        state.front = true;
+        expect(await send("request", { retain: true })).toMatchObject({ status: "allowed", retained: true });
+        expect(state.asked).toBe(2);
+        control.pause(true);
+        expect(control.stateOf("mail")).toEqual({ status: "unavailable", retained: false });
+    });
+    it("discards a pending release when the originating page was replaced", async () => {
+        const { control, state, send } = await open();
+        await send("request", { retain: true });
+        state.front = false;
+        state.defer = true;
+        const stale = send("release");
+        state.present = false;
+        expect(await stale).toMatchObject({ status: "unavailable" });
+        expect(control.stateOf("mail").retained).toBe(true);
+    });
+    it("notifies only about allowed accounts in a hidden, present app without reporting delivery", async () => {
+        const { control, state, send } = await open();
+        const notify = async (account = "bob") => {
+            const ack = await send("mention", { account, app: "chat", message: "private text" });
+            await Promise.resolve();
+            return ack;
+        };
+        await send("request", { retain: true });
+        const ack = await notify();
+        state.front = false;
+        expect(await notify("carol")).toEqual(ack);
+        expect(await notify("alice")).toEqual(ack);
+        expect(await notify("bogus/name")).toEqual(ack);
+        await control.edit(p => p.people.set("bob", { blocked: true, notify: true }));
+        expect(await notify()).toEqual(ack);
+        await control.edit(p => p.people.set("bob", { blocked: false, notify: false }));
+        await notify();
+        await control.edit(p => { p.people.delete("bob"); p.quiet = true; });
+        await notify();
+        await control.edit(p => { p.quiet = false; p.apps.get("mail")!.notify = false; });
+        await notify();
+        await control.edit(p => { p.apps.get("mail")!.notify = true; });
+        state.present = false;
+        await notify();
+        expect(state.notices).toEqual([]);
+        state.present = true;
+        expect(await notify()).toEqual(ack);
+        await notify();
+        expect(state.notices).toEqual([["mail", "bob"]]);
+    });
+    it("never announces from an old session or an unretained page", async () => {
+        const { state, control, send } = await open();
+        await send("request");
+        state.front = false;
+        await send("mention", { account: "bob" });
+        await Promise.resolve();
+        state.front = true;
+        await send("request", { retain: true });
+        state.front = false;
+        const pending = send("mention", { account: "bob" });
+        control.clear();
+        await pending;
+        await Promise.resolve();
+        expect(state.notices).toEqual([]);
     });
 });

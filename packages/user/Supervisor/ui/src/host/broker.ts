@@ -34,6 +34,8 @@ export type HostCall = {
     method: string;
     json: string;
     table?: Uint8Array;
+    /** Validated PSSZ arguments for query, read, read_at and submit only. */
+    packed?: Uint8Array;
     /** Nothing is to be answered. */
     notification: boolean;
     /** `submit` only: the user is asked first. */
@@ -82,7 +84,7 @@ const joined = record("JoinedOut", { service: utf8, how: utf8 });
 const hostCall = record("HostCallOut", {
     id: u64, from: utf8, app: utf8, origin: utf8, root: u64, own: bool, method: utf8, json: utf8,
     table: optional(at), notification: bool, confirm: bool, under: optional(utf8), joined: list(joined),
-    fuel: u32, permission: optional(utf8),
+    fuel: u32, permission: optional(utf8), packed: optional(at),
 });
 const outside = record("OutsideOut", {
     to: utf8,
@@ -121,6 +123,9 @@ type Exports = {
     start(user: number, userLen: number, chain: number, chainLen: number): void;
     add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
     listen(app: number, appLen: number): void;
+    listen_packed?(app: number, appLen: number): void;
+    event_json?(app: number, appLen: number, method: number, methodLen: number, ptr: number, len: number): bigint;
+    page_call?(app: number, appLen: number, method: number, methodLen: number, ptr: number, len: number, shown: number, now: bigint): bigint;
     /** (A broker built before these has neither.) */
     set_fuel_app?(app: number, appLen: number): void;
     fuel_loaded?(added: number, now: bigint): bigint;
@@ -145,6 +150,7 @@ type Exports = {
     presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
     peer_call?(app: number, appLen: number, method: number, methodLen: number, ptr: number, len: number, now: bigint): bigint;
     shared_changed(app: number, appLen: number, ptr: number, len: number, now: bigint): bigint;
+    service_reply(id: bigint, failed: number, ptr: number, len: number, now: bigint): bigint;
     table_reply(id: bigint, failed: number, ptr: number, len: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
@@ -192,7 +198,7 @@ export class Broker {
             },
         });
         const exports = (made.exports = instance.exports as unknown as Exports);
-        if (!exports.table_reply || !exports.shared_changed) throw new Error("Supervisor requires the matching binary table broker");
+        if (!exports.table_reply || !exports.shared_changed || !exports.service_reply || !exports.page_call) throw new Error("Supervisor requires the matching binary broker");
         const broker = new Broker(exports, members);
         const [u, ul] = broker.put(user);
         const [c, cl] = broker.put(chain);
@@ -224,11 +230,13 @@ export class Broker {
             request: safeNumber(result.get("request")),
             hostCalls: Array.from(result.get("hostCalls"), (call) => {
                 const table = call.get("table");
+                const packed = call.get("packed");
                 return {
                     id: safeNumber(call.get("id")), root: safeNumber(call.get("root")),
                     from: call.get("from"), app: call.get("app"), origin: call.get("origin"),
                     own: call.get("own"), method: call.get("method"), json: call.get("json"),
                     table: table ? copy(table) : undefined,
+                    ...(packed ? { packed: copy(packed) } : {}),
                     notification: call.get("notification"), confirm: call.get("confirm"), under: call.get("under"),
                     joined: Array.from(call.get("joined"), (j) => ({ service: j.get("service"), how: j.get("how") })),
                     fuel: call.get("fuel"), permission: call.get("permission"),
@@ -258,6 +266,26 @@ export class Broker {
         };
     }
 
+    /** Ordinary view authority, with schema-checked PSSZ bodies in both directions. */
+    pageCall(app: string, method: string, data: Uint8Array, now: number, shown = false): Outcome {
+        if (!this.exports.page_call) throw Error("Typed page calls need an updated broker");
+        if (!(data instanceof Uint8Array) || data.length > 8 * 1024 * 1024) throw Error("Invalid page frame or exceeds 8 MiB");
+        const [a, al] = this.put(app),
+            [m, ml] = this.put(method),
+            [b, bl] = this.put(data);
+        return this.outcome(this.exports.page_call(a, al, m, ml, b, bl, Number(shown), BigInt(Math.floor(now))));
+    }
+
+    /** Only requested for a legacy listener. Typed event delivery never projects JSON. */
+    eventJson(app: string, name: string, packed: Uint8Array): string {
+        if (!this.exports.event_json) throw Error("Typed events need an updated broker");
+        const [a, al] = this.put(app),
+            [m, ml] = this.put(name),
+            [b, bl] = this.put(packed);
+        const span = this.exports.event_json(a, al, m, ml, b, bl);
+        return new TextDecoder().decode(new Uint8Array(this.exports.memory.buffer, Number(span >> 32n), Number(span & 0xffff_ffffn)));
+    }
+
     peerCall(app: string, method: string, data: Uint8Array, now: number): Outcome {
         if (!this.exports.peer_call) throw Error("Peer callbacks need an updated broker");
         const [a, al] = this.put(app),
@@ -270,6 +298,11 @@ export class Broker {
         const [a, al] = this.put(app);
         const [p, n] = this.put(body);
         return this.outcome(this.exports.shared_changed(a, al, p, n, BigInt(Math.floor(now))));
+    }
+
+    serviceReply(id: number, failed: boolean, body: Uint8Array, now: number): Outcome {
+        const [p, n] = this.put(body);
+        return this.outcome(this.exports.service_reply(BigInt(id), Number(failed), p, n, BigInt(Math.floor(now))));
     }
 
     tableReply(id: number, failed: boolean, body: Uint8Array, now: number): Outcome {
@@ -291,7 +324,7 @@ export class Broker {
     /** A view of `app` is attached: its plugin's events come out. */
     listen(app: string) {
         const [a, al] = this.put(app);
-        this.exports.listen(a, al);
+        (this.exports.listen_packed ?? this.exports.listen)(a, al);
     }
 
     /**

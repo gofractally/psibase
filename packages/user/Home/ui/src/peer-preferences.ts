@@ -5,7 +5,7 @@ import { audiences, decisions, defaults, maxApps, maxPeople, reasonValid, type P
 
 const account = boundedUtf8(24);
 const rule = optional(bool);
-const App = record("AppAccess", { name: account, decision: u8, reason: boundedUtf8(640), notify: bool });
+const App = record("AppAccess", { name: account, decision: u8, reason: boundedUtf8(640), notify: bool, retain: rule });
 const Person = record("AccountPrivacy", { name: account, blocked: bool, receive: rule, presence: rule, receipts: rule, notify: rule });
 const Preferences = record("HomePrivacy", {
     quiet: bool, away: bool,
@@ -20,9 +20,9 @@ export function encode(p: Privacy) {
     return Preferences.encodeChecked({
         quiet: p.quiet, away: p.away,
         receive: audiences.indexOf(p.receive), presence: audiences.indexOf(p.presence), receipts: audiences.indexOf(p.receipts), notify: audiences.indexOf(p.notify),
-        apps: Array.from(p.apps, ([name, { decision, reason, notify }]) => {
+        apps: Array.from(p.apps, ([name, { decision, reason, notify, retain }]) => {
             check(appNamePattern.test(name) && reasonValid(reason));
-            return { name, decision: decisions.indexOf(decision), reason, notify };
+            return { name, decision: decisions.indexOf(decision), reason, notify, retain: retain ?? null };
         }),
         people: Array.from(p.people, ([name, person]) => {
             check(accountNamePattern.test(name));
@@ -47,7 +47,8 @@ export function decode(bytes: Uint8Array): Privacy {
         const item = apps.at(i);
         const name = item.get("name"), decision = decisions[item.get("decision")], reason = item.get("reason");
         check(appNamePattern.test(name) && !p.apps.has(name) && decision !== undefined && reasonValid(reason));
-        p.apps.set(name, { reason, decision, notify: item.get("notify") });
+        const retain = item.get("retain");
+        p.apps.set(name, { reason, decision, notify: item.get("notify"), ...(retain == null ? {} : { retain }) });
     }
     const people = view.get("people");
     for (let i = 0; i < people.length; i++) {

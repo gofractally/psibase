@@ -13,6 +13,7 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 |---|---|
 | The page: the one bar, its two panels, the stage, the approval panel, the notes | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
 | Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
+| [Background page permission and mentions](RETAINED-PAGES.md) | `ui/src/peer-permission.ts`, `ui/src/peer-retention.ts`, `ui/src/peer-preferences.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
 | The network's panel as drawn: the open apps with their closes, Home, "Get more apps", the website | `ui/src/net-panel.ts` |
 | The stars of before: the order of a home screen that was never arranged; never written | `ui/src/starred.ts` |

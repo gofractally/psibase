@@ -14,10 +14,11 @@
 //
 // AN APP THAT HAS NO CHANNEL OF ITS OWN IN THE HOST (its plugin runs because another app's plugin addressed it) has no
 // moment of its own: a moment of any page in the host is taken for it, after its own wait (host.ts `momentFor`).
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
-import { type Channel, ClientHost, type HostDeps, KEPT_MS, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, KEPT_MS } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
 
@@ -85,10 +86,10 @@ const made = (user: string) => {
     const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
     let requests = 0;
     const taken = () => ({ ...nothing, error: null, request: ++requests });
-    const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
     inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: taken, callShown: taken, live: taken, cancel: () => nothing });
-    inner.answer = (id, method, json) => {
-        const reply = { id, method, value: JSON.parse(json) };
+    inner.answer = (id, method, body) => {
+        const reply = { id, method, value: unpackAnswer(inner, id, method, body) };
         replies.push(reply);
         plugin.heard?.(reply);
     };
@@ -96,7 +97,7 @@ const made = (user: string) => {
     /** The plugin of `app` makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
     const call = (method: string, args: unknown, app = "tokens") => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method, ...frame(method, args) } as unknown as HostCall);
         return id;
     };
     /**
@@ -132,7 +133,7 @@ const made = (user: string) => {
 };
 type Made = ReturnType<typeof made>;
 
-const request = { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ wallet }")) };
+const request = { content_type: "application/graphql", body: new TextEncoder().encode("{ wallet }") };
 /** The service's refusal as a GraphQL answer: status 200. */
 const refusal = new TextEncoder().encode('{"errors":[{"message":"permission denied"}]}');
 const DAY = 24 * 60 * 60_000;

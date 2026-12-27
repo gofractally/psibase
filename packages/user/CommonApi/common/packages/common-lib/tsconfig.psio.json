@@ -1,0 +1,10 @@
+{
+  "extends": "../../../../../../external/psio/js/tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "outDir": "./node_modules/.cache/psio-types",
+    "tsBuildInfoFile": "./node_modules/.cache/psio-types/build.tsbuildinfo"
+  },
+  "include": ["../../../../../../external/psio/js/src/*.ts"]
+}

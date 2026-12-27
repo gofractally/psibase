@@ -22,11 +22,12 @@
 // `connecting` is not a `starting` for it, and the node's word that the
 // socket is subscribed is not a second `live`. (A follower that asks once
 // at each `live` asked twice at every load.)
+import { frame } from "./service-fixture";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall } from "./broker";
 import { NO_PLACE_FLOOR_MS } from "./events";
-import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 10));
@@ -113,7 +114,7 @@ const made = () => {
             notification: false,
             confirm: false,
             method: "subscribe",
-            json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(query)) } }),
+            ...frame("subscribe", { request: { content_type: "application/graphql", body: new TextEncoder().encode(query) } }),
         } as unknown as HostCall);
         await turns();
     };

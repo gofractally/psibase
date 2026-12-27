@@ -5,6 +5,7 @@
 // rust/clpsi/src/pql.rs's tests: pql-fixture.json holds its schemas, and for
 // each text the request THAT host sends and the answer it reads, so this
 // host is held to the same bytes and the same JSON.
+import { frame, unpackAnswer } from "./service-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -432,7 +433,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
     /** A host over the fixture's service, whose event socket keeps what it is sent and is told what arrives. */
     const made = (publishes: "root" | undefined, answers: Case["answeredBy"] = "root") => {
         const { pql, sent } = service(publishes, answers, "alice");
-        const replies: { id: number; method: string; json: string }[] = [];
+        const replies: { id: number; method: string; value: unknown }[] = [];
         const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; sent: any[] }[] = [];
         const arriving: unknown[] = [];
         const host = new ClientHost({
@@ -467,10 +468,10 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
             clearTimeout: () => undefined,
             log: () => undefined,
         } as unknown as HostDeps);
-        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
+        inner.answer = (id, method, body) => void replies.push({ id, method, value: unpackAnswer(inner, id, method, body) });
         const subscribe = async (query: string) => {
-            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes(query)) } }) } as unknown as HostCall);
+            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", ...frame("subscribe", { request: { content_type: GRAPHQL, body: bytes(query) } }) } as unknown as HostCall);
             for (let i = 0; i < 50 && sockets.length === 0 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 2));
             sockets[0]?.onopen!({});
             return sockets[0]?.sent.filter((m) => m.query).map((m) => m.query);
@@ -489,10 +490,10 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/x-pql" }]);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: fromHex(mine.answer) });
         // (An answer says its block and not when that was: with no head known, it has no time.)
-        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [], time: null }]]);
+        expect(h.replies.map((r) => [r.method, r.value])).toEqual([["next", { block: 44, answer: bytes('{"data":{"mine":"alice"}}'), events: [], time: null }]]);
         // Events after it are the service's own bytes, as ever, with their block's time as the node said it.
         h.arrives({ type: "events", sub: 1, block: 45, time: 1766102445, bodies: [new Uint8Array([1, 2])] });
-        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"], time: 1766102445 });
+        expect(h.replies[1].value).toEqual({ block: 45, answer: null, events: [Uint8Array.of(1, 2)], time: 1766102445 });
     });
     it("an update says its block's time where the host knows it: of the head from the block's own event, and none for a block it was told nothing else of", async () => {
         const h = made(undefined);
@@ -501,14 +502,14 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         // The head is block 44 when block 44's answer comes: the answer's update has the head's time.
         head(44);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: bytes("{}") });
-        expect(JSON.parse(h.replies[0].json)).toEqual({ block: 44, answer: toHex(bytes("{}")), events: [], time: HEAD_TIME + 44 });
+        expect(h.replies[0].value).toEqual({ block: 44, answer: bytes("{}"), events: [], time: HEAD_TIME + 44 });
         // The block moves on with nothing for this subscription: the notice has the new block's time.
         head(45);
-        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: [], time: HEAD_TIME + 45 });
+        expect(h.replies[1].value).toEqual({ block: 45, answer: null, events: [], time: HEAD_TIME + 45 });
         // An answer again, of a block that is not the head (the node answered at 46 before the host heard of
         // it): the host does not know when that was, and gives no time, not the head's.
         h.arrives({ type: "result", sub: 1, block: 46, status: 200, body: bytes("{}") });
-        expect(JSON.parse(h.replies[2].json)).toEqual({ block: 46, answer: toHex(bytes("{}")), events: [], time: null });
+        expect(h.replies[2].value).toEqual({ block: 46, answer: bytes("{}"), events: [], time: null });
     });
     it("keeps events behind an answer waiting for a tagged account name", async () => {
         const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
@@ -520,22 +521,22 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         h.arrives({ type: "events", sub: 1, block: 45, time: 1766102445, bodies: [new Uint8Array([1, 2])] });
         expect(h.replies).toHaveLength(0);
         await vi.waitFor(() => expect(h.replies).toHaveLength(2));
-        expect(h.replies.map((r) => JSON.parse(r.json))).toEqual([
-            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [], time: null },
-            { block: 45, answer: null, events: ["0102"], time: 1766102445 },
+        expect(h.replies.map((r) => r.value)).toEqual([
+            { block: 44, answer: bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}'), events: [], time: null },
+            { block: 45, answer: null, events: [Uint8Array.of(1, 2)], time: 1766102445 },
         ]);
     });
     it("for a text service: the text, to `/graphql`, as it always was", async () => {
         const h = made(undefined);
         expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/graphql", body: query }]);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: bytes('{"data":{"old":1}}') });
-        expect(JSON.parse(h.replies[0].json).answer).toBe(toHex(bytes('{"data":{"old":1}}')));
+        expect((h.replies[0].value as {answer: Uint8Array}).answer).toEqual(bytes('{"data":{"old":1}}'));
     });
     it("a service that answers it has other field definitions ends the subscription as refused, and its schema is asked for again", async () => {
         const h = made("root");
         await h.subscribe(query);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: new Uint8Array([2]) });
-        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["error", "refused: the service has other field definitions than the query was compiled for: subscribe again"]]);
+        expect(h.replies.map((r) => [r.method, r.value])).toEqual([["error", "refused: the service has other field definitions than the query was compiled for: subscribe again"]]);
         expect(h.sent).toEqual(["GET forum/pql-schema"]);
         await h.subscribe(query);
         expect(h.sent).toEqual(["GET forum/pql-schema", "GET forum/pql-schema"]);
@@ -581,7 +582,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         ]);
     };
     const made = (deps: Partial<HostDeps>) => {
-        const replies: { id: number; method: string; json: string }[] = [];
+        const replies: { id: number; method: string; value: unknown }[] = [];
         const timers: { run: () => void; after: number }[] = [];
         const clock = { now: 0 };
         const host = new ClientHost({
@@ -601,15 +602,15 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             log: () => undefined,
             ...deps,
         } as unknown as HostDeps);
-        const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+        const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, body: string | Uint8Array): void };
         // (No broker in this test: a plugin that started is listed and says nothing; a page's call is taken and not answered.)
         const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
         let requests = 0;
         inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: () => ({ ...nothing, error: null, request: ++requests }) });
         /** A PLUGIN THAT KEEPS ITS SUBSCRIPTION UP subscribes again the moment one fails: `left` times more (bounded, so that a loop shows as a count). */
         const keepsUp = { left: 0 };
-        inner.answer = (id, method, json) => {
-            replies.push({ id, method, json });
+        inner.answer = (id, method, body) => {
+            replies.push({ id, method, value: unpackAnswer(inner, id, method, body) });
             if (method !== "error" || keepsUp.left <= 0) return;
             keepsUp.left -= 1;
             call("subscribe");
@@ -617,7 +618,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         let next = 100;
         const call = (method: string) => {
             const id = ++next;
-            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false, confirm: false, method, json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
+            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false, confirm: false, method, ...frame(method, { request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
             return id;
         };
         const settle = async () => {

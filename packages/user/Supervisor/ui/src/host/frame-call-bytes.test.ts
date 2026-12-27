@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Beside } from "./beside";
 import type { Channel } from "./host";
 
-type Call = { channel: Channel; id: number; method: string; args: string; beside: Beside | undefined };
+type Call = { channel: Channel; id: number; method: string; args: string | Uint8Array; beside: Beside | undefined };
 const hosts = vi.hoisted(() => ({ made: [] as { calls: unknown[] }[] }));
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
@@ -21,8 +21,11 @@ vi.mock("./host", async (original) => ({
         }
         attach() {}
         detach() {}
-        call(channel: Channel, id: number, method: string, args: string, beside?: Beside) {
+        call(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside) {
             this.seen.calls.push({ channel, id, method, args, beside });
+        }
+        schema(channel: Channel, id: number) {
+            channel.send({ kind: "reply", id, ok: true, json: "", packed: new Uint8Array([42]) });
         }
         notBelow() {}
         end() {}
@@ -97,4 +100,28 @@ describe("the byte values of a page's call at the supervisor's frame (frame.ts)"
         await until(() => callsOf().length > before);
         expect(callsOf().at(-1)).toMatchObject({ id: 8, method: "name", args: "{}", beside: undefined });
     });
+});
+
+it("binds schema, packed calls and replies to the opening window, origin and account", async () => {
+    const page = pageWindow(), foreign = pageWindow();
+    from("reads", page.window, { action: "open", packed: true });
+    await turns();
+    from("reads", foreign.window, { action: "schema", id: 40 });
+    from("reads", page.window, { action: "schema", id: 41 });
+    from("reads", page.window, { action: "call", id: 42, method: "read", args: BYTES, as: "bob" });
+    from("reads", page.window, { action: "call", id: 43, method: "read", args: BYTES, beside: { marker: MARK, bytes: [] } });
+    from("reads", page.window, { action: "call", id: 44, method: "read", args: BYTES, app: "other" });
+    await turns();
+    const sent = callsOf().filter((call) => call.channel.app === "reads");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ id: 44, args: BYTES, channel: { app: "reads", page: true, packed: true } });
+    expect(foreign.got).toEqual([]);
+    expect(page.got.map((p) => p.message.payload)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 41, ok: true, packed: new Uint8Array([42]) }),
+        expect.objectContaining({ id: 42, ok: false, code: "another-account" }),
+    ]));
+    const bytes = BYTES.slice();
+    sent[0].channel.send({ kind: "reply", id: 44, ok: true, json: "", packed: bytes });
+    await turns();
+    expect(page.got.at(-1)?.transfer).toEqual([bytes.buffer]);
 });

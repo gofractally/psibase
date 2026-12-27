@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
+import { record, utf8 } from "../../../../../../external/psio/js/src/types";
 import { type Channel, ClientHost, type HostDeps, type Payload, REQUEST_WAITING } from "./host";
 
 const made = () => {
@@ -88,6 +89,17 @@ describe("present, for a request another app's page started", () => {
         h.call("present", ACROSS, presentation(ID), { notification: true });
         expect(h.answers).toEqual([]);
         expect(wallet.got.map((p) => p.kind === "event" && p.name)).toEqual([REQUEST_WAITING]);
+    });
+
+    it("sends only the packed host-owned hint to a typed page", () => {
+        const h = made(), wallet = h.page("tokens");
+        wallet.channel.packed = true;
+        h.call("present", ACROSS, presentation(ID), { notification: true });
+        const data = record("RequestWaiting", { route: utf8, request: utf8, asker: utf8, origin: utf8 });
+        expect(wallet.got).toEqual([{
+            kind: "event", session: 7, name: REQUEST_WAITING, json: "",
+            packed: data.encodeChecked({ route: "request", request: ID, asker: "shop", origin: "shop" }),
+        }]);
     });
 
     it("with no page of the asked app open: the same failure at once, and nobody is told anything", () => {

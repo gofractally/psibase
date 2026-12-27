@@ -7,7 +7,9 @@ export type Audience = (typeof audiences)[number];
 export type Decision = (typeof decisions)[number];
 export type Feature = (typeof features)[number];
 export type Exceptions = { blocked: boolean } & Partial<Record<Feature, boolean>>;
-export type AppAccess = { decision: Decision; reason: string; notify: boolean };
+// A page is a separate opt-in. Undefined means the app has not asked to keep
+// its page open. A refusal stays false until the user changes it in Settings.
+export type AppAccess = { decision: Decision; reason: string; notify: boolean; retain?: boolean };
 export type Privacy = Record<Feature, Audience> & {
     quiet: boolean;
     away: boolean;
@@ -56,4 +58,5 @@ export function grant(p: Privacy, app: string, allowed: boolean) {
     const request = p.apps.get(app);
     if (!request) throw new Error("The app must request access first.");
     request.decision = allowed ? "allowed" : "denied";
+    if (!allowed && request.retain) request.retain = false;
 }

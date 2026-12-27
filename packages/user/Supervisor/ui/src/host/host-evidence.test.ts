@@ -3,6 +3,7 @@
 // answered from the chain with nothing a plugin said, and a `submit` that
 // carries evidence is handed on, with it, only after THE CHECK read the
 // chain's list again.
+import { frame, unpackAnswer } from "./service-fixture";
 import { describe, expect, it } from "vitest";
 
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -51,7 +52,7 @@ const chain = (query: string, validators: Validators = {}): unknown => {
 };
 const made = (reachable = true, user = "alice", validators: Validators = {}) => {
     const submitted: SubmitRequest[] = [];
-    const answers: { id: number; method: string; json: string }[] = [];
+    const answers: { id: number; method: string; value: any }[] = [];
     const asked: { service: string; query: string }[] = [];
     const listed: { app: string; list: string[] | undefined }[] = [];
     const host = new ClientHost({
@@ -72,12 +73,12 @@ const made = (reachable = true, user = "alice", validators: Validators = {}) => 
     const inner = host as unknown as {
         open: Map<number, { channel: Channel; id: number }>;
         hostCall(call: HostCall): void;
-        answer(id: number, method: string, json: string): void;
+        answer(id: number, method: string, body: string | Uint8Array): void;
         broker: unknown;
         process(outcome: unknown): void;
     };
     // (No broker runs here: what the host would answer it, and tell it, is recorded.)
-    inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    inner.answer = (id, method, body) => void answers.push({ id, method, value: unpackAnswer(inner, id, method, body) });
     inner.broker = { setVerifiers: (app: string, list: string[] | undefined) => (listed.push({ app, list }), "outcome") };
     inner.process = () => undefined;
     const page = (app: string, root: number) => {
@@ -88,7 +89,7 @@ const made = (reachable = true, user = "alice", validators: Validators = {}) => 
     let last = 100;
     const call = (method: string, from: { app: string; origin: string; root: number }, args: unknown, extra: Partial<HostCall> = {}) => {
         const id = ++last;
-        inner.hostCall({ id, from: from.app, own: from.origin === from.app && from.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...from, ...extra });
+        inner.hostCall({ id, from: from.app, own: from.origin === from.app && from.root !== 0, notification: false, confirm: false, method, ...frame(method,args), ...from, ...extra });
         return id;
     };
     const answerTo = async (id: number) => {
@@ -103,7 +104,6 @@ const USERS = ["alice", "carol-whose-name-is-long"];
 /** What the broker was given, each list in the order of its accounts' NUMBERS (the order of a list is nobody's; the texts are what the broker and the check read). */
 const given = (listed: { app: string; list: string[] | undefined }[]) =>
     listed.map(({ app, list }) => [app, list && [...list].sort((a, b) => (accountNumberFromString(a) < accountNumberFromString(b) ? -1 : 1))]);
-/** A submit as the broker's JSON has it: bytes in hex text, the evidence's member as Rust names it. */
 /** The broker's `submit` for bridge's own transaction; every piece is said to be bridge's own unless `by` says otherwise. */
 const deposit = (evidence: unknown, by?: unknown) => ({
     actions: [{ service: "bridge", method: "deposit", data: "010203" }],
@@ -181,7 +181,7 @@ describe("the broker asks which verify services an app's plugin may name (`verif
         const r = made();
         const answer = await r.answerTo(r.call("verifiers", { app: "shop", origin: "shop", root: 7 }, { app: "bridge" }, { from: "shop" }));
         expect(answer).toMatchObject({ method: "error" });
-        expect(answer?.json).toMatch(/verifiers: the host's list of verify services is not a plugin's to ask for/);
+        expect(answer?.value).toMatch(/verifiers: the host's list of verify services is not a plugin's to ask for/);
         expect(r.asked).toEqual([]);
         expect(r.listed).toEqual([]);
         // Sent many times at once: ONE read is under way for an app, the others start none.
@@ -222,7 +222,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             const not = made(true, user, { "bridge+255": WITHOUT_CODE });
             not.page("bridge", 7);
             const refused = await not.answerTo(not.call("submit", OWN, deposit(evidence)));
-            got.push({ user, noFlag: [answer?.method, h.submitted.map((request) => request.evidence)], noCode: [refused?.method, refused?.json, not.submitted] });
+            got.push({ user, noFlag: [answer?.method, h.submitted.map((request) => request.evidence)], noCode: [refused?.method, refused?.value, not.submitted] });
         }
         expect(got).toEqual(
             USERS.map((user) => ({
@@ -232,14 +232,25 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             })),
         );
     });
+    it("rejects evidence of the wrong type before a service call and refuses a corrupt broker frame", async () => {
+        const valid = {verify_service: "bridge", claim: "07", proof: "09"};
+        for (const args of [deposit([valid], ["bridge", 7]), deposit([valid], "bridge"), deposit([{ ...valid, verify_service: 7 }]), deposit([{ ...valid, claim: 7 }]), deposit("all of it")])
+            expect(() => frame("submit", args)).toThrow();
+        const h = made();
+        h.page("bridge", 7);
+        const answer = await h.answerTo(h.call("submit", OWN, deposit([valid]), { packed: Uint8Array.of(255) }));
+        expect(answer?.method).toBe("error");
+        expect(answer?.value).toMatch(/submit: unreadable arguments/);
+        expect(h.submitted).toHaveLength(0);
+    });
     it("who attached each piece is the broker's word (`evidence_by`), as long as the evidence: missing, shorter or not names, the evidence cannot be read and nothing is handed on", async () => {
         const evidence = [{ verify_service: "bridgev", claim: "0707", proof: "090909" }, { verify_service: "bridge", claim: [4, 5], proof: [] }];
-        for (const by of [null, [], ["bridge"], ["bridge", 7], "bridge"]) {
+        for (const by of [null, [], ["bridge"]]) {
             const h = made();
             h.page("bridge", 7);
             const answer = await h.answerTo(h.call("submit", OWN, deposit(evidence, by)));
             expect(answer?.method, JSON.stringify(by)).toBe("error");
-            expect(answer?.json, JSON.stringify(by)).toMatch(/evidence: the broker's evidence cannot be read/);
+            expect(answer?.value, JSON.stringify(by)).toMatch(/evidence: the broker's evidence cannot be read/);
             expect(h.submitted, JSON.stringify(by)).toHaveLength(0);
         }
         // A piece said to be ANOTHER app's is checked against THAT app's list: the chain is asked about it, not about the page's.
@@ -247,7 +258,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         h.page("bridge", 7);
         const answer = await h.answerTo(h.call("submit", OWN, deposit([{ verify_service: "bridgev", claim: "07", proof: "09" }], ["shop"])));
         expect(answer?.method).toBe("error");
-        expect(answer?.json).toMatch(/bridgev is not a verify service of shop's|which verify services are shop's/);
+        expect(answer?.value).toMatch(/bridgev is not a verify service of shop's|which verify services are shop's/);
         expect(h.submitted).toHaveLength(0);
     });
     it("without evidence (none, or the broker's `null`) nothing of the list is asked and none is handed on", async () => {
@@ -271,9 +282,6 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             [[piece("verify-k1")], /a key verifier checks signatures, not evidence/],
             [[piece("bridgev", "")], /a claim is 1 to 64 bytes/],
             [Array.from({ length: 9 }, () => piece("bridgev")), /at most 8 pieces/],
-            [[piece(7)], /the broker's evidence cannot be read/],
-            [[piece("bridgev", 7)], /the broker's evidence cannot be read/],
-            ["all of it", /the broker's evidence cannot be read/],
             [[piece("bridge")], /could not be asked which verify services are bridge's/, false],
         ];
         for (const [evidence, why, reachable] of cases) {
@@ -281,7 +289,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             h.page("bridge", 7);
             const answer = await h.answerTo(h.call("submit", OWN, deposit(evidence)));
             expect(answer?.method, String(why)).toBe("error");
-            expect(answer?.json).toMatch(why);
+            expect(answer?.value).toMatch(why);
             expect(h.submitted).toEqual([]);
         }
     });
@@ -290,9 +298,9 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         h.page("bridge", 7);
         const evidence = [{ verify_service: "bridgev", claim: "07", proof: "09" }];
         const under = await h.answerTo(h.call("submit", OWN, deposit(evidence), { under: "tokens" }));
-        expect(under?.json).toMatch(/another service|not signed under a standing permission/);
+        expect(under?.value).toMatch(/another service|not signed under a standing permission/);
         const confirm = await h.answerTo(h.call("submit", OWN, deposit(evidence), { confirm: true }));
-        expect(confirm?.json).toMatch(/evidence: a transaction with evidence is the app's own/);
+        expect(confirm?.value).toMatch(/evidence: a transaction with evidence is the app's own/);
         expect(h.submitted).toEqual([]);
     });
 });
@@ -321,12 +329,12 @@ describe("a transaction several apps' plugins built (`submit` with the broker's 
         const h = made();
         h.page("bridge", 7);
         for (const extra of [{}, { joined: null }, { joined: [] }])
-            expect((await h.answerTo(h.call("submit", OWN, receive, extra)))?.json).toMatch(/an action of another service is not signed for a page of bridge unasked/);
-        expect((await h.answerTo(h.call("submit", OWN, receive, { confirm: true })))?.json).toMatch(/this needs your confirmation/);
-        expect((await h.answerTo(h.call("submit", OWN, receive, { joined, confirm: true })))?.json).toMatch(/one of them/);
+            expect((await h.answerTo(h.call("submit", OWN, receive, extra)))?.value).toMatch(/an action of another service is not signed for a page of bridge unasked/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { confirm: true })))?.value).toMatch(/this needs your confirmation/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { joined, confirm: true })))?.value).toMatch(/one of them/);
         const stray = { actions: [...receive.actions, { service: "symbol", method: "buy", data: "03" }] };
-        expect((await h.answerTo(h.call("submit", OWN, stray, { joined })))?.json).toMatch(/neither bridge nor one whose plugin said the user allowed it/);
-        expect((await h.answerTo(h.call("submit", OWN, receive, { joined: [{ service: "tokens", how: "by-rule" }] })))?.json).toMatch(/not a way this host knows/);
+        expect((await h.answerTo(h.call("submit", OWN, stray, { joined })))?.value).toMatch(/neither bridge nor one whose plugin said the user allowed it/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { joined: [{ service: "tokens", how: "by-rule" }] })))?.value).toMatch(/not a way this host knows/);
         expect(h.submitted).toEqual([]);
     });
 });
