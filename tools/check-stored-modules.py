@@ -18,9 +18,14 @@ read it beside what the tool says has moved since the stored file last
 changed.
 
 EACH BUILD IS RUN FROM INSIDE ITS SERVICE'S FOLDER, as its build.sh runs it.
-That is part of the command: a service may take settings of its build (the
-size of its stack, for one) from a .cargo/config.toml in its folder, which
-cargo reads only when it is started there.
+A CRATE OF THE TABLE MAY HOLD NO SETTINGS FILE OF CARGO in its own folder
+(.cargo/config.toml, or .cargo/config): cargo reads that file only when a
+build is started there, so what it says would be in the module built from
+inside the folder and not in the module built from anywhere else, and nothing
+would say so. The tool refuses such a file by its name before anything is
+built. The size of a service's stack is said in its Cargo.toml
+(`[package.metadata.psibase] stack-size`), which cargo-psibase reads wherever
+it is started.
 
 Nothing is stored by this tool. A module is built where its build.sh builds it
 (the service's own target folder, which git ignores), with the module an
@@ -30,8 +35,9 @@ SCRATCH_DIR/<name>.log. The stored files are only read.
 
 usage: check-stored-modules.py SOURCE_DIR SCRATCH_DIR [--only NAME]... [--timeout SECONDS]
        check-stored-modules.py SOURCE_DIR --list     the table, held to each build.sh; nothing built
-       check-stored-modules.py --self-test           the comparison, on modules made here, and
-                                                     a build started in a tree made here
+       check-stored-modules.py --self-test           the comparison, on modules made here; a build
+                                                     started in a tree made here; a settings file
+                                                     of cargo refused in a tree made here
 
 SCRATCH_DIR is a folder inside the build tree (made if it is not there).
 --only NAME: one row of the table (the stored file's name without ".wasm"); may be given again.
@@ -44,7 +50,8 @@ nothing (CARGO_NET_OFFLINE), so a build that would need a download is "not built
 
 Exit 0: every row that was built is the same bytes as its stored file.
 Exit 1: a row is not the same, or was not built though it can be built here.
-Exit 2: wrong use, or the table below no longer says what a build.sh does.
+Exit 2: wrong use, the table below no longer says what a build.sh does, or a crate of the
+        table holds a settings file of cargo.
 Exit 3: nothing was compared (no cargo-psibase, not a git checkout, or only rows that cannot
         be built here were asked for): a caller shows that as skipped, never as passed.
 """
@@ -70,8 +77,8 @@ COMMAND = ['build']
 
 # THE TABLE. One row for each stored module:
 #   name     the stored file is STORED/<name>.wasm
-#   folder   where its build.sh is, and where the command is run: from INSIDE the folder,
-#            never by a manifest path from elsewhere (a .cargo/config.toml there would not be read)
+#   folder   where its build.sh is, and where the command is run, as build.sh runs it. It
+#            holds none of SETTINGS (`table_errors` refuses one)
 #   module   what the command leaves, from that folder (the path build.sh copies)
 #   needs    environment the build.sh asks for; a row whose needs are not met is not built
 # Read from each build.sh, and held to it at every run (`agrees`).
@@ -114,6 +121,11 @@ TABLE = [
     ('verify-r1-service',   'packages/system/VerifyR1/service-rs',
      'target/wasm32-wasip1/release/verify-r1-service.wasm', []),
 ]
+
+# The settings files cargo reads from the folder a build is started in (and from each folder
+# above it), and never from the folder of a manifest it is given. No crate of the table has
+# one of its own.
+SETTINGS = ('.cargo/config.toml', '.cargo/config')
 
 # Stored modules this tool does not build, and why. (name, how it is built: lines)
 NOT_BUILT_HERE = [
@@ -241,7 +253,8 @@ def run(command, cwd, env=None):
 
 
 def table_errors(top):
-    """What is wrong between the table, the build.sh files and the stored folder."""
+    """What is wrong between the table, the build.sh files and the stored folder, and each
+    settings file of cargo in a crate's own folder."""
     errors = []
     listed = set(name for name, _, _, _ in TABLE) | set(name for name, _ in NOT_BUILT_HERE)
     tracked = run(['git', '-C', top, 'ls-files', '--', STORED], None) or ''
@@ -264,6 +277,14 @@ def table_errors(top):
         if missing:
             errors.append('%s/build.sh does not hold %s: the table no longer says what it does'
                           % (folder, ', '.join(missing)))
+    for _, folder, _, _ in TABLE:
+        for settings in SETTINGS:
+            if os.path.lexists(os.path.join(top, folder, settings)):
+                errors.append('%s/%s is there: cargo reads it only when a build is started in '
+                              'that folder, so the module would hang on where its build is '
+                              'started. Say the size of the stack in the crate\'s Cargo.toml '
+                              '(`[package.metadata.psibase] stack-size`) and remove the file'
+                              % (folder, settings))
     return errors
 
 
