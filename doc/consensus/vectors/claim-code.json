@@ -102,6 +102,14 @@
   {"name": "the operator 0x25 (table.get)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a08010600002500000b", "verdict": "accept"},
   {"name": "the operator 0x26 (table.set)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a08010600002600000b", "verdict": "accept"},
   {"name": "no float, no vector and no atomic operator: funcref in a table, its null, ref.is_null, ref.func, table.set and table.get, each reached", "wasm": "0061736d0100000001040160000003020100040401700001090501030001000a14011200d070d11a4100d200260041002500d11a0b", "verdict": "accept"},
+  {"name": "the operator 0xfc 12 (table.init)", "wasm": "0061736d01000000010401600000030201000404017000010503010001090501010001000a0a01080000fc0c0000000b", "verdict": "accept"},
+  {"name": "the operator 0xfc 13 (elem.drop)", "wasm": "0061736d01000000010401600000030201000503010001090501010001000a0901070000fc0d00000b", "verdict": "accept"},
+  {"name": "the operator 0xfc 14 (table.copy)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a0a01080000fc0e0000000b", "verdict": "accept"},
+  {"name": "the operator 0xfc 15 (table.grow)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a0901070000fc0f00000b", "verdict": "accept"},
+  {"name": "the operator 0xfc 16 (table.size)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a0901070000fc1000000b", "verdict": "accept"},
+  {"name": "the operator 0xfc 17 (table.fill)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a0901070000fc1100000b", "verdict": "accept"},
+  {"name": "the operator 0x11 (call_indirect)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a0901070000110000000b", "verdict": "accept"},
+  {"name": "no float, no vector and no atomic operator: table.init, elem.drop, table.copy, table.grow, table.size, table.fill and call_indirect, each reached", "wasm": "0061736d0100000001040160000003020100040401700001090501010001000a35013300410041004101fc0c0000fc0d00410041004101fc0e0000d0704101fc0f001afc10001a4100d0704101fc110041001100000b", "verdict": "accept"},
   {"name": "a feature list that names simd128 and no vector operator or type anywhere", "wasm": "0061736d01000000010401600000030201000a040102000b001a0f7461726765745f6665617475726573012b0773696d64313238", "verdict": "accept"}
  ]
 }

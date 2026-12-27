@@ -7247,7 +7247,7 @@ list):
       cases of the vector file, whose every module admission admits, so that a refusal
       in it is the rule's: they are admission's, for a service's code as for a claim's,
       and this test is where they are held.
-    - `admission_for_a_claim_follows_the_vectors`: the 102 modules of
+    - `admission_for_a_claim_follows_the_vectors`: the 110 modules of
       `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
       refused in the file's words as the file says of it. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
@@ -7276,7 +7276,15 @@ list):
       that type, with one item, its null, with the flags 5, 6 and 7; `ref.null` of
       funcref, `ref.is_null`, `ref.func`, `table.get` and `table.set`, each between two
       `unreachable`; and one module in which every one of those operators is reached.
-      No case of these holds externref); and a module whose custom section
+      No case of these holds externref); the other operators of tables that admission
+      admits (8, accepted: `table.init` and `elem.drop` of a segment that is kept for the
+      code to use, `table.copy`, `table.grow`, `table.size`, `table.fill` and
+      `call_indirect`, each between two `unreachable`, in a module with a table of
+      funcref, but for `elem.drop`, which names no table and whose module has none; and
+      one module in which every one of the seven is reached, with the null of funcref
+      where an operator takes a reference. The first version of the format has
+      `call_indirect` and the table; the other six operators it has not); and a module
+      whose custom section
       `target_features` names
       `simd128` and that holds no vector operator and no vector type, which is accepted
       (`claims.md`, section 7: the rule takes nothing from a custom section, and of this
@@ -7314,7 +7322,16 @@ list):
     operators failed `the_first_found_is_said_and_code_with_none_is_admitted` as well,
     whose module of integers holds each, and those of the table, of the segment and of
     `ref.null` failed the test of what admission refuses of references too, where it
-    asks that what stands beside each refusal is admitted. That test: with the first
+    asks that what stands beside each refusal is admitted. (The file had 102 cases in
+    those runs. With the eight of the other operators of tables, the run of the table
+    names twelve, the five and every one of the eight but `elem.drop`'s, whose module
+    has no table; and the run of `ref.null` names three, the module in which the seven
+    are reached being the third: both were run again.) And with the rule made to
+    refuse, a run for each: `table.init`; `elem.drop`; `table.copy`; `table.grow`;
+    `table.size`; `table.fill`; `call_indirect`. Each run named two cases and no other,
+    the operator's own and the module in which the seven are reached, and failed
+    `the_first_found_is_said_and_code_with_none_is_admitted` as well, whose module of
+    integers holds each, and no other test. That test: with the first
     pass made to admit a table of externref; with an element segment let be of another
     type than its table; with a `select` that states no type let take any two values of
     one type: each run failed it at its case, and failed no other test.)
@@ -7423,7 +7440,7 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 102 of them by their bytes, for that program's test to
+  `vectors/claim-code.json` has 110 of them by their bytes, for that program's test to
   read as the Rust one does: every module of the file is admitted as code, and is then
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has
