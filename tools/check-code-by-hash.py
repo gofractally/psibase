@@ -641,7 +641,6 @@ LISTED = together(
         packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
         packages/user/Supervisor/ui/src/host/consent.ts
         packages/user/Supervisor/ui/src/host/evidence.test.ts
-        packages/user/Supervisor/ui/src/host/inclusion-proof.ts
         packages/user/Supervisor/ui/src/host/key-ids.test.ts
         packages/user/Supervisor/ui/src/host/key-ids.ts
         packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
