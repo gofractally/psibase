@@ -827,3 +827,6 @@ pub mod service {
         count_overlapping(&producers, &rejecters) >= anti_threshold(sender) as usize
     }
 }
+
+#[cfg(test)]
+mod tests;
