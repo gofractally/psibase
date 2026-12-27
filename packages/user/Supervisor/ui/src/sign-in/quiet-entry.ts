@@ -160,3 +160,13 @@ export const takesLoginBack = (round: QuietEntry, login: Login): boolean => logi
 
 /** Whether a round ends at once, back at the page it came from: nobody pressed for it, and this page holds no `session` of its own to go on with. */
 export const goesStraightBack = (quiet: boolean, session: boolean): boolean => quiet && !session;
+
+/**
+ * THE WORDS OF THE PASSING SCREEN, which stands while a visit that is signed in already goes on to the app (main.ts
+ * `begin`): its heading, and the line under it. "Welcome back" to whoever comes back. NOT IN THE ROUND THAT TAKES UP
+ * AN ARRIVAL of the account at the app (`arrival`: rule 6, and the same round for an arrival whose keys are not under
+ * the app's pages; gofractally/psibase#3413): that person signed up a moment ago and was never away, and the screen
+ * passes at the end of every sign-up where storage is kept apart. It says only that it goes on. `host`: the app's
+ * host, where the address names an app; with none, no line.
+ */
+export const passingWords = (arrival: boolean, host?: string): [heading: string, line: string] => [arrival ? "One moment" : "Welcome back", host ? `Opening ${host}` : ""];

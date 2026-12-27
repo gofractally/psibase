@@ -62,7 +62,7 @@ import { keysFacts } from "./keys-here";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
+import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, passingWords, takesLoginBack, tellsVault } from "./quiet-entry";
 import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 import { notSignedOutWords, signOutAll } from "./remove-here";
 import type { GuestSigner } from "./signup";
@@ -2660,12 +2660,11 @@ const begin = async () => {
         }
         // Already signed in on this browser: no prompt, straight back.
         try {
-            working(
-                "Welcome back",
-                destination.explicit
-                    ? `Opening ${destination.app}.${rootName}`
-                    : "",
-            );
+            // (Not "Welcome back" in the round that takes up an arrival of the account at the app, where nobody comes
+            // back: quiet-entry.ts `passingWords`; gofractally/psibase#3413. Who the app is entered as is read as
+            // `goToDestination` reads it; the taking up wrote it on this load.)
+            const here = accountFor(destination.app);
+            working(...passingWords(here !== undefined && arrivedAt(arrivedNow, destination.app, here), destination.explicit ? `${destination.app}.${rootName}` : undefined));
             await goToDestination(session, false);
             return;
         } catch (e) {

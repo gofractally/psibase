@@ -2,7 +2,7 @@
 // A quiet round into an app this page's record has entered as the account (quiet-entry.ts; gofractally/psibase#3208).
 import { describe, expect, it } from "vitest";
 
-import { forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, noteMark, takesLoginBack, tellsVault } from "./quiet-entry";
+import { forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, noteMark, passingWords, takesLoginBack, tellsVault } from "./quiet-entry";
 
 /** The round that puts back what was there: nobody pressed, and this page's record has the app entered as the account. */
 const back = { quiet: true, entered: true };
@@ -61,6 +61,22 @@ describe("whether the note is left in the round that takes up an arrival (`leave
     it("NOT where the record does not have the app entered as the account: the note would say what the record does not", () => {
         // FAULT (an arrival that was taken up leaves the note whatever the record says): red here.
         expect(leavesNote({ quiet: false, entered: false }, arrivalWithRequest)).toBe(false);
+    });
+});
+
+// (gofractally/psibase#3413. WHICH round it is, the page says from what its load took up: main.ts `begin`, which no test can load.)
+describe("the words of the passing screen, while a visit that is signed in already goes on to the app (`passingWords`)", () => {
+    it('in the round that takes up an arrival of the account at the app: "One moment", and where it goes. Nobody comes back there: the person signed up a moment ago', () => {
+        // FAULT (the screen says "Welcome back" in every round, as before #3413): red here.
+        expect(passingWords(true, "home.psibase.localhost")).toEqual(["One moment", "Opening home.psibase.localhost"]);
+    });
+    it('in any other round: "Welcome back", as ever', () => {
+        // FAULT (the screen says "One moment" in every round): red here.
+        expect(passingWords(false, "home.psibase.localhost")).toEqual(["Welcome back", "Opening home.psibase.localhost"]);
+    });
+    it("where the address names no app, no line says where it goes, arrival or none", () => {
+        // FAULT (the line is written whether or not a host is named): red here.
+        expect([passingWords(true)[1], passingWords(false)[1]]).toEqual(["", ""]);
     });
 });
 
