@@ -201,16 +201,31 @@ pub fn billing() -> Option<virtual_server::Actions<ServiceCaller>> {
     billing_service().map(virtual_server::Wrapper::call_to)
 }
 
-/// What `setBillingService` does here, BEFORE it writes the row.
-pub fn set_billing_service(service: Option<AccountNumber>) {
+/// What `setBillingService` does once it has taken the row away.
+pub fn no_billing_service() {
+    unsafe { BILLING_SERVICE = Some(None) }
+}
+
+/// What `setBillingService` does once it has written the row that names
+/// `service`: THE FIRST CALL of a billing service, and THE READING it is
+/// told from.
+pub fn start_billing(service: AccountNumber) {
+    // (before the call: asked from inside its start who bills, the
+    // service is told its own account)
+    unsafe { BILLING_SERVICE = Some(Some(service)) }
+    // The start action of the billing interface. If it aborts, this
+    // action does, and nothing of it is kept: no service is named that
+    // did not start.
+    virtual_server::Wrapper::call_to(service).startBilling();
     unsafe {
-        BILLING_SERVICE = Some(service);
-        // The service that is set is told from here on: what the
-        // transaction stored before is not told at its settlement (a
-        // service that counts what the chain holds has counted it before
-        // it is set). The row that names the service is written after
-        // this reading, so it is told.
-        if service.is_some() && WINDOW.open {
+        // The service is told from HERE on, the return of its start
+        // action: what the transaction stored up to here is not told at
+        // its settlement, nor what the root actions before this one
+        // stored. A service that counts what the chain holds counts it in
+        // its start, with the row that names it and the rows it writes
+        // there itself. So its count and what it is told meet at this
+        // reading, wherever an installer cuts its list into transactions.
+        if WINDOW.open {
             let sections = WINDOW.sections;
             let start = kv_get_storage_usage();
             WINDOW = StorageWindow {

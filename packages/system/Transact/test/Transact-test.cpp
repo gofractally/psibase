@@ -6840,6 +6840,18 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
 // `only_the_account_transact_sets_the_billing_service`,
 // `the_calls_of_billing_go_to_the_service_that_is_set` and
 // `only_the_billing_service_that_is_set_marks_a_system_write`.
+//
+// THE FIRST CALL. A set that names a service calls it once, in the same
+// action: `startBilling`. Here the service is the billing package's own,
+// which takes its start from `transact` alone, while it is named, and
+// once: so a second start is refused, and that refusal is how this case
+// sees whether the set made the call. Which call is made of which account,
+// and that what is stored up to the start's return is not told, is held
+// for the Rust build by four more tests of that file:
+// `the_set_makes_the_first_call_to_the_service_it_names`,
+// `a_set_to_none_calls_nobody_and_a_set_to_another_tells_only_the_new_one`,
+// `a_start_action_that_fails_fails_the_set_whole` and
+// `what_is_stored_up_to_the_return_of_the_start_is_not_told`.
 TEST_CASE("Transact is told which service bills, by the account transact alone")
 {
    DefaultTestChain t;
@@ -6852,10 +6864,20 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    auto marks = [&](AccountNumber sender)
    { return t.from(sender).to<Transact>().systemWrite(true); };
 
+   auto start = [&](AccountNumber sender)
+   { return t.from(sender).to<VirtualServer>().startBilling(); };
+
    // The billing package named its service when it was installed
    CHECK(told() == billing);
    CHECK(marks(*billing).succeeded());
    CHECK(marks(alice).failed("Wrong sender"));
+   // and the set started it: nobody starts it by hand, and not twice
+   CHECK(start(alice).failed("[startBilling] Unauthorized"));
+   CHECK(start(Transact::service).failed("billing was started before"));
+   // The same service named again: nothing changes and nobody is called
+   // (a second call of the start would be refused, and the set with it)
+   CHECK(set(Transact::service, billing).succeeded());
+   CHECK(told() == billing);
 
    // Nobody but `transact` says who bills: not the billing service itself
    CHECK(set(alice, alice).failed("Wrong sender"));
@@ -6870,9 +6892,14 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    CHECK(marks(Transact::service).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 
-   // And set again, in a transaction of a running chain
-   REQUIRE(set(Transact::service, billing).succeeded());
-   CHECK(told() == billing);
-   CHECK(marks(*billing).succeeded());
+   // While it is not named the service is started by nobody
+   CHECK(start(Transact::service).failed("transact has not named this service"));
+
+   // A START ACTION THAT FAILS FAILS THE SET WHOLE. Named again, the
+   // service is called, and it refuses a second start (its count was
+   // taken once): nothing is named, and transactions run.
+   CHECK(set(Transact::service, billing).failed("billing was started before"));
+   CHECK(told() == nobody);
+   CHECK(marks(*billing).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 }

@@ -303,5 +303,14 @@ other account's:
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 
+## The billing service
+
+Transact names no billing service in its code: it calls the account its row names
+(`setBillingService`, sent by the account `transact` alone), and calls nobody where no row is.
+What a billing service is called with, each call's arguments, and the start action every
+billing service answers are listed in one place, the head of
+`rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
+with no change to Transact.
+
 {{#cpp-doc ::SystemService::Transact}}
 {{#cpp-doc ::SystemService::AuthInterface}}

@@ -29,11 +29,12 @@ data = [
 flags = ["isPrivileged"]
 server = "virtual-server"
 plugins = ["virtual-server-plugin"]
-# Two entries, in this order. `init` counts what the chain holds. Then the account `transact` names this service
-# as the one that bills (gofractally/psibase#3467): Transact names no billing service in its code and this service
-# cannot turn itself on, so the package says it here, where whoever installs the package sends it as `transact`.
+# ONE entry: the account `transact` names this service as the one that bills (gofractally/psibase#3467). Transact
+# names no billing service in its code and this service cannot turn itself on, so the package says it here, where
+# whoever installs the package sends it as `transact`. In that action Transact makes the first call of this service
+# (`startBilling`), which counts what the chain holds: one action, so there is nothing an installer can cut in two.
+# On a chain that names this service already the entry changes nothing and calls nobody.
 postinstall = [
-    { sender = "vserver", service = "vserver", method = "init" },
     { sender = "transact", service = "transact", method = "setBillingService", data = { service = "vserver" } },
 ]
 

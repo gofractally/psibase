@@ -533,6 +533,19 @@ namespace SystemService
       /// nothing for them: a chain that never sends this has no billing.
       ///
       /// The sender must be `transact` itself. No service turns itself on.
+      ///
+      /// THE FIRST CALL. A service that is named is called here, once, in
+      /// this action, after the row is written: `startBilling`, the start
+      /// action of the billing interface. What a billing service is called
+      /// with, and what it must hold its start to, is listed in one place:
+      /// the head of `rust/psibase/src/services/virtual_server.rs`. If the
+      /// start action aborts the set fails with it. What the transaction
+      /// stored up to the return of the start action is not told at its
+      /// settlement; what it stores after is.
+      ///
+      /// None calls nobody. A set from one service to another calls the new
+      /// one only. A set that names the service that is set already changes
+      /// nothing and calls nobody.
       void setBillingService(std::optional<psibase::AccountNumber> service);
 
       /// The service that bills, if one is set

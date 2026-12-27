@@ -1188,19 +1188,43 @@ namespace SystemService
    // Names the service that bills, or none (see `BillingServiceTable`).
    // Sent by this account alone: whoever may act as `transact` decides who
    // bills, and no service turns itself on.
+   //
+   // THE FIRST CALL: a service that is named is called here, once, after
+   // the row is written. None calls nobody, and the service that billed is
+   // not told. What is set already is left as it is: nothing is written
+   // and nobody is called.
    void Transact::setBillingService(std::optional<psibase::AccountNumber> service)
    {
       check(getSender() == getReceiver(), "Wrong sender");
       auto _ = recurse();
 
+      if (service == billingService())
+         return;
+
+      auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
+      if (service)
+         table.put({*service});
+      else
+         table.erase({});
+      // (before the call: asked from inside its start who bills, the
+      // service is told its own account)
       billingServiceCache = service;
       billingServiceRead  = true;
-      // The service that is set is told from here on: what the transaction
-      // stored before is not told at its settlement (a service that counts
-      // what the chain holds has counted it before it is set). The row
-      // that names the service is written after this reading, so it is
-      // told.
-      if (service && storageWindow.open)
+      if (!service)
+         return;
+
+      // The start action of the billing interface. If it aborts, this
+      // action does, and nothing of it is kept: no service is named that
+      // did not start.
+      to<VirtualServer>(*service).startBilling();
+
+      // The service is told from HERE on, the return of its start action:
+      // what the transaction stored up to here is not told at its
+      // settlement. A service that counts what the chain holds counts it
+      // in its start, with the row that names it and the rows it writes
+      // there itself. So its count and what it is told meet at this
+      // reading, wherever an installer cuts its list into transactions.
+      if (storageWindow.open)
       {
          auto sections              = storageWindow.sections;
          storageWindow              = {};
@@ -1212,11 +1236,6 @@ namespace SystemService
          // (Nor what the root actions before this one stored.)
          storedByAction.clear();
       }
-      auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
-      if (service)
-         table.put({*service});
-      else
-         table.erase({});
    }
 
    std::optional<psibase::AccountNumber> Transact::getBillingService()

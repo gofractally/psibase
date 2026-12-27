@@ -1,3 +1,88 @@
+//! The billing service of the package set (`vserver`), AND THE INTERFACE
+//! EVERY BILLING SERVICE ANSWERS (gofractally/psibase#3467).
+//!
+//! `transact` names no billing service in its code. It calls the account
+//! its row names (`transact::setBillingService`), whatever service stands
+//! there, with the actions listed here: the same names and the same
+//! arguments whichever account that is. So a network writes a billing
+//! service of its own against this list, and nothing of `transact`
+//! changes for it. The rest of this file is `vserver`'s own.
+//!
+//! # What a billing service is called with
+//!
+//! The sender of each is the account `transact`, except the last. A call
+//! that aborts fails the transaction it is made in.
+//!
+//! 1. `startBilling()`. THE START ACTION, the first call a service gets:
+//!    made once, from inside `transact::setBillingService(account)`, in
+//!    the same action, after the row that names the service is written.
+//!    See "The start action" below.
+//! 2. `notifyBlock(block_num: BlockNum)`. At the start of every block:
+//!    the number of the block that starts.
+//! 3. `prestartTx(actor: AccountNumber)`. Before anything of a
+//!    transaction runs: the sender of its first action.
+//! 4. `setBillableAcc(account: AccountNumber)`. Before the authority of
+//!    the first action is checked: its sender, who pays.
+//! 5. `useNetSys(user: AccountNumber, amount_bytes: u64)`. After that
+//!    check: the payer, and the size of the packed transaction.
+//! 6. `useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64)`.
+//!    After the last action: the payer, the time the transaction's run
+//!    took (`cpu-limit::getCpuTime`), and the gas the transaction states
+//!    for the checks of its claims (0 with no claim).
+//! 7. `finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`. THE
+//!    SETTLEMENT, once at the end of a transaction: what each root action
+//!    stored, in order, and what the system stored on its own account.
+//!    In the transaction that names the service, `storage` has an entry
+//!    for the root action that named it and for each one after it.
+//! 8. `sysStored(storage: StorageUsage)`. After the settlement: what the
+//!    system stored since, told only where it is not zero net.
+//! 9. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
+//!    which is the sender) before it offers a transaction to a block:
+//!    whether the block has room for another.
+//!
+//! 3 to 6 are made for a transaction whose authority is checked: not for
+//! the transactions of a chain's first block, nor for the node's own
+//! transaction at the start of a block. 7 and 8 are made for every
+//! transaction applied while the service is named, those too.
+//!
+//! # The start action
+//!
+//! `transact::setBillingService(account)` is sent by the account
+//! `transact` alone. It writes the row and calls `startBilling` of that
+//! account; if the call aborts, the set fails and nothing is named. The
+//! service does not call `transact` to turn itself on, and it is not
+//! told when it is no longer named: a set to none, or to another service,
+//! calls nobody but the new one.
+//!
+//! A billing service holds its start action to this:
+//!
+//! - the sender is `transact`, or it aborts;
+//! - `transact::getBillingService()` answers its own account, or it
+//!   aborts. Asked from inside the start it does, because the row is
+//!   written first; asked by hand later, it does only while the service
+//!   is named. So nobody starts the service who did not name it.
+//! - A SERVICE THAT KEEPS A COUNT OF WHAT THE CHAIN STORES TAKES IT HERE.
+//!   `transact` reads the node's counters when the start action has
+//!   RETURNED, and tells (`finishTx`, `sysStored`) of what is stored
+//!   after that reading only. So the count must hold every byte that is
+//!   stored when the action returns: what was there before, the row that
+//!   names the service, and the rows the service writes in the action
+//!   itself. Nothing is told twice and nothing falls between, in however
+//!   many transactions an installer sends its list.
+//!
+//! # What a billing service may send
+//!
+//! - `transact::systemWrite(enable: bool)`: taken from the service that
+//!   is named and from nobody else. What is stored between `true` and
+//!   `false` is the system's own, charged to no payer (`finishTx`'s
+//!   `system`).
+//! - `transact::getBillingService() -> Option<AccountNumber>`: anybody
+//!   may ask.
+//! - `cpu-limit::setCpuLimit(limit_ns: Option<u64>)`, in the run mode
+//!   `rpc`: the run limit of the transaction it is asked about
+//!   (`setBillableAcc`). `cpu-limit` takes it from the name `vserver`
+//!   alone today.
+
 use async_graphql::SimpleObject;
 
 /// The specs of the virtual server and the specs required by each node
@@ -185,12 +270,30 @@ mod service {
     use crate::services::token_types::Quantity;
     use crate::*;
 
+    /// The settings that need no exact point: the first prices of
+    /// bandwidth and CPU, and the index of the billing events. Anybody
+    /// may send it, at any time; it is done once. It makes no call of
+    /// `transact` and does not start the service: `startBilling` does,
+    /// which makes these settings too where they are not made.
     #[action]
     fn init() {
         unimplemented!()
     }
 
-    #[pre_action(exclude(init))]
+    /// THE START ACTION of the billing interface (the head of this file):
+    /// the first call `transact` makes of a service it is told bills,
+    /// from inside `transact::setBillingService`.
+    ///
+    /// This service counts here what the chain stores, and derives the
+    /// network's specs and the disk curve from the count. It refuses any
+    /// sender but `transact`, refuses where `transact` does not name it
+    /// as the service that bills, and refuses a second start.
+    #[action]
+    fn startBilling() {
+        unimplemented!()
+    }
+
+    #[pre_action(exclude(init, startBilling))]
     fn check_init() {
         unimplemented!()
     }

@@ -672,18 +672,29 @@ pub mod service {
     // Names the service that bills, or none (see `BillingServiceTable`).
     // Sent by this account alone: whoever may act as `transact` decides who
     // bills, and no service turns itself on.
+    //
+    // THE FIRST CALL: a service that is named is called here, once, after
+    // the row is written (`start_billing`). None calls nobody, and the
+    // service that billed is not told. What is set already is left as it
+    // is: nothing is written and nobody is called.
     #[action]
     fn setBillingService(service: Option<AccountNumber>) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
         crate::state::recurse();
-        // (first: the row is the first thing the service that is set is
-        // told of)
-        set_billing_service(service);
+        if service == billing_service() {
+            return;
+        }
         let table = BillingServiceTable::read_write();
         match service {
-            Some(service) => table.put(&BillingService { service }).unwrap(),
-            None => table.erase(&()),
+            Some(service) => {
+                table.put(&BillingService { service }).unwrap();
+                start_billing(service);
+            }
+            None => {
+                table.erase(&());
+                no_billing_service();
+            }
         }
     }
 
