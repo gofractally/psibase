@@ -404,6 +404,46 @@ fn read_recorded(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// THE LINES OF THE RECORDED FILES THAT THE C++ TOOL HAS NOT PRINTED ARE
+/// NAMED, AND THE LIST CANNOT GO STALE. The recorded files are what the
+/// reference tool of the C++ admission printed. Where a rule was built
+/// here first, a line of them is set by hand to what this crate says
+/// until the tool is run again, and `recorded/NOT-YET-PRINTED-BY-CPP.txt`
+/// names every such line: the recorded file, a tab, and the line as that
+/// file holds it. This fails when the list names a line its file does not
+/// hold (the tool printed another, or somebody changed one of the two
+/// alone), when it names a file that is not recorded, and when it is
+/// there with nothing in it. With the tool run and the two agreeing, the
+/// list is deleted, and there is nothing to ask.
+#[test]
+fn the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files() {
+    let path = data_dir()
+        .join("recorded")
+        .join("NOT-YET-PRINTED-BY-CPP.txt");
+    let Ok(list) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut named = 0;
+    for entry in list
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let (file, line) = entry
+            .split_once('\t')
+            .unwrap_or_else(|| panic!("no tab after the file's name: {entry:?}"));
+        let group = file
+            .strip_suffix(".txt")
+            .unwrap_or_else(|| panic!("not a recorded file: {file:?}"));
+        let recorded = read_recorded(group);
+        assert!(
+            recorded.lines().any(|held| held == line),
+            "{file} does not hold the line the list names: {line:?}"
+        );
+        named += 1;
+    }
+    assert!(named != 0, "{} names no line: delete it", path.display());
+}
+
 fn members_text() -> String {
     let mut text = String::new();
     for member in psizam::admission::VmOptions::MEMBERS {

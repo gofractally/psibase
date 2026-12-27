@@ -345,10 +345,12 @@ the first that fails refusing the transaction:
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
   operator that an engine may compute in one step or in two (the relaxed multiply-add) is
-  computed: in two. For whoever writes a checker that is two things to know: its code is
-  judged and run under the limits for proofs, not those for transactions, and the same bytes
-  can answer differently as an ordinary service of version 1 or 2 (one step) and when they
-  are named by their id (two) (`tail-calls.md`, section 1, (b)). The rules of version 0 do
+  computed: in two. NO CODE NAMED BY ITS ID CAN SHOW THAT SINCE STEP 4: the operator is a
+  vector operator, and such code holds no vector and no float (`claims.md`, section 7; 4.3,
+  line 18a of the list), so bytes that would answer differently as a service of version 1
+  or 2 and by their id are refused by their id. For whoever writes a checker that leaves
+  one thing to know: its code is judged and run under the limits for proofs, not those for
+  transactions (`tail-calls.md`, section 1, (b)). The rules of version 0 do
   refuse one kind of code that a chain runs:
   code with a tail-call instruction in it, which a block stores under `vmVersion` 2 and
   under no other. It refuses every claim that names it and every claim whose code calls it,
@@ -3190,8 +3192,8 @@ the node's part: what is counted, where the pair lives, the order of the checks 
 texts, and where the stated gas goes.
 
 THE UNIT IS DECIDED: gas is what the engine counts under the node's cost table (4.1), and
-`claims.md`, section 7, says what that count is. A grow costs the operator's 1 and nothing
-by its size (4.1, "A grow").
+`claims.md`, section 7, says what that count is. A grow costs its operator's weight
+(`memory.grow` 32, `table.grow` 16) and nothing by its size (4.1, "A grow").
 
 MEMORY IS PAID BY THE 64 KiB PAGE (4.1, "Memory"; DECIDED 26 December by the conductor, an
 engineering settlement): a check costs `setup`, a quarter of `setup` for each page its
@@ -3244,15 +3246,100 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 
 | What runs | Units |
 |---|---|
-| any operator but the two below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
+| any operator but those below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `br`; `loop` is one each time it is entered from above, not each turn) | 1 |
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
+| a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
+| a store of any width and kind, the same | 16 |
+| an integer `div` or `rem` (32 or 64 bits, signed or not) | 4 |
+| an integer `popcnt` (32 or 64 bits; the vector operator `i8x16.popcnt` is 1) | 4 |
+| `call` (and `return_call`) | 64 |
+| `call_indirect` (and `return_call_indirect`, `call_ref`, `return_call_ref`) | 64 |
+| `if`, whichever arm runs | 8 |
+| `br_if`, taken or not | 4 |
+| `br_table`, wherever it goes | 8 |
+| `memory.copy` | 32 |
+| `memory.init` | 8 |
+| `table.copy` | 4 |
+| `table.init` | 4 |
+| `elem.drop` | 8 |
+| `table.grow` | 16 |
+| `memory.grow` | 32 |
+| `memory.fill` | 128 |
 | a function of the module that BEGINS TO RUN, whoever entered it: a `call` or `call_indirect` of the module, or the node entering an export (`called`, `start`, the start function, `psibase_alloc`) | 1 more |
 | `memory.fill`, `memory.copy`, `memory.init` | 1 more for each byte |
 | `table.fill`, `table.copy`, `table.init` | 1 more for each element |
-| `memory.grow`, `table.grow` | nothing more: the operator's 1, whatever is asked and whatever is granted |
+| `memory.grow`, `table.grow` | nothing more: the operator's own weight, whatever is asked and whatever is granted |
 
-So a call to a function of the module costs 2 before the function's own operators: 1 for
-`call`, 1 for the function. An operator that is not executed counts nothing. The count
+THE WEIGHTS (BUILT: `claim_weights` beside the cost table; `claim-gas-costs.json` lists
+every entry, and the unit vectors hold a case of each weighted class). WHAT A UNIT IS
+WORTH: no code we could write takes more than a nanosecond for it on either reference
+host, under the default limits for proofs. An operator weighs more than 1 where a row of
+the measuring test showed that at 1 a unit of it buys more than that; its weight is the
+smallest power of two that brings its rows to at most a nanosecond a unit on both hosts
+(the rows: `measure_what_a_counted_unit_buys` of the engine crate's tests, whose header
+names the two hosts by kind: a laptop of the arm64 kind whose pages are 16 KiB, and an
+x86-64 server whose pages are 4 KiB). AN ENTRY OF THE ENGINE'S TABLE IS ONE BYTE: no
+operator can weigh more than 255, and the largest weight is 128. The entries for a size
+(a byte, an element, a page) are one byte each as well.
+
+EVERY WEIGHT IS CONSENSUS: a node that gives the engine another number for one operator
+counts another total for the same run, and accepts a transaction the others refuse.
+
+THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. The count is not there to say what
+a checker usually takes. With weights `w` and worst times `t`, what a budget of `B`
+units bounds is `B` times the largest `t / w`. Weights that follow the worst row make
+that factor a nanosecond; any flatter table makes it the largest `t` there is (a call
+through a table, 57 ns), and so lets a hostile checker run that much longer against the
+count of the same honest one. So the counts of the honest checkers rising several times
+is no loss: a budget is set from their new counts, and what shrinks is the room a
+hostile checker has over an honest one.
+
+The row that sets each weight, at the highest of the runs that count (what a round of the
+row took and so one operator of it; what a unit of the row then takes at the weight,
+with the plain operators of the row counted in). A run counts for a host only while the
+host does nothing else, which the test's plain rows show.
+
+| Operator | Weight | The row | Host | ns a round | ns an operator | ns a unit |
+|---|---|---|---|---|---|---|
+| a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 986.7 | 15.4 | 0.957 |
+| a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.830 |
+| `call` | 64 | a chain of 19,999 functions, each a call of another in no order | x86-64 | 1,002,489 | 50.1 | 0.771 |
+| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 471,310 | 57.5 | 0.872 |
+| `if` | 8 | 100,000 `if`, each over 2 stores of an `else` that never runs | x86-64 | 615,624 | 6.2 | 0.684 |
+| `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.911 |
+| `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 316,859 | 10.6 | 0.959 |
+| `memory.copy` | 32 | 128 copies of 2 bytes from across the end of a 16 KiB page to across another | arm64 | 3,259.1 | 25.5 | 0.687 |
+| `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.741 |
+| `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.778 |
+| `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 876.7 | 6.8 | 0.852 |
+
+(`div` and `rem` 4, `popcnt` 4, `elem.drop` 8, `table.grow` 16, `memory.grow` 32 and
+`memory.fill` 128 stand as they were, by their rows.) Two things to read the table with:
+
+- THE BOUND IS FOR THE TWO HOSTS MEASURED, BY THESE ROWS, AND IT IS MEASURED AND NOT
+  PROVEN. The two highest rows stand at 0.957 and 0.959 of a nanosecond a unit: another
+  machine of the same kinds may pass 1. The rows are the code thought of, and no proof
+  over all code. Where a weight sat near a step, the highest of the runs stands: the
+  chain of calls measured 949,805 to 1,002,489 ns a round over nine runs on the x86-64
+  server (47.5 to 50.1 ns a function), and the 50.1 is what the 64 is held to; the
+  `memory.init` row gave about 997 ns in six of its runs and 1,154 and 1,237 in two,
+  and is 8 by the two. THE ARM64 HOST: six runs, and the `br_table` rows not yet run
+  there while it did nothing else. A row found later that passes 1 is a failure of
+  that test and an issue: the table is frozen for this set of rows.
+- `if` AT 8 AND `br_if` AT 4 ARE WHAT A JUMP COSTS THAT THE PROCESSOR COULD NOT FORESEE
+  (5 to 6 ns on the x86-64 server), and honest code pays it on every jump, foreseen
+  or not. The same holds of a load, which is 16 for one across the end of a page while
+  an honest checker's are from memory at hand, and of a call. That is the price of a
+  bound: an honest checker's count is several times what its time is.
+
+NO CODE A CLAIM NAMES HAS A TAIL CALL OR A CALL THROUGH A REFERENCE: verify code is stored
+without tail calls, and the node admits no code with `call_ref`. The four entries
+(`return_call`, `return_call_indirect`, `call_ref`, `return_call_ref`) are given the
+weight of the call they stand beside all the same, so that no entry of a call is left
+at 1.
+
+So a call to a function of the module costs 65 before the function's own operators: 64
+for `call`, 1 for the function. An operator that is not executed counts nothing. The count
 does not hang on how the engine is set (the profile, service debugging, a pool of
 instances: every vector is run under each), on the machine, or on the clock.
 
@@ -3265,13 +3352,25 @@ would have to make them alike, which is where they drift. (The engine's own tabl
 the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
 `unreachable`. It is NOT used for claims.)
 
-**The vectors of the unit** are `vectors/claim-gas-unit.json`: 31 modules small enough to
+**The vectors of the unit** are `vectors/claim-gas-unit.json`: 40 modules small enough to
 count by hand, each with the bytes of the module, the argument its export `run` is
 called with, what the call has used when it ends, and the count spelled out. A case is run
 in the order a node enters a claim's code (4.4): the instance is made, then given its gas,
 then the function its start section names runs, then its export `start`, then `run`. Five
-of the 31 are of that order: a start section, an export `start`, both (the count tells
+of the 40 are of that order: a start section, an export `start`, both (the count tells
 which ran first), an active data segment and an active table segment (nothing for either).
+Nine are of the weights: loads of every width and the other integer loads (with the
+`i32.load8_u` of the active data segment's case, each of the twelve integer loads is
+run), the seven integer stores, a `br_table` that goes to an entry and one that goes
+past its entries, the integer division and remainder of 32 and of 64 bits, `popcnt`,
+`elem.drop`; a `call`, a call through a table, an `if` by either arm, a `br_if` taken
+and not, a fill, a copy and an init of memory, a copy and an init of a table, a grow of
+memory and of a table are in the cases that were there, at their weight. (NO CASE RUNS A
+LOAD OR A STORE OF A FLOAT OR OF A VECTOR, OR AN ATOMIC ONE, and no counted run can: code
+named by its id holds no float, no vector and no atomic operator (`claims.md`, section 7;
+4.3, line 18a of the list). Nor does a case run a tail call or a call through a
+reference. Those entries of the table are at their weight all the same, and what holds
+them is the table whole, below, and no run.)
 `limits` has four modules with what a call does for each amount of gas around what it uses,
 and `no_end` three that never end, wherever they loop (the start section's function, the
 export `start`, the call): each stops with nothing left, whatever it is given. The Rust
@@ -3281,11 +3380,12 @@ same file.
 
 **The table, whole** is `vectors/claim-gas-costs.json`: the cost of EVERY operator the
 engine knows (628 of them), by the engine's name for it, and the 16 costs by size. The
-node does not write the table out to make it: it takes the engine's own and sets eight
-entries (`nop`, `drop`, `block`, `loop`, `return` and `unreachable` to 1, the two grows by
-size to 0), so what an operator costs is the engine's word wherever the node says nothing.
+node does not write the table out to make it: it takes the engine's own and sets the
+entries it has a word on (`nop`, `drop`, `block`, `loop`, `return` and `unreachable` to 1;
+the 86 operators that weigh more, to their weight; the two grows by size to 0), so what
+an operator costs is the engine's word wherever the node says nothing.
 An engine that moves (an operator it gains, a default it changes) would change a count
-with no vector of the 31 noticing, unless a case happened to use that operator. So the
+with no vector of the 40 noticing, unless a case happened to use that operator. So the
 whole table is written out and compared: the Rust node's engine crate makes the file's
 text from the table it gives the engine and fails where the file differs, byte for byte
 (`the_cost_of_every_operator_is_written_out`, which also holds every entry to the rule
@@ -3304,17 +3404,22 @@ kept the old code out (found by the second reading). BUILT: `artifact_key` of
 `rust/node/psizam/src/engine/cache.rs`, where a fixed word stood for the table;
 `an_artifact_compiled_under_another_cost_table_is_not_reused`.
 
-**A grow costs 1. DECIDED** (BUILT: the two entries of the node's cost table for a grow,
-`memory_grow_per_page` and `table_grow_per_element`, are 0, and nine of the vectors hold a
-grow at the operator's 1: granted and refused, the amount read, a constant, and a constant
-read from a local in straight code and in a loop, for memory and for a table).
+**A grow costs its operator's weight and nothing by its size. DECIDED** (BUILT: the two
+entries of the node's cost table for a grow, `memory_grow_per_page` and
+`table_grow_per_element`, are 0, and nine of the vectors hold a grow at the operator's
+weight, 32 for `memory.grow` and 16 for `table.grow`: granted and refused, the amount
+read, a constant, and a constant read from a local in straight code and in a loop, for
+memory and for a table). (This paragraph was headed "A grow costs 1": it did, until the
+operators were weighed, "The weights", above. What was decided here is the second half,
+nothing by its size, and that stands.)
 
-`memory.grow` and `table.grow` cost the operator's 1 IN THE ENGINE'S COUNT, whatever is
-asked and whatever is granted. What an instance may grow to is bounded by the limits the
-code of a proof is held to (`max_pages`, `max_table_elements`), once for each instance.
-The pages a memory grew by are paid all the same, by the node and not by the operator: at
-the page's charge, read from the size of the memory when the entry that grew it ends
-("Memory", below). A refused grow leaves the memory as it was and costs the 1 alone.
+`memory.grow` and `table.grow` cost the operator's weight IN THE ENGINE'S COUNT, whatever
+is asked and whatever is granted. What an instance may grow to is bounded by the limits
+the code of a proof is held to (`max_pages`, `max_table_elements`), once for each
+instance. The pages a memory grew by are paid all the same, by the node and not by the
+operator: at the page's charge, read from the size of the memory when the entry that grew
+it ends ("Memory", below). A refused grow leaves the memory as it was and costs the
+weight alone.
 
 Why not a unit for each page and element, which is the engine's own setting: the count
 would hang on the engine's compiler. It counts the units of a bulk operator after the
@@ -3323,14 +3428,16 @@ the size as a constant of at most 128: then it counts them before, without looki
 outcome. For a fill, a copy or an init that changes nothing: they succeed or the run
 fails. A grow can be refused and the run go on, and under that setting a refused grow of
 one page counted the page where the compiler saw a constant and not where it did not
-(measured before the decision; the last column is the vector file's):
+(the first two columns measured before the decision, with `memory.grow` at 1 as it then
+was; the last column is the vector file's, with `memory.grow` at 32, which is 31 more in
+every row, and in the last row 3 more for the `br_if` that ends the loop, which is 4):
 
-| `memory.grow` of 1 page, refused (the memory's limit is 1 page) | With a unit for each page | Now |
-|---|---|---|
-| the number of pages read from a parameter | 3: the function, `local.get`, `memory.grow` | 3 |
-| the number of pages an `i32.const` | 4: the same 3, and 1 for the page | 3 |
-| a constant, set to a local and read back, in straight code | 6: 5, and 1 for the page | 5 |
-| the same inside a loop | 10: nothing for the page | 10 |
+| `memory.grow` of 1 page, refused (the memory's limit is 1 page) | With a unit for each page, the operator at 1 | With nothing for the page, the operator at 1 | Now: nothing for the page, the operator at 32 |
+|---|---|---|---|
+| the number of pages read from a parameter | 3: the function, `local.get`, `memory.grow` | 3 | 34 |
+| the number of pages an `i32.const` | 4: the same 3, and 1 for the page | 3 | 34 |
+| a constant, set to a local and read back, in straight code | 6: 5, and 1 for the page | 5 | 36 |
+| the same inside a loop | 10: nothing for the page | 10 | 44 |
 
 What a compiler sees as a constant is no property of a module that a rule could state:
 the same local holding the same constant is seen in straight code and not in a loop. No
@@ -3343,7 +3450,7 @@ has nothing to charge there.
 **The node's calls** (BUILT in the Rust node: `claim_charge` and `charge_copied` of
 `native_functions.rs`; the three numbers are the engine crate's `claim_draws`, written out
 in `vectors/claim-gas-costs.json` as its member `node`;
-`a_claims_code_pays_for_its_calls_to_the_node`). On top of the 1 the engine counts for the
+`a_claims_code_pays_for_its_calls_to_the_node`). On top of the 64 the engine counts for the
 `call` operator that makes it, a call to the node costs 500, taken before the call is
 looked at, and then 1 for each byte the node copies out of or into the caller's memory:
 
@@ -3407,19 +3514,102 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   instance is made with are drawn before the instance is made, so before a byte of a data
   segment is copied and before anything of it runs: for a called code together with its
   `setup`; for the claim's own code, whose `setup` the budget already holds (B2), as the
-  first draw from its run. The pages a memory grew by are drawn when the entry that grew
-  it ends, however it ends: the node reads the size of the instance's memory, which does
-  not shrink, and draws for what is beyond the pages already paid. A RUN THAT CANNOT PAY
-  IS OVER ITS BUDGET, with the same refusal as one that runs out of count (`a run is over
+  first draw from its run. The pages a memory grew by are drawn AT THE INSTANCE'S NEXT
+  CALL TO THE NODE, before that call is charged or looked at, and when the entry that
+  grew it ends, however it ends: the node reads the size of the instance's memory, which
+  does not shrink, and draws for what is beyond the pages already paid. AN ABORT IS THE
+  ONE CALL TO THE NODE WITH NO DRAW BEFORE IT: `abortMessage` is charged nothing and ends
+  its entry at once, and what the entry grew by is drawn there, as for any entry that
+  ends. So a code the run calls is given what is left AFTER its caller's growth. A RUN THAT CANNOT PAY IS
+  OVER ITS BUDGET, with the same refusal as one that runs out of count (`a run is over
   the budget`), whatever else the entry did.
-- **Why not at the grow itself.** The engine has two places a host could act at a
-  `memory.grow`, and neither holds one answer on every host. Its own charge for a page is
-  taken before or after the grow by what its compiler sees of the operand ("A grow costs
-  1", above: the reason the two entries are 0). Its limiter, which is asked at every
-  grow, cannot reach the gas of the run. So the node reads the size where an entry ends,
-  which hangs on no host and no compiler. What a run is held to is the same: the total
-  above; only a run that is over learns it a little later, and what it wrote in between is
-  thrown away with it.
+- **At the grow itself: a grow the run cannot pay ends it, before anything is mapped**
+  (BUILT in the Rust node: `Instance::gate_grows` of the engine crate;
+  `a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped`). The engine has two
+  places a host could act at a `memory.grow`. Its own charge for a page is taken before
+  or after the grow by what its compiler sees of the operand ("A grow costs its operator's
+  weight and nothing by its size", above: the reason the two entries are 0). Its
+  limiter is asked at every grow, before anything
+  is mapped, but is handed no store: it can neither read the gas the run has left nor
+  draw from it. So the size is read, and the draw made, where the node has the run in
+  hand (above), which hangs on no host and no compiler; and the limiter is given A BOUND
+  to ask with: what the run had left when the node last set or charged the instance's
+  gas (each entry, each call to the node, each return of a code it called), less the
+  price of the pages granted and not yet drawn. The gate keeps the two numbers apart
+  and works the bound out at each grow. While code runs its gas only falls, and the
+  price of a grant the engine then does not map is taken out of what is not yet drawn
+  before the next grow is priced (below), so where a grow is priced the bound is never
+  under what the run has left ONCE THE PAGES GRANTED AND MAPPED ARE PAID, and never
+  over what the run had when the node last set its gas. (The gas itself holds the
+  price of those pages until the node draws it: set at 25, with two pages at 10
+  granted and mapped and one unit used since, the gas reads 24, 20 of it are owed, and
+  the bound is 5 over the 4 the run has.) A GROW THE BOUND DOES NOT COVER IS ONE THE
+  RUN CANNOT PAY, AND THE RUN ENDS THERE: over its budget, with nothing mapped and
+  nothing after the grow run. A grow the bound covers is granted, and its price is
+  not yet drawn until the node draws it. THE GATE DEPENDS ON THE NODE SETTING THE
+  INSTANCE'S GAS AFTER EACH DRAW, before the instance runs on: from a draw until the
+  gas is set the bound is the whole gas of the last set, which is over by what was
+  drawn. Every draw of this node is followed by one (`Instance::grown_paid` says where).
+  - `memory.grow` NEVER ANSWERS -1 FOR GAS: code could see that and go another way,
+    which would be a rule between nodes. It answers -1 as before for a grow the limits
+    for proofs or the memory's own maximum refuse, which is asked no price.
+  - NO OUTCOME AND NO NUMBER CHANGES BY THIS. Gas only goes down, so a run whose grow
+    is not covered at the grow could not have paid for it when its entry ended either:
+    the same transactions are accepted and refused, a run that is accepted has used
+    what it used before, and what is billed is the same. It is a node's own matter and
+    no rule between nodes: another implementation may find the same run over at either
+    place.
+  - A GRANT THE ENGINE DOES NOT MAP IS NOT OWED (BUILT:
+    `a_grant_the_host_did_not_map_is_not_owed`). The gate takes the price of a grow when
+    it grants it, before anything is mapped, and a host with no memory to give then
+    fails the grow: -1, and the memory as it was. The gate is told the size of the
+    memory at every grow, and a memory does not shrink: one that is smaller than the
+    last grant made it was not grown by that grant, whose price is taken out of what is
+    not yet drawn before the new grow is priced. (The engine also says when a grow
+    failed. The gate does not go by that: the engine says nothing when a grow is
+    mapped, and it reports a failure also where it has not asked its limiter about the
+    grow: in the pinned engine, `Memory::grow` of
+    `crates/wasmtime/src/runtime/vm/memory.rs`, lines 587 to 593, before the limiter is
+    asked at 596 to 603, for a size the memory's type cannot hold, which
+    `crates/environ/src/types.rs`, lines 2536 to 2538, says only a memory of 1-byte
+    pages has. This node's engine admits no such memory. On that path the last grant is
+    one the report says nothing of, and may be one that was mapped. No test can make a
+    host fail to map memory the limits allow, so this is held by tests of the gate
+    itself, asked as the engine asks it.)
+  - THE PRICE THAT GOES BACK NEVER LIFTS THE BOUND OVER THE GAS THE NODE LAST SET
+    (BUILT: `a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set`,
+    `after_the_hosts_draw_a_price_not_mapped_is_not_held_against_the_run`,
+    `only_the_price_of_the_grant_not_mapped_goes_back`). Between a grant the engine
+    did not map and the next grow the node may set the run's gas, at a call to the
+    node, to less than that grant's price, which is still counted as not yet drawn
+    then. A bound kept as one number would be 0 there and have lost by how much, and
+    the price going back at the next grow would lift it over what the node set: a run
+    left with 8 would be granted a page that costs 10. So the gate keeps the gas last
+    set and what is not yet drawn apart: a price that goes back only lowers the second.
+    ONLY THE PRICE OF THE GRANT THAT WAS NOT MAPPED GOES BACK: what is not yet drawn of
+    the grants before it, which were mapped, stays owed. And nothing can go back twice:
+    a draw of the node leaves nothing as not yet drawn, and what goes back is taken
+    from that and no further. (A draw also forgets the last grant; the bound is the
+    same either way, and it shows only in the count of pages granted that tests read.)
+  - OPEN, NOT BUILT: A HOST THAT CANNOT MAP MEMORY THE LIMITS ALLOW answers -1 where
+    another host grants, and code can go another way by that answer, so two nodes can
+    differ on a verdict. Such a host should stop as a node at fault and give no
+    verdict.
+  - WHAT HOLDS: in one run, the pages all its instances grow by, times `PAGE`, are never
+    more than the gas the run was given, and a run given less than a grow costs maps
+    nothing by it. With 4.3 ("What a check costs a node") that is of all the runs of
+    one transaction's check together.
+  - WHAT DOES NOT, OPEN: the bound is exact where the node last set the gas, not at the
+    grow. A run that had the gas for a grow then, and has used it in operators since
+    with no call to the node in between, is granted the grow all the same and is found
+    over at its next call to the node or when its entry ends (the test has the
+    smallest case: given exactly two pages' price when its entry begins, the run is
+    three operators short at the grow). What a run can so map without paying is at most
+    its gas divided by `PAGE` in pages, which is worth at most the time that gas buys
+    in count ("What the charge is held to", below): so the work of a run is within
+    TWICE what its gas buys, where a draw from what is truly left would hold it to
+    once. Closing the rest needs the engine to hand its limiter the gas of the store,
+    which is a change to the engine: NOT BUILT.
 - **Every instance pays for its own memory.** A checker that calls other verify code pays
   for the memory of each instance the check makes, the callee's beside its own. A second
   entry of an instance the check already has (a second call to a code, a code that calls
@@ -3428,13 +3618,147 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
 - **One rule wherever verify code runs:** a transaction's claim, the code a service asks
   with the flag value 3, each under the pair it is held to (4.3). A node's own pre-check
   has no pair in hand: it draws nothing for a page and keeps how many its run held, and
-  the claim is held to its budget by them where its transaction is checked (4.5).
-- **Tables.** A verify module's tables are bounded by the limits for proofs
-  (`max_table_elements`, 8,192 by default, for each table at its making and through every
-  `table.grow`). NO CHARGE IS MADE FOR A TABLE'S ELEMENTS: the largest table the limits
-  allow, filled by a segment, added about 1 µs to an instance of 512 pages (28.8 µs for
-  27.6 µs, below), which is within `setup`. Filling a table by the code's own operators
-  is counted by the element (above).
+  the claim is held to its budget by them where its transaction is checked (4.5). Its
+  gate is set like any other, with a price of 0 for a page: every grow the limits for
+  proofs allow is granted, as before.
+- **The limits for proofs: 8 pages where a chain wrote none, 512 at the most. DECIDED 26
+  December by the conductor, an engineering settlement** (BUILT in the Rust node
+  program: `WasmConfigRow::default_for` of the library; `wasm_config_of`, `check_limits`
+  and `PROOF_PAGES_CEILING` of `native_functions`). THE MEMORY OF AN INSTANCE OF VERIFY
+  CODE IS BOUNDED BY THE CHAIN'S LIMITS FOR PROOFS, `max_pages` of the row of native
+  table 6: a module whose memory declares more as its least size is not admitted
+  (`native WASM exceeds max_pages: 9 is more than 8`), and a grow beyond them is
+  answered -1 and maps nothing.
+  - THE DEFAULT IS 8 PAGES (512 KiB), where it was 512 (32 MiB): what the limits for
+    proofs are on a chain that holds no row of them, and what `Transact` writes into
+    the row where a chain's boot ends. Every other member is the default of the type,
+    as it was. THE LIMITS FOR TRANSACTIONS ARE NOT CHANGED, 512 pages by default
+    (`the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none`: a claim's code made
+    with 8 pages runs and one made with 9 is not admitted; a grow to 8 is granted and a
+    grow to 9 answered -1; the bytes of 9 pages run as a service of a transaction).
+  - THE CEILING IS 512 PAGES (32 MiB), where it was the 65,536 a memory has room for.
+    Limits for proofs that allow more are refused wherever a node takes limits from
+    (4.3, "Where limits are held": a service's write and a row of a state delta, a
+    header, the state of a snapshot file), in words of their own: `wasm configuration
+    for proofs: max_pages is 513, above its ceiling of 512`. It is asked after the
+    ceilings every table has and before the floor of the stack. The limits for
+    transactions keep the ceiling of 65,536
+    (`a_chain_holds_its_limits_for_proofs_to_512_pages`; the row of a state delta, the
+    header and the file each in the test of its own door). (The limits for proofs
+    have a second ceiling of their own, for the elements of a table: "Tables", below.)
+  - A MISSING ROW HAS ONE MEANING WHEREVER THE NODE READS IT: the default of ITS TABLE
+    (`WasmConfigRow::default_for(table)`, read by `native_functions::wasm_config_of` and
+    by nothing else). For the limits for proofs that is what a claim's code is admitted
+    and run under, what B2a to B2d ask (4.3), what the code a service asks about is held
+    to (the flag value 3), and WHAT A BLOCK'S HEADER SAYS OF THE LIMITS where a block
+    ends. The last makes the default A RULE BETWEEN NODES: a chain starts with a
+    consensus that announces no limits, and its first block ends by announcing the
+    limits its state holds for proofs, which are the default where no row is written
+    by then. That is every chain booted from the packages (the boot writes the rows
+    in `finishBoot`, the last of its transactions, in a later block) and every chain
+    that never writes the row. So the 8 pages are in the consensus that block 1 of
+    such a chain writes, and in the id of every block after it. Two recorded files
+    hold such blocks and so the 8 pages
+    (`rust/node/psinode-native/tests/data/index-block-vectors.txt`,
+    `vectors/state-delta-reference.json`). Each reader is held by a test: the
+    admission, the grow, the service's question and what the headers say by
+    `the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none`, the last also by
+    the two files. (B2a to B2d read the same limits by the same function; none of the
+    four reads the pages, so no test tells 8 from 512 there.)
+  - THE DEFAULT IS OF THE TABLE AND NOT OF THE TYPE. The row is one type for both tables
+    and for what a header says of the limits, and its packed form holds every member
+    whatever its value: a new default of the type would be the transactions' default
+    as well, and would change what the type's reader makes of bytes that say nothing
+    of proofs. So the defaults of the type stand, and the default of the proofs' table
+    is a function beside the type.
+  - WHAT FITS UNDER THE DEFAULT. The six checkers that have a Rust build are linked
+    with the stack their manifest names (`stack-size`): `verify-k1`, `verify-r1`,
+    `verify-bls`, `verify-384` and `verify-fn5` declare ONE page each and `verify-mld`
+    five. `verify-br1`, which has a C++ build only, declares one page as the packages
+    of a Linux build hold it. A Rust service linked with the linker's own stack of 1
+    MiB declares 17 pages and is no longer admitted as a claim's code under the
+    default. (The conformance module of the node's tests declares 22: the four tests
+    that run it as verify code give their chains limits for proofs that admit it.)
+  - THE STATE OF THE TWO BUILDS. `Transact` writes the limits of both tables where a
+    chain's boot ends (`finishBoot`). Its Rust build writes each table's own default
+    (`a_booted_chain_holds_the_default_limits_of_each_table`, which is RED with the
+    stored module of that build until the stored modules are rebuilt, and passes with
+    a module built from this tree and named by `PROOF_LIMITS_TRANSACT_WASM`). Its C++
+    build, which is the one the packages hold, has the same lines WRITTEN AND NOT
+    COMPILED (`WasmConfigRow::defaultFor` beside the C++ row type, asked by
+    `Transact.cpp` for each table): until they are compiled and packaged, a chain
+    booted from the packages announces 8 pages in its first block and KEEPS 512 PAGES
+    for proofs from `finishBoot` on. The native node program written in C++ has
+    neither the default of the proofs' table for a missing row nor the ceiling of 512
+    yet: that is its catching up, and its tests of the two recorded files fail until
+    then.
+  - WHAT A UNIT IS WORTH ON A CHAIN THAT RAISES ITS ROW. A load weighs 16 by the rows of
+    8 pages ("The weights", above). What a chain of loads takes for each counted unit
+    rises with the size of the memory it walks, so on a chain that allows more than 8
+    pages a counted unit of such code buys more of a node's time than the weight was
+    set for. OWED: the table of that figure at each size up to 512 pages on both
+    hosts, written with the numbers as they are measured again.
+- **Tables.** NO CHARGE IS MADE FOR A TABLE'S ELEMENTS, AND WHAT A RUN CAN BE GRANTED OF
+  THEM IS BOUNDED: 8,192 ELEMENTS AN INSTANCE, ON EVERY CHAIN. A `table.grow` costs the
+  operator's weight whatever it asks ("A grow", above), and filling a table by the
+  code's own operators is counted by the element (above). What bounds the elements:
+  - CODE HAS ONE TABLE AT THE MOST. It is admission's own rule and no member of the
+    limits: a second table and a table that is imported are refused for every code,
+    whatever the limits say (`native WASM permits one table and one memory`, `native
+    WASM permits function imports only`; the member that counts a module's tables has
+    a ceiling of 1 besides). An instance is of one module, so it has one table.
+  - THE TABLE HOLDS `max_table_elements` OF THE LIMITS FOR PROOFS AT THE MOST, where
+    it is made (a module whose table declares more as its least size is not admitted:
+    `native WASM exceeds max_table_elements: 8193 is more than 8192`) and through
+    every grow (a grow past it is answered -1 and changes nothing). A table never
+    shrinks, so that is the most one instance is ever granted.
+  - THE LIMITS FOR PROOFS ALLOW A TABLE 8,192 ELEMENTS AT THE MOST: A CEILING OF THEIR
+    OWN, like that of their pages, and it is the default of the member. DECIDED 26
+    December by the conductor, an engineering settlement: a limit, not a price (BUILT
+    in the Rust node program: `PROOF_TABLE_ELEMENTS_CEILING` and `check_limits` of
+    `native_functions`). Limits for proofs that allow more are refused wherever a node
+    takes limits from (4.3, "Where limits are held"), in words of their own: `wasm
+    configuration for proofs: max_table_elements is 8193, above its ceiling of 8192`.
+    It is asked after the ceilings every table has and after the proofs' ceiling of
+    the pages, and before the floor of the stack. The limits for transactions keep
+    the ceiling of every table of limits, 65,536 (4.3).
+
+  So the bound is no figure of one chain: under no limits a state can hold is an
+  instance of a claim's code granted more than 8,192 elements, 64 KiB of table. A code
+  that code calls by its id is another instance, with a table of its own, and draws a
+  `setup` of its own the first time the check enters it.
+
+  WHY 8,192 AND NO MORE: WHAT AN UNCHARGED TABLE COSTS A NODE, MEASURED. One host
+  (x86-64 Linux), a release build, before the ceilings and under limits built by hand
+  (`measure_a_table_grown_by_one_grow` of `rust/node/psizam/tests/engine.rs`): an
+  instance whose start function grows its table of one element to the number by one
+  `table.grow`, made, started and ended, beside the same instance with a grow of
+  nothing, on the engine of a claim's run without a pool and from the pool; the
+  medians of 201.
+
+  | Elements | Engine | The whole, µs | With a grow of nothing, µs | More, µs | ns an element |
+  |---|---|---|---|---|---|
+  | 8,192 | without a pool | 5.8 | 3.1 | 2.7 | 0.33 |
+  | 8,192 | from the pool | 3.9 | 1.8 | 2.1 | 0.26 |
+  | 65,536 | without a pool | 21.1 | 3.0 | 18.1 | 0.28 |
+  | 65,536 | from the pool | 78.2 | 1.7 | 76.5 | 1.17 |
+  | 1,048,576 | without a pool | 370.2 | 3.1 | 367.1 | 0.35 |
+
+  On that host and build a unit of the four stored checkers takes 0.022 ns (BLS) to
+  0.077 ns (P-384), by `what_the_stored_checkers_use` run the same way, so `setup`,
+  1,000,000 units, is worth 22 to 77 µs there. A table of 8,192 elements is then
+  worth 27,000 to 123,000 units, 3% to 12% of `setup`: the kind of cost the `setup`
+  pays for, like making the instance. One of 65,536, which the ceiling of every table
+  allows, is worth 235,000 to 3,480,000 units, from a quarter of `setup` to three and
+  a half times it; one of 1,048,576, which that ceiling was before, 5 to 17 times.
+  Neither is within `setup`, and the same bytes as memory are charged by the page.
+  THE FIGURES ARE OF ONE HOST AND ONE BUILD; no second host was measured for this.
+  (Filled by a segment where it is made, a table of 8,192 added about 1 µs to an
+  instance of 512 pages on the host of "The numbers", below: 28.8 µs for 27.6 µs.)
+  The tests: `the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further`
+  of the engine's tests for the first two, and for the ceiling
+  `a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements` and the test of
+  each other place limits enter a state (4.8, 37).
 - **What this does not cover.** It is the budget of verify code only. The run of a
   transaction's actions, of a query or of any other service is billed by time, elsewhere,
   and holds its memory by its own limits; a producer's claim (a listed verify service) is
@@ -3475,9 +3799,10 @@ tests depend on nothing more for them.
 
 - The count is the same on every run of one check, whether or not the module was
   compiled for that run.
-- It is the same with a grow at the operator's 1 as it was with a unit for each page and
-  element (measured under both, before `verify-384` was among them): none of the three
-  is granted a `memory.grow` or a `table.grow` in what is counted. So the pages of each
+- It was the same with nothing for the size of a grow as it was with a unit for each
+  page and element (measured under both with the operator at 1, before `verify-384` was
+  among them and before the operators were weighed): none of the three is granted a
+  `memory.grow` or a `table.grow` in what is counted. So the pages of each
   instance are those its module's memory declares, for every input: 1, 1, 1 and 17, which
   the test holds.
 - It moves with the key and with what is signed for K1 and R1. Over 32 other keys and
@@ -3876,6 +4201,13 @@ before: 4.9). Each can change as is said with it.
    | 512 pages, a byte written in every 4 KiB | 13.2 µs | 4,680.3 µs | 645.2 µs | 5,341.5 µs | 90,114 | 66.8 to 190.8 million |
    | 1 page grown to 512, a byte written in every 4 KiB | 26.7 µs | 4,748.8 µs (and 4.8 µs for the grow, in its start) | 633.3 µs | 5,416.6 µs | 90,118 | 67.7 to 193.5 million |
 
+   THE LAST COLUMN OF EACH TABLE IS AT ITS OWN HOST'S RATES. A time is worth another
+   number of units on every host, so the test is told the two rates of the host it runs
+   on and prints them in its heading. (Until it was, it printed that column at the first
+   host's 0.045 and 0.02 wherever it ran: a run of it on the second host from before
+   then shows the second host's times at the first host's rates, which is a figure of
+   neither. The second table's column here was worked out at the second host's rates.)
+
    The gas is the same on both hosts, to the unit. The times are not: an instance that is
    not written takes a tenth there of what it takes on the first host (2.5 µs for 27.6
    µs; the data segment is mapped and not copied, 4.7 µs for 621.5 µs), and a page that
@@ -3911,11 +4243,22 @@ before: 4.9). Each can change as is said with it.
       (What the figure is held to: "What the charge is held to", below.) With it a check
       by K1, R1 or BLS draws 250,000 more than it counts and one by P-384 4,250,000 more
       (3.2% of what
-      its signer states); an instance of 512 pages draws 128,000,000, so that the default
-      limit holds 33 of them and the worst transaction is back at a tenth of a second.
-   3. NOT TAKEN in this step: bringing the default limits for proofs down to what
-      checkers use (a memory of 32 pages, a module of 1 MiB). A chain's default limits
-      are not this step's.
+      its signer states); an instance of 512 pages draws 128,000,000 beside its `setup`,
+      so that the default limit holds 33 of them IN ALL THE RUNS OF ONE TRANSACTION'S
+      CHECK TOGETHER (4.3, "What a check costs a node": a run is given what the runs
+      before it left). Writing them all is then 0.1 s on the first host and 0.18 s on
+      the second; reading every page before it is written, 0.29 s on the second ("A PAGE
+      READ BEFORE IT IS WRITTEN", below: 33 times 8.8 ms). Both are within what the same
+      limit is worth in count at the unit of that host's costliest checker, 0.34 s (item
+      3 of "The numbers", `limit`, further down; not the item 3 just below this one).
+      That is of the check a block's or a producer's queue's transaction gets; a node's
+      own pre-check on a request thread is not held to it (4.5).
+   3. TAKEN SINCE, for the memory: the default limits for proofs allow 8 pages and a
+      chain's limits for proofs at most 512 (4.1, "Memory", "The limits for proofs").
+      The instances of 512 pages measured here are therefore the largest a chain's own
+      limits may allow, and no longer what the default allows: under the default an
+      instance holds 8 pages at the most and draws 2,000,000 for them. NOT TAKEN: the
+      size of a module (8 MiB by default).
 
    WHAT THE CHARGE IS HELD TO. DECIDED 26 December by the conductor. THE BUDGET BOUNDS
    THE NODE'S TIME BY THE COSTLIEST TIME A CHARGED UNIT CAN BUY, NOT BY THE CHEAPEST. A
@@ -3940,8 +4283,11 @@ before: 4.9). Each can change as is said with it.
    other work going on and are read to a factor of two; P-384's unit there is of a run in
    which the other checkers took 0.033 to 0.057 ns. Against the costliest of the one
    release run, R1's 0.044 ns, the two instances are covered 2.29 and 1.86 times. In the
-   later run on that host the two took 0.0112 and 0.0110 ns for each charged unit.) THE
-   COMPARISON HOLDS ON BOTH HOSTS, WITH ABOUT A FACTOR OF TWO.
+   later run on that host the two took 0.0112 and 0.0110 ns for each charged unit.) FOR
+   PAGES THAT ARE WRITTEN THE COMPARISON HOLDS ON BOTH HOSTS, WITH ABOUT A FACTOR OF TWO.
+   FOR PAGES THAT ARE READ AND THEN WRITTEN IT HOLDS ON THE SECOND HOST BY 1.18, AND BY
+   P-384'S UNIT ALONE ("A PAGE READ BEFORE IT IS WRITTEN", below): that row is the worst
+   that was found, and it is what the margin of the charge is.
 
    WHAT IS NOT COVERED, AND WHY THE BOUND DOES NOT NEED IT. A charged unit of memory
    that is written buys more of a node's time than a unit of the cheapest checker. On
@@ -3951,21 +4297,27 @@ before: 4.9). Each can change as is said with it.
    the first host both are covered at BLS's rate of the release run as well, 0.027 ns:
    1.41 and 1.14 times.) The bound is not made at BLS's rate. It is made at the unit of
    the costliest checker, which the limit has to be read at anyway, since a transaction
-   may spend all of it there; and memory that is written is under that by half. A page
-   charged at the cheapest checker's rate would be half as much again and would bound
-   nothing more.
+   may spend all of it there; and memory that is written is under that by half (read
+   first and then written, by 15% on the second host). A page charged at the cheapest
+   checker's rate would be half as much again and would bound nothing more.
 
    WHAT WOULD MAKE THE CHARGE WRONG, AND IS WATCHED FOR: a host or an engine where
    writing a page takes more for each charged unit than a unit of the costliest
    checker takes. On the second host that is a 64 KiB page that takes above about 20
-   µs to be written and given back (it took 10.4 to 10.6 µs), the rest unchanged; or a
-   costliest checker made twice as fast. What measures it is
-   `measure_the_largest_instance_the_proof_limits_allow` of the engine crate, whose last
-   column is the time for each charged unit, beside the `ns/gas` that
-   `what_the_stored_checkers_use` prints. IT IS RUN BY HAND (`--ignored`) AND IS NOT IN
-   THE SET: it measures time, which no test of the set hangs on. In `rust/node`:
+   µs to be had and given back, the rest unchanged (written, it took 10.3 to 10.6 µs;
+   read and then written, 17.1 µs); or a costliest checker made twice as fast (1.18
+   times as fast, for the pages that are read first. In a later run on that host
+   P-384's unit was 0.076 ns and not 0.080, which leaves 1.12). What measures it is
+   `measure_the_largest_instance_the_proof_limits_allow` of the engine crate. It is told
+   what a unit takes in the costliest and in the cheapest standard checker on the host
+   it runs on (the `ns/gas` that `what_the_stored_checkers_use` prints there), and its
+   last two columns are the time for each charged unit and how many times that the
+   costliest checker's unit is: at least 1 where the comparison holds. IT IS RUN BY
+   HAND (`--ignored`) AND IS NOT IN THE SET: it measures time, which no test of the set
+   hangs on. In `rust/node`, with the host's own two figures:
 
    ```
+   COSTLIEST_CHECKER_UNIT_NS=0.080 CHEAPEST_CHECKER_UNIT_NS=0.028 \
    cargo test --locked --release -p psizam --features engine --test engine \
      measure_the_largest_instance_the_proof_limits_allow -- --ignored --nocapture
    ```
@@ -3988,20 +4340,28 @@ before: 4.9). Each can change as is said with it.
      charged 129,196,613). On the first host, in the later run: 1,607.5 µs, 0.0124 ns
      for each charged unit, where the same pages written without being read took 1,442.2
      µs, 0.0112 ns, in the same run: a ninth more, and a quarter of the costliest
-     checker's unit. NOT MEASURED ON THE SECOND HOST: OWED, with the next run of the test
-     there.
-   - NOT CLOSED: A RUN THAT IS REFUSED PAYS NOTHING, AND WHAT A RUN GROWS BY IS DRAWN
-     WHEN ITS ENTRY ENDS (4.1, "Memory", "Why not at the grow itself"). So a run given
-     too little to pay for its growth can grow to 512 pages and write them all before
-     the node finds it over: 3 to 5.4 ms of a node's time for a run given some 100,000
-     units, and one such instance for each code it has called by then, nested (each
-     call draws a `setup` first; a chain allows 14 nested calls at most). It happens
-     once in the check of a transaction, which ends at its first refusal, and the
-     transaction is refused and billed nothing. What would close it is a bound on the
-     pages an entry may grow by, taken from the gas the run has when the entry begins
-     and held by the engine's limiter, so that a grow the run could not pay for is
-     refused at the grow. That changes what a run sees, so it is a rule between nodes:
-     NOT DECIDED, NOT BUILT.
+     checker's unit. On the second host (one release run, in which the same pages
+     written without being read took 5,260.4 µs, 0.0407 ns, and grown and written
+     5,323.4 µs, 0.0412 ns): 8,771.1 µs, 0.0679 ns for each charged unit. That is two
+     thirds more than writing alone (its pages are 4 KiB: each read is given a page of
+     zeros and each write another, 16 of each for a page of 64 KiB), and 85% of the
+     costliest checker's unit there: P-384's 0.080 ns covers it 1.18 times. IT IS OVER
+     THE UNIT OF EVERY OTHER CHECKER ON THAT HOST (R1 0.048, K1 0.044, BLS 0.028 ns).
+     OPEN: whether the charge, or what it is held to, changes for this row is settled
+     by the conductor together with what a counted unit buys in code that is no checker
+     (`measure_what_a_counted_unit_buys` of the engine crate); no number is changed
+     here.
+   - A RUN THAT IS REFUSED PAYS NOTHING, so what a run can map and write before it is
+     found over is unpaid work. While what a run grew by was drawn only when its entry
+     ended, a run given some 100,000 units could grow to 512 pages and write them all
+     first: 3 to 5.4 ms of a node's time, and one such instance for each code it had
+     called by then, nested (a chain allows 14 nested calls at most). CLOSED AS FAR AS
+     THE ENGINE ALLOWS, DECIDED 26 December by the conductor (4.1, "Memory", "At the
+     grow itself"): a grow the gas of the run does not cover ends the run at the grow,
+     before anything is mapped, and a caller's growth is drawn before its callee is
+     given the gas. That run now maps no page by growing: one page costs 250,000. What
+     is left open is there too: a run can still map, unpaid, at most as many pages as
+     the gas it was given would have paid for.
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
    numbers above one BLS claim is 391,000,000 (what its signer states and its `setup`),
    9.1% of the limit, and one transaction's limit holds 10 BLS claims, 32 P-384, 306 R1 or
@@ -4098,14 +4458,18 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     node's function is run against too.
   - **Whose put it is.** Every place that checks the proofs of a transaction before it
     runs it hands what the check left to the block that runs it (4.3): a block that is
-    applied, a producer's queue, the tester, the replay tool. A put made by anything else
+    applied, a producer's queue, the door of a chain's first block, the tester, the
+    replay tool. A put made by anything else
     is the put of no transaction whose proofs were checked, and changes no pair (the
     first text of G6): the block's start, a callback, a transaction run with nothing said
-    of its proofs. TWO RUNS ARE NOT ASKED G6 AT ALL, and take a change by G1 to G5: a
+    of its proofs. ONE RUN IS NOT ASKED G6 AT ALL, and takes a change by G1 to G5: a
     node's trial run of a transaction, which decides no block and has no check of its
-    proofs in hand (the transaction is asked where it is applied); and a block applied by
-    a node that was told not to check the proofs of the transactions in the blocks it
-    receives, which takes the producers' word for the proofs and so for this.
+    proofs in hand (the transaction is asked where it is applied). And A NODE THAT WAS
+    TOLD NOT TO CHECK THE PROOFS of the transactions in the blocks it receives made no
+    run to ask with: of a block it executes it asks the two refusals of G6 that need
+    none (the transaction has a claim; its budget covers its setups under the pair
+    written), with the same function and texts, and takes the producers' word for the
+    two that need what the runs used (4.3, "A node that runs no code of a claim").
   - **A put that writes nothing. DECIDED.** G6 is asked of EVERY put of the row whose pair
     differs from the record there, in the same place and order as G4 and G5: before the
     put's condition is looked at, and so also of a put whose condition does not hold and
@@ -4134,7 +4498,9 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     R'     = gas' - n * P'.setup                          n: the number of claims
     ```
 
-    and B2 to B4 of 4.3 are asked again with these: `n * P'.setup` is at most `gas'`; no
+    and B2, B3 and B4 of 4.3 are asked again with these (the three that hang on the
+    pair; B2a to B2d read the chain's limits for proofs and not the pair, were asked
+    before the transaction ran, and are not asked again): `n * P'.setup` is at most `gas'`; no
     `used'` is over `R'`; the `used'` added up are at most `R'` (products and sums in more
     than 64 bits). The first that fails refuses the put, with the second text of G6 and
     its own. A claim that a node's own shortcut stood for (4.5) called nothing: its
@@ -4231,11 +4597,12 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
 ### 4.3 The budget of a transaction: the checks, in their order (BUILT in the Rust node)
 
 One function of the node checks ALL the proofs of one transaction
-(`BlockContext::verify_proofs`; it replaces the check of one claim at a time, which every
-caller made in a loop, and which is gone: a block that is applied, a producer taking a
-transaction from its queue, the tester, the replay tool). It is made on the state at the
-start of the block, and for EVERY transaction, also one with no claim. In this order, the
-first that fails refusing the transaction:
+(`BlockContext::verify_proofs`; it replaces the check of one claim at a time, which four
+callers made in a loop, and which is gone: a block that is applied, a producer taking a
+transaction from its queue, the tester, the replay tool. A fifth caller asks the one
+function now and made no check of a claim before: the door of a chain's first block,
+4.6). It is made on the state at the start of the block, and for EVERY transaction, also
+one with no claim. In this order, the first that fails refusing the transaction:
 
 | # | Check | Refused with |
 |---|---|---|
@@ -4243,20 +4610,37 @@ first that fails refusing the transaction:
 | B0 | every other: the block the transaction names is held (2.3) | `the transaction names a block this chain does not hold` |
 | B0a | it has as many proofs as claims | `proofs and claims must have same size` |
 | B2 | `n * setup` is at most `gas`, with `n` the number of claims and `gas` the stated gas under the pair of 4.2 (`run_limit`; the product is taken in more than 64 bits) | `the budget is under the setup of its claims` |
+| B2a | the chain's limits for proofs hold a stack the engine allows: `max_stack_bytes` is at most 16 MiB (below, "B2a to B2d") | `max_stack_bytes is larger than the wasmtime engine's native stack allows` |
+| B2b | the chain's limits for proofs have room for the code a claim names: `numExecutionMemories` is at least 1 | `exceeded maximum number of running services` |
+| B2c | the first stage of admission takes the chain's limits for proofs: `max_pages` is at most 65,536 | `native WASM policy exceeds memory32 page limit` |
+| B2d | the chain's limits for proofs hold the stack the entry of a claim's code costs at the least: `max_stack_bytes` is at least 48 | `stack overflow` |
 | B3 | each claim in the order of the claims: V1 to V5 of 3.2, its run held to `R = gas - n * setup` (4.4) | 3.2's texts; `a run is over the budget` |
 | B4 | what the runs used, added up (in more than 64 bits), is at most `R` | `the runs together are over the budget` |
 
+Before B1 the same function asks two things that are not of the budget, of every
+transaction: that the context it was given is one a check is made on (`block is not
+active`: a caller's fault, which no transaction brings about) and that the bytes are a
+transaction (`invalid transaction: ` and the reader's words; below, "One reader for
+the check's own reads"). Nothing else is asked of bytes that are no transaction, at any
+door.
+
 Accepted, the function answers `gas`, the whole stated amount: what the sender is billed
-(4.7). The texts of B1, B2, B4 and of a run over are the library's (`claim_gas::Refusal`).
+(4.7). The texts of B1, B2, B4 and of a run over are the library's (`claim_gas::Refusal`),
+and so is B0's (`NAMES_NO_BLOCK`); B0a's is the node's; B2a's, B2b's and B2c's are those of
+the path that loads a claim's code, which asks the same three (the node's for the stack
+setting and the room, admission's for the pages); B2d's is the engine's for a run that
+has too little stack left (`psizam::engine::STACK_OVERFLOW`).
 It also answers, for each claim, what its run counted, how many codes it called and how
 many pages its instances held (`ProofsChecked`). The caller hands that to the block that
 runs the transaction (`proofs_checked`), where it is the transaction's for as long as it
 runs: a put of the transaction that changes the pair is held to it (4.2, G6).
 
-In B3 each run is given `R + 1` on the engines that count a claim's gas, and the node
-draws from the same gas what the run's calls cost, the `setup` of each code it calls and
-the page of each 64 KiB its instances hold (4.1). `used`, here and in B4, is all of it
-(4.4).
+In B3 a run is given one unit more than it is held to, on the engines that count a
+claim's gas (4.4), and the node draws from the same gas what the run's calls cost, the
+`setup` of each code it calls and the page of each 64 KiB its instances hold (4.1).
+`used`, here and in B4, is all of it. B3 and B4 are the rule: a transaction is accepted
+exactly where every claim's code accepts and the runs together use at most `R`. How a
+node asks them is below ("What a check costs a node").
 
 - **What a transaction with no claim gets, in the node's words.** With no claim and no
   proof and a `claimBudget` that is not 0, whatever block it names: `a transaction with no
@@ -4274,24 +4658,904 @@ the page of each 64 KiB its instances hold (4.1). `used`, here and in B4, is all
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
-- A claim whose run is over `R` is refused in B3, as that claim's refusal: so a
-  transaction with a run over `R` and a sum over `R` is refused for the run
-  (`claim_gas::settle` has the same order).
-- **Side by side or in turn.** Every run is given the same `R`, whatever the others used:
-  no run's limit hangs on another run. A node may therefore run the claims of a
-  transaction in any order or at once. THE VERDICT AND ITS TEXT ARE THOSE OF CHECKING IN
-  THE ORDER OF THE CLAIMS: the refusal is that of the first claim, in that order, which is
-  refused by itself; only where none is are the runs added up (B4). A node that checks in
-  turn may stop at the first claim that is refused. No node may refuse for the sum before
-  every claim has passed by itself.
-- What this costs a node: a transaction of `n` claims can make it run up to `n * R`
-  before B4 refuses it, and a refused transaction is billed nothing. `n` is at most
-  `gas / setup`. That is the price of "side by side" in section 7; a node's own
-  pre-check (4.6) is where such a transaction is turned away early.
-- The Rust node checks in turn and stops at the first claim that is refused. Its traces
-  are of the claims whose code it ran, in their order; a refusal that is no run's (B0 to
-  B2, B4, a claim a remembered run is over for) is a trace of its own with the text and
-  no action.
+- **One place decides the order of these checks and their words, and no door asks any of
+  them first** (BUILT in the Rust node). B1 to B2d, and the two refusals before B1, are
+  asked by one function (`before_runs`), which is given how many proofs the transaction
+  came with. It is entered with nothing asked of the transaction before it: by a block
+  that is applied (`fork_db::validate_transaction_signatures`), by a producer's queue
+  (`ForkDb::push_transaction`), by the replay tool's trial of a transaction
+  (`speculate`), and by the door of a chain's first block (4.6). THE FIRST THREE ASKED
+  B0a THEMSELVES BEFORE THEY ENTERED THE CHECK, WHICH WAS WRONG in two ways:
+  - A transaction that fails both B0 and B0a was refused for its count, where the table
+    has the block it names first. The words of a refusal hung on the door the
+    transaction came by.
+  - A producer's queue answered the count as an error of its own function, which is how
+    a failure of the producer is answered, and the node's production loop ends on such
+    an error (`production_error`). A refused transaction is one that was not taken: the
+    check answers it so, with its trace for whoever waits, and the queue goes on.
+
+  The doors ask nothing now (tests: the rows `a claim, no proof and a block not held`
+  and `a proof, no claim and a block not held` of 25a; the six queued transactions of
+  25c; `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`).
+  The replay tool keeps one question of its own, which decides nothing of the check:
+  bytes that are no transaction are not compared. ONE DOOR IS NOT MENDED: the tester's
+  (`rust/node/psitest/src/host.rs`, where a transaction is pushed), which still asks
+  the count before it enters the check, so a transaction pushed in a tester that fails
+  both B0 and B0a is refused there with B0a's words. It is mended when the branches of
+  this work are joined.
+- **Where a node's pre-check is asked** (BUILT in the Rust node:
+  `BlockContext::verify_proofs_asking`). A node may have a pre-check of its own (4.5): a
+  service of the node, named by the node's row as its `preverifyTransaction` callback,
+  which is RUN for a transaction and answers, for each claim, the token of a run it
+  made (`call_preverify`; zeros where it made none). Two doors ask it: a block that is
+  applied, and a producer's queue. (At the door of a block a node that takes the
+  producers' word does not ask it: it makes no run a token could stand for.) THE DOORS
+  ASK IT THROUGH THE CHECK, AND THE CHECK ASKS IT ONCE, AFTER B0, B0a, B2 AND B2a TO B2d
+  HAVE PASSED and before the first claim is looked at. `verify_proofs_asking` is
+  `verify_proofs` with the tokens as a question in place of the tokens; `verify_proofs`
+  itself takes the tokens at hand, and every caller of it has no pre-check and gives
+  none: the tester's door, the replay tool, the door of a chain's first block. The
+  question is not asked of a transaction that one of those checks refuses, nor of one
+  with no claim (B1). Two reasons:
+  1. Nothing is asked or run for a transaction that a count refuses. The two doors
+     asked the pre-check before they entered the check, so a service of the node was
+     run for a transaction that B0, B0a or B2 then refused: the fault of the bullet
+     above, one step along.
+  2. A failure of the question is THE NODE'S OWN: it has no writer for the callback, or
+     its store failed. (What the callback's own run fails with is no failure of the
+     question: the pre-check then left nothing, and the claim is run.) At a producer's
+     queue a failure of the node ends the making of blocks. A transaction that is
+     refused anyway must not be able to reach a path that can fail so; asked first, the
+     callback is reached by junk.
+
+  A failure of the question is the error of `verify_proofs_asking` itself and not the
+  transaction's verdict: no trace is made of it, nobody is told that the transaction was
+  refused, and each door answers it as it answers any failure of the node. (Test 25d,
+  with a pre-check that counts its calls. THAT EACH DOOR HANDS THE FUNCTION'S ERROR ON
+  AS ITS OWN IS BY READING, two lines; no test makes the callback's question fail at a
+  door, which needs a store that fails.)
+- **B2a to B2d are of the chain's limits for proofs, not of the transaction** (BUILT in
+  the Rust node, asked in `before_runs`: `execution_context::check_stack_setting`,
+  `transaction_context::check_room_for_claimed_code`,
+  `execution_context::check_limits_admit_code_by_id`,
+  `transaction_context::check_stack_enters_claimed_code`; the rows `a stack over the
+  ceiling`, `room for no code`, `more pages than a memory has`, `no stack` and `a stack
+  one byte short of the entry` of 25a). They are the refusals of the path that loads and
+  runs a claim's code that READ ONLY THOSE LIMITS: one row (the limits for proofs; the
+  default where there is none) and constants of the node, and no byte of any code. They
+  are asked once for a transaction with claims, after B2 and before V1 of its first
+  claim, IN THE ORDER B2a, B2b, B2c, B2d, by every kind of node; a transaction with no
+  claim is not asked them (B1 ends the check). B2a to B2c are asked by the function the
+  loading path asks with and so in its words; B2d, which that path asks in the code the
+  engine compiles, by the accounting that code's figure comes from, in the words a run
+  ends with. A row that does not decode refuses where it is read, as `row does not
+  decode:` and the reader's words
+  (`limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`).
+  - B2a. The engine's native stack is made for a `max_stack_bytes` of at most 16 MiB
+    (`tail-calls.md`, section 5).
+  - B2b. The check of a claim is an execution of its own, whose count of codes starts
+    at nothing and is held to `numExecutionMemories` of the limits for proofs, at most
+    64 (`service-count.md`); the code the claim names is the first it counts. Limits
+    that hold 0 have room for no code.
+  - B2c. Admission's first stage judges the limits and the code version before it reads
+    a byte of a module (`psizam::admission::check_configuration`): a memory of 32-bit
+    addresses has at most 65,536 pages. (It also says that `max_stack_bytes` fits a
+    signed 32-bit number, which B2a says already, and that the code version is known,
+    which for code named by its id is always 0.)
+  - B2d. THE STACK RULE: a function costs of `max_stack_bytes` the bytes of its
+    parameters, locals and operands at their most, and a fixed part more that every
+    function costs (`byte_stack_usage`, in admission's accounting:
+    `psizam/src/admission/body.rs`; the fixed part is 16 bytes, `FRAME_BYTES`, written
+    there and nowhere else in the Rust node program). It is entered only where the run
+    has that much left; the
+    check is in the code the engine compiles, with the cost admission gave the
+    function, and its failure ends the run as `stack overflow`. THE ENTRY: the node
+    enters the code a claim names by `called`, with five parameters that the node
+    fixes, three of 64 bits and two of 32: 32 bytes. So no function of that type costs
+    less than 16 + 32 = 48, whatever its body is, and under limits for proofs with less
+    stack no claim's entry is entered: no claim is accepted, whatever its code.
+    - THE FLOOR IS THE LEAST COST OF A FUNCTION A RUN UNDER THE TABLE IS ENTERED BY AND
+      CAN END WELL THROUGH. It is derived, not written
+      (`transaction_context::stack_floor`): the entry points of the runs that read the
+      table, each asked of admission's accounting for what a function of its type costs
+      with no local and no operand (`psizam::admission::least_stack_of_entry`), the
+      least of them. The type of an entry point is taken from admission's table of
+      entry points (`psizam/src/admission/host.rs`, `KNOWN`), which a module's export
+      of that name is held to: THE ONE DEFINITION. (The engine has the types a second
+      time, to enter with; `the_engines_entry_points_are_admissions` holds them to
+      admission's, name by name.) No figure of the floor is written in the Rust node
+      program. The native node program written in C++ has the two floors as numbers
+      (48 and 24, in `PsizamPolicy.hpp`), with the Rust definition named as the rule's:
+      the parser it uses gives the cost of a body it has read, and has no function for
+      the least cost of a type.
+    - THE ENTRIES THE FLOOR IS TAKEN OVER ARE THE ENTRIES OF EVERY RUN, BY
+      CONSTRUCTION. A code is entered by an entry point of the engine and by nothing
+      else: every function of the node that begins a run names its entry point, and
+      none takes the name of an export as text. (One did: the function a socket's
+      message and its end are run by, `TransactionContext::exec_export`, entered any
+      name it was given as a function that takes nothing, which costs 16 at the least,
+      under the limits for services. Its four callers gave it `recv` or `close`. It
+      takes an entry point now, and refuses every one but those two as the node's own
+      mistake: `a_code_is_entered_by_an_entry_point_and_by_no_other_name`.) And which
+      entry points begin a run under which table is asked of EVERY entry point there
+      is, with no case for "the rest" (`transaction_context::enters_a_run_under`): an
+      entry point added to the engine does not compile until that is said. THE ENGINE
+      HAS FOUR FUNCTIONS THAT ENTER AN EXPORT BY A NAME THE CALLER GIVES
+      (`Instance::call_void`, `Instance::call_dynamic`, and the same two of
+      `HostContext`), and a module that uses them (`engine::testing`: the test double
+      and the scenario runner of its own tests). THEY ARE NOT IN A BUILD OF THE NODE:
+      they are behind the engine crate's feature `testing`, which the crate's own
+      tests and its example turn on and no other crate does, so a call of one in the
+      node does not compile
+      (`no_build_of_the_node_has_the_engines_test_feature`, over the normal and build
+      dependencies of every crate of the node's workspace). When this was first
+      written the text named one of the four, all four and the module were in every
+      build, and nothing but the node not calling them held it. Found by a reader.
+    - What the node enters BESIDES the entry does not lower the floor: the function a
+      module's start section names (16 at the least), its export `start` (24),
+      `psibase_alloc` for the entry's arguments (20 by its one parameter, which is what
+      `least_stack_of_entry` answers for it: a function of that type with no local and
+      no operand. One that RETURNS holds its result as an operand, 4 bytes more: 24,
+      the figure of the next sub-point). A run that enters them still has to enter
+      `called`.
+    - THE FLOOR IS EXACT, SEEN IN A RUN. Under limits for proofs with a stack of exactly
+      48 a claim is ACCEPTED, by a node that checks as by one that loads no code, where
+      its code costs no more: it accepts in the function its start section names (the
+      claim's action is the current one while a module starts, so `setRetval` there is
+      the claim's answer; 24), returns a constant from `psibase_alloc` (24), and has a
+      `called` with nothing but its parameters (48). With 47 the same claim is refused
+      by all (the rows `the stack of the entry and no more: a claim of the least code`
+      and `a stack one byte short of the entry: a claim of the least code` of 25a). So
+      the floor is neither too low nor too high, and FROM THE FLOOR UP EVERYTHING IS
+      THE CODE'S DOING: a code one of whose functions costs more than the limits hold is
+      refused by its run, where that function is entered, which is kind (iii) of the
+      list below and the producers' word on a node that loads no code.
+    - Under the floor, what the run of a claim would end with depends on the code: a
+      stack overflow where `called` is entered or before it, or, for a module with no
+      `psibase_alloc`, the words of line 25 of the list, or what a function that runs
+      before `called` aborts with. B2d is asked before any of it and says `stack
+      overflow` for all.
+  - A block's write of a chain's limits is held to all four: the ceiling of
+    `max_stack_bytes`, the floor 1 of `numExecutionMemories`, the 65,536 pages, the
+    floor of the stack (`verify_wasm_config_row`, for a service's put and for a row of a
+    state delta; the last in words of its own, `wasm configuration: max_stack_bytes is
+    N, under its floor of F`, by the function B2d asks with:
+    `transaction_context::check_stack_floor`). So B2a to B2d refuse only on a state that
+    came in without that check. WHAT IS LEFT FOR THEM, in three sentences. (i) After
+    the checks at the write, at the state delta, at the header and at the snapshot
+    (below), no state a Rust node holds reaches B2a to B2d, bar a row put by hand while
+    a change of producers is pending (the announcement of the limits waits for the
+    change to end, and with it the node's check of its own state). (ii) They are kept
+    as a second guard, asked by every kind of node as before, and their tests ask them
+    through a door that says what it is: the row is put into the state by the node's
+    own hand before each block and taken out before the block ends, so the block
+    announces nothing (`Chain::hold_proofs_limits_by_hand` in
+    tests/native_functions.rs). (iii) A node that has every one of those entrance
+    checks needs none of the four, and whether they stay is OPEN (below).
+  - WHERE LIMITS ARE HELD: THREE PLACES, ONE FUNCTION (BUILT in the Rust node program;
+    of the three the native node program written in C++ has the first, and the other
+    two follow). The check is `native_functions::check_limits`: the count of execution
+    memories, every member's ceiling, for the limits for proofs the ceiling of their
+    pages (512: 4.1, "Memory", "The limits for proofs") and then that of their table's
+    elements (8,192: 4.1, "Tables"), the floor of the stack, in
+    that order, in the same words wherever it is asked. (The function ends with two
+    questions more, those of admission's first stage, in its words: at most 65,536
+    pages, and a stack that fits a signed 32-bit number. NEITHER CAN FAIL WHERE IT
+    STANDS: the ceilings asked before them hold `max_pages` to 65,536 and
+    `max_stack_bytes` to 16 MiB.) THE ORDER IS THE RULE'S, since
+    every node has to give the same words: limits with two faults are refused in the
+    words of the one asked first. So no stack with 65,537 pages is refused for its
+    pages, no stack with no execution memory for its memories, and for proofs no
+    stack with 513 pages for the pages and no stack with a table of 8,193 elements
+    for the table
+    (`limits_are_not_written_with_less_stack_than_an_entry_costs`); and for proofs 513
+    pages with a table of 8,193 elements are refused for the pages
+    (`a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements`). The lines of
+    the native node program written in C++ ask in the same order and the same words,
+    as they are written; of the five questions it lacks the two ceilings of the
+    limits for proofs, of their pages and of their table. Limits come into a state a
+    node runs code under by three ways, and each asks it:
+    1. A SERVICE'S WRITE of the row, of either table, and a row of a state delta
+       (above).
+    2. A HEADER. A header that changes the side of the verify services states the
+       limits for proofs, and a node writes them from the header alone, where it makes
+       the state of the header as the block arrives and before it executes the block,
+       into the database that the signatures of later blocks are checked with
+       (`BlockHeaderState::next`, `header_validation::update_services`; the loader of a
+       snapshot file advances the same database by the same function, where a change
+       ends). THE RULE, the same for every node:
+       - a header that announces limits other than those in force is refused unless
+         they pass the check of a write of the row of limits for proofs;
+       - limits equal to those in force are not checked again;
+       - a chain starts with the all-zero limits, under which no code runs (so a chain
+         does not go back to them: that is a change, and it is refused).
+
+       The limits are asked before any code of the header is read, and before the
+       header is asked whether it carries code at all (`BlockAuthState::next`): a
+       header that fails on both is refused in the words of its limits, whether it
+       carries too little code or has no `authCode`. (One with no `authCode` was
+       asked for its code first when this was first written, and refused as `code
+       must be provided when changing auth services`: the same kind of refusal, in
+       other words. Found by a reader.) The refusal is the
+       header's own: the block is refused as it arrives, and no state is made of the
+       header. Two tests in tests/replaced_change.rs hold it:
+       `a_header_is_held_to_the_limits_for_proofs_a_block_could_have_written` and
+       `a_block_whose_header_announces_limits_no_block_could_have_written_is_refused_as_it_arrives`.
+       WHAT THIS CLOSES, AND NO MORE. It changes no verdict on a chain a node executes:
+       a node that executes a block refuses a header its own state does not make
+       (`blockId does not match`), and the state never holds a row the write refuses.
+       What it closes is the time before the execution, and above all the case where
+       the check of the block's signature is put off (the node could not run it as the
+       block arrived): there the limits of the header are the only bound on code that
+       nobody has signed for yet, as far as this node knows. No harm from that gap was
+       shown.
+    3. THE STATE OF A SNAPSHOT, from a file and from a peer, whose rows are stored as
+       they come. Two things of it are asked, by one function for both loaders
+       (`fork_db::verify_state_limits`), after the rows were read against the checksum
+       the snapshot states, and before anything of the snapshot is the node's:
+       - THE TWO ROWS OF LIMITS, those for services and those for proofs, each as the
+         snapshot's bytes through the check of the write (the form, the key, the
+         limits);
+       - THE LIMITS FOR PROOFS THAT ITS CONSENSUS ANNOUNCES (the status row's
+         `consensus`), those in office and those of a change that is pending, each by
+         the rule of a header (2) as a change from the all-zero limits.
+
+       A snapshot that fails is refused as `Snapshot holds limits no block could have
+       written: ` and the words of the check.
+       - A FILE (the node program's `load_snapshot`): the database is as it was, the
+         node's own rows of the file not written
+         (`a_file_whose_state_holds_limits_no_block_could_have_written_is_refused`,
+         `a_file_whose_consensus_announces_limits_no_block_could_have_written_is_refused`).
+       - A PEER'S (`ForkDb::apply_snapshot`, after the producers' signatures over the
+         checksum and the checksum itself): the node is at the head it had, nothing is
+         recorded, the snapshot's block is not a block the node holds, and the rows
+         that came go with the loader, as for a snapshot whose checksum is not the
+         signed one
+         (`a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused`,
+         `a_peers_snapshot_whose_consensus_announces_limits_no_block_could_have_written_is_refused`).
+
+       THE PEER'S WAS NOT HELD WHEN THIS LIST WAS FIRST WRITTEN, and the list said
+       "three places" all the same. A node that joined from a peer's snapshot took the
+       two rows as they came, and for its state B2a to B2d were the only guard, not
+       the second. Found by a reader of the commit that built the file's check.
+
+       THE LIMITS OF THE CONSENSUS WERE NOT ASKED OF A SNAPSHOT WHEN ITS ROWS FIRST
+       WERE. The headers that come with a snapshot are asked where a change ENDS (2),
+       so the limits of a change still pending at a file's block were asked by
+       nothing before the store changed; and nothing holds the status row of a peer's
+       snapshot to the headers that came before it, so its limits were asked by
+       nothing before the node took the snapshot's block for its own. What asked
+       them was the node writing the state as its own ("A node reading its own
+       state", below), of the newest consensus alone. Seen by the two tests before
+       the mend: such a file was refused as the node's own failure (`the state holds
+       limits for proofs that no block could have written: `) after three of the
+       node's own rows of the file were written, and such a snapshot of a peer in the
+       same words after the node held its block. And with only the newest consensus
+       asked, a peer's state whose limits IN OFFICE no block could have written,
+       with a change pending that a block could have written, is TAKEN (seen by the
+       same test with the mend made to ask the newest alone). Found by a reader of
+       the commit that built the file's check.
+
+    THE STATUS ROW IS NOT A WAY IN. The limits a state's consensus has in office
+    (`consensus.current.wasmConfig` of the status row), with the producers and the
+    verify services in office, are the node's to write, by its own hand, where a change
+    ends: the change it makes current is one a service asked for (the producers) or
+    one the node announced from the state (the verify services, with the limits for
+    proofs it took from their row). A SERVICE'S PUT of the status row that changes
+    `consensus.current` in any member is refused, outside the first block, as `a
+    service does not write the consensus in office: it asks for a change of it`
+    (`native_functions::verify_status_change`;
+    `a_service_does_not_write_the_consensus_in_office`). What a service asks is a
+    change (`consensus.next`), and a change a service asks for is of the producers'
+    side alone: its verify services and its limits are those in office (`header-v2.md`,
+    L5, which the same check of the put asks). BUILT in the Rust node program; the
+    native node program written in C++ takes such a put until it asks the same (4.9),
+    so a block with one is refused by the one program and taken by the other.
+    - THIS PUT WAS NOT HELD WHEN THE THREE PLACES ABOVE WERE FIRST WRITTEN. The check
+      of the put held the row's form, its key and the change it asked for, and asked
+      nothing of `consensus.current`: a privileged service could put limits into the
+      consensus in office, alone, or with a change that had them too (which the check
+      of a change took for no change of the services' side). By reading, and not
+      run: the block's own header then announced those limits, and where no block
+      could have written them the block's end failed as the node's own for what a
+      transaction of the block did. Found by a reader of the commit that built the
+      header's check.
+    - No service of the repository makes such a put. `Producers` writes the change
+      (`consensus.next`), `Transact` the root of events of the header being built
+      (`current.eventMerkleRoot`, which is the row's block header and not its
+      consensus), and both hand `consensus.current` back as they read it; so does the
+      test service `MockTransact`.
+    - WHAT A NODE THAT LOADS A STATE HOLDS AS IN OFFICE
+      (`BlockAuthState::load_current`, which takes `consensus.current` and asks
+      nothing of it) is therefore what a node that followed the chain's headers
+      holds: no put of a block changes it. Before, this was the one place where two
+      Rust nodes could hold different limits as in force. It is this rule that keeps
+      it so, not a check where the state is loaded; the test above asserts the two
+      equal for the block its puts were tried in.
+    - A row of a state delta is not held to the row before it: the status row of a
+      delta is the node's own write of the block that made it, where the consensus in
+      office may have changed. It is held to its form and its key, as before.
+
+    A NODE READING ITS OWN STATE asks the same of the limits its state's consensus
+    announces, as a change from the all-zero limits a chain starts with
+    (`header_validation::copy_services`: where a node loads a state, and where the
+    database, finishing a revision whose consensus is not the one its record of it
+    holds, writes again the rows that signatures are checked with: `write_light`. Not
+    at every revision: a block that leaves the consensus as it was copies nothing).
+    The rows of a state that blocks made were each held at the put, so this
+    guards rows that came in by a put of the node's own hand: a test's, and a
+    snapshot's as the second guard (the first asks them before anything of the
+    snapshot is kept: 3 above).
+    There the failure is THE NODE'S OWN (`Error::Storage`, `the state holds limits
+    for proofs that no block could have written: ` and the words): it is no verdict
+    on a block, and a block being executed is not called invalid for it. So a node
+    does not finish a block on a state that would announce such limits. (Where the
+    database writes those rows, a store that is full under the copy is still told as
+    a refusal of what was asked: gofractally/psibase#3380.)
+    (`a_state_whose_consensus_announces_limits_no_block_could_have_written_gives_no_auth_state`,
+    `a_state_with_limits_no_block_could_have_written_is_not_made_final`).
+
+    A table with no row has the default of that table (4.1, "Memory", "The limits for
+    proofs"), and THE DEFAULT PASSES ITS OWN CHECK, in both tables and as a header
+    announces it
+    (`the_default_limits_pass_their_own_check`): a later change of a default, of a
+    ceiling or of a floor is held to the others by it.
+
+    THE CEILING OF A TABLE IS WHAT A SLOT OF THE ENGINE'S INSTANCE POOL HOLDS, 65,536
+    ELEMENTS, where it was 1,048,576 (gofractally/psibase#3399; BUILT in the Rust node
+    program, and in the native node program written in C++ the one number WRITTEN AND
+    NOT COMPILED). It is a ceiling of every table of limits, the services' and the
+    proofs', and it is there because of a fault that limits above it open. An
+    instance comes from the engine's pool or, where no slot is free or the module fits
+    none, from the engine without a pool, and which of the two a node gives is its own
+    matter: the size of its pool, which is a setting, and what else it is running. In
+    a slot the engine takes what the slot holds as the table's maximum and grows the
+    table no further, whatever the chain's limits say; out of a slot a table grows to
+    the limit. So under limits that allow more than a slot holds, one `table.grow` is
+    answered with the size before by one node and with -1 by another, or by one node
+    at two times (SEEN SO under limits of 65,537, a table of one element grown by
+    65,536: granted without a pool, refused in a slot). No state holds such limits:
+    `max_table_elements` above 65,536 is refused wherever a node takes limits from, in
+    the words of every ceiling (`wasm configuration: max_table_elements is 65537,
+    above its ceiling of 65536`). THE CEILING AND THE SLOT ARE ONE NUMBER, WRITTEN
+    TWICE (the ceiling in the table of the limits' members, the slot in the engine's
+    configuration), and a test of the engine asks that they are equal, so that neither
+    is moved alone, and that under limits at the ceiling a table grows alike in a slot
+    and out of one, to the limit and no further
+    (`a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one`, which fails if a slot
+    ever holds less than the ceiling, and
+    `limits_that_allow_a_table_larger_than_a_slot_of_the_pool_are_refused`, of
+    `rust/node/psizam/tests/engine.rs`;
+    `a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds` for a
+    service's write; the row of a state delta, the header and the file each in the
+    test of its own door). No default is touched: both tables allow 8,192.
+    - A TABLE MADE LARGER THAN A SLOT was taken care of before: such a module is
+      compiled for the engine without a pool and runs there
+      (gofractally/psibase#2272). Under the ceiling no limits admit such a module, so
+      no chain takes that road by a table any more. THE ROAD IS LEFT AS IT WAS (a
+      module that fits no slot for another reason takes it still: one that declares
+      another shape of memory than a slot has, one whose instance is larger than a
+      slot), and the engine is held to it under limits built by hand, which no state
+      can hold
+      (`a_table_made_larger_than_a_slot_runs_without_a_pool_under_limits_built_by_hand`).
+    - No file of vectors holds the limits' rules (the ceilings, the floors): each is
+      held by the tests of the places limits enter a state. What is recorded is the
+      admission's: the names, defaults and ceilings of the members
+      (`rust/node/psizam/tests/admission-data/recorded/members.txt`), and what the
+      admission says of each module of its corpora with every member at its ceiling
+      (`ceilings.txt` beside it), both as the reference tool of the C++ admission
+      printed them. THE TOOL WAS NOT RUN FOR THIS, AND SIX LINES WERE CHANGED BY HAND
+      to what the Rust admission says under the new ceiling: the member's line, and
+      the lines of five modules whose table is made with more than 65,536 elements
+      (two that were admitted at the ceilings and are refused, `table-min65537` and
+      `table-min-1000000`, and three that were refused in words that state the
+      ceiling: `table-min-u32`, `spec/table/table.19` and `table.6`). So for those
+      six lines the recorded file is the Rust admission's word and not yet the
+      other's: they are to be recorded again by the tool when the C++ number is
+      compiled (`live_at_ceilings` and `live_tables` of
+      `tests/admission_differential.rs`, which compare the two line by line). THE SIX
+      ARE NAMED WHERE A READER OF THE RECORDED FILES MEETS THEM, in a list beside them
+      (`recorded/NOT-YET-PRINTED-BY-CPP.txt`: the file and the line as it holds it),
+      and a test fails if the list names a line its file does not hold, so that it
+      cannot go stale
+      (`the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files`).
+
+    OPEN, two lines:
+    - no other row of a snapshot's `native` database is held to the check of its write
+      (gofractally/psibase#3379). What holds a snapshot's rows today is the producers'
+      signatures over the checksum of the state, and nothing of this node's own check;
+      the rows of a state delta do have the check. It is a check the node lacks, not a
+      way in.
+    - B2a to B2d themselves. A node that has every entrance check (the write, the
+      state delta, the header, the snapshot) needs none of the four: no state a block
+      made can reach them, so taking them out would change no block's verdict. It is
+      decided when the native node program written in C++ has the entrance checks;
+      until then they stay, code and rule.
+  - THE FLOOR IS A FIGURE OF EACH TABLE, by the same function, and the write of either
+    row is held to its own (`limits_are_not_written_with_less_stack_than_an_entry_costs`,
+    and the rows of the wasm configuration in
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`):
+    - the limits for PROOFS: 48. Every run under them is the check of a claim or a
+      service's question in the run mode `verify`, and is entered by `called`;
+    - the limits for SERVICES: 24. A transaction is entered by `processTransaction`,
+      which has two parameters of 32 bits: 16 + 8. `serve`, `recv` and `close` have the
+      same type, and `called`, by which an action outside a transaction and every call
+      of a service is entered, costs 48. Under limits for services with a stack of less
+      than 24 no transaction is entered, so none could run to mend them.
+      THE FLOOR FOR SERVICES DOES NOT SECURE THAT A TRANSACTION CAN RUN TO MEND THE
+      LIMITS. It refuses only what no code can do, by the engine's accounting alone,
+      and reads no code. From 24 up `processTransaction` can be entered. But a call
+      from one service to another asks that the caller have 4,096 bytes of its stack
+      left (`VMOptions::STACK_USAGE_FOR_CALL`, asked where the call is made) and gives
+      the callee what is left beyond them, and the callee's `called` costs 48 at the
+      least: out of `processTransaction` no service is called under 24 + 4,096 + 48 =
+      4,168. So with 24 to 4,167 the transaction service runs as far as it calls no
+      other service, and a transaction that would mend the limits calls one. From
+      4,168 up, which limits let the chain's own services run depends on their code,
+      kind (iii): that is the authority's to keep, as with any code it sets, and
+      nothing is built for it.
+    No B2d is asked of the limits for services where a transaction is run: every kind
+    of node runs the transactions, so no two kinds part there.
+  - As first built the node asked each of B2a to B2c only on the path that loads a code:
+    the stack setting where a code is about to be loaded (`ExecutionContext::new`), the
+    room where the run counts the code it enters (`TransactionContext::count_call`), the
+    pages where the code is admitted. So a node that loads no code of a claim asked
+    none: on such a state a block with a claim was executed by that node, with the
+    proofs section and without, and refused by a node that checks (SEEN SO for each, by
+    the rows `a stack over the ceiling: a claim within its budget`, `room for no code:
+    a claim within its budget`, `more pages than a memory has: a claim within its
+    budget`). B2a was found by one reading, B2b by the next, and B2c by the listing
+    below, which was made so that no fourth is found the same way. (IT DID NOT END
+    THEM. The reading after found limits a block may write under which admission
+    refuses every module a claim can name. Those refusals read the code, so the
+    listing has them as (ii), and they are OPEN: "Limits a block may write under
+    which no claim is accepted", under the list.) The listing found
+    the fourth: B2d was asked by no function at all, and NO FLOOR HELD THE WRITE, so a
+    block could write limits for proofs with a stack under the floor, and from then on
+    a node that checks refused every transaction with a claim and a node that loads no
+    code executed it (SEEN SO, by the rows `no stack: a claim within its budget` and `a
+    stack one byte short of the entry: a claim within its budget`: applied, applied,
+    `stack overflow`). The floor at the write closes it for a state that blocks made;
+    the same check at the state delta, the header and the snapshot closes every other
+    way in ("Where limits are held", above); B2d is the second guard behind them.
+  - The loading path asks B2a to B2c still, by the same functions, of whatever limits a
+    code is loaded under, and the compiled code checks the stack at every function. For
+    the code a claim names they are the limits B2a to B2d read, so none of the four
+    refuses there for the limits alone: the count can refuse only a code that code
+    calls, and the stack only a function that costs more than the entry's least.
+  - What moved with them, for a node that checks, on such a state:
+    - a transaction whose claim names no code, or code the chain does not hold, is
+      refused by B2a to B2d, where it was refused by V1 to V3: the loading path asks
+      them after V1 to V3 of the claim it loads (the rows `a claim that names no code`
+      and `a claim that names code the chain does not hold` of 25a, under each of the
+      four);
+    - the order is B2a, B2b, B2c, B2d. The loading path asks the room first, then the
+      stack setting, then the pages, and the stack of a function where the code runs.
+      So limits that fail B2a and B2b refuse in B2a's words where they refused in B2b's
+      (the row `all three`); the other pairs keep their order (limits that fail B2c and
+      B2d refuse in B2c's words: the row `more pages than a memory has and no stack`;
+      B2a and B2d cannot both fail);
+    - B2c is asked before the stored bytes of a code are read. The loading path inflates
+      them first, so a code whose stored bytes do not inflate (which no block can store)
+      was refused in the inflating's words;
+    - under a stack below the floor a claim whose code would have said something of its
+      own before `called` (no `psibase_alloc`; an abort in a function that runs while
+      the module starts; a run over its budget there) is refused as `stack overflow`;
+    - and so is, under such a stack, a claim whose code ADMISSION refuses (V4, line 18
+      of the list), which was refused in admission's words: B2d is asked before any
+      code is loaded (the row `a stack one byte short of the entry: a claim whose code
+      admission refuses` of 25a). Under limits that fail B2a, B2b or B2c nothing moved
+      for such a claim: the loading path asks those three before the stage of
+      admission that reads the module;
+    - a transaction whose claims are all taken by their tokens (4.5), which loads no
+      code, is asked the four too. THIS HOLDS BY THE ORDER ONLY AND CANNOT BE SEEN IN A
+      RUN: a token stands for a run only where this process made that run under these
+      same limits (the token is made from the bytes of their row) and the run accepted,
+      and under limits that fail B2a to B2d the pre-check's run fails where the code is
+      counted, loaded or entered. So no such token exists on such a state.
+- **What a node that checks can refuse before a claim's code runs: the whole list**
+  (the Rust node; read from the code, top to bottom, from where `before_runs` returns to
+  the first instruction of the code a claim names). Each line says what the refusal
+  READS, which is what decides who asks it: (i) only the transaction and the chain's
+  rows; (ii) a byte of the claim's code, or what loading it says; (iii) a run. EVERY (i)
+  IS ASKED BY EVERY KIND OF NODE: B2a to B2d and the read of the limits in
+  `before_runs`, V1 to V3 of each claim. (ii) and (iii) are the producers' word on a
+  node that loads no code of a claim: the declared difference. THE KINDS SAY WHAT A
+  REFUSAL READS, NOT WHAT DECIDES IT, and "every (i) is asked by every kind" says no
+  more than that: under some limits a block may write, a (ii) refuses EVERY code a
+  claim can name, so there the limits decide, and a node that loads no code does not
+  ask. That is OPEN ("Limits a block may write under which no claim is accepted",
+  under the list). Two more marks: NEVER,
+  for a refusal the code keeps and that cannot be reached after what was asked before
+  it, with the reason;
+  NODE, for one that is of the node and not of the chain (its threads, its memory, a
+  failure of its database), which decides no block.
+
+  | # | Where | Refused with | Reads | Kind |
+  |---|---|---|---|---|
+  | 1 | `verify_proofs`: the library makes the claim's action (`make_verify_of`) | `proofs and claims must have same size` | the transaction | NEVER: the checked reader took these bytes and B0a asked the count ("One reader for the check's own reads") |
+  | 2 | `remembered_run`, where this node's pre-check left a token for the claim: V1 to V3 | 3.2's texts | the rows an id is bound by | (i): V1 to V3, asked by every kind (`check_claimed_code`) |
+  | 3 | the same: the check's context has applied a transaction | `Internal error: a block context used to verify signatures should not have any transactions applied.` | the context | NEVER on a context at the state of the start of the block, which every caller makes the check on |
+  | 4 | the same: a remembered run used more than is left | `a run is over the budget`, `the runs together are over the budget` | what a run of this process used | (iii) |
+  | 5 | `prepare`: the chain's settings (native table 7, `ConfigRow`) do not decode | `row does not decode:` and the reader's words | a row | NEVER: the check's context was started on this state (`check_active` asks that it was), and starting it reads that row by the same call. On such a state both kinds of node refuse the block there, before any transaction is looked at |
+  | 6 | `prepare`: the limits for proofs do not decode | the same | a row | (i): the read of B2a to B2d, in `before_runs` |
+  | 7 | `exec_root_called`: V1 to V3 of the claim | 3.2's texts | the rows an id is bound by | (i): V1 to V3 |
+  | 8 | `count_call`: no room for the code | `exceeded maximum number of running services` | the limits for proofs | (i): B2b. NEVER here for the code a claim names |
+  | 9 | `get_execution_context`: the context has timed out | a timeout | the node's clock | NODE: a time limit of the node's own (a producer's `proof-timeout-ms`, the time a thread that answers requests is given); a block that is applied has none |
+  | 10 | the same: the node's pool of instances has no room (two places) | `exceeded maximum number of running services` | the pool, of 128 instances on every node | NEVER for the code a claim names: it is the first instance of its context |
+  | 11 | `ExecutionContext::new`: the code is not held, its row is missing | `verify code calls code this chain does not hold`, `service code record is missing` | the rows V2 and V3 read | NEVER for the code a claim names: V2 and V3 found both on the same state a moment before |
+  | 12 | the same: the kind or version of the code. The version is asked twice more, where the engine's cache is asked for the module and where it makes the instance (`ModuleCache::obtain`, `ModuleCache::instantiate`) | `vmType is not 0`, `vmVersion is not supported` | nothing of the chain | NEVER: code named by its id is run as type 0 and version 0, and a cache that has its engines (line 14) has those of version 0 |
+  | 13 | the same: the stack setting | `max_stack_bytes is larger than the wasmtime engine's native stack allows` | the limits for proofs | (i): B2a. NEVER here |
+  | 14 | the same: the node cannot make its engines for claims | the engine's words | nothing of the chain | NODE |
+  | 15 | the same: the thread does not load modules | `the service's module is not loaded yet: it is loaded on another thread` | the thread's rule | NODE: a thread that answers requests; the one that executes blocks loads |
+  | 16 | the same, and lines 17 to 19 with it, only for a module this process has not yet compiled under these limits: the stored row of the code does not decode, or its bytes do not inflate to the stated size | `row does not decode:`, the library's words for stored code (`claims.md`, section 5) | the stored code | (ii): V4 |
+  | 17 | admission, first stage (`check_configuration`) | `native WASM policy exceeds memory32 page limit`; `native WASM stack policy exceeds signed code-offset limit`; `vmVersion is not supported` | the limits for proofs | (i): B2c. NEVER here (the second by B2a, the third as line 12) |
+  | 18 | admission, the rest: the declarations against the limits, the parser and validator (a tail call among what they refuse), the rules of a service's imports and entry points | admission's words; `code named by its id has a tail call: ...` | the code, and for its declarations the limits for proofs | (ii): V4. BUT UNDER SOME LIMITS A BLOCK MAY WRITE THIS REFUSES EVERY MODULE A CLAIM CAN NAME, and then the limits decide and not the code: OPEN (under the list, "Limits a block may write under which no claim is accepted") |
+  | 18a | what admission admitted holds a float, a vector or an atomic operator: the type f32, f64 or v128 wherever a value type is written, an operator of floats, any operator of the prefix 0xFD or 0xFE (`claims.md`, section 7; `admission::admit_for_a_claim`). Asked where a cache of the engines that count a claim's gas admits a module (`ModuleCache::obtain`), so of every code that runs counted and of no other; before a compiler is given the module | the first found, by its bytes, and `: a claim's code may hold none` | the code | (ii): V4 |
+  | 19 | what admission admitted is refused where it is compiled (`compile_metered`): by the step that hands the compiler each function's cost of the stack (admission's costs are not one for each function of the module, or one is 2^31 or more), or by the compiler | `stack accounting: ` and that step's words; the compiler's words | the code, and admission's costs of it | (ii): V4 |
+  | 20 | the draw of the pages the module declares (4.1, "Memory") | `a run is over the budget` | the code (the pages its memory declares) and what the budget left | (ii) |
+  | 21 | `exec_called`: a caller that acts for another calls a node-local service | `on-chain service cannot sudo when calling a node-local service` | flags | NEVER: the check has no caller and code named by its id no flag |
+  | 22 | `run`: the instance is entered while it starts | `service was called while it was being initialized` | the context | NEVER before the code has run |
+  | 23 | the instance is made: a data or element segment lies outside its memory or table | the engine's words | the code | (ii) |
+  | 24 | the same: the system gives the node no memory for it | (the node ends) | the host | NODE |
+  | 24a | the same: the engine cannot make the instance for another reason of its own, which is no trap of the module (its pool and then the engine without a pool cannot hold it; anything else it reports that is not of the module's code) | the engine's words | the host | NODE |
+  | 25 | the code has no `psibase_alloc` for the claim's arguments | `no callable export named psibase_alloc` | the code | (ii) where the module has no start function and no export `start`; after one of those ran, (iii) |
+  | 26a | from here the module's code runs: the function its start section names, its export `start`, `psibase_alloc`, `called`. The limits for proofs hold less stack than `called` costs at the least, so the run cannot end well whatever the code is | `stack overflow`, or what the code says before `called` is reached | the limits for proofs | (i): B2d. NEVER here |
+  | 26b | the same, with the stack at that floor or above: a function that is entered costs more stack than the run has left; an operator costs more than the gas the run has left | `stack overflow`; `a run is over the budget` | the code as it runs | (iii) |
+
+  - A failure of the node's database may come from any read above. It is NODE.
+  - WHAT A BLOCK'S DOOR DOES WITH EACH `NODE` LINE. A failure that is the node's own
+    says nothing of the block: the block is left as it is and tried again, and is
+    NEVER marked invalid. A node that marked it would refuse a good block with
+    everything built on it, for a fault of its own. The door decides by the KIND of
+    the error it is handed, not by its words (`ForkDb::execute_block`): `Error::Other`
+    is the block's own failure and marks it invalid with what builds on it; every
+    other kind is the node's (`index_threads::is_node_failure`, the closed list). So
+    each NODE line is held to the kind it is raised with:
+    - a failure of the database: `Error::Storage`, or `Error::StorageFull` where the
+      store has no room. The block is not marked; the error goes back to the node,
+      which stops.
+    - line 9, a time limit: `Error::Timeout`. The block is left untaken. (A block that
+      is applied sets none.)
+    - line 14, the engines for claims cannot be made: `Error::Engine`. The block is
+      left untaken, and is the block the node holds to try again (`ForkDb::untaken`):
+      `a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken` (compiled
+      with the feature `test-faults` only, and run by
+      `every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run`: the cache it
+      makes, one whose engines for claims cannot be made, is behind that feature and in
+      no node). AS FIRST
+      BUILT THIS WAS RAISED AS `Error::Other`. A node that could not make those
+      engines marked a good block with a claim invalid, and every later block with a
+      claim the same way, since the failure is kept for the process: it left its
+      chain for a fault of its own. Found by the second reading of this list, which
+      asked of the mark NODE what the door does with it. The engines of services and
+      of the index threads fail by the same function now (`vm_engine::engines_unmade`).
+    - line 15, a thread that does not load modules: `Error::Engine`, in the same
+      words. IT IS NEVER RAISED AT A BLOCK'S DOOR: only a cache made for a thread that
+      answers requests puts a load off (`WasmCache::deferring`), and the thread that
+      executes blocks has none such. That is the first guard, and the kind is the
+      second: were it raised there, the block would be left untaken and not marked
+      (`a_module_left_to_another_thread_is_the_nodes_own_failure` holds the kind; no
+      test brings it to a block's door, where it cannot be raised). AS FIRST BUILT IT
+      WAS `Error::Other` with the node's cause, and the first guard was the only one.
+    - line 24, no memory for an instance: the process ends, and no block is judged.
+    - line 24a, an instance the engine cannot make for another reason of its own:
+      `Error::Engine` (what the engine reports that is no trap, no failure of a call
+      to the node and no missing export becomes that kind: `impl From<CallError> for
+      Error`). The block is left untaken. BY READING: no test makes an engine fail so.
+  - Lines 2 to 4 are entered only where a pre-check of this node left a token (4.5).
+    The check asks the node's pre-check for such tokens once B0 to B2d have passed, at
+    the two doors that have one (`call_preverify`, by `verify_proofs_asking`; above,
+    "Where a node's pre-check is asked"); what a service fails with there refuses
+    nothing: the claim is run. The question has two failures of its own, and neither
+    is a line of the table. ITS STORE FAILED: NODE (`Error::Storage`; the block is not
+    marked, and the node stops). IT HAS NO WRITER (`block context has no writer`):
+    NEVER at the two doors, each of which asks the question of the block's own
+    context, and that one is made with its writer (`BlockContext::new`). The kind of
+    this second failure is `Error::Other`, the kind a block is marked invalid for:
+    construction is its only guard, where line 15 has its kind for a second. NOT
+    MENDED.
+  - WHERE V1 TO V3 ARE ASKED differs between the kinds, and is the one (i) not asked in
+    `before_runs`: a node that checks asks them of a claim where it comes to it, after
+    the runs of the claims before it; a node that loads no code asks them of every
+    claim after `before_runs`. Both ask them of every claim they reach, so both refuse
+    the block; the words differ where an earlier claim's run refuses first ("A block
+    that both refuse may be refused in different WORDS", below).
+  - Lines 26a and 26b, and the stack. The check of a function's cost of the stack is
+    made where the function is entered, in the code the engine compiles, with that
+    function's own cost: by what it READS it is of the code as it runs, (iii). One part
+    of it reads the limits alone: the node enters a claim's code by `called`, whose
+    parameters it fixes, so the least that entry costs is a figure of the node, and
+    under limits that hold less the run of every claim fails whatever its code is.
+    That part is 26a, kind (i), asked by every kind of node as B2d and held at the
+    write of the limits ("B2a to B2d", above, with the derivation of the figure). What
+    is left is 26b: with the stack at the floor or above, whether a claim's functions
+    fit is its code's, and at exactly the floor one claim is accepted and another
+    refused (the rows `the stack of the entry and no more` of 25a).
+  - What the list is for. Four times a rule that reads only the chain's rows was found
+    on the path that loads and enters a code, asked by no node that loads no code (B2a,
+    B2b, B2c, and B2d, which no function of the node asked at all). The
+    sentence "every rule that reads only the transaction and the chain's rows is asked
+    by both" is to be checked against this list, line by line, and a change to the
+    path that loads or enters a claim's code adds its line here.
+  - **LIMITS A BLOCK MAY WRITE UNDER WHICH NO CLAIM IS ACCEPTED: OPEN.** The write of a
+    row of limits holds every member to a ceiling, and only two to a floor: the count
+    of execution memories and the stack. SEVENTEEN OTHER MEMBERS OF THE LIMITS FOR
+    PROOFS HAVE VALUES THAT A BLOCK MAY WRITE AND UNDER WHICH NO CLAIM IS ACCEPTED,
+    WHATEVER ITS CODE. The node requires things of every module a claim can name (an
+    export `called` with its five parameters, `psibase_alloc` for the claim's
+    arguments, a memory, a way to accept), and under these values admission admits no
+    module that has them, or no run of one can accept:
+
+    | Member of the limits for proofs | No claim is accepted where it is |
+    |---|---|
+    | `max_pages` | 0 |
+    | `max_memory_section_elements` | 0 |
+    | `max_module_bytes` | under 68 |
+    | `max_type_section_elements` | under 2 |
+    | `max_function_section_elements` | under 2 |
+    | `max_export_section_elements` | under 2 |
+    | `max_symbol_bytes` | under 13 |
+    | `max_type_size` | under 12 |
+    | `max_function_params` | under 5 |
+    | `max_function_results` | 0 |
+    | `max_function_locals` | under 5 |
+    | `max_func_local_bytes` | under 32 |
+    | `max_code_bytes` | under 4 |
+    | `max_nested_structures` | 0 |
+    | `max_branch_local_pairs` | 0 |
+    | `max_module_branch_local_pairs` | 0 |
+    | `max_import_section_elements` | 0, if `setRetval` is the only way to accept |
+
+    THE TABLE WAS COUNTED FROM ADMISSION'S CODE BY A SECOND READER, NOT RUN. Some of
+    its figures are higher if `true` has to be set inside `called`. Two of its lines
+    were looked at again for this text: `max_function_params`, by reading (admission
+    holds the parameters of every type of a module to it, the five of `called` among
+    them, whatever the code: `psizam/src/admission/prepass.rs`); and `max_pages`, in
+    a run (below).
+
+    WHAT A BLOCK DOES UNDER SUCH LIMITS: A NODE THAT CHECKS REFUSES EVERY TRANSACTION
+    WITH A CLAIM, AND A NODE THAT LOADS NO CODE EXECUTES THE BLOCK (where each claim
+    names code the chain holds: V1 to V3 are asked by both). What refuses on the node
+    that checks is admission, of the module (line 18), or the run. Both read the
+    code, so by the list they are (ii) and (iii), the producers' word on a node that
+    loads no code. But there is no code that would not be refused: the limits decide,
+    a block may write them, and the two kinds of node part on a state that blocks
+    made. That is what B2a to B2d were built to close.
+    - SEEN IN A RUN FOR ONE OF THE SEVENTEEN: `max_pages` 0, in limits for proofs
+      written as a block's write leaves them (the rows `no pages` of 25a). A claim
+      whose code declares a page (the stored checker; the least code): refused by
+      the node that checks in admission's words, `native WASM exceeds max_pages: 1 is
+      more than 0`, and executed by the node that loads no code, with the proofs
+      section and without. A claim whose code declares a memory of no page: admitted,
+      and refused by its run, `host span is outside linear memory` (a claim is
+      accepted by a byte of its code's memory, and there is none); executed by the
+      node that loads no code, the same way. A claim that names code the chain does
+      not hold: V3's words from all three. THE ROWS PIN THE OPEN STATE AS IT IS: the
+      rule that closes it turns them.
+    - The other sixteen are by the reading alone.
+
+    THE STACK'S PART IS CLOSED: B2d, and the floor wherever limits come into a state
+    ("B2a to B2d", above). THE REST IS OPEN. It is to be closed by ONE RULE, when the
+    branches of this work are joined, and not by seventeen figures: the limits for
+    proofs are held, where a row of them is written and wherever else limits come
+    into a state, and in `before_runs`, TO ADMIT THE LEAST MODULE, a constant module
+    of the rule (the two exports the node requires, one page, accepting), BY
+    ADMISSION'S OWN ACCOUNTING. Every floor then follows from admission, and none is
+    a number of its own. NOT BUILT. Until it is, limits for proofs with one of these
+    values part the nodes that check from the nodes that load no code, and no node
+    refuses the write of them.
+- **One reader for the check's own reads: the checked one, on every kind of node. A
+  second line: a peer's block is refused before it, where the block is read** (BUILT in
+  the Rust node: `block_context::read_transaction`). The serialization library has two readers
+  of a packed value. The CHECKED one holds the bytes to their structure and to
+  everything the type DECLARES: a cap on the encoded size, a bound on a member's
+  length, an order, an invariant (`from_pssz`). The TRUSTED one holds them to their
+  structure only (`try_from_pssz_trusted`); it is for bytes a program wrote itself.
+  The check reads a transaction with the checked reader where `before_runs` begins (no
+  door reads one before it), on a node that checks and on one that runs no code of a
+  claim alike. A transaction whose bytes that reader refuses, AND WHICH REACHES THE CHECK,
+  is refused by every kind of node, at the same place, as `invalid transaction:` and the
+  reader's words. (One in a peer's block does not reach it: the block's own reader refuses
+  the block first, on both kinds, in other words. The first sub-point says which
+  transactions do.) It is also
+  the reader the library makes the action for a claim's code with (`make_verify_of`),
+  which therefore can never refuse: the bytes are ones that reader took, and the count
+  of proofs against claims was asked (B0a). The node keeps the branch for its answering
+  nothing as what it is, an error that cannot happen.
+  - WHAT THIS IS, AND WHAT IT IS NOT: a second line, not a closed gap between nodes. A
+    block that comes from a peer is read before the check is entered
+    (`ForkDb::insert`, by the exact reader of a block, `exact_pssz`), and that reader
+    holds each transaction in the block (`Nested<Transaction>`) to everything
+    `Transaction` declares, under the same switch as the checked reader. So a peer's
+    block with a transaction the checked reader refuses is refused by BOTH kinds of
+    node where the block is read, as `block:` and the reader's words, whichever reader
+    the check uses. What the one reader does is make the check's own reads agree with
+    each other and with the library's, for a transaction that reaches the check by any
+    way other than a peer's block: a block handed to the node as a value
+    (`ForkDb::insert_block`, which packs the block and reads nothing back), a
+    producer's own queue, the tester. On a network the block's reader refuses first.
+  - Why it is built all the same. As first built the check read with the trusted
+    reader, and only `make_verify_of`, which a node that runs no code never reaches,
+    with the checked one. `Transaction` and what it holds (`Tapos`, `Action`, `Claim`,
+    the numbers of accounts and methods, the bytes) declare nothing today, so the two
+    readers took the same bytes and nothing was judged differently. With a bound
+    declared there they part, for a transaction that did not come through the block's
+    reader: a node that checks refuses in the library, before any run and in B0a's
+    words, what a node that runs none takes. SHOWN ONCE, by a bound of one claim
+    planted on `Transaction` and taken out again, with the block GIVEN AS A VALUE (the
+    test's `Chain::apply`, not a peer's bytes): a block of one transaction with two
+    claims within their budget was executed by the node that runs none, with the
+    proofs section and without, and refused by the node that checks (`proofs and
+    claims must have same size`); with the one reader, refused by all three as
+    `invalid transaction: pssz: BoundedList overflow`. That run is kept nowhere in the
+    tree: neither the planted bound nor the test's fast write of the transaction was
+    committed.
+  - No test holds this on the tree as it is, and none honest can: what tells the two
+    readers apart is a declaration, and there is none. A declaration added to one of
+    those types is a change of consensus; the block above is the case to try it with
+    (the row `two claims within their budget` of 25a, written by the fast write).
+  - Where the trusted reader still reads a transaction, and decides nothing the check
+    decides: in the block's execution of it, after the check, on bytes the checked
+    reader took (the value is the same: the flags, the budget and the number of claims
+    for G6, the form of the node's own transaction at the start of a block, the
+    genesis transaction); and in `BlockContext::signed_hash_of`, which reads the block
+    a transaction names for the tests and is called by no path of the node. (The count
+    of proofs against claims that a producer's queue and the tester make at their own
+    doors, before they enter the check, read with the trusted reader until the reading
+    after: they read with the checked one now.)
+- **What a check costs a node: at most the budget, on every path but one** (BUILT in the
+  Rust node; `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`). THE
+  WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS BOUNDED BY THE BUDGET THE
+  TRANSACTION STATES. The node asks B3 and B4 claim by claim, in the order of the claims:
+  a run is given WHAT THE RUNS BEFORE IT LEFT OF `R`, and one unit more; the first run
+  that cannot end in that ends the check, the transaction is refused, and the claims
+  after it are not run. So the runs of one check use at most `R + 1` units, whatever the
+  number of claims: under the default pair at most 2^32, which is a tenth to a fifth of
+  a second of one core on the first host and 0.12 to 0.34 s on the second (4.1, "The
+  numbers", 3). A refused transaction is still billed nothing; what it can cost a node
+  is what it stated, and no more.
+  - The paths: a block that is applied, a producer's queue, the door of a chain's first
+    block (4.6), the tester and the replay tool. All five ask the one function.
+  - THE ONE PATH THE BOUND DOES NOT REACH is a node's own pre-check of a transaction on
+    a request thread (4.5). There each claim is run by itself, bounded as before this
+    step: each run by the chain's limit for one run (the larger `limit` of the record's
+    two pairs) and by the time limit of its row, and metered to the request's origin.
+    Nothing there adds the runs of one transaction up, so a transaction of many claims
+    can cost the node that takes it in up to the number of its claims times that limit,
+    before a producer's queue refuses it within its budget. Holding the pre-check to the
+    transaction's budget is a piece of work of its own (the node-local services queue
+    one run for each claim): not built in this step.
+  - Before this was written every run was given `R` anew and the sum was looked at after
+    the last. A transaction of `n` claims, each within `R` and together over it, made a
+    node run up to `n * R` and was then refused and billed nothing; `n` is at most `gas
+    / setup`. At the default pair that is 2,147 claims and about 4.6 * 10^12 units,
+    some 1,073 times the limit: minutes of one core (found by the second reading).
+- **The verdict is the rule; the order of the runs and the text of a refusal are not.**
+  Asking claim by claim with what is left reaches the verdict of running every claim
+  under `R` and adding up afterwards: the runs so far are over `R` exactly where a run
+  cannot end in what the runs before it left. What a run uses does not hang on what it
+  is given, as long as it ends: code cannot read its gas. So a node may as well run the
+  claims in another order, or side by side each under `R`, and add up: it accepts and
+  refuses the same transactions, and gives up the bound above. A transaction that is
+  refused may be refused for more than one reason, and nodes that look in different
+  orders meet different ones first: WHICH TEXT A NODE REFUSES WITH IS ITS OWN (4.4: the
+  text of a refusal is not consensus).
+- The Rust node's texts and traces. A run that had the whole of `R` and is over it: `a
+  run is over the budget`. A run that is over what the runs before it left: `the runs
+  together are over the budget`, whether or not it would be over `R` by itself too (it
+  is not run on to find out; the library's `claim_gas::settle`, which is handed what
+  every run used, says `a run is over the budget` there). A claim its code refuses
+  within what is left: that claim's refusal. The traces are of the claims whose code was
+  run, in their order; a refusal that is no run's (B0 to B2d, a claim a remembered run is
+  over for) is a trace of its own with the text and no action.
+
+**A node that runs no code of a claim** (BUILT in the Rust node: `check_before_runs`,
+`ProofsOf::NotRun`;
+`a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`,
+`every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run`). A node may be
+started to take the producers' word for the proofs of the transactions in the blocks it
+receives (`block-sections.md`, section 5). THE RULE IS BY WHAT SUCH A NODE READS. IT
+LOADS NO CODE OF A CLAIM AND RUNS NONE, AND IT ASKS EVERY RULE THAT READS ONLY THE
+TRANSACTION AND THE CHAIN'S ROWS, of every transaction of every block it EXECUTES. (A
+node that joins from state deltas or from a snapshot runs no transaction of the blocks
+behind the state it starts from, and asks this of them as little as it asks anything
+else of them.) Those rules read no proof and no byte of a claim's code:
+
+- B1, or B0, B2 and B2a to B2d, with the table's texts, by the same function a node
+  that checks asks them with (`before_runs`). (B2a to B2d read the chain's limits for
+  proofs and constants of the node: a row, and no code);
+- B0a, where the block came with its proofs section: by that same function and in the
+  table's order, after B0 (`check_before_runs`, which is given how many proofs the
+  transaction came with). The door of a block asks nothing of a transaction itself
+  (above, "One place decides the order of these checks and their words"). So a
+  transaction of such a block that has a claim and no proof, or a proof and no claim, is
+  refused with B0's text where the block it names is not held and with B0a's otherwise,
+  by both kinds of node. Without the section there is nothing to count: B0a is not
+  asked, and a transaction with no claim is taken for one with no proof (B1);
+- V1 to V3 of each claim (3.2), in the order of the claims, after B2d: by the function
+  the full check asks them with where it comes to a claim, before it counts or loads
+  the code. They read the rows that say what an id is bound to and that a module of
+  that hash is stored, not the module;
+- of G6 (4.2) the two refusals that need no run: a transaction with no claim changes
+  no pair, and the budget covers the setups under the pair written. They are asked at
+  the put, as on every node, by the library's function (`claim_gas::changed_by`), with
+  runs that used nothing.
+
+WHAT IT DOES NOT ASK is what loading a claim's code says and what a run of it says. For
+both it takes the producers' word:
+
+- what LOADING says, with nothing of the code run (`ExecutionContext::new`):
+  - V4: the stored bytes are inflated and admitted, under the limits for proofs and by
+    the rules of code version 0. A module those limits do not admit is refused there,
+    and so is one with a tail call in it, which a row of code version 2 may hold (3.2);
+  - the first draw of pages: the pages a code's memory is made with are drawn from the
+    run before the instance is made (4.1, "Memory"), so a claim whose code is made with
+    more pages than its budget leaves is over its budget with nothing of it run;
+- what a RUN says: whether the code accepts (V5), B3, B4, and the two refusals of G6
+  that are asked with what the runs left: a run over the budget under the pair
+  written, and the runs together over it.
+
+(This text said that such a node "skips the runs, and nothing else", and counted V4
+among what only a run can say. That said too much: the two things loading says need no
+run, but they need the code LOADED, and such a node loads none. Found by the reading
+after. It then counted a third thing among what loading says, the stack setting of the
+limits for proofs, because the node looked at it where a code is loaded. That one reads
+a row and no code: it is B2a, asked by every kind. Found by the reading after that.
+Three more of the same kind were on the path that loads and enters a code, and are B2b,
+B2c and B2d: "What a node that checks can refuse before a claim's code runs", above,
+lists that path whole.)
+
+- Such a node also takes a block that comes WITHOUT its proofs section. It then has the
+  claims and nothing to count against them: a transaction with no claim is taken as one
+  with no proof (B1), and of a transaction with claims B0, B2, B2a to B2d and V1 to V3
+  are asked and B0a is not.
+- So, given the same block with its proofs section, THE TWO KINDS OF NODE DIFFER IN
+  WHAT LOADING A CLAIM'S CODE SAYS AND IN WHAT A RUN OF IT SAYS: a claim whose code is
+  not admitted, or is made with more pages than its budget leaves, or does not accept;
+  a run over `R`, a sum over `R`, a put that G6 refuses for what the runs used. Every
+  rule of the check that reads only the transaction and the chain's rows is asked by
+  both: the list above ("What a node that checks can refuse before a claim's code
+  runs") has every refusal of the checking node's path with what it reads, and each one
+  marked (i) there is B2a, B2b, B2c, B2d, the read of the limits, or V1 to V3. (B2a to
+  B2d were left out, one after the other, and are asked.) THAT DOES NOT COVER EVERY
+  STATE ON WHICH THE LIMITS ALONE DECIDE: under limits for proofs with one of seventeen
+  values a block may write, a node that checks refuses every claim, by a refusal that
+  reads the code, and this node asks nothing. OPEN ("Limits a block may write under
+  which no claim is accepted", above). (A block without its proofs
+  section a node that checks does not take at all.)
+  NO BLOCK THAT A NODE THAT CHECKS APPLIES IS REFUSED BY THIS ONE: each of its
+  questions is one the checking node asks of the same transaction on the same state,
+  the state at the start of the block for the check and the state of the put for G6,
+  by the same function.
+- THE DIFFERENCE IS DECLARED, AND A TEST HOLDS BOTH SIDES OF IT (4.8, 25a). A block
+  whose claim's id is bound to bytes with a tail call in them, stored under code
+  version 2, a block whose claim's id is bound to bytes with an operator of floats in
+  them (line 18a of the list), and a block whose claim's code is made with more pages
+  than its budget leaves, are REFUSED by a node that checks, with nothing of the code
+  run, and EXECUTED by this node, with the section and without. So is a block with a
+  claim on a chain
+  whose limits for proofs hold the stack of the entry and no more, where the claim's
+  code has a function that costs more (line 26b of the list). And so, as things are,
+  is a block with a claim on a chain whose limits for proofs give a memory no page,
+  whatever the claim's code is: the one of the open values that is pinned in a run
+  (the rows `no pages`). A change that made
+  such a node load a claim's code, or a checking node stop refusing there, fails that
+  test.
+- A block that both refuse may be refused in different WORDS. A node that checks stops
+  at the first run that refuses; this node, which makes no run, goes on to what comes
+  after it. So a transaction whose first claim never ends and whose second names no
+  code is refused as `a run is over the budget` by the one and as `a transaction's
+  claim names no code` by the other; likewise a block where a run refuses in one
+  transaction and a later one breaks B1 (4.4: the text of a refusal is not consensus).
+- Before this was written the Rust node asked nothing but B0a there: a block whose
+  transaction states a budget with no claim, has a claim and states the budget 0, or
+  has a claim and names a block that is not held was applied by such a node and refused
+  by every other (found by the second reading). And as first written it asked B1, B0,
+  B0a and B2 only: a block whose transaction's claim names no code, or code the chain
+  does not hold, or whose transaction changes the pair with no claim or with a budget
+  that does not cover its setups under the pair written, was applied by such a node and
+  refused by every other (found by the reading after).
 
 **A service's question: the same count, the budget of one claim** (BUILT in the Rust
 node: `exec_verify_call`; `the_code_a_service_asks_is_held_to_the_budget_of_one_claim`).
@@ -4335,16 +5599,21 @@ most 128; not a grow, which costs nothing by its size), and stops a run that has
 used AS MUCH AS it was given, or more. So a run given `R` could end having used a few units
 more (`limits` of `vectors/claim-gas-unit.json`: a module for each of the three places,
 with what a call does for each amount of gas around what it uses). The node therefore
-gives each run `R + 1` (`R` where that does not fit 64 bits) and counts it over where
+gives a run ONE UNIT MORE THAN IT IS HELD TO (no more where that does not fit 64 bits)
+and counts it over where
 
 - the engine stopped it for gas, or
 - a charge of the node (4.1: a call's 500, its bytes, a callee's `setup`, the pages of
   an instance) was more than it had left, or
 - it ended, in whatever way, with nothing left.
 
-Each of the three is so exactly when `used > R`, wherever the engine looks, and a run
-that ends with something left has used exactly `R + 1` less what is left. A run that is
-over is refused with `a run is over the budget`, whatever else it did: returned `true`,
+Each of the three is so exactly when the run used more than it is held to, wherever the
+engine looks, and a run that ends with something left has used exactly what it was given
+less what is left. What a run is held to is `R` where it has the whole of it; the Rust
+node holds a run to what the runs before it left of `R` (4.3, "What a check costs a
+node"), and `R` in the rest of this section stands for that. A run that is over is
+refused for the budget (`a run is over the budget`, or `the runs together are over the
+budget` where runs before it used some of `R`), whatever else it did: returned `true`,
 returned anything else, aborted.
 
 A RUN THAT GOES OVER `R` AND THEN FAILS BY A TRAP (an out-of-bounds access, a division by
@@ -4373,8 +5642,8 @@ calls, the first time the check enters it:
    active data segments and its active table segments. NOTHING OF THE MODULE RUNS in this
    step: the function a start section names is held back. Nothing of this step is counted;
    an engine that counts something while it does it has that count thrown away.
-3. THE INSTANCE IS GIVEN THE GAS: `R + 1` for the claim's own code; for a called code what
-   its caller has left at the `call`.
+3. THE INSTANCE IS GIVEN THE GAS: for the claim's own code one unit more than its run is
+   held to (above); for a called code what its caller has left at the `call`.
 4. The function the module's start section names runs, if the module has a start section.
 5. The module's export `start` is entered with the number the code was entered under (its
    id), if the module has that export.
@@ -4387,9 +5656,9 @@ function that begins (4.1). A failure in any of them, for gas too, is the failur
 run. A later entry of an instance the check already has (a second call to a code, a code
 that calls its own id or is called back) is steps 6 and 7 alone, on what the run has left.
 When an entry of any code of the check ends, in whatever way, the pages its memory grew
-by in that entry are drawn from what is left (4.1, "Memory"), and what is then left goes
-back to its caller: one count for the whole check, and a callee that never ends stops the
-whole run with nothing left.
+by in that entry and that were not drawn at a call to the node before are drawn from
+what is left (4.1, "Memory"), and what is then left goes back to its caller: one count
+for the whole check, and a callee that never ends stops the whole run with nothing left.
 
 Steps 1 and 2 are the node's and the engine's own work. A module cannot make them long:
 they are bounded by the module's size and by the limits for proofs, and they are what
@@ -4447,17 +5716,21 @@ With a budget the outcome hangs on what the run USED. So:
   whose price hangs on the pair, and keeps how many pages its instance held. A pre-check
   that ends with nothing left is refused with `a run is over the budget`, and its token
   stands for a run that failed. Its time limit stays: it is the node's own and decides
-  no block.
+  no block. THE PRE-CHECKS OF ONE TRANSACTION'S CLAIMS ARE NOT HELD TO ITS BUDGET
+  TOGETHER: each is a run of its own, bounded by that limit and that time. It is the one
+  path the bound of 4.3 ("What a check costs a node") does not reach.
 - THE TOKEN IS AS IT WAS: the 32 bytes of 3.2's hash. What the run left (what it counted
   and the pages its instance held) THE NODE REMEMBERS BESIDE IT, in the process that made
   the run and nowhere else, for a run that accepted and called no other code
   (`remember_claim_run`: from the token to the run; it starts over when it holds 65,536).
 - A check that is handed a token makes V1 to V3 as before. It takes the token where the
   token is the hash of what this state gives AND this process remembers the run. The
-  claim is then held to `R` by what the remembered run used under the pair the
-  transaction is held to (`counted + pages * PAGE`; over: `a run is over the budget`),
-  and the run goes into the sum of B4 and into what G6 is asked with, exactly as if it
-  had been made here. A token whose run the process does not remember (the node was
+  claim is then held to what the runs before it left of `R` by what the remembered run
+  used under the pair the transaction is held to (`counted + pages * PAGE`; over: refused
+  as a run made here would be, 4.3), and what it used is taken from what is left for the
+  claims after it and goes into what G6 is asked with, exactly as if the run had been
+  made here. It costs the check no run. A token whose run the process does not remember
+  (the node was
   started again, the memory started over) stands for nothing, and the claim is run.
 - As before, a run that called other code leaves a token that stands for nothing.
 
@@ -4485,13 +5758,33 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   BUILT (`validate_transaction_signatures`;
   `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets`: a block whose
   transaction's claim never ends is refused, wherever in the code it loops). A node that
-  was told not to check the proofs of the transactions in the blocks it receives checks
-  no budget either: it takes the producers' word for both.
+  was told not to check the proofs of the transactions in the blocks it receives runs no
+  code of a claim and loads none, so it asks neither B3 nor B4: it takes the
+  producers' word for what loading a claim's code says (V4, the pages the code is made
+  with) and for what a run of it says.
+  What reads only the transaction and the chain's rows (B1, B0, B0a, B2, B2a to B2d, V1
+  to V3 of each claim, and of G6 what is asked without the runs) it asks of every block it
+  executes, as every node does (4.3, "A node that runs no code of a claim").
 - **A producer** taking a transaction from its queue makes the same check. Its own time
   limit for proofs (`proof-timeout-ms`), where it has set one, stays: by it a producer
   declines a transaction it could have taken, which is no rule of the chain. BUILT
   (`ForkDb::push_transaction`). A producer's OWN claim, a listed verify service run by
   its account, is not counted (4.1).
+- **The node that makes a chain's first block** takes its transactions by a door of its
+  own (`push_boot`), which refuses a transaction that comes with a proof: proofs are
+  checked on the state the block starts from, and that state is empty. It makes the
+  same check there as every other door (BUILT in the Rust node;
+  `a_boot_transaction_with_no_claim_states_the_budget_0`): with no proof no code is run,
+  a transaction with no claim states the budget 0 (B1), and one with a claim is refused
+  (B0: the empty state holds no block to name). Before this the door asked for no proof
+  and nothing else, and a boot transaction that stated a budget made a first block that
+  every RUST node executing it refused by B1 (found by the second reading; seen failing
+  so: the boot taken and the block made). That is said of the Rust node only. The
+  native node program written in C++ asks one thing of every transaction of a block it
+  applies, that it has as many proofs as claims, and runs a check only where there are
+  proofs; of the budget a transaction with no proof states it asks nothing, so it takes
+  such a first block: what it lacks is not this door but the checks of 4.3 themselves,
+  which are not built there (4.9).
 - **A sign-in** names no block and is never in one: its hash is signed over 32 zero
   bytes (`claims.md`, section 3), nobody is billed, and NO RULE BETWEEN NODES HOLDS IT.
   What holds it is the door of the node that checks it, a node-local service
@@ -4510,7 +5803,9 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   of the pair and the change being final. Where the C++ build answers, the one in the
   packages, the door goes by the default pair ALWAYS: on a chain booted from the packages
   that wrote another pair the two differ at all times, until that build reads the row
-  (4.9). OPEN: nothing is changed for it here.
+  (4.9). OPEN: nothing is changed for it here. The code of such a run is loaded under the
+  limits for proofs like any other, so what refuses on those limits there is what B2a to
+  B2d name (4.3); B0 is asked of no sign-in, for it names no block.
 
 ### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; NOT BUILT in the C++ Transact)
 
@@ -4904,23 +6199,27 @@ The four read `vectors/claim-gas-unit.json` and run the bytes it holds, in the o
 4.4 ("The order of calls"); the file is what the tables of the tests make, so a count
 changes in both or the tests fail.
 
-1. `what_each_cost_table_counts`: the 31 modules of `counts`, each using exactly what
+1. `what_each_cost_table_counts`: the 40 modules of `counts`, each using exactly what
    the file says: one operator; `nop`, `drop` and `block`; `return`; a function called
    and one entered through a table; `if` with either arm; operators that are not
    reached; a loop of 100 turns and of none; `memory.fill` (a size read and a constant
    size), `memory.copy`, `memory.init`; `memory.grow` granted and refused, with the
    number of pages read, a constant, and a constant read from a local in straight code
    and in a loop; `table.fill`, `table.copy`, `table.init`; `table.grow` granted and
-   refused; every grow the operator's 1 and no more; a start section, an export `start`,
-   both in their order; an active data segment and an active table segment, each nothing.
+   refused; every grow its operator's weight and no more (32 for memory, 16 for a
+   table); the operators that weigh more, each beside plain ones (the twelve integer
+   loads, over three cases; the seven integer stores; `br_table` to an entry and past
+   its entries; the integer division and remainder of 32 and of 64 bits; `popcnt`;
+   `elem.drop`); a start section, an export `start`, both in their order; an
+   active data segment and an active table segment, each nothing.
    Beside the file: what the engine's own table gives for seven of them, and that the
    count is written down before an `unreachable` traps.
-2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 31 under both
+2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 40 under both
    profiles, with service debugging, and in a pool.
 3. `a_limit_is_exact_when_the_call_is_given_one_more`: the four modules of `limits`
    (the head of a loop's turn, where a function begins, after a bulk operator, and a
-   start section's function whose use is the call's). A run of 908 units ends when it is
-   given 904 to 907: the engine does not look after 903. For every limit the file has,
+   start section's function whose use is the call's). A run of 1,211 units ends when it
+   is given 1,204 to 1,210: the engine does not look after 1,203. For every limit the file has,
    "given one more, failed or nothing left" is exactly "used more than the limit".
 3a. `code_that_never_ends_stops_when_its_gas_is_used`: the three modules of `no_end`
     (a loop in the start section's function, in the export `start`, in the call), each
@@ -4934,6 +6233,45 @@ changes in both or the tests fail.
 3g. `a_module_says_how_many_pages_its_memory_is_made_with` (`tests/engine.rs`): the
     number the node draws pages by before an instance is made is the module's own (the
     least size its memory declares) and is what the instance then has; no memory: 0.
+3h. `a_grow_the_gas_of_its_run_does_not_cover_ends_the_run_and_maps_nothing` (4.1,
+    "Memory", "At the grow itself"): an instance whose grows are held to its gas at
+    250,000 a page. Given two pages' price, a grow by two is granted; ONE UNIT UNDER,
+    the run ends at the grow: the memory is as it was, the byte the code writes after
+    the grow is not written, the count is what it was when the grow was asked, and the
+    limiter says it refused. A grow the memory's own maximum refuses answers -1 with
+    100 units of gas, is asked no price, and the run goes on; so does one the LIMITS of
+    the instance refuse (an instance held to two pages, whose memory would let it have
+    eight). The first case is also the known gap of 4.1 ("WHAT DOES NOT, OPEN"), pinned
+    as it is: the run given two pages' price is 34 units short of it by the grow (the
+    function 1, `local.get` 1, `memory.grow` 32) and is granted all the same. What was
+    granted and not
+    yet drawn by the host is kept back from what the next entry is given, until the
+    host says it has drawn. An instance with no gate grows as before. (Seen failing
+    with the limiter granting whatever it was asked: one unit under, three pages and
+    the byte written.)
+3i. `a_grant_the_host_did_not_map_is_not_owed` (a test of the gate itself, asked as the
+    engine asks it: 4.1, "A GRANT THE ENGINE DOES NOT MAP IS NOT OWED"). A page costs
+    10 and the run has 25: a grow by two pages is granted; the engine fails it and the
+    memory is as it was; THE SAME GROW AGAIN IS GRANTED WITHIN THE SAME GAS. And a grant
+    that was mapped stays owed whatever the engine reports afterwards: one page more is
+    refused. (Seen failing before the gate took a grant back: the second grow refused.)
+3j. `a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set`,
+    `after_the_hosts_draw_a_price_not_mapped_is_not_held_against_the_run` and
+    `only_the_price_of_the_grant_not_mapped_goes_back` (the gate itself: 4.1, "THE
+    PRICE THAT GOES BACK NEVER LIFTS THE BOUND"). After the grant that was not mapped:
+    the node sets the run's gas to 8, and one page, which costs 10, ends the run; set
+    to 12, the page is granted and leaves 2. And where the node draws and sets the gas
+    to 25 again, the same grow is granted and leaves 5. And with 35, one page granted
+    and mapped and two more granted and not mapped: one page more is granted and
+    leaves 15, and three more, which cost 30 of the 25, end the run. (The first seen
+    failing while the gate kept its bound as one number: the page was granted to the
+    run that had 8. The second seen failing three ways: on that one-number gate with a
+    draw that kept the grant, which left 25; on the gate as built with a draw that
+    did not clear what was not yet drawn, which ends the run; and on the gate as built
+    with a draw that kept the grant, which leaves the same 5 and shows only in the
+    pages granted, 2 for 4. The third seen failing on the gate as built with every
+    price not yet drawn going back when the last grant was not mapped: 25 left for 15,
+    and the grow by three granted.)
 
 BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
 claim's code is run, on the engines that count a claim's gas, the counts by hand):
@@ -5071,10 +6409,23 @@ pages of an instance not drawn, made with and grown by).
     grows; a run that has used `R + 1` when it aborts is over, and within `R` is refused
     by its abort; code that never ends, in each of the three places; two runs each
     within `R` and together over, in either order of the claims; a run over and a sum
-    over (refused for the run, whichever claim it is); a claim its code refuses, with
-    the claims after it not run. (Seen failing also with the pages a memory grew by not
-    drawn: a run of 1 page for 3; and with B4 left out: two runs that are together over,
-    accepted.)
+    over (refused for the run where it is the first claim's; where it comes after a run
+    that used some of `R` it is given what is left, and the node says the runs together
+    are over); a claim its code refuses, with the claims after it not run. (Seen failing
+    also with the pages a memory grew by not drawn: a run of 1 page for 3; with B4 left
+    out: two runs that are together over, accepted; and, before a run was given what is
+    left: the second claim's run over `R`, refused as a run over.)
+19a. `the_work_for_a_transactions_proofs_is_within_the_budget_it_states` (4.3, "What a
+    check costs a node"): eight claims under a budget that leaves their runs 8,004,048,
+    the work counted and not timed (a trace for each run made, and the units the runs
+    used: `claim_work`). Every run three eighths of `R`: refused for the runs together
+    after THREE runs and `R + 1` units. The third claim's code never ending: the same,
+    and as the first claim it is a run over, one run and `R + 1` units. Eight runs that
+    use `R` between them: accepted, `R` units; with one unit more in the last, refused
+    after eight runs and `R + 1` units. A claim its code refuses within what is left:
+    that refusal, and two runs; the same code where it would refuse after more than is
+    left: the runs together. (Seen failing with every run given `R`: eight runs, nine
+    traces and three times `R` in units for the first case.)
 20. `a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names`: after a change, a
     transaction that names a block before it is held to the pair before, and one that
     names a later block to the new pair, each way round. (Seen failing with the pair in
@@ -5106,6 +6457,24 @@ pages of an instance not drawn, made with and grown by).
     failing with the pages an instance is made with not drawn: 0 pages for 1; with the
     pages grown by not drawn: 1 page for 3; and, where a callee's instance pays, with a
     called code drawing no `setup`.)
+23a. `a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped` (4.1, "Memory",
+    "At the grow itself"), under the default pair's draws, asserting the refusal and the
+    pages the instances of the run held when it ended, read from their memories. A code
+    that grows by two pages, one unit under what the grow needs when its entry begins:
+    over its budget, and ONE page (the one it was made with). Given exactly the two
+    pages' price: the grow is granted (the run is three operators short by then, which
+    the node cannot see) and the run is over at its next call to the node: three pages.
+    THAT CASE IS THE KNOWN GAP (4.1, "WHAT DOES NOT, OPEN"), PINNED AS IT IS AND NOT AS
+    IT SHOULD BE: with an engine that hands its limiter the gas of the run it becomes
+    ONE page. A code with no maximum of its own that asks for more than the limits for
+    proofs allow, given its count, its page and one unit: -1, no price asked, accepted
+    with its one page.
+    A caller of that code, short by less than the two pages cost: the run ends at the
+    callee's grow, two pages. A caller that grows by two itself and then calls it, short
+    by more than one page's cost: its own grow is granted and drawn at its call, the
+    callee is entered with less than its grow needs: four pages, not six. Each code
+    given all it needs: accepted, with the count and the pages it had before this was
+    built. (Seen failing with no bound given to the limiter: three pages for one.)
 24. `a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used` (4.5): the same
     verdict, text and runs with a token and without; a run one unit over is refused by
     its token as by its run; a claim by its token and one by its run are added up (B4);
@@ -5120,11 +6489,238 @@ pages of an instance not drawn, made with and grown by).
     transaction is over its budget, and one whose claim's code never ends in its start
     section's function, in its export `start` or in `called`, is refused by the node that
     checks, with the budget's text and without a clock; what the check left is the
-    transaction's when the block runs (G6); a node that takes the producers' word checks
-    neither. (Seen failing with a block's transaction that has no claim not checked: the
-    block of a transaction with no claim and a budget, applied; with G6 not asked at the
-    put: a block applied with nothing said of its proofs; and with the pages an instance
-    is made with not drawn: the block of a transaction over its budget, applied.)
+    transaction's when the block runs (G6); a node that takes the producers' word runs
+    no claim's code and takes the change, which has a claim and a budget that covers its
+    setups under the pair written. (Seen failing with a block's transaction that
+    has no claim not checked: the block of a transaction with no claim and a budget,
+    applied; with G6 not asked at the put: a block applied with nothing said of its
+    proofs; and with the pages an instance is made with not drawn: the block of a
+    transaction over its budget, applied.)
+25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
+    (4.3): sixty-six blocks, each made by a producer that did not check its
+    transactions' proofs, and each answered by three nodes built alike: one that takes
+    the producers' word, given the block with its proofs section; the same, given it
+    without; and one that checks. Each is given to the node's own function for a block's
+    proofs (`fork_db::validate_transaction_signatures`) and then executed.
+    - A budget with no claim (B1), a claim and the budget 0 (B2), a claim and a block
+      not held (B0; with the budget 0 too, so B0 comes first): refused by all three,
+      with the table's texts. A claim with no proof, and a proof with no claim (B0a):
+      refused by the two that have the section. Each of those two with a block not held
+      as well: B0's text and not B0a's, from all three for the claim with no proof, and
+      from the two that have the section for the proof with no claim (without the
+      section it is a transaction with no claim and no proof: B1, applied).
+    - A claim that names no code (V1), code bound to nothing (V2), code the chain held
+      and holds no more (V3); two claims of which the second names no code: refused by
+      all three with 3.2's texts. With the budget 0 as well, B2's text; with a block
+      not held as well, B0's: V1 to V3 come after both. With no proof as well, B0a's
+      text by the two that have the section and V1's by the one that has not.
+    - A put that changes the pair by a transaction with no claim, and by one whose
+      budget does not cover its setups under the pair written: refused by all three,
+      with G6's texts. By one whose run is over the budget under the pair written: by
+      the node that checks only. By one whose run is within it: by none.
+    - A claim whose code never ends, and one whose code does not accept: applied by the
+      node that runs no code, with the section and without, and refused by the node that
+      checks. Two claims, the first never ending and the second naming no code: refused
+      by all three, as V1 by the node that runs no code and as a run over the budget by
+      the node that checks (the one kind of block whose words differ).
+    - THE DECLARED DIFFERENCE IN WHAT LOADING SAYS, three blocks of their own kind. A
+      claim whose id is bound to bytes with a tail call in them, stored under code
+      version 2 (the module would accept, were it run): refused by the node that checks,
+      in the words of the tail-call rule, which admission says before anything is
+      compiled. A claim whose id is bound to bytes that would accept after an operator
+      of floats (a constant and a square root): refused by the node that checks in the
+      words of 4.3's line 18a, `the float operator 0x44: a claim's code may hold none`.
+      A claim whose code is made with three pages, where its budget leaves
+      room for one, and whose start section's function aborts: refused by the node
+      that checks as a run over the budget (had anything of the code run, the refusal
+      would be its abort's text). All three are applied by the node that runs no code,
+      with the section and without.
+    - BLOCKS OF TWO TRANSACTIONS with the fault in the second (a budget and no claim;
+      a claim that names no code; no claim and a change of the pair): refused by all
+      three. With the second changing the pair by a claim, and with two within the
+      rules: applied by all three.
+    - No claim, the budget 0 and a block not held; a claim within its budget; two
+      claims within their budget: applied by all three. (The last is the block that
+      showed the two readers of 4.3 apart, under a bound planted on `Transaction` for
+      the showing: "One reader decides".)
+    - B2a, B2b AND B2c, FIFTEEN BLOCKS UNDER LIMITS NO NODE COMES TO HOLD: the chains'
+      limits for proofs are held by the node's own hand around each block (the test's
+      door `Chain::hold_proofs_limits_by_hand`: put into the state a block starts from,
+      taken out before the block ends; a block's write of them, a row of a state delta,
+      a header and a snapshot are each held to the ceilings and the floors, and a node
+      does not finish a block on a state that announces them) and hold a stack of 16
+      MiB and 16 bytes, or 0 running services, or 65,537 pages. Under each: a claim
+      within its budget is
+      refused by all three, in the rule's words; a claim that names no code, and one
+      that names code the chain held and holds no more, in the same words, so the rule
+      comes before V1 to V3. Under the first two also: a claim and the
+      budget 0 in B2's words, so the rule comes after B2; no claim, applied by all
+      three. Under limits that fail all three, B2a's words; under limits that fail B2b
+      and B2c, B2b's: the order among them.
+    - B2d, TEN BLOCKS UNDER SUCH LIMITS, HELD THE SAME WAY: the limits for proofs hold
+      no stack, or 47 bytes, one short of what `called` costs at the least. With no
+      stack: a claim within its budget, a claim that names no code and one that names
+      code the chain holds no more are refused by all three as `stack overflow` (before
+      V1 to V3); a claim and the budget 0 in B2's words (after B2); no claim, applied
+      by all three. With 47: a claim within its budget, one that names no code, a
+      claim of THE LEAST CODE (it accepts in the function its start section names, and
+      its `called` has nothing but its parameters: no accepted code costs less of the
+      stack), and one whose code admission refuses (the bytes with a tail call in them:
+      before V4), refused by all three as `stack overflow`. With 65,537 pages and no
+      stack: B2c's words, so B2c comes before B2d.
+    - THE STACK OF THE ENTRY AND NO MORE, FOUR BLOCKS UNDER LIMITS A BLOCK MAY WRITE:
+      `max_stack_bytes` 48 in the limits for proofs. A claim of the least code:
+      APPLIED BY ALL THREE, so the floor is not too high. A claim within its budget
+      whose code's `called` has operands: applied by the node that runs no code, with
+      the section and without, and refused by the node that checks as `stack overflow`,
+      where that function is entered. A run's refusal: the declared difference (4.3,
+      line 26b of the list). A claim that names no code, and one that names code the
+      chain holds no more: V1's and V3's words from all three.
+    - NO PAGE, FOUR BLOCKS UNDER LIMITS A BLOCK MAY WRITE, PINNED AS THEY ARE ANSWERED
+      TODAY (4.3, "Limits a block may write under which no claim is accepted": OPEN):
+      `max_pages` 0 in the limits for proofs. A claim within its budget and a claim of
+      the least code, whose modules declare a page: applied by the node that runs no
+      code, with the section and without, and refused by the node that checks in
+      admission's words (`native WASM exceeds max_pages: 1 is more than 0`). A claim
+      of that least code with a memory of no page: the same, in its run's words (`host
+      span is outside linear memory`). A claim that names code the chain holds no
+      more: V3's words from all three. The rule that closes the open line turns the
+      first three.
+
+    (Seen failing with the node as it was, which asked only B0a there: the first four
+    blocks applied, with the section and without. Then with the node that asked B1, B0,
+    B0a and B2 only: the ten blocks of V1 to V3 and of G6's two refusals applied by the
+    node that runs no code. With the node's function ending at the first transaction of
+    a block for such a node: the two-transaction blocks with a budget and no claim, and
+    with a claim that names no code, applied where the block had its section. With V1 to
+    V3 asked of the first claim only: the second claim's blocks applied. With the budget
+    left out of the put's question: the change whose setups are not covered, applied.
+    The two blocks of the declared difference, from each side. With code named by its id
+    judged by the version it is stored under, and with the pages a code is made with not
+    drawn: the first applied by the node that checks, the second refused there with the
+    text of its abort. With a node that takes the producers' word made to run the check
+    all the same where the block has its section: both refused by it, as are the three
+    blocks that only a run refuses, and the block of two claims in the run's words.
+    With the stack setting looked at only where a code is loaded, as first built: on
+    the unchecked state the claim within its budget applied by the node that runs no
+    code, with the section and without, and refused by the node that checks; and the
+    claim that names no code refused by all three as V1. The same two blocks the same
+    way for B2b, with the room asked only where a run counts the code it enters, and
+    for B2c, with the pages asked only where a code is admitted. With no floor of the
+    stack asked before the runs: under no stack and under 47 bytes the claim within
+    its budget and the claim of the least code applied by the node that runs no code
+    and refused by the node that checks, and the claim that names no code refused by
+    all three as V1. With the fixed part of a function's cost planted one byte larger:
+    the three blocks under 48 bytes refused by all three as `stack overflow`. With B2d
+    asked before B2c: the block under 65,537 pages and no stack refused in B2d's
+    words. With the door of a block asking the count before the check does: the two
+    blocks whose transaction fails both B0 and B0a refused with B0a's text where the
+    block had its section. With B2a to B2d not asked before the runs: the four blocks
+    of a claim that names code the chain holds no more, under the limits held by
+    hand, refused by all three as V3, and the block of a claim whose code admission
+    refuses, under 47 bytes, applied by the node that runs no code and refused by the
+    node that checks in the words of the tail-call rule. The blocks under no page as
+    first written, which expected all three nodes to apply them: refused by the node
+    that checks, two in admission's words and the third in its run's. The block of a
+    claim whose code holds an operator of floats, before the rule of line 18a was
+    built: applied by all three.)
+25a-2. `limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`
+    (4.3, line 6 of the list): limits for proofs of one byte, put by the node's own
+    hand. A transaction with a claim is refused by the check of a node that checks and
+    by that of a node that loads no code, both as `row does not decode:` and the
+    reader's words; one with no claim by neither. (Seen failing with the read of B2a
+    to B2d taking the default for a row that does not decode: accepted by the node that
+    loads no code, refused by the other.)
+25a-3. `limits_are_not_written_with_less_stack_than_an_entry_costs` (4.3, B2d): a
+    privileged service's put of the limits for proofs with a stack of 0, 1 or 47 and of
+    the limits for services with 0, 1 or 23 is refused as `wasm configuration:
+    max_stack_bytes is N, under its floor of F`, and the row stays as it was; with 48
+    and with 24 it is written, and the chain's next run, which enters a service by
+    `called`, ends as `stack overflow`. The same figures for a row of a state delta:
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`. (Seen failing
+    with no floor at the write: the put with no stack taken, the row of the delta not
+    refused.) The figures the floors are derived from:
+    `the_least_an_entry_point_costs_of_the_stack` in the admission crate (a `called`
+    with nothing costs what `least_stack_of_entry` says, a local or an operand more
+    costs more; 48, 24, 24, 20) and in the engine's tests (functions with nothing but
+    their parameters cost 16, 20, 48 and 24, and each is entered with exactly its cost
+    and not with one byte less, on every engine a node has and on the engine of a
+    claim's run); `the_engines_entry_points_are_admissions`. (Seen failing with the
+    fixed part planted one byte larger, each of them; and the last with the type of
+    `serve` planted different in admission's table.)
+25b. `a_node_that_runs_no_code_of_a_claim_holds_a_budget_to_the_pair_at_the_block_named`
+    (4.2, 4.3: B2 under a changed pair): on chains whose last block changed the pair, a
+    budget that covers one setup of the pair written and not of the pair before. Naming
+    the block of the change: applied by all three kinds. Naming the block before it:
+    `the budget is under the setup of its claims`, by all three. (Seen failing with
+    every budget held to the newest pair: the second block applied.)
+25c. `every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run` (4.3): THE REAL
+    PATH. Nodes as a program runs them (`ForkDb`): one produces a chain, with its
+    transactions taken from its queue (`ForkDb::push_transaction`), and two are given
+    its blocks (`insert_block`, `async_switch_fork`), one that checks and one that takes
+    the producers' word. Every block a producer makes after the first begins with the
+    node's own transaction for the start of the block, so each fault here is in a
+    SECOND transaction or later. The runs each node begins for a block are counted. A
+    block within the rules: the head of both, one run by the node that checks, none by
+    the other. A claim that names no code, a claim that names code no chain holds, a
+    later transaction with a budget and no claim, a change of the pair with no claim:
+    refused by both in the same words, and the node that takes the producers' word began
+    no run. A claim whose code never ends: the head of the node that runs none, refused
+    by the other. And of six queued transactions (a budget and no claim; one within
+    the rules; a claim that names no code; a claim with no proof; a proof with no
+    claim; a claim with no proof that names a block not held) the producer's block
+    holds the one: each of the others is answered as a transaction that was not taken,
+    and none as an error of the queue. (Seen failing with the node before V1 to V3 were
+    asked there: the block whose claim names no code was the head of the node that takes
+    the producers' word; with the node's function ending at the first transaction: the
+    same; and with the queue's door asking the count itself: the fourth queued
+    transaction answered as the queue's own error, `proofs and claims must have same
+    size`.)
+    WHERE A REFUSED BLOCK'S WORDS COME FROM. What the node's own two calls answer for a
+    refused block has no words in it: `insert_block` takes the block in, and the switch
+    executes it, marks it invalid, stays on the head it had and answers as any switch
+    does; the reason goes to the log. The test asserts that much of the two calls: both
+    answer without an error, the head is the one before, and the block's state is
+    marked invalid. The WORDS it compares are from executing the block once more on
+    that head, by the function the switch ran for it (`fork_db::execute_block`), after
+    the runs were counted. So the test holds THAT the node's own path refused the
+    block, and holds the words to the function that path calls, not to the path. (The
+    mark is what lets the node go on. With it left out the best block the node holds
+    is the refused block once more, and the switch ends there with an error of its
+    own, `a refused block was offered again: it was not marked invalid`: SEEN SO, the
+    test failing where it asserts that the switch answered without an error. That
+    guard is the node's own, one compare a turn of the switch's loop, and no rule
+    between nodes; before it was built the switch executed the refused block without
+    end, and the test did not come back.)
+    In `tests/fork_db.rs`,
+    on a state that holds no block:
+    `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`
+    (a block without its proofs section, refused by a node that checks and taken by one
+    that does not; B0 and B0a by both, and B0 before B0a: a transaction that fails both
+    is refused for the block it names. Seen failing with the door asking the count
+    first: B0a's text for it).
+25d. `the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by`
+    (4.3, "Where a node's pre-check is asked"): nodes as in 25c, with A PRE-CHECK THAT
+    COUNTS ITS CALLS: a service of the node, written in WAT, named by the node's row as
+    its `preverifyTransaction` callback, which leaves a row one byte longer for each
+    call. The chain names the same service as the one told of refused transactions, and
+    it keeps the last refusal it was told of. Four transactions with a claim, each at
+    the door of a block (in a block whose producer ran it unchecked, given to a node
+    that checks) and from a producer's queue. One within the rules: one call at each
+    door, and none at the door of a block of a node that takes the producers' word. One
+    that names a block not held (B0), one with a proof more than it has claims (B0a),
+    one whose budget is under the setup of its claim (B2): NO CALL at either door, and
+    the refusal in that check's words, which at the queue are what the node told of the
+    transaction it did not take; the block made from the queue holds the node's own
+    transaction and no other.
+    And of `verify_proofs_asking` itself, with a question that fails: for a transaction
+    within the rules the function's own error, and no refusal told; for one that names
+    a block not held B0's verdict, told. (Seen failing with the two doors asking the
+    pre-check before the check, as they did: two calls at the door of a block for the
+    transaction that names a block not held, one for each time the block was executed.
+    With the queue alone asking first: one call there for that transaction. With the
+    failure of the question made the transaction's verdict: answered as a refusal of
+    the transaction.)
 26. `transact_hands_the_billing_service_the_gas_a_transaction_states`,
     `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` and
     `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
@@ -5174,8 +6770,13 @@ BUILT, G6 in the node (4.2):
 28. `a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say`: the 16 cases
     of `table.changedBy` through the function the put asks (`claim_gas_changed_by`), with
     the file's texts; a run that is no transaction's changes no pair; a run that is not
-    asked is not asked. (Seen failing with a run that is no transaction's answered as
-    one that is not asked.)
+    asked is not asked. It holds the judgment of a node that ran no code of the
+    transaction's claims too (4.3; `ProofsOf::NotRun`, which knows the budget and the
+    number of claims): for every case, refused in the file's words where the file
+    refuses for no claim or for setups the budget does not cover under the pair
+    written, and accepted where the file refuses for what the runs used. (Seen failing
+    with a run that is no transaction's answered as one that is not asked; and, for the
+    node that ran no code, with the budget left out of the put's question.)
 
 BUILT, a service's question under the budget (3.5; 4.3):
 
@@ -5188,21 +6789,220 @@ BUILT, a service's question under the budget (3.5; 4.3):
     drawing no `setup`: answered under a limit that does not hold it; and with the pages
     an instance is made with not drawn.)
 
+BUILT, what code named by its id may hold (`claims.md`, section 7; 4.3, line 18a of the
+list):
+
+30. `rust/node/psizam/tests/claim_code.rs`, the cases of the rule, each a module that
+    admission admits as code (every test asks that first, so a refusal is the rule's):
+    - `every_operator_of_floats_is_refused_and_no_other_numeric_operator`: every load
+      and store (0x28 to 0x3E), the four constants, every one-byte numeric operator
+      (0x45 to 0xC4) and 0xFC 0 to 7, each by its bytes between two `unreachable`, which
+      is sound whatever the operator takes and gives. One that the engine's validator
+      names as of floats is refused in words that give its bytes; every other is
+      admitted for a claim; the refused are 76. AND NONE IS LEFT OUT: every name of
+      floats in the engine's own list of its operators, the vectors apart, is among the
+      refused, so an operator of floats the engine gains fails the test until the rule
+      has it.
+    - `the_types_of_floats_and_vectors_are_refused_wherever_a_type_is_written`: sixteen
+      modules with no operator of floats or of vectors that could be what is found: a
+      parameter, a result, a type no function has, a local (of the second function
+      too), a global, the type of a block, of a loop and of an `if`, a `select` with a
+      type.
+    - `every_vector_operator_and_every_atomic_operator_is_refused`: fourteen operators
+      of the prefix 0xFD, one of each form the family has (two of the relaxed ones among
+      them), and eight of the prefix 0xFE.
+    - `the_first_found_is_said_and_code_with_none_is_admitted`: the order (types,
+      globals, the locals of every function, then the operators of every function), and
+      a module of the later operators of integers (the sign extensions, the bulk
+      operators of memory and of tables, the references), admitted for a claim.
+    - `what_admission_refuses_is_refused_in_its_own_words`: admission's refusal comes
+      first.
+    - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
+      both for every code, under each of its four rules. It is what the rule rests on
+      where it says neither, and it fails if admission ever admits one.
+    - `admission_for_a_claim_follows_the_vectors`: the 50 modules of
+      `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
+      refused in the file's words as the file says of it. The file is not this test's:
+      `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
+      each verdict from the numbers of `claims.md`, so it is a reading of the rule that
+      is not the Rust node program's. Each of f32, f64 and v128 as a parameter, a
+      result, a local, a global and the result of a block (15); the operator at each end
+      of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
+      (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
+      number is written in two bytes; 0xFE 3 and 0xFE 16; and a module of integers alone
+      with a value type in each of the five places. The test names every case that
+      differs, and fails on a line of the file that it cannot read.
+
+    (Seen failing: the first five with the rule not built, each finding nothing. With
+    one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
+    the fourth, whose module has that operator. With the first pass made to admit a
+    shared memory: the last. The test of the vectors: with no file; and, in one run,
+    with 0xA7 among the rule's numbers, with the words of one case of the file changed
+    and with the verdict of another turned round: it named those cases, four of them,
+    the module of integers alone being one, which holds 0xA7.)
+31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
+    of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
+    of floats by the rule's numbers exactly where the table generated from psizam's
+    parser says it takes or gives an f32 or an f64, or it is one of the two constants.
+    (Seen failing with 0xA7 among the rule's numbers.)
+32. `a_cache_of_the_claim_engines_refuses_a_float_before_it_compiles`
+    (`rust/node/psizam/tests/engine.rs`): a module with a float is refused by a cache of
+    the engines that count a claim's gas, in the rule's words, and nothing is compiled;
+    the same module with an operator of integers in its place is compiled there; a
+    cache of the engines that count nothing, and one of the index threads' engines,
+    compile the module with the float. (Seen failing with the rule not built: the
+    module is compiled.)
+33. In the node: the block of 25a above; and three tests that were there, which had run
+    code that tells the float profiles apart (a relaxed multiply-add) as a claim's code
+    and now hold that it is refused by its id:
+    `a_transactions_claim_is_checked_by_the_code_its_id_names` (a claim that names it,
+    stored under version 1), and `verify_mode_makes_no_tail_call_by_account_or_by_id`
+    and `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled` of
+    `rust/node/psinode-native/tests/tail_calls.rs` (`tail-calls.md`, section 1). (Seen
+    failing with the rule built and the tests as they were: each refused in the rule's
+    words where it expected the claim accepted.)
+
+NOT SHOWN by a test: a vector operator or an atomic one for each of their numbers (the
+rule is of the prefix, and fourteen and eight of them are run); the three checkers of
+this chain that the node's tests store no module of, under the rule (`claims.md`,
+section 7: read, not run).
+
+BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase#3399):
+
+34. `a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one`
+    (`rust/node/psizam/tests/engine.rs`): the ceiling of `max_table_elements` and what
+    a slot of the pool holds are one number; under limits at the ceiling a table of
+    one element is granted the grow to the limit, and refused one more, by the engine
+    of a claim's run without a pool and from the pool. (Seen failing as it was first
+    written, under limits of one element more than a slot, which the ceiling then
+    allowed: `[("without a pool", 1, -1, 65537), ("from the pool", -1, 1, 2)]`, the
+    answer to the grow, to a grow by one after it, and the size then. And with the
+    ceiling as it was: the two numbers differ.)
+35. `limits_that_allow_a_table_larger_than_a_slot_of_the_pool_are_refused` (the same
+    file): 65,536 passes the ceilings and 65,537 is refused in their words; and where
+    a node takes limits from: `a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds`
+    (a service's write of either table's row: 8,192 taken, 65,537 and 1,048,576
+    refused, and 65,536 taken for the services), the row of a state delta in
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`, the header's
+    limits in the list of `tests/replaced_change.rs` (a table at its ceiling, a table
+    over it), and the state of a snapshot file in the node program's
+    `tests/light_records.rs`. (Seen failing with the ceiling as it was, each of them:
+    65,537 was taken.)
+36. `a_table_made_larger_than_a_slot_runs_without_a_pool_under_limits_built_by_hand`
+    (the same file as 34): a table made with 70,000 elements under a limit of 100,000,
+    which the ceilings refuse, is compiled for the engine without a pool and runs;
+    under the highest limits a state can hold the module is no code. (It was a part
+    of `what_the_pool_cannot_hold_runs_on_the_engine_without_one`, which keeps the
+    other reasons a module fits no slot.) And `recorded_tables` and
+    `recorded_at_ceilings` of `tests/admission_differential.rs` hold the members'
+    ceilings, and what is admitted with every member at its ceiling, to the recorded
+    files, of which six lines were changed by hand (4.3, "Where limits are held").
+    (Seen failing with the ceiling moved and the files as they were: the member's
+    line, and ten judgments of five modules.)
+    `the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files` (the same
+    file) holds the list of those six lines to the recorded files: every line it
+    names is in the file it names. (Seen failing with one line of the list changed.)
+
+BUILT, the bound on the elements of a claim's table (4.1, "Tables"):
+
+37. `the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further`
+    (`rust/node/psizam/tests/engine.rs`): two tables, a table that is imported, and
+    both, are refused for a claim under the default limits, under every member at its
+    ceiling, and under limits whose own member would allow two tables; a table made
+    with 8,193 elements is no code under the default; and on the engine of a claim's
+    run without a pool and from the pool a table of one element is granted 8,191
+    more, refused one more (and a grow of 2^32 - 1), granted a grow of nothing, and a
+    grow of 8,192 in one step is refused whole. (Seen failing with the engine's limit
+    one element too high: the grow of one more is granted, `left: 8192, right: -1`;
+    and with the first pass letting two tables by: such a module gets as far as the
+    question of its entry point.)
+38. The ceiling of the limits for proofs:
+    `a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements` (a service's
+    write: 8,192 and 8,191 taken, 8,193 and 65,536 refused in the proofs' words,
+    65,537 in the words of every table's ceiling, 513 pages with 8,193 elements in
+    the words of the pages; the limits for transactions take 8,193 and 65,536; and
+    the default of the member is 8,192 in both tables); a stack of nothing with a
+    table of 8,193 in `limits_are_not_written_with_less_stack_than_an_entry_costs`;
+    the row of a state delta in
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`; two lines of
+    the header's list in `tests/replaced_change.rs` (8,193, and 65,536), which three
+    tests read; and the state of a snapshot file in the node program's
+    `tests/light_records.rs`. (Seen failing with the ceiling not built, each of them:
+    8,193 was taken.)
+
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
 step, from this text and the vector files:
 
-- the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
-  to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does, and to
-  `vectors/claim-gas-costs.json`, the table whole: every entry of the table it gives the
-  engine is the file's, by name;
+- WHAT CODE NAMED BY ITS ID MAY HOLD (`claims.md`, section 7; 4.3, line 18a of the list):
+  NOT BUILT there. That program runs by its id code that holds floats, vectors and atomic
+  operators. Until it is built a block with a claim whose code holds one is refused by the
+  Rust node program and taken by the other. Where it belongs: where that program admits a
+  module to run it by its id, after its admission and before a compiler is given the
+  module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
+  `vectors/claim-code.json` has 50 of them by their bytes, for that program's test to
+  read as the Rust one does: every module of the file is admitted as code, and is then
+  accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
+  of the refusal are the Rust node program's own, and no rule between nodes: the file has
+  them for a reader to see what was found. The file's maker
+  (`vectors/claim_code_vectors.py`) is to be entered in the table of
+  `tools/check-vector-makers.py` where this work joins the line that has that tool;
+- THE ENGINE'S SETTING, AND EVERY WEIGHT OF IT (4.1, "What the engine counts" and "The
+  weights"). The piece: the count of a claim's gas. The Rust side has it: the cost table
+  the Rust node program gives the engine (`every_operator_cost` and `claim_weights` of
+  `rust/node/psizam/src/engine/config.rs`). What the C++ side lacks: all of it. The
+  native node program written in C++ is to give the same engine the same table through
+  the shim, with "give `R + 1`", entry by entry from `vectors/claim-gas-costs.json` (the
+  628 operators by the engine's names, of which 86 weigh more than 1, and the 16 costs
+  by size), and to run `vectors/claim-gas-unit.json` as the Rust node program does (the
+  40 modules of `counts`, the 4 of `limits`, the 3 of `no_end`). EVERY WEIGHT IS
+  CONSENSUS: one entry that differs makes another count of the same run, and with it a
+  transaction one program accepts and the other refuses. The table has moved twice (the
+  first weights; then, by the rows of 26 December, a load and a store at 16, the calls
+  at 64, `if` at 8, `br_if` at 4, `br_table` at 8, `memory.copy` at 32, `memory.init` at
+  8, `table.copy` and `table.init` at 4), so it is taken from the file as it stands and
+  from no earlier copy. Tests that fail there meanwhile: none, that program has no test
+  that reads either file yet. WHAT A SIGNER STATES MOVES WITH THE WEIGHTS. The largest
+  count of a check by each of the four stored checkers, with its call to the node,
+  measured on the same modules under the table as it was and as it is:
+
+  | Checker | The first weights | These weights | Times |
+  |---|---|---|---|
+  | `verify-k1` | 5,877,581 | 13,214,847 | 2.25 |
+  | `verify-r1` | 11,087,278 | 27,734,226 | 2.50 |
+  | `verify-bls` | 371,345,113 | 866,949,969 | 2.33 |
+  | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
+
+  The Rust library's four figures, from which what a signer states is made (4.1, "The
+  numbers"), are older than both columns: they were measured while every operator
+  counted 1, on the modules as they were stored then (5,051,522, 9,488,520, 299,540,819
+  and 96,333,284). The first weights fitted under what a signer states from them, by
+  the 30% of the rule. These do not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
+  NOW PASSES IS REFUSED (`a run is over the budget`), on every node that counts, until
+  the figure is measured again under these weights: every transaction the Rust
+  library's signers sign for `verify-k1` (they state 7,000,000; the node draws
+  13,464,847 with the page), `verify-r1` (13,000,000; 27,984,226) or `verify-bls`
+  (390,000,000; 867,199,969). For `verify-384` what they state (131,000,000) still
+  covers the module of one page that the node's tests store (128,192,902), by 2%, and
+  not a module of 17 pages (132,192,902). Two tests of the Rust node program are red
+  until the figures follow:
+  `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
+  and `what_the_stored_checkers_use`. The one figure that the C++ library's signers
+  and the browser's library state for every check (`signatureCheck`,
+  `SIGNATURE_CHECK_GAS`: 50,000,000) still covers a check by `verify-k1` (by the rule a
+  signer would state 18,000,000) and by `verify-r1` (36,500,000, so what that figure
+  has over R1's need falls from 37,000,000 to 13,500,000) and, as before, none by
+  `verify-384` or `verify-bls`. Whoever builds the count into the other program is to
+  expect those refusals and not read them as a fault of the count;
 - THE ORDER OF CALLS (4.4), for a claim's own code and for each code it calls, the first
   time the check enters it: (1) make the instance, with its segments and its globals,
-  running nothing of the module and counting nothing; (2) give it the gas, `R + 1` or what
-  the caller has left; (3) run the function its start section names, if it has one; (4)
-  enter its export `start`, if it has one; (5) enter `psibase_alloc` where there are
-  arguments; (6) enter `called`. Steps 3 to 6 on the one gas. What a callee leaves goes
+  running nothing of the module and counting nothing; (2) give it the gas, one unit more
+  than the run is held to (4.3, "What a check costs a node": what the runs before it
+  left of `R`) or what the caller has left; (3) run the function its start section
+  names, if it has one; (4) enter its export `start`, if it has one; (5) enter
+  `psibase_alloc` where there are arguments; (6) enter `called`. Steps 3 to 6 on the one
+  gas. What a callee leaves goes
   back to its caller, however the call ended. An engine that runs a start section's
   function while it makes the instance has to be made to hold it back. The vector file's
   cases are run in this order (its `about`), and `no_end` is what shows a module that is
@@ -5220,8 +7020,49 @@ step, from this text and the vector files:
   holds (4.1; the numbers are the member `node` of `vectors/claim-gas-costs.json`, the
   page of a `setup` the member `page` of `vectors/claim-gas.json`); `setup` for a called
   code; the one function of 4.3 in place of the check of one claim, held to `budget` and
-  `inForce` of `vectors/claim-gas.json`; the budget of a service's question (4.3); a
-  shortcut of its own under the budget (4.5: its own form, the same rule);
+  `inForce` of `vectors/claim-gas.json` for its verdicts (a refusal's text is its own
+  where the file's is that of a run over after runs that used some of the budget: 4.3),
+  and with its work for one transaction bounded by what the transaction states (4.3,
+  "What a check costs a node"); that function entered with nothing asked of the
+  transaction before it at any door, the count of its proofs against its claims
+  neither, and the node's pre-check asked by it only after B0 to B2d have passed (4.3,
+  "One place decides the order of these checks and their words" and "Where a node's
+  pre-check is asked"); the budget of a service's question (4.3); a shortcut of its own
+  under the budget (4.5: its own form, the same rule);
+- a service's put of the status row that changes the consensus in office refused, in
+  the words of 4.3 ("The status row is not a way in"), where the put's change is
+  checked, after the chain's debug status and before anything is asked of the change;
+- the limits (4.3, "B2a to B2d" and "Where limits are held"). THE FLOOR OF THE STACK AT
+  THE WRITE of a row of limits is WRITTEN in the native node program written in C++ and
+  NOT COMPILED (`verifyWasmConfigRow`, `checkStackFloor`, the two floors as the numbers
+  48 and 24), in the order and the words of the Rust check, of whose questions it lacks
+  the two ceilings of the limits for proofs: that of their pages (512) and that of their
+  table's elements (8,192: 4.1, "Tables"), NEITHER BUILT there. Until they are, that
+  program takes limits for proofs with more of either, which the Rust node program
+  refuses. B2a TO B2d ARE NOT IN IT, nor is the check of the
+  limits a header announces, of a snapshot's, or of the node's own state. Until it is
+  built, that program takes a put of limits with a stack under the floor, which the
+  Rust node program refuses: a block with such a put is refused by the one program and
+  taken by the other;
+- THE CEILING OF A TABLE (4.3, "Where limits are held"; gofractally/psibase#3399): the
+  number is WRITTEN in that program's table of ceilings and NOT COMPILED
+  (`vmOptionCeilings` of `PsizamPolicy.hpp`: 65,536 where it was 1,048,576), and its
+  check of a row's ceilings reads that table, so the write of a row follows from the
+  one number. Two cases of its tests build a module at the ceilings in the belief that
+  its table passes a slot of the pool (`VmLimitsTests.inc`: "A module at the ceilings
+  that size an instance at once is stored and runs", which still passes a slot by its
+  instance's size, and the case after it, of a table larger than a slot against a
+  stored artifact) and are to be written again with it, as the Rust test of the same
+  was. That program has the fault itself, the same engine and the same slot: until the
+  number is compiled, it takes limits above a slot. WHAT IS TO BE DONE THERE, IN THIS
+  ORDER: compile the number; run `live_tables` and `live_at_ceilings` of the Rust
+  admission's tests against the reference tool of the C++ admission
+  (`rust/node/psizam/tests/admission_differential.rs`, whose head says how), which
+  compare the two line by line; then DELETE
+  `rust/node/psizam/tests/admission-data/recorded/NOT-YET-PRINTED-BY-CPP.txt`, the list
+  of the six recorded lines that were set by hand to the Rust admission's word (4.3,
+  "Where limits are held"). Until then those six lines are confirmed by nothing of the
+  C++ side;
 - `Transact::signingHead` (4.2, "The head a signer reads"): the C++ build reads the row
   (no row: the default record) and answers the pair in force for the block its answer
   names, chosen after the block is, as the Rust build does. The tester's test

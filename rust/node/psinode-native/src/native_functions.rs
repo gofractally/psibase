@@ -131,7 +131,7 @@ fn deliver(
     cx.host_mut().in_alloc = false;
     let ptr = match made.map_err(Error::from)? {
         Some(ptr) => ptr,
-        None => return Err(Error::caused(Cause::Stack, "stack overflow")),
+        None => return Err(Error::caused(Cause::Stack, psizam::engine::STACK_OVERFLOW)),
     };
     // The memory is looked up again: the export may have grown it
     let mut memory = cx.memory();
@@ -189,6 +189,20 @@ fn charge_copied(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Res
     charge_bytes(cx, bytes)
 }
 
+/// Draws, from the run of verify code that is counted, the pages the
+/// calling instance grew by since it last paid
+/// (`ExecutionContext::pay_grown_at_call`).
+fn claim_grown(cx: &mut HostContext<'_, NativeFunctions>) -> Result<()> {
+    let host = cx.host();
+    let (Some(tc), Some(ec)) = (
+        host.transaction_context.upgrade(),
+        host.execution_context.upgrade(),
+    ) else {
+        return Ok(());
+    };
+    ec.pay_grown_at_call(&tc, cx)
+}
+
 /// Takes `gas` from the run of verify code that is counted. A run that
 /// has less has none from here on and is over its budget.
 #[inline]
@@ -229,6 +243,9 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
         "StatusRow has invalid format",
     )?;
     // TODO (C++): Verify that only nextConsensus has changed
+    // (Of what a service's put may not change, `verify_status_change`
+    // holds the consensus in office and the chain's debug status. The
+    // row's other members are not held to the row before.)
     check_as(
         key == psio::to_key(&nt::status_key()).as_slice(),
         Cause::Argument,
@@ -244,6 +261,18 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
 /// one. The genesis block sets both.
+///
+/// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). Outside
+/// the first block a put whose `consensus.current` is not the row's as it
+/// was is refused, whatever it has as the change. The node writes what is
+/// in office, by its own hand, where a change ends: the change it then
+/// makes current is one a service asked for (the producers) or one the
+/// node announced from the state (the verify services, with the limits
+/// for proofs). Without this a service put limits into the consensus in
+/// office that nothing had asked anything of, alone or with a change that
+/// has them too (which the checks below take for no change of the
+/// services' side): the block's own header then announced them.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -251,7 +280,7 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE,
+        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
@@ -265,6 +294,13 @@ fn verify_status_change(
             .is_none_or(|old| old.is_debug() == status.is_debug()),
         Cause::Argument,
         "the chain's debug status does not change",
+    )?;
+    // What is in office stays as the row before has it
+    check_as(
+        old.as_ref()
+            .is_none_or(|old| old.consensus.current == status.consensus.current),
+        Cause::Argument,
+        CURRENT_NOT_WRITTEN,
     )?;
     let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
     if old_next == status.consensus.next.as_ref() {
@@ -685,7 +721,104 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
     result
 }
 
-fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
+/// THE MOST PAGES OF MEMORY A CHAIN'S LIMITS FOR PROOFS MAY ALLOW
+/// (doc/consensus/claims-build.md, 4.1, "Memory"): 32 MiB for the
+/// instance of a claim's code. Limits for proofs with more are refused
+/// wherever a node takes limits from ([`check_limits`]). The limits for
+/// transactions keep the ceiling of the engine, 65,536.
+pub const PROOF_PAGES_CEILING: u32 = 512;
+
+/// THE MOST ELEMENTS A CHAIN'S LIMITS FOR PROOFS MAY ALLOW A TABLE
+/// (doc/consensus/claims-build.md, 4.1, "Tables"): the default of the
+/// member. A table's elements are not charged to a claim's budget, so
+/// what a run can be granted of them has to be bounded on every chain,
+/// and by a figure the `setup` of a check pays for: code has one table
+/// at the most, the table holds no more than the limits allow, and the
+/// limits allow no more than this. Limits for proofs with more are
+/// refused wherever a node takes limits from ([`check_limits`]). The
+/// limits for transactions keep the ceiling of every table, what a slot
+/// of the engine's instance pool holds, 65,536.
+pub const PROOF_TABLE_ELEMENTS_CEILING: u32 = 8192;
+
+/// THE LIMITS OF `table` ON THIS STATE: its row, and where the chain
+/// holds none `WasmConfigRow::default_for(table)`. The one reader of a
+/// missing row: what code is admitted and run under, and what a block's
+/// header says of the limits for proofs.
+pub fn wasm_config_of(db: &Database, table: nt::NativeTable) -> Result<WasmConfigRow> {
+    Ok(db
+        .kv_get::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?
+        .unwrap_or_else(|| WasmConfigRow::default_for(table)))
+}
+
+/// WHAT LIMITS A TABLE MAY HOLD, WHOEVER WOULD PUT THEM THERE
+/// (doc/consensus/claims-build.md, 4.3): at least one execution memory
+/// and no more than every node has room for, no member above its
+/// ceiling, for proofs no more pages and no more elements of a table
+/// than their own ceilings, the stack that an entry of a run under the
+/// table costs at the least, and no more than the engine's own types
+/// hold.
+///
+/// ONE FUNCTION FOR THE THREE PLACES A NODE TAKES LIMITS FROM: a
+/// service's write of a row ([`verify_wasm_config_row`]); a header that
+/// changes the limits for proofs, when the node makes the state of that
+/// header (`header_validation::check_announced_limits`); and the two rows
+/// of a state that a snapshot file gives (the loader of the file, which
+/// asks [`verify_wasm_config_row`] of each). The answer is the words of
+/// the first rule that fails, in the order below, the same in the three
+/// places; each place gives them the kind of its own failure.
+pub fn check_limits(
+    table: nt::NativeTable,
+    row: &WasmConfigRow,
+) -> std::result::Result<(), String> {
+    // How many services an execution other than a transaction may call,
+    // and calls in another run mode inside a transaction: at least one,
+    // and no more than every node can give memory to, whoever writes the
+    // row.
+    if let Some(error) = row.execution_memories_error() {
+        return Err(error.to_string());
+    }
+    // checkVMOptionCeilings, then the constructor of NativeVMOptions.
+    vm_options(&row.vmOptions)
+        .check_ceilings()
+        .map_err(|e| e.to_string())?;
+    // The limits for proofs have a ceiling of their own for the pages,
+    // asked after the ceilings every table has.
+    if table == nt::PROOF_WASM_CONFIG_TABLE && row.vmOptions.max_pages > PROOF_PAGES_CEILING {
+        return Err(format!(
+            "wasm configuration for proofs: max_pages is {}, above its ceiling of {}",
+            row.vmOptions.max_pages, PROOF_PAGES_CEILING
+        ));
+    }
+    // And one for the elements of a table, asked after that of the
+    // pages: what a claim's run is granted of them is paid by no count.
+    if table == nt::PROOF_WASM_CONFIG_TABLE
+        && row.vmOptions.max_table_elements > PROOF_TABLE_ELEMENTS_CEILING
+    {
+        return Err(format!(
+            "wasm configuration for proofs: max_table_elements is {}, above its ceiling of {}",
+            row.vmOptions.max_table_elements, PROOF_TABLE_ELEMENTS_CEILING
+        ));
+    }
+    // The floor of the stack: what an entry of a run under this table
+    // costs at the least. Under limits with less no such run is entered,
+    // whatever the code is: no claim is accepted under such limits for
+    // proofs, and under such limits for services no transaction runs,
+    // not the one that would mend them
+    // (doc/consensus/claims-build.md, 4.3, B2d).
+    crate::transaction_context::check_stack_floor(table, &row.vmOptions)
+        .map_err(|e| e.to_string())?;
+    if row.vmOptions.max_pages > 65536 {
+        return Err("native WASM policy exceeds memory32 page limit".to_string());
+    }
+    if row.vmOptions.max_stack_bytes > i32::MAX as u32 {
+        return Err("native WASM stack policy exceeds signed code-offset limit".to_string());
+    }
+    Ok(())
+}
+
+/// A row of limits as bytes, where a service writes it and where a
+/// snapshot file gives it: its form, its key, then [`check_limits`].
+pub fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
     check_as(
         strict::<WasmConfigRow>(value),
         Cause::Argument,
@@ -697,27 +830,7 @@ fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> R
         Cause::Argument,
         "WasmConfigRow has incorrect key",
     )?;
-    // How many services an execution other than a transaction may call,
-    // and calls in another run mode inside a transaction: at least one,
-    // and no more than every node can give memory to, whoever writes the
-    // row.
-    if let Some(error) = row.execution_memories_error() {
-        return Err(Error::caused(Cause::Argument, error));
-    }
-    // checkVMOptionCeilings, then the constructor of NativeVMOptions.
-    vm_options(&row.vmOptions)
-        .check_ceilings()
-        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
-    check_as(
-        row.vmOptions.max_pages <= 65536,
-        Cause::Argument,
-        "native WASM policy exceeds memory32 page limit",
-    )?;
-    check_as(
-        row.vmOptions.max_stack_bytes <= i32::MAX as u32,
-        Cause::Argument,
-        "native WASM stack policy exceeds signed code-offset limit",
-    )
+    check_limits(table, &row).map_err(|words| Error::caused(Cause::Argument, words))
 }
 
 fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {
@@ -882,16 +995,25 @@ pub fn verify_claim_gas_put(
 /// proofs left: the runs are not made again (the library's
 /// `claim_gas::changed_by`). A run that is no transaction whose proofs
 /// were checked changes no pair.
+///
+/// The rule refuses for four things, in this order: the transaction has
+/// no claim; its budget does not cover its setups under the pair written;
+/// one of its runs is over what that leaves; its runs together are. The
+/// first two need no run: A NODE THAT RAN NO CODE OF THE TRANSACTION'S
+/// CLAIMS ASKS THOSE TWO (`ProofsOf::NotRun`), by the same function, with
+/// runs that used nothing; the last two it takes on the producers' word.
 pub fn claim_gas_changed_by(
     put: psibase::claim_gas::Pair,
     proofs: &crate::transaction_context::ProofsOf,
 ) -> Result<()> {
     use crate::transaction_context::ProofsOf;
+    use psibase::claim_gas::{changed_by, NotWritten, Run};
     let answer = match proofs {
         ProofsOf::NotJudged => return Ok(()),
-        ProofsOf::Unchecked => Err(psibase::claim_gas::NotWritten::NoClaim),
-        ProofsOf::Checked(checked) => {
-            psibase::claim_gas::changed_by(put, checked.budget, &checked.runs)
+        ProofsOf::Unchecked => Err(NotWritten::NoClaim),
+        ProofsOf::Checked(checked) => changed_by(put, checked.budget, &checked.runs),
+        ProofsOf::NotRun { budget, claims } => {
+            changed_by(put, *budget, &vec![Run::default(); *claims])
         }
     };
     answer.map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
@@ -1634,7 +1756,7 @@ fn call_impl(
     check_as(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
         Cause::Stack,
-        "stack overflow",
+        psizam::engine::STACK_OVERFLOW,
     )?;
     tc.remaining_stack
         .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
@@ -2231,8 +2353,10 @@ impl Host for NativeFunctions {
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
         // A CALL TO THE NODE BY VERIFY CODE THAT IS COUNTED is paid before
         // the call is looked at: also one the node then refuses. Not an
-        // abort, which ends the run.
+        // abort, which ends the run. Before it, the pages the instance
+        // grew by since it last paid (4.1, "Memory").
         if cx.host().claim_gas && name != "abortMessage" {
+            claim_grown(cx)?;
             claim_charge(cx, psizam::engine::claim_draws::CALL)?;
         }
         // Before any gas rule: while the instance makes room for a host

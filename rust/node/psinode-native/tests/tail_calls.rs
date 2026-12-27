@@ -783,12 +783,13 @@ fn starting(mark: u32) -> Vec<u8> {
     .unwrap()
 }
 
-/// Code with no tail call that tells by what rules it is run. It returns
-/// 01 where (a * b) + c of a relaxed multiply-add is computed in two
-/// steps, as the strict profile of version 0 computes it, and nothing
+/// Code with no tail call that tells by what float profile it is run. It
+/// returns 01 where (a * b) + c of a relaxed multiply-add is computed in
+/// two steps, as the strict profile of version 0 computes it, and nothing
 /// where it is computed in one, as the profile of versions 1 and 2 does:
 /// a = b = 1 + 2^-12 and c = -(1 + 2^-11) give exactly 0 in two steps and
-/// 2^-24 in one. `mark`: as for [`accepting`].
+/// 2^-24 in one. It runs as a service; a claim that names it is refused
+/// for its vector operators. `mark`: as for [`accepting`].
 fn accepting_in_two_steps(mark: u32) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module
@@ -857,6 +858,12 @@ fn asker() -> Vec<u8> {
 const BY_ID_TAIL_CALL: &str = "code named by its id has a tail call: \
     it is run by the rules of code version 0, which have none";
 
+/// What a claim is refused with whose code holds a vector operator, here
+/// the constant that [`accepting_in_two_steps`] begins with: the code a
+/// claim names holds no float and no vector (doc/consensus/claims.md,
+/// section 7).
+const NO_VECTOR: &str = "the vector operator 0xfd 12: a claim's code may hold none";
+
 /// VERIFY MODE MAKES NO TAIL CALL (tail-calls.md, section 1), by either of
 /// the two ways code comes to run in it.
 ///
@@ -879,10 +886,13 @@ const BY_ID_TAIL_CALL: &str = "code named by its id has a tail call: \
 ///     them under version 2 and runs them as a service. The words are the
 ///     rule's, and they are of code named by its id alone.
 /// (b) Bytes with no tail call that are stored under version 2 alone are
-///     run, and by the rules of version 0: code that accepts only where a
-///     relaxed multiply-add is computed in two steps accepts by its id,
-///     and returns nothing as the service of version 2 it also is. Such
-///     code stored under version 1 alone accepts by its id too.
+///     run by their id, and so are such bytes stored under version 1
+///     alone. What else the versions differ in, the float profile, no
+///     code named by its id can show: code that tells the profiles apart
+///     by a relaxed multiply-add returns nothing as the service of
+///     version 2 it is, and is refused by its id, under whichever version
+///     it is stored, because the code a claim names holds no vector and
+///     no float (doc/consensus/claims.md, section 7).
 ///
 /// The rows of stored code are put by a service in a transaction, and the
 /// node binds each code's id where it takes the row.
@@ -979,17 +989,25 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
     let through = chain.store(&calling(id_number(&plain)), 2).unwrap();
     assert_eq!(chain.claim(&through), Ok(()));
     assert_eq!(chain.ask("asker", &plain), Ok(vec![1]));
-    // By the rules of version 0, not those of the version of the row:
+    // The same of a row of version 1 alone:
+    let one_alone = chain.store(&accepting(false, 5), 1).unwrap();
+    assert_eq!(chain.claim(&one_alone), Ok(()));
+    // THE OTHER THING THE VERSIONS DIFFER IN, THE FLOAT PROFILE, NO CODE
+    // NAMED BY ITS ID CAN SHOW. This code tells the profiles apart, by a
+    // relaxed multiply-add: as the service of version 2 it is, it returns
+    // nothing. Named by a claim it is refused, whatever version it is
+    // stored under: the code a claim names holds no vector and no float
+    // (doc/consensus/claims.md, section 7).
+    let no_vector: Result<(), String> = Err(NO_VECTOR.to_string());
     let two_steps = chain.store(&accepting_in_two_steps(4), 2).unwrap();
     chain.give("twosteps", &two_steps);
-    assert_eq!(chain.claim(&two_steps), Ok(()));
+    assert_eq!(chain.claim(&two_steps), no_vector);
     assert_eq!(
         chain.act("twosteps", 0, Vec::new(), transaction),
         Ok(Vec::new())
     );
-    // The same of a row of version 1 alone:
-    let one_alone = chain.store(&accepting_in_two_steps(5), 1).unwrap();
-    assert_eq!(chain.claim(&one_alone), Ok(()));
+    let under_one = chain.store(&accepting_in_two_steps(6), 1).unwrap();
+    assert_eq!(chain.claim(&under_one), no_vector);
 }
 
 /// (c) A NODE THAT HOLDS THE BYTES COMPILED UNDER VERSION 2 AND ONE THAT
@@ -1005,8 +1023,10 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
 /// run as a service of version 2 and are then named by a claim; and they
 /// are named by a claim first and then run as a service. The answers are
 /// the same, and the count of what the node compiled shows why: a refusal
-/// compiles nothing, and bytes with no tail call are compiled once for
-/// each of the two versions they are run under.
+/// compiles nothing, and bytes with no tail call are compiled once as the
+/// service and once more for the check by id. Bytes with a vector
+/// operator in them are refused by their id in the same way, before and
+/// after the node compiled them as a service.
 #[test]
 fn code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled() {
     let mut chain = Chain::new("tail-calls-by-id-compiled", vec![writer()])
@@ -1017,39 +1037,53 @@ fn code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled() {
 
     // FIRST A SERVICE OF VERSION 2, THEN NAMED BY ID.
     let tail = chain.store(&accepting(true, 11), 2).unwrap();
-    let two_steps = chain.store(&accepting_in_two_steps(12), 2).unwrap();
+    let plain = chain.store(&accepting(false, 12), 2).unwrap();
     chain.give("tailfirst", &tail);
-    chain.give("stepsfirst", &two_steps);
+    chain.give("plainfirst", &plain);
     let before = chain.compiled();
     assert_eq!(runs(&chain, "tailfirst"), Ok(vec![1]));
-    assert_eq!(runs(&chain, "stepsfirst"), Ok(Vec::new()));
+    assert_eq!(runs(&chain, "plainfirst"), Ok(vec![1]));
     // (the node now holds both compiled, for version 2)
     assert_eq!(chain.compiled(), before + 2);
     assert_eq!(chain.claim(&tail), refused);
     assert_eq!(chain.compiled(), before + 2);
-    assert_eq!(chain.claim(&two_steps), Ok(()));
+    assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 3);
 
     // FIRST NAMED BY ID, THEN A SERVICE OF VERSION 2: on a node that has
     // compiled none of it.
     let tail = chain.store(&accepting(true, 21), 2).unwrap();
-    let two_steps = chain.store(&accepting_in_two_steps(22), 2).unwrap();
+    let plain = chain.store(&accepting(false, 22), 2).unwrap();
     chain.give("tailsecond", &tail);
-    chain.give("stepssecond", &two_steps);
+    chain.give("plainsecond", &plain);
     let before = chain.compiled();
     assert_eq!(chain.claim(&tail), refused);
     assert_eq!(chain.compiled(), before);
-    assert_eq!(chain.claim(&two_steps), Ok(()));
+    assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 1);
     // The service runs as it does on a node that checked no claim: what a
     // check by id left behind is not what a service finds either.
     assert_eq!(runs(&chain, "tailsecond"), Ok(vec![1]));
-    assert_eq!(runs(&chain, "stepssecond"), Ok(Vec::new()));
+    assert_eq!(runs(&chain, "plainsecond"), Ok(vec![1]));
     assert_eq!(chain.compiled(), before + 3);
     // And by id again, now that the node holds everything compiled:
     assert_eq!(chain.claim(&tail), refused);
-    assert_eq!(chain.claim(&two_steps), Ok(()));
+    assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 3);
+
+    // CODE THAT HOLDS A VECTOR OPERATOR is refused by its id as code with a
+    // tail call is, and compiles nothing either, whether or not the node
+    // holds it compiled as a service.
+    let no_vector: Result<(), String> = Err(NO_VECTOR.to_string());
+    let two_steps = chain.store(&accepting_in_two_steps(23), 2).unwrap();
+    chain.give("stepsthird", &two_steps);
+    let before = chain.compiled();
+    assert_eq!(chain.claim(&two_steps), no_vector);
+    assert_eq!(chain.compiled(), before);
+    assert_eq!(runs(&chain, "stepsthird"), Ok(Vec::new()));
+    assert_eq!(chain.compiled(), before + 1);
+    assert_eq!(chain.claim(&two_steps), no_vector);
+    assert_eq!(chain.compiled(), before + 1);
 }
 
 /// The engine's limit of the native stack is made for a budget of at most

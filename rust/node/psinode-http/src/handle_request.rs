@@ -1804,7 +1804,7 @@ pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
                 method: MethodNumber::default(),
                 rawData: psio::to_pssz(&(id,)),
             };
-            exec_async_export(&bc, "close", action).1
+            exec_async_export(&bc, psizam::engine::EntryPoint::Close, action).1
         })();
         if let Some(usage) = &usage {
             usage.add_time(UsageField::RequestNs, usage_start.elapsed());

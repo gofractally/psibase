@@ -151,6 +151,10 @@ impl From<CallError> for HostError {
     }
 }
 
+/// What a run ends with where a function costs more of the stack than
+/// the run has left ([`TrapKind::StackOverflow`]).
+pub const STACK_OVERFLOW: &str = "stack overflow";
+
 /// How a call into wasm, or the creation of an instance, failed.
 #[derive(Debug)]
 pub enum CallError {
@@ -246,7 +250,7 @@ pub(crate) fn call_error(error: wasmtime::Error) -> CallError {
         let kind = TrapKind::of(trap);
         // An exhausted budget is wasmtime's own stack-overflow trap.
         let message = if kind == TrapKind::StackOverflow {
-            "stack overflow".to_string()
+            STACK_OVERFLOW.to_string()
         } else {
             message(&error)
         };

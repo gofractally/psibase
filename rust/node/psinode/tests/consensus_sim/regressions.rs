@@ -778,6 +778,37 @@ fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
     assert_eq!(node.head_id(), id);
 }
 
+/// THE FIRST BLOCK'S OWN DOOR ASKS WHAT EVERY BLOCK IS ASKED OF A
+/// TRANSACTION WITH NO CLAIM (doc/consensus/claims-build.md, 4.3, B1): it
+/// states the budget 0. A boot transaction has no proof, and the door
+/// asked nothing more: one that stated a budget went into the first block,
+/// which every node that executes it refuses by that rule. The boot is
+/// refused with the rule's text, and no block is made.
+#[test]
+fn a_boot_transaction_with_no_claim_states_the_budget_0() {
+    let producers = cft(&["a"]);
+    // The boot with its last transaction stating `budget`: why it was
+    // refused, and how many blocks the node made
+    let boot = |budget: u16| {
+        let mut sim = Sim::new(seed_or(43));
+        sim.add_producers(&producers);
+        let before = sim.nodes[0].head().header.blockNum;
+        let mut transactions = make_boot(&producers);
+        let last = transactions.len() - 1;
+        transactions[last] = stating(&transactions[last], budget);
+        let refused = sim.try_boot_of(0, transactions);
+        (refused, sim.nodes[0].head().header.blockNum - before)
+    };
+    assert_eq!(
+        boot(1),
+        (
+            Some("a transaction with no claim states the budget 0".to_string()),
+            0
+        )
+    );
+    assert_eq!(boot(0), (None, 1));
+}
+
 /// A node whose vault an admin unlocked boots only a chain whose producers
 /// each sign with a key: a chain whose producers have no key is a test
 /// chain. A test node (`--insecure-test-mode`) boots any chain, and a node

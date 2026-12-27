@@ -300,6 +300,15 @@ fn sign_trx(transaction: &Transaction) -> SignedTransaction {
     }
 }
 
+/// The same transaction stating the budget `budget` for its claims
+/// (`claimBudget`), with no proof.
+pub fn stating(trx: &SignedTransaction, budget: u16) -> SignedTransaction {
+    let mut transaction =
+        psio::pssz::try_from_pssz_trusted::<Transaction>(trx.transaction.bytes()).unwrap();
+    transaction.tapos.claimBudget = budget;
+    sign_trx(&transaction)
+}
+
 fn set_consensus_action(producers: &ConsensusData) -> Action {
     Action {
         sender: account("producers"),
@@ -1777,10 +1786,15 @@ impl Sim {
 
     /// [`Sim::boot`] that may be refused: the reason, if it was.
     pub fn try_boot(&mut self, index: usize, producers: &ConsensusData) -> Option<String> {
+        self.try_boot_of(index, make_boot(producers))
+    }
+
+    /// [`Sim::try_boot`] with these boot transactions.
+    pub fn try_boot_of(&mut self, index: usize, boot: Vec<SignedTransaction>) -> Option<String> {
         set_host(&self.nodes[index].name.to_string());
         let trace = self.nodes[index]
             .node_mut()
-            .push_boot(make_boot(producers))
+            .push_boot(boot)
             .unwrap_or_else(|e| panic!("boot: {e}"));
         trace.error.map(|e| e.to_string())
     }

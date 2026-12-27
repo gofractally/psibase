@@ -39,7 +39,8 @@ pub struct ExecutionContext {
     /// In a counted run of verify code: how many 64 KiB pages of this
     /// code's instance the run has paid for. The pages its memory is made
     /// with are drawn before the instance is made (`new`), those it grows
-    /// by when the entry that grew it ends (`pay_grown`).
+    /// by at its next call to the node (`pay_grown_at_call`) and when the
+    /// entry that grew it ends (`pay_grown`).
     pages_paid: Cell<u64>,
     /// Made by the first call (`init`). Borrowed for as long as wasm of the
     /// service is on the stack.
@@ -169,6 +170,55 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
     Ok((ca, DbId::Native, version))
 }
 
+/// THE STACK SETTING OF A SET OF LIMITS, against the engine. The engine's
+/// limit of the native stack is of one entry into a service, and the
+/// budget has to be what runs out first: 10 native bytes for a byte of
+/// budget within 160 MiB, under every code version
+/// (doc/consensus/tail-calls.md, section 5). That says `max_stack_bytes`
+/// is at most 16 MiB, which the ceiling of that limit says already
+/// wherever a row of limits comes into a state a node holds: a block's
+/// write of it, a row of a state delta, the state of a snapshot file
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). So this
+/// refuses only a row put into a state by hand: a second guard.
+///
+/// It reads the limits and constants of the engine, and no byte of any
+/// code. It is asked where a code is about to be loaded
+/// ([`ExecutionContext::new`]), and of the limits for proofs once for a
+/// transaction with claims before any code of a claim is looked for
+/// (`BlockContext::before_runs`, B2a), by every kind of node.
+pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
+    check_as(
+        u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
+            <= ENTRY_NATIVE_STACK_BYTES,
+        Cause::Node,
+        "max_stack_bytes is larger than the wasmtime engine's native stack allows",
+    )
+}
+
+/// WHAT THE FIRST STAGE OF ADMISSION SAYS OF A SET OF LIMITS, FOR CODE
+/// NAMED BY ITS ID: the stage that reads the limits and no byte of any
+/// module (`psizam::admission::check_configuration`), by the rules of
+/// code version 0, which every code named by its id is judged by. (It is
+/// not all that limits can refuse a code for: the later stages hold a
+/// module's declarations to the limits, and read the module.) It
+/// says that `max_pages` is at most the 65,536 pages a memory of 32-bit
+/// addresses has, and that `max_stack_bytes` fits a signed 32-bit number
+/// (which [`check_stack_setting`] says already, and more). A block's write
+/// of a chain's limits is held to both, and so is every other way a row
+/// of limits comes into a state a node holds (a row of a state delta, the
+/// state of a snapshot file: 4.3, "Where limits are held"). So this
+/// refuses only a row put into a state by hand: a second guard.
+///
+/// Admission asks it of whatever limits a code is admitted under, where
+/// the code is loaded, in these words. Of the limits for proofs it is
+/// asked once for a transaction with claims before any code of a claim is
+/// looked for (`BlockContext::before_runs`, B2c), by every kind of node.
+pub fn check_limits_admit_code_by_id(options: &VMOptions) -> Result<()> {
+    psizam::admission::check_configuration(&vm_options(options), 0)
+        .map(|_| ())
+        .map_err(|refusal| Error::caused(Cause::Code, refusal.to_string()))
+}
+
 impl ExecutionContext {
     /// C++ `ExecutionContextImpl`'s constructor: finds the code and its
     /// compiled module. Nothing runs.
@@ -224,21 +274,7 @@ impl ExecutionContext {
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
-        // The engine's limit of the native stack is of one entry into a
-        // service, and the budget has to be what runs out first: 10
-        // native bytes for a byte of budget within 160 MiB, under every
-        // code version (doc/consensus/tail-calls.md, section 5). That
-        // says `max_stack_bytes` is at most 16 MiB, which the ceiling of
-        // that limit says already wherever a chain's limits are written
-        // in a block. So this refuses only a setting that came into the
-        // state without that check, as with a state loaded from a
-        // snapshot.
-        check_as(
-            u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
-                <= ENTRY_NATIVE_STACK_BYTES,
-            Cause::Node,
-            "max_stack_bytes is larger than the wasmtime engine's native stack allows",
-        )?;
+        check_stack_setting(options)?;
 
         let vm_options = vm_options(options);
         let by_id = tc.db_mode.get().verify_by_id();
@@ -265,10 +301,16 @@ impl ExecutionContext {
             None => {
                 if cache.defers() {
                     // This thread does not stop to load a module (plan
-                    // T32): the run goes to a thread that does.
-                    return Err(Error::caused(
-                        Cause::Node,
-                        crate::vm_engine::MODULE_ELSEWHERE,
+                    // T32): the run goes to a thread that does. THE
+                    // NODE'S OWN FAILURE, AND OF THAT KIND: it says
+                    // nothing of the code or of a block, so a block's
+                    // door would leave a block untaken for it and not
+                    // mark it invalid (doc/consensus/claims-build.md,
+                    // 4.3, line 15 of the list). No thread that executes
+                    // a block has a cache that defers: that is the first
+                    // guard, this kind the second.
+                    return Err(Error::Engine(
+                        crate::vm_engine::MODULE_ELSEWHERE.to_string(),
                     ));
                 }
                 // Loading or compiling the code is not billed to the
@@ -374,21 +416,15 @@ impl ExecutionContext {
         tc: &TransactionContext,
         ac: ActionContext,
         entry: EntryPoint,
-        name: Option<&str>,
     ) -> (ActionContext, Result<()>) {
         let started = tc.tracing.then(std::time::Instant::now);
         let stack = tc.remaining_stack.get();
         // What the entry is given (`doc/consensus/host-api.md`, section 3):
         // an action's three words, and its arguments where the instance's
-        // `psibase_alloc` makes room for them. An export entered by name
-        // is x-http's `recv` or `close`, which take their bytes the same
-        // way.
-        let entry = match name {
-            Some("recv") => EntryPoint::Recv,
-            Some("close") => EntryPoint::Close,
-            _ => entry,
-        };
-        let name = name.filter(|name| !matches!(*name, "recv" | "close"));
+        // `psibase_alloc` makes room for them. x-http's `recv` and
+        // `close` take their bytes the same way. A code is entered by an
+        // entry point and by nothing else: no export is entered by a name
+        // given as text.
         let words = [
             ac.action.sender.value,
             ac.action.service.value,
@@ -408,34 +444,31 @@ impl ExecutionContext {
                 .get()
                 .or_else(|| self.cache.is_for_claims().then_some(0))
         };
-        let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
-            Some(name) => instance.call_void(name),
-            None => {
-                let ptr = if args.is_empty() {
-                    0
-                } else {
-                    if !instance.has_entry(EntryPoint::Alloc) {
-                        return Err(no_alloc());
+        let enter_instance = |instance: &mut Instance<NativeFunctions>| {
+            let ptr = if args.is_empty() {
+                0
+            } else {
+                if !instance.has_entry(EntryPoint::Alloc) {
+                    return Err(no_alloc());
+                }
+                // An index service pays for the bytes of its action
+                // as it is given them (`index_gas::HOST_BYTE` each),
+                // as it pays for the bytes of any answer.
+                // (a thread that counts no gas has no fuel set)
+                if let (true, Some(left)) =
+                    (index_service && tc.fuel.get().is_some(), instance.fuel())
+                {
+                    let cost = (args.len() as u64).saturating_mul(crate::index_gas::HOST_BYTE);
+                    instance.set_fuel(left.saturating_sub(cost));
+                    if left < cost {
+                        return Err(out_of_gas());
                     }
-                    // An index service pays for the bytes of its action
-                    // as it is given them (`index_gas::HOST_BYTE` each),
-                    // as it pays for the bytes of any answer.
-                    // (a thread that counts no gas has no fuel set)
-                    if let (true, Some(left)) =
-                        (index_service && tc.fuel.get().is_some(), instance.fuel())
-                    {
-                        let cost = (args.len() as u64).saturating_mul(crate::index_gas::HOST_BYTE);
-                        instance.set_fuel(left.saturating_sub(cost));
-                        if left < cost {
-                            return Err(out_of_gas());
-                        }
-                    }
-                    let ptr = instance.alloc(args.len() as u32)?;
-                    placed(instance.memory_mut(), ptr, &args)?;
-                    ptr
-                };
-                instance.enter(entry, &entry_args(entry, words, ptr, args.len()))
-            }
+                }
+                let ptr = instance.alloc(args.len() as u32)?;
+                placed(instance.memory_mut(), ptr, &args)?;
+                ptr
+            };
+            instance.enter(entry, &entry_args(entry, words, ptr, args.len()))
         };
 
         let active = self.active.get();
@@ -470,37 +503,37 @@ impl ExecutionContext {
             if let Some(fuel) = given() {
                 cx.set_fuel(fuel);
             }
-            let outcome = cx.run(stack, |cx| match name {
-                Some(name) => cx.call_void(name),
-                None => {
-                    let ptr = if args.is_empty() {
-                        0
-                    } else {
-                        if !cx.has_entry(EntryPoint::Alloc) {
-                            return Err(no_alloc());
-                        }
-                        // (the stack `run` set is the callee's whole
-                        // budget: the entry's one charge covers this)
-                        let ptr = enter_alloc(cx, args.len() as u32)?;
-                        let mut memory = cx.memory();
-                        memory
-                            .copy_to(
-                                psizam::engine::Span {
-                                    ptr,
-                                    len: args.len() as u32,
-                                },
-                                &args,
-                            )
-                            .map_err(|_| outside_memory())?;
-                        ptr
-                    };
-                    cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
-                }
+            let outcome = cx.run(stack, |cx| {
+                let ptr = if args.is_empty() {
+                    0
+                } else {
+                    if !cx.has_entry(EntryPoint::Alloc) {
+                        return Err(no_alloc());
+                    }
+                    // (the stack `run` set is the callee's whole
+                    // budget: the entry's one charge covers this)
+                    let ptr = enter_alloc(cx, args.len() as u32)?;
+                    let mut memory = cx.memory();
+                    memory
+                        .copy_to(
+                            psizam::engine::Span {
+                                ptr,
+                                len: args.len() as u32,
+                            },
+                            &args,
+                        )
+                        .map_err(|_| outside_memory())?;
+                    ptr
+                };
+                cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
             });
             if tc.fuel.get().is_some() {
                 tc.fuel.set(cx.fuel());
             }
-            let outcome = self.pay_grown(tc, cx.memory_size(), outcome.map_err(Error::from));
+            let refused = cx.grows().refused;
+            cx.grown_paid();
+            let outcome =
+                self.pay_grown(tc, cx.memory_size(), refused, outcome.map_err(Error::from));
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
             (ac, outcome)
@@ -516,8 +549,14 @@ impl ExecutionContext {
                     if tc.fuel.get().is_some() {
                         tc.fuel.set(instance.fuel());
                     }
-                    let outcome =
-                        self.pay_grown(tc, instance.memory().len(), outcome.map_err(Error::from));
+                    let refused = instance.grows().refused;
+                    instance.grown_paid();
+                    let outcome = self.pay_grown(
+                        tc,
+                        instance.memory().len(),
+                        refused,
+                        outcome.map_err(Error::from),
+                    );
                     let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                     (ac, outcome)
                 }
@@ -556,6 +595,16 @@ impl ExecutionContext {
                             // when the gas is used. What the engine counted
                             // while it made the instance is thrown away
                             // here: it is in no count.
+                            //
+                            // WHERE THE RUN PAYS FOR MEMORY BY THE PAGE,
+                            // EVERY GROW OF THE INSTANCE IS HELD TO THE
+                            // GAS OF THE RUN, AT THE GROW (4.1, "Memory"):
+                            // set before the gas, so that the gate has
+                            // what the run has left from its first
+                            // operator on.
+                            if let Some(draws) = self.page_draws(tc) {
+                                instance.gate_grows(draws.page);
+                            }
                             if let Some(fuel) = given() {
                                 instance.set_fuel(fuel);
                             }
@@ -573,9 +622,12 @@ impl ExecutionContext {
                             if tc.fuel.get().is_some() {
                                 tc.fuel.set(instance.fuel());
                             }
+                            let refused = instance.grows().refused;
+                            instance.grown_paid();
                             let outcome = self.pay_grown(
                                 tc,
                                 instance.memory().len(),
+                                refused,
                                 outcome.map_err(Error::from),
                             );
                             let ac = instance.host_mut().act_stack.pop().expect("pushed above");
@@ -601,20 +653,48 @@ impl ExecutionContext {
         (ac, outcome)
     }
 
+    /// What the node draws for a page of this code's instance, where its
+    /// run is one that pays for memory by the page.
+    fn page_draws(
+        &self,
+        tc: &TransactionContext,
+    ) -> Option<crate::transaction_context::ClaimDraws> {
+        tc.claim_draws.get().filter(|_| self.cache.is_for_claims())
+    }
+
+    /// The pages the instance's memory has now beyond those the run has
+    /// paid for, which are from here on taken as paid: how many.
+    fn grown(&self, tc: &TransactionContext, memory_bytes: usize) -> u64 {
+        let pages = (memory_bytes as u64).div_ceil(psizam::engine::claim_draws::PAGE_BYTES);
+        let paid = self.pages_paid.get();
+        if pages <= paid {
+            return 0;
+        }
+        self.pages_paid.set(pages);
+        tc.claim_pages.set(tc.claim_pages.get() + (pages - paid));
+        pages - paid
+    }
+
     /// THE PAGES AN ENTRY GREW THE MEMORY BY ARE PAID WHEN THE ENTRY ENDS
-    /// (doc/consensus/claims-build.md, 4.1, "Memory"), however it ended:
-    /// for each 64 KiB page the instance's memory has now beyond those the
-    /// run has paid for, the chain's page, drawn from what the run has
-    /// left. A memory does not shrink, so its size at the end is the most
-    /// it had. A run that cannot pay is over its budget, whatever else the
-    /// entry did.
+    /// (doc/consensus/claims-build.md, 4.1, "Memory"), however it ended,
+    /// where they were not paid before (`pay_grown_at_call`): for each 64
+    /// KiB page the instance's memory has now beyond those the run has
+    /// paid for, the chain's page, drawn from what the run has left. A
+    /// memory does not shrink, so its size at the end is the most it had.
+    /// A run that cannot pay is over its budget, whatever else the entry
+    /// did.
     ///
-    /// Not at the `memory.grow` itself: the engine's own charge for a page
-    /// is taken before or after the grow by what its compiler sees of the
-    /// operand (4.1), and its limiter, which is asked at every grow, cannot
-    /// reach the gas. The size is read from the instance here, which hangs
-    /// on no host; the total a run is held to is the same wherever the
-    /// draw is made.
+    /// THE DRAW IS NOT MADE AT THE `memory.grow` ITSELF: the engine's own
+    /// charge for a page is taken before or after the grow by what its
+    /// compiler sees of the operand (4.1), and its limiter, which is asked
+    /// at every grow, is handed no store and cannot reach the gas. What
+    /// the limiter is given instead is what the run had left when the
+    /// node last set or charged the instance's gas
+    /// (`Instance::gate_grows`): A GROW THAT DOES NOT COVER ENDS THE RUN
+    /// AT THE GROW, before anything is mapped, and `refused` says so
+    /// here: the run is over its budget. The size is read from the
+    /// instance, which hangs on no host; the total a run is held to is
+    /// the same wherever the draw is made.
     ///
     /// `outcome`: what the entry ended with; `memory_bytes`: the size of
     /// the instance's memory now. Called after what the instance left is
@@ -623,21 +703,53 @@ impl ExecutionContext {
         &self,
         tc: &TransactionContext,
         memory_bytes: usize,
+        refused: bool,
         outcome: Result<()>,
     ) -> Result<()> {
-        let Some(draws) = tc.claim_draws.get().filter(|_| self.cache.is_for_claims()) else {
+        let Some(draws) = self.page_draws(tc) else {
             return outcome;
         };
-        let pages = (memory_bytes as u64).div_ceil(psizam::engine::claim_draws::PAGE_BYTES);
-        let paid = self.pages_paid.get();
-        if pages <= paid {
+        let grown = self.grown(tc, memory_bytes);
+        if refused {
+            // (as `TransactionContext::draw` leaves a run that cannot pay)
+            tc.fuel.set(Some(0));
+            tc.service_abort.set(false);
+            return Err(crate::transaction_context::run_over());
+        }
+        if grown == 0 {
             return outcome;
         }
-        self.pages_paid.set(pages);
-        let grown = pages - paid;
-        tc.claim_pages.set(tc.claim_pages.get() + grown);
         tc.draw(u128::from(grown) * u128::from(draws.page))
             .and(outcome)
+    }
+
+    /// THE PAGES AN INSTANCE GREW BY ARE PAID AT ITS NEXT CALL TO THE NODE
+    /// (4.1, "Memory"), before the call is charged or looked at: so what
+    /// the call does is done on gas that has paid for them, and a code the
+    /// call enters is given what is left after them. While an instance
+    /// runs the gas is the instance's: the draw is from there. A run that
+    /// cannot pay has none from here on and is over its budget.
+    pub(crate) fn pay_grown_at_call(
+        &self,
+        tc: &TransactionContext,
+        cx: &mut HostContext<'_, NativeFunctions>,
+    ) -> Result<()> {
+        let Some(draws) = self.page_draws(tc) else {
+            return Ok(());
+        };
+        let grown = self.grown(tc, cx.memory_size());
+        if grown == 0 {
+            return Ok(());
+        }
+        cx.grown_paid();
+        let price = u128::from(grown) * u128::from(draws.page);
+        match u64::try_from(price) {
+            Ok(price) if cx.charge_gas(price) => Ok(()),
+            _ => {
+                cx.set_fuel(0);
+                Err(crate::transaction_context::run_over())
+            }
+        }
     }
 
     /// C++ `onTransferControl`: what a caller exported is what the callee
@@ -654,7 +766,7 @@ impl ExecutionContext {
         tc: &TransactionContext,
         ac: ActionContext,
     ) -> (ActionContext, Result<()>) {
-        self.run(tc, ac, EntryPoint::ProcessTransaction, None)
+        self.run(tc, ac, EntryPoint::ProcessTransaction)
     }
 
     pub fn exec_called(
@@ -675,7 +787,7 @@ impl ExecutionContext {
                 )),
             )
         } else {
-            self.run(tc, ac, EntryPoint::Called, None)
+            self.run(tc, ac, EntryPoint::Called)
         };
         self.on_transfer_control(tc);
         result
@@ -686,18 +798,20 @@ impl ExecutionContext {
         tc: &TransactionContext,
         ac: ActionContext,
     ) -> (ActionContext, Result<()>) {
-        self.run(tc, ac, EntryPoint::Serve, None)
+        self.run(tc, ac, EntryPoint::Serve)
     }
 
-    /// A callback named by the caller: like an entry point it takes nothing
-    /// and returns nothing.
-    pub fn exec(
+    /// A socket's message or its end (`TransactionContext::exec_export`,
+    /// which takes no other entry point and is this function's one
+    /// caller: it is the crate's own): entered as every entry point is,
+    /// with the action's bytes where `psibase_alloc` placed them.
+    pub(crate) fn exec_export(
         &self,
         tc: &TransactionContext,
         ac: ActionContext,
-        name: &str,
+        entry: EntryPoint,
     ) -> (ActionContext, Result<()>) {
-        self.run(tc, ac, EntryPoint::Called, Some(name))
+        self.run(tc, ac, entry)
     }
 }
 

@@ -21,7 +21,11 @@
 //! 4. the state against its own head (`verifyState`): the head's id is the
 //!    id of its header, `sha256(consensus)` is the header's
 //!    `consensusState`, the verify services in the state are the ones the
-//!    consensus names;
+//!    consensus names; and the two rows of limits of the state, those for
+//!    services and those for proofs, with the limits for proofs its
+//!    consensus announces, in office and pending, are limits a block
+//!    could have written ([`LIMITS_NO_BLOCK_WROTE`]; this last is not of
+//!    the C++ program);
 //! 5. the producer set chain (`verifyHeaders`, `LightValidator::push`):
 //!    every block of the block log below the head, in order; each consensus
 //!    change must be announced by a header whose `consensusState` matches,
@@ -843,6 +847,23 @@ fn verify_state(database: &Database, status: &StatusRow) -> Result<()> {
     )
 }
 
+/// What a snapshot is refused with whose state holds limits that no
+/// block could have written; the words of the check follow.
+pub use psinode_native::fork_db::LIMITS_NO_BLOCK_WROTE;
+
+/// THE LIMITS OF THE FILE'S STATE, held to what a block could have
+/// written: its two rows of limits, those for services and those for
+/// proofs, and the limits for proofs its consensus announces, in office
+/// and pending. The one function a snapshot's state is asked this by,
+/// whether it came in a file or from a peer
+/// (`fork_db::verify_state_limits`, which says what is asked and why).
+/// The file's headers are followed after this, and ask the limits of a
+/// change where it ends: those of a change still pending at the file's
+/// block are asked here and nowhere else before the store changes.
+fn verify_limits(database: &Database) -> Result<()> {
+    native(psinode_native::fork_db::verify_state_limits(database))
+}
+
 /// C++ `verifyHeaders`.
 fn verify_headers(
     database: &Database,
@@ -1152,6 +1173,7 @@ pub fn load_snapshot(
     }
     verify_links(&database, &blocks, &new_status)?;
     verify_state(&database, &new_status)?;
+    verify_limits(&database)?;
     verify_headers(
         &database,
         &mut subjective,

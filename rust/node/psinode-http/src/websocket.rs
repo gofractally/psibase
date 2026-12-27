@@ -733,7 +733,7 @@ impl WebSocket {
                 method: MethodNumber::default(),
                 rawData: psio::to_pssz(&(self.base.id.get(), data, flags)),
             };
-            let result = tc.exec_export("recv", action);
+            let result = tc.exec_export(psizam::engine::EntryPoint::Recv, action);
             if result.is_err() {
                 tc.set_failed();
             }
