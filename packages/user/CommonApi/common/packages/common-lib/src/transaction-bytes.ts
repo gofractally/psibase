@@ -154,7 +154,7 @@ export const packTransaction = (transaction: Transaction): Uint8Array => {
 // Reading takes each member where the plain form has it and follows the offsets wherever they point inside the
 // bytes given (a read outside them throws, and a list is never longer than its bytes), and what was read is then
 // packed again: only bytes that are exactly that packing are taken. THE PACKING AGAIN IS THE RULE HERE, and the
-// one refusal of everything that is not the plain form: a claim of another width (the 8 bytes a claim had), a
+// one refusal of everything that is not the plain form: a claim of another width (the one it had before), a
 // fixed part that is shorter or longer than this reader's, an offset that leaves a byte nobody reads. So nothing
 // rides beside what is read, and what is signed is what was read.
 const readList = <T>(bytes: Uint8Array, one: (item: Uint8Array) => T): T[] => {

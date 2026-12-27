@@ -27,6 +27,18 @@ WHAT IS LOOKED FOR, line by line:
     key type's checker by its account; and the texts "8 zero bytes",
     "16-byte entries" and "16 hex digits". Where an interface is described
     in words (DESCRIBED), "8 bytes" and "16 hex" wherever they stand;
+  - in the same kinds of file, WHAT A CLAIM IS GIVEN: a member `verifier`
+    given 8 bytes (a helper that makes eight bytes of a number, a slice of
+    8, a member declared 8 wide) or an account's name (`verify-...`); and
+    the width, "8 bytes", "8-byte" or "16 hex", on a line that says
+    `claim` or `verifier` and no word for code;
+  - in every file, in hex text: the 8 bytes of an account whose name
+    begins `verify-` as the first member of a packed record of two
+    (`0c000000`, the 8 bytes, `0c000000`): a claim packed in the form that
+    left, or a key at rest, in a vector file or a fixture that no pattern
+    of words can see; and the same record with 8 zero bytes, which is a
+    claim that names no service in that form, or another record of the
+    same shape (an entry that may stay says which);
   - in every source file: the method verifySys beside a member `service`,
     outside the one place of each language that forms that action
     (ONE_PLACE).
@@ -126,6 +138,16 @@ WIDTH = '8 bytes or 16 hex beside code'
 # The tool's command that prints an id of code (`psibase code-id`), as it
 # is written where it is called, said or made into a longer name.
 COMMAND = 'code-id'
+# What a claim's `verifier` is given where no compiler reads it.
+EIGHT = 'verifier given 8 bytes'
+NAMED = 'verifier given an account'
+CLAIM_WIDTH = '8 bytes or 16 hex beside a claim'
+# The 8 bytes of an account named `verify-...` before one member of bytes,
+# packed, in hex.
+PACKED = 'a verify- account packed before bytes'
+# The same record with 8 zero bytes for the account: a claim that names no
+# service in the form that left, and the shape of other records too.
+PACKED_ZERO = 'eight zero bytes packed before bytes'
 
 # A member `service`, as it is written in a file no compiler reads: bare or
 # in quotes, the quotes as they are or behind backslashes, then `:` or `=`.
@@ -160,6 +182,20 @@ PATTERNS += [
     ('8 bytes', DESCRIBED, re.compile(r'(?<![0-9])8 bytes', re.IGNORECASE), ['8 bytes']),
     ('16 hex', DESCRIBED, re.compile(r'(?<![0-9])16 hex', re.IGNORECASE), ['16 hex']),
 ]
+PATTERNS += [
+    # The value a member `verifier` is given, up to the comma that ends it
+    # (a call's own commas are inside its brackets): it says `eight`, or
+    # holds the number 8 by itself.
+    (EIGHT, UNCOMPILED, re.compile(
+        r"""(?<![A-Za-z0-9_])verifier\\*["']?\]?\s*[:=](?![:=>])(?:[^,;()]|\([^()]*\))*?(?:\([^()]*?)?"""
+        r"""(?:[Ee]ight|(?<![0-9A-Za-z_.])8(?![0-9A-Za-z_]))"""), ['verifier']),
+    (NAMED, UNCOMPILED, re.compile(
+        r"""(?<![A-Za-z0-9_])verifier\\*["']?\s*[:=]\s*\\*["']verify-"""), ['verify-']),
+    # Every account whose name begins `verify-` has the same three high
+    # bytes, which stand last: e4 87 71.
+    (PACKED, None, re.compile(r'0c000000[0-9a-f]{10}e487710c000000', re.IGNORECASE), ['e487710c000000']),
+    (PACKED_ZERO, None, re.compile(r'0c000000(?:00){8}0c000000'), ['0c00000000000000000000000c000000']),
+]
 # The same pair with `rawData` on the line after `service`.
 PAIR_BEGUN = re.compile(_SERVICE + r'[^,{}]*,\s*$')
 PAIR_ENDED = re.compile(r"""^\s*\\*["']?rawData(?![A-Za-z0-9_])""")
@@ -171,6 +207,7 @@ VERIFY_SYS = re.compile(r'verifySys')
 WIDTHS = ['8 bytes', '8-byte', '16 hex']
 A_WIDTH = re.compile(r'(?<![0-9])(?:%s)' % '|'.join(WIDTHS), re.IGNORECASE)
 OF_CODE = re.compile(r'code|checker', re.IGNORECASE)
+OF_A_CLAIM = re.compile(r'claim|verifier', re.IGNORECASE)
 MEMBER_SERVICE = re.compile(r"""(?:\.service(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.])service["']?\s*[:=](?![:=]))""")
 
 
@@ -227,8 +264,11 @@ def found_in(path, lines, every_line=False):
                 count(name)
         if kind in UNCOMPILED and at > 0 and PAIR_ENDED.search(line) and PAIR_BEGUN.search(lines[at - 1]):
             count(PAIR)
-        if A_WIDTH.search(line) and OF_CODE.search(line):
-            count(WIDTH)
+        if A_WIDTH.search(line):
+            if OF_CODE.search(line):
+                count(WIDTH)
+            elif kind in UNCOMPILED and OF_A_CLAIM.search(line):
+                count(CLAIM_WIDTH)
         beside = lines[max(0, at - 1):at + 2]
         for name, pattern, texts in WIDE_PATTERNS:
             if pattern.search(line) and any(NEIGHBOUR.search(near) for near in beside):
@@ -319,16 +359,24 @@ STAGED_AND_WIDE = "the id is a staged upload's, and the 8 bytes are an account's
 REQUEST_AND_WIDE = "the id is a request's, and the 8 bytes are a token name's"
 KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and no code '
        '(doc/consensus/claims-build.md, H.2)')
+BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
+          'the vectors say the width that left, on purpose')
+WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
+ROW_OF_ZERO = ("the 8 zero bytes are the account 0 in a row of code entries, which the cases refuse: "
+               'no claim')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
+        doc/consensus/vectors/block-sections.json
         doc/consensus/vectors/candidate-key.json
         doc/consensus/vectors/claim-without-service.json
         doc/consensus/vectors/claim_code_vectors.py
         doc/consensus/vectors/code-id.json
+        doc/consensus/vectors/consensus-change.json
         doc/consensus/vectors/consensus-finality.json
         doc/consensus/vectors/delta-attest-rules.json
         doc/consensus/vectors/delta-attest-rules.py
+        doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/leaving.json
         doc/consensus/vectors/peer-messages.json
         doc/verify-sig/diff/gen_cases.cpp
@@ -377,6 +425,7 @@ LISTED = together(
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/system/Credentials/plugin/src/claim.rs
         packages/system/Credentials/service/src/lib.rs
+        packages/system/Db/test/StoredRowVectors.hpp
         packages/system/MultiAuth/client-plugin/src/lib.rs
         packages/system/MultiAuth/client-plugin/tests/checkers.rs
         packages/system/MultiAuth/client-plugin/tests/new_keys.rs
@@ -400,6 +449,7 @@ LISTED = together(
         packages/system/Transact/test/Transact-test.cpp
         packages/system/VerifyFalcon/service/src/tests.rs
         packages/system/VerifyMlDsa/service/src/tests.rs
+        packages/system/VerifyP384/listing/signer-vectors.json
         packages/system/VerifyP384/service/src/tests.rs
         packages/system/VirtualServer/service/src/lib.rs
         packages/user/Bridge/live/two-chains.sh
@@ -430,6 +480,7 @@ LISTED = together(
         rust/node/psinode-native/src/native_functions.rs
         rust/node/psinode-native/src/transaction_context.rs
         rust/node/psinode-native/tests/claim_gas_checkers.rs
+        rust/node/psinode-native/tests/data/index-block-vectors.txt
         rust/node/psinode-native/tests/index_threads.rs
         rust/node/psinode-native/tests/native_functions.rs
         rust/node/psinode-native/tests/nested_check_reuse.rs
@@ -556,7 +607,6 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/checkers.json  8 bytes or 16 hex beside code=1
         doc/consensus/vectors/claim-gas.json  8 bytes or 16 hex beside code=1
-        doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1
         doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md  8 bytes or 16 hex beside code=1
         doc/rust-node-port-plan.md  8 bytes or 16 hex beside code=2
         doc/src/specifications/app-architecture/client-plugins/handoff.md  8 bytes or 16 hex beside code=1
@@ -567,11 +617,22 @@ LISTED = together(
         rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
         tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
     ''', why=WIDE_OF),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/signed-transaction.json  8 bytes or 16 hex beside a claim=1
+    ''', why=BEFORE),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/code-entries.json  eight zero bytes packed before bytes=7
+    ''', why=ROW_OF_ZERO),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1  8 bytes or 16 hex beside a claim=1
+    ''', why=WIDE_OF_AND_BEFORE),
     listed(BROWSER, 'Hc', FORMS, '''
         packages/user/Supervisor/ui/e2e/client-host.mjs
         packages/user/Supervisor/ui/src/auth-record.test.ts
         packages/user/Supervisor/ui/src/auth-record.ts
         packages/user/Supervisor/ui/src/host-submit.test.ts
+        packages/user/Supervisor/ui/src/host/answers.applied.fixture.json
+        packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
         packages/user/Supervisor/ui/src/host/consent.ts
         packages/user/Supervisor/ui/src/host/evidence.test.ts
         packages/user/Supervisor/ui/src/host/inclusion-proof.ts
@@ -582,6 +643,7 @@ LISTED = together(
         packages/user/Supervisor/ui/src/host/publish-roots.test.ts
         packages/user/Supervisor/ui/src/host/publish-roots.ts
         packages/user/Supervisor/ui/src/host/signed-rows.ts
+        packages/user/Supervisor/ui/src/host/transaction-vectors.test.ts
         packages/user/Supervisor/ui/src/host/transaction.ts
         packages/user/Supervisor/ui/src/plugin/checkers-request.test.ts
         packages/user/Supervisor/ui/src/plugin/empty-bytes.test.ts
@@ -589,6 +651,7 @@ LISTED = together(
         packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
         packages/user/Supervisor/ui/src/sign-in/device.ts
         packages/user/Supervisor/ui/src/sign-in/owner-tx.test.ts
+        packages/user/Supervisor/ui/src/sign-in/owner-tx.ts
         packages/user/Supervisor/ui/src/stored-checker.ts
         packages/user/Supervisor/ui/src/supervisor.ts
         packages/user/Vault/ui/src/passkey/checker-label.test.ts
@@ -618,6 +681,7 @@ LISTED = together(
         packages/user/Supervisor/ui/src/host/roles-wire.ts
     '''),
     listed(BROWSER, '5m', SHOWS, '''
+        packages/system/Accounts/ui/src/panels-mock.ts
         packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
         packages/system/MultiAuth/ui/new/account-page/security.test.ts
         packages/user/Home/ui/e2e/roles.mjs
@@ -804,6 +868,52 @@ def self_test():
         holds('a/b.' + kind, '/// 1 to 16 of them, 48 bytes', {}, 'other numbers')
     holds('a/b.ts', '// a number of 8 bytes', {}, '8 bytes outside an interface in words')
 
+    # What a claim is given where no compiler reads: 8 bytes made of a
+    # number, or an account's name.
+    for line in (
+            'const claims = [{ verifier: eightBytes(checker), rawData: key }];',
+            'const Claim = record("Claim", { verifier: fixedBytes(8), rawData: bytes });',
+            'claim = {"verifier": number.to_bytes(8, "little"), "rawData": key}',
+            'const claim = { verifier: packed.subarray(4, 4 + 8), rawData };',
+            "claim['verifier'] = le64(checker_number)[:8]",
+    ):
+        for kind in ('ts', 'py', 'mjs'):
+            holds('a/b.' + kind, line, {EIGHT: 1}, 'a verifier given 8 bytes')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+    holds('a/b.ts', 'const claims = [{ verifier: checker.codeHash, rawData: key }];', {}, 'a verifier given a hash')
+    holds('a/b.ts', 'record("Claim", { verifier: fixedBytes(32), rawData: bytes })', {}, 'a verifier of 32 bytes')
+    holds('a/b.ts', '{ verifier: hash, rawData: key, weight: 8 }', {}, 'an 8 in another member')
+    holds('a/b.ts', 'verifier: sha256(code), // 8 lines above', {}, 'an 8 after the value')
+    holds('a/b.ts', 'if (claim.verifier === other.verifier) return 8;', {}, 'a comparison')
+    holds('a/b.ts', 'const verifier = hashes[18];', {}, 'another number')
+    for line in ('verifier = "verify-sig",', "{ id: 'k1', verifier: 'verify-k1' }", '"verifier": "verify-k1",'):
+        for kind in ('ts', 'py', 'json'):
+            holds('a/b.' + kind, line, {NAMED: 1}, 'a verifier given an account')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+    holds('a/b.json', '"verifier": "%s",' % ('5e' * 32), {}, 'a verifier given a hash, as text')
+    for width in WIDTHS:
+        for kind in ('ts', 'py', 'sh'):
+            holds('a/b.' + kind, "/** A claim's %s from the number they are. */" % width, {CLAIM_WIDTH: 1},
+                  'a width beside a claim')
+            holds('a/b.' + kind, '# the VERIFIER, %s' % width.upper(), {CLAIM_WIDTH: 1}, 'a width beside a claim, in capitals')
+            holds('a/b.' + kind, "// the claim's checker is %s" % width, {WIDTH: 1}, 'a width beside code and a claim: once')
+    holds('a/b.wit', "/// a claim's 8 bytes", {'8 bytes': 1, CLAIM_WIDTH: 1}, 'an interface in words, of a claim')
+
+    # A verify- account packed before bytes, in hex, in every kind of file.
+    k1, sig = '0000fa8f55e48771', '0000d6ee54e48771'
+    for account in (k1, sig, k1.upper()):
+        for path in ('a/b.json', 'a/b.rs', 'a/b.hpp', 'a/b.txt'):
+            holds(path, '"packed": "04000000%s%s%s0102"' % ('0c000000', account, '0c000000'), {PACKED: 1},
+                  'a claim packed in the form that left')
+    holds('a/b.json', '"packed": "0c0000000000000000e0cd610c000000"', {}, 'another account before bytes')
+    holds('a/b.json', '"packed": "24000000%s240000000102"' % ('5e' * 32), {}, 'a claim packed with its hash')
+    holds('a/b.json', '"packed": "%s"' % k1, {}, 'the account alone')
+    none = '0c000000' + '00' * 8 + '0c000000'
+    for path in ('a/b.json', 'a/b.txt', 'a/b.rs'):
+        holds(path, '"claim": "%s",' % none, {PACKED_ZERO: 1}, 'a claim that names no service, in the form that left')
+    holds('a/b.json', '"claim": "24000000%s24000000",' % ('00' * 32), {}, 'a claim that names no code')
+    holds('a/b.json', '"x": "0c000000%s0c000000"' % ('00' * 7 + '01'), {}, 'another number before bytes')
+
     # The entry action formed by hand.
     by_hand = 'let action = Action {\n    service: claim.service,\n    method: MethodNumber::from("verifySys"),\n};'
     holds('a/b.rs', by_hand, {ENTRY: 1}, 'the entry formed by hand')
@@ -844,6 +954,10 @@ def self_test():
            "a file of the browser side's folders listed as this set's")
     judged({'node/run.rs': {'code_id': 1}}, listed(BROWSER, 'Hc', FORMS, 'node/run.rs'), 1,
            "a file of this set's folders listed as the browser side's")
+    judged({host + 'owner.ts': {EIGHT: 1}}, signs, 2, 'a file that gives a claim 8 bytes and is not listed')
+    owner = listed(BROWSER, 'Hc', FORMS, host + 'owner.ts')
+    judged({host + 'owner.ts': {EIGHT: 1}}, owner, 0, 'the same file, listed')
+    judged({host + 'owner.ts': {EIGHT: 1}}, owner, 1, 'the landing: a file that gives a claim 8 bytes', landing=True)
     judged({'node/keys.json': key}, stays, 0, 'the landing: what may stay', landing=True)
     judged({host + 'sign.ts': {'codeId': 1}}, signs, 1, "the landing: a file that forms a claim, the browser side's",
            landing=True)
