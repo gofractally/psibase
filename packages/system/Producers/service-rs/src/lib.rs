@@ -360,6 +360,8 @@ pub mod service {
 
     // The joint account of the producers in force.
     const STRONG: AccountNumber = account!("producers+3");
+    const ROOT: AccountNumber = account!("root");
+    const AUTH_NONE: AccountNumber = account!("auth-none");
     const ACCOUNTS: AccountNumber = account!("accounts");
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const CANDIDATE_KEY_TAG: &[u8] = b"psibase:candidate-key:v1";
@@ -1042,11 +1044,47 @@ pub mod service {
                     (MIN_UI_EVENTS, MAX_EVENTS.saturating_sub(history)),
                 )
             }
-            Change::Upgrade { .. }
-            | Change::GoBack(_)
-            | Change::Freeze(_)
-            | Change::Unfreeze(_) => Err(NOT_DECIDED_HERE_YET.into()),
+            Change::Freeze(account) => freezable(*account, now),
+            Change::Unfreeze(account) => match frozen(*account) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("{account} is not frozen")),
+                Err(none) => Err(none),
+            },
+            Change::Upgrade { .. } | Change::GoBack(_) => Err(NOT_DECIDED_HERE_YET.into()),
         }
+    }
+
+    // Whether `account` is frozen; `Err` where it is no account. Asked
+    // of the accounts service, which freezes an account by giving it the
+    // auth service that takes no transaction: an account that has
+    // another is not frozen. (No service reads another's rows, and the
+    // accounts service has no action that says "frozen": an account
+    // that was MADE with that auth service reads as frozen here. To
+    // freeze it changes nothing, and so does to unfreeze it.)
+    fn frozen(account: AccountNumber) -> Result<bool, String> {
+        match accounts::Wrapper::call().getAccount(account) {
+            Some(row) => Ok(row.authService == AUTH_NONE),
+            None => Err(format!("{account} is not an account")),
+        }
+    }
+
+    // Whether a decision may freeze `account`. Not the accounts the road
+    // of a decision runs through (`as_owned`: `root`, the joint account,
+    // this service's own, and the accounts service's, which is the one
+    // that unfreezes): a decision that froze one of them could not be
+    // undone by any other. Not a producer, in force or in a set that is
+    // decided and waiting: its vote is counted, so it is removed first.
+    fn freezable(account: AccountNumber, now: &InForce) -> Result<(), String> {
+        if [ROOT, STRONG, get_service(), ACCOUNTS].contains(&account) {
+            return Err(format!("{account} is not frozen by a decision"));
+        }
+        if frozen(account)? {
+            return Err(format!("{account} is frozen already"));
+        }
+        if now.names.contains(&account) || next_producers().iter().any(|p| p.name == account) {
+            return Err(format!("{account} is a producer: it is removed first"));
+        }
+        Ok(())
     }
 
     // Whether a limit's value is one a decision may set: within its
@@ -1143,20 +1181,24 @@ pub mod service {
             Change::MaxUiEvents(count) => {
                 as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxUiEvents(*count));
             }
-            Change::Upgrade { .. }
-            | Change::GoBack(_)
-            | Change::Freeze(_)
-            | Change::Unfreeze(_) => abort_message(NOT_DECIDED_HERE_YET),
+            Change::Freeze(account) => {
+                as_owned(accounts::Wrapper::pack_from(ACCOUNTS).freeze(vec![*account], None));
+            }
+            Change::Unfreeze(account) => {
+                as_owned(accounts::Wrapper::pack_from(ACCOUNTS).unfreeze(vec![*account], None));
+            }
+            Change::Upgrade { .. } | Change::GoBack(_) => abort_message(NOT_DECIDED_HERE_YET),
         }
     }
 
     // Who is sent an open decision and its votes: the producers in force,
-    // and the candidate it would admit.
+    // and the account it is about (the candidate it would admit, the
+    // account it would freeze or unfreeze).
     fn readers(change: &Change, now: &InForce) -> Vec<AccountNumber> {
         let mut readers = now.names.clone();
-        if let Change::Admit(candidate) = change {
-            if !readers.contains(candidate) {
-                readers.push(*candidate);
+        if let Change::Admit(about) | Change::Freeze(about) | Change::Unfreeze(about) = change {
+            if !readers.contains(about) {
+                readers.push(*about);
             }
         }
         readers
