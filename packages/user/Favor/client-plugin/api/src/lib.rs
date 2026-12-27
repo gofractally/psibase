@@ -45,6 +45,8 @@
 //! `hasNextPage`), an absent optional as `null`. Arguments are an object
 //! by parameter name.
 
+pub mod live;
+
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -224,7 +226,9 @@ pub struct Quote {
     pub unit: u16,
     /// In the unit's smallest steps, as `fee` and `total` are.
     pub amount: u64,
-    /// What those who pass it on keep; 0 where it goes directly.
+    /// What those who pass it on keep. 0 says nobody keeps anything, NOT
+    /// that it goes directly: the way is sealed, and who is on it is not
+    /// said.
     pub fee: u64,
     /// `amount` and `fee`: what is put on your side of your first tie.
     pub total: u64,
@@ -293,6 +297,16 @@ interface! {
         /// argument. False for nobody signed in.
         fn made_by_invite(id: u32) -> bool;
 
+        // ---- what is shown: read live ----
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// query's request, made against the schema this plugin publishes
+        /// ([`live::SCHEMA`]); each item's `answer` is the pql answer to it
+        /// from what the plugin holds, and a new item comes when what the
+        /// query selects changes: by what the service says as it happens,
+        /// and at once by what the person does here (marked `pending`).
+        /// For this app's own view; all of it is the signed-in account's.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+
         // ---- the units ----
         /// The built-in units, by code: the ISO 4217 currencies in
         /// circulation, gold and silver, `BTC`, `ETH`, `PSI` and the hour.
@@ -301,7 +315,8 @@ interface! {
         /// what it writes an amount with ([`shown`], the unit's letters).
         fn units() -> Vec<Unit>;
 
-        // ---- what is now ----
+        // ---- what is now, read from the node at each call: what the
+        // page calls until it reads live ([`live`]); they go then ----
         /// The people you have a tie with, by unit (its code) and then by account.
         fn people(page: Page) -> Connection<Tie>;
         /// Your tie with `peer` in `unit` (its code); none if there is none.

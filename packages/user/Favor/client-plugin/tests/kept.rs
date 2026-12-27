@@ -14,7 +14,16 @@
 //! A host is played here: the device's tables, the node's answers (the
 //! chain's time and the requests it lists) and what becomes of a submitted
 //! transaction are the test's.
+//!
+//! BOTH WAYS A VIEW READS ITS REQUESTS are held to this. The call
+//! `requests` (what the page still calls) by the host of this file. The
+//! live query (`live`, what the terminal view reads) by the host of the
+//! live tests (`common`), at the end of this file: there the kept secrets
+//! are looked at wherever the plugin READS THE REQUESTS FROM THE NODE,
+//! with the chain's time of that same answer.
 #![cfg(not(target_arch = "wasm32"))]
+
+mod common;
 
 use favor_client_api::{self as api, api::args};
 use favor_client_plugin::__dispatcher as plugin;
@@ -429,4 +438,150 @@ fn every_kept_secret_is_looked_at_however_many_there_are() {
     assert!(left
         .nodes()
         .all(|row| psio::from_pssz::<Kept>(row).unwrap().expires_at == T + 3600));
+}
+
+// ------------------------------------------------------------ the live path
+//
+// What the terminal view reads: `live`, answered from the plugin's picture.
+// The picture's requests are read from the node when a query first selects
+// them and whenever they may have missed a change; while the chain's events
+// are not followed (the subscription is held here), that is each time a
+// query is opened.
+
+const LIVE_REQUESTS: &str = "{ requests { rows { name secret } more } }";
+
+fn bytes(value: &serde_json::Value) -> Vec<u8> {
+    value
+        .as_array()
+        .expect("bytes")
+        .iter()
+        .map(|byte| byte.as_u64().unwrap() as u8)
+        .collect()
+}
+
+/// A request made by the view, good for `seconds`: what the plugin answered.
+fn live_make(host: &mut common::Host, seconds: u32) -> api::Made {
+    let call = host.view(
+        "create_request",
+        psio::to_pssz(&args::create_request {
+            unit: USD,
+            amount: 0,
+            valid_seconds: seconds,
+            from: String::new(),
+        }),
+    );
+    psio::from_pssz(&host.reply(call).expect("an answer").expect("made")).unwrap()
+}
+
+/// The requests as a view's live query is answered when it is opened:
+/// each one's name and its secret (empty: none). The query is let go of
+/// again, so the next one that is opened reads the node anew.
+fn live_list(host: &mut common::Host, query: &common::Prepared) -> Vec<([u8; 32], Vec<u8>)> {
+    let page = host.open(query.request("{}"));
+    let item = host.items(page).pop().expect("an answer");
+    host.withdraw(page);
+    let read = query.read(&item.answer);
+    read["data"]["requests"]["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{read}"))
+        .iter()
+        .map(|row| {
+            (
+                bytes(&row["name"]).try_into().expect("32 bytes"),
+                bytes(&row["secret"]),
+            )
+        })
+        .collect()
+}
+
+fn live_kept(host: &common::Host) -> usize {
+    host.store.len(<Kept as Row>::NAME)
+}
+
+/// Fault caught: on the live path a secret is erased by the device's
+/// clock, or is not erased at all (the chain's time is not asked for with
+/// the requests, so a secret that opens nothing stays for ever on a
+/// device that only ever reads live).
+#[test]
+fn a_live_read_of_the_requests_erases_by_the_chains_time_and_never_by_the_devices_clock() {
+    let mut host = common::Host::start();
+    host.hold_subscriptions = true;
+    let made = live_make(&mut host, 3600);
+    assert_eq!((made.expires_at, live_kept(&host)), (T + 3600, 1));
+    host.node.requests = vec![common::request_row(&made.hash, 0, made.expires_at)];
+    let requests = common::Prepared::new(LIVE_REQUESTS);
+    // The device says it is the year 2100; the chain says ten seconds went by.
+    broker::set_now(4_102_444_800_000);
+    host.node.time = T + 10;
+    assert_eq!(
+        live_list(&mut host, &requests),
+        [(made.hash, made.secret.to_vec())]
+    );
+    assert_eq!(live_kept(&host), 1);
+    // And a device whose clock is far behind keeps nothing longer for it:
+    // past the expiry by the chain's time, the secret is erased and the
+    // request (which the chain lists until it is withdrawn) has none.
+    broker::set_now(1_000);
+    host.node.time = T + 3601;
+    assert_eq!(live_list(&mut host, &requests), [(made.hash, Vec::new())]);
+    assert_eq!(live_kept(&host), 0);
+    // The chain's time was asked for IN THE SAME QUERY as the requests.
+    let read = host.reads.last().unwrap();
+    assert!(
+        read.contains("requests") && read.contains("serverTime"),
+        "{read}"
+    );
+}
+
+/// Fault caught: on the live path only a listed request's secret is looked
+/// at (one whose request was used, or never applied, stays for ever), or a
+/// secret is erased because the chain does not list its request.
+#[test]
+fn a_live_read_erases_a_run_out_secret_whose_request_the_chain_does_not_list() {
+    let mut host = common::Host::start();
+    host.hold_subscriptions = true;
+    live_make(&mut host, 60);
+    assert_eq!(live_kept(&host), 1);
+    let requests = common::Prepared::new(LIVE_REQUESTS);
+    // Somebody used it at once: the chain lists nothing. Still within its
+    // time, the secret is kept.
+    host.node.time = T + 60;
+    assert_eq!(live_list(&mut host, &requests), []);
+    assert_eq!(live_kept(&host), 1, "gone from the list is not a reason");
+    // Past it, by the chain's time: it can be neither made nor used.
+    host.node.time = T + 61;
+    assert_eq!(live_list(&mut host, &requests), []);
+    assert_eq!(live_kept(&host), 0);
+}
+
+/// Fault caught: a query that selects the settings and the requests asks
+/// for `settings` twice, or asks for the requests without the chain's
+/// time when the settings are read with them.
+#[test]
+fn the_requests_and_the_settings_are_one_read_with_the_chains_time_in_it() {
+    let mut host = common::Host::start();
+    host.node.request_only = true;
+    let made = live_make(&mut host, 60);
+    host.node.time = T + 61;
+    let both = common::Prepared::new(
+        "{ settings { requestOnly routingReady } requests { rows { name } more } }",
+    );
+    let page = host.open(both.request("{}"));
+    let read = both.read(&host.item(page).answer);
+    assert_eq!(
+        read["data"]["settings"],
+        serde_json::json!({"requestOnly": true, "routingReady": false})
+    );
+    assert_eq!(read["data"]["requests"]["rows"], serde_json::json!([]));
+    // One read for the chain's time when the request was made, and one
+    // for the two parts: one query, `settings` asked for once.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    let query = &host.reads[1];
+    assert_eq!(query.matches("settings {").count(), 1, "{query}");
+    assert!(
+        query.contains("requests") && query.contains("serverTime"),
+        "{query}"
+    );
+    // And the secret that ran out by that answer's time is gone.
+    assert_eq!(live_kept(&host), 0, "{:?}", made.hash);
 }

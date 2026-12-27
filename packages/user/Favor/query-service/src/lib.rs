@@ -38,7 +38,9 @@ pub mod words;
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};
     use crate::words::{figures, spelled, told};
-    use favor::{now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit};
+    use favor::{
+        now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Sequences, Unit,
+    };
     use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::Connection;
@@ -334,6 +336,21 @@ mod service {
             line.filter(|line| line.low == you || line.high == you)
                 .map(|line| tie_of(&line, you))
                 .transpose()
+        }
+
+        /// The number of your newest history entry: your entries are
+        /// numbered 1, 2, 3 in the order they were recorded, with no
+        /// gap. 0: you have none yet. Asked in the same query as your
+        /// ties or your history, it says which of your entries those
+        /// already have in them.
+        fn newest_entry(&self) -> Answer<u64> {
+            let you = self.user()?;
+            // (The service keeps each account's next number in a row of
+            // its own: one row is read, and no entry.)
+            Ok(Sequences::with_service(favor::SERVICE)
+                .get_index_pk()
+                .get(&you)
+                .map_or(0, |row| row.next.saturating_sub(1)))
         }
 
         fn settings(&self) -> Answer<Settings> {

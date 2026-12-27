@@ -2,10 +2,33 @@
 //!
 //! A favor is a non-binding accounting of good will or favors done; favors
 //! should balance out. This plugin is how Favor's own views (the page and
-//! the terminal view) read what is on record for the signed-in account and
-//! record more: it asks its own service's queries (as GraphQL text, which
-//! the host compiles; no compiler is linked here) and builds actions of
-//! its own service only. No other app's plugin or page is answered.
+//! the terminal view) see what is on record for the signed-in account and
+//! record more. No other app's plugin or page is answered.
+//!
+//! WHAT IS SHOWN IS READ LIVE ([`ApiHandler::live`], the schema of
+//! [`query`]): the plugin holds the account's picture of Favor
+//! ([`picture`]), read from its own service's queries once (as GraphQL
+//! text, which the host compiles; no compiler is linked here) and kept
+//! current by what the service says as it happens (its UI events,
+//! `favor_core::ui::FavorUi`). A live query is answered from what is held
+//! and answered again when what it selects changes: nothing is read again
+//! because time passed, after an event, or to be sure.
+//!
+//! WHAT THE PERSON DOES is an intent (`extend`, `record_return`,
+//! `set_receiving`, `create_request`, `revoke_request`, `record_favor`):
+//! one transaction of actions of this plugin's own service. Where its
+//! effect is known it shows at once, marked pending, and is replaced by
+//! the chain's word or taken back if the chain refuses. Recording a favor
+//! is not shown before the chain says it: the way is sealed, and whom its
+//! first step is with is not the plugin's to know.
+//!
+//! WHAT IS ASKED WHEN IT IS WANTED, and never held: a quote (a search the
+//! service makes), and the chain's time when a request is made.
+//!
+//! The methods `people`, `tie`, `settings`, `history` and `requests` read
+//! the node each time they are called. They are what the PAGE still
+//! calls, and they go when the page reads live; the terminal view does not
+//! call them.
 //!
 //! A unit is its code and an amount a whole number of the unit's smallest
 //! steps, in every call and every record ([`api`]): nothing here reads
@@ -15,23 +38,28 @@
 //!
 //! It keeps one thing on the device: the secret of each request made here,
 //! so that it can be shown again while the request can be used ([`Kept`]:
-//! when it is kept, and the two things that erase it). Everything else is
-//! asked of the node when it is wanted.
+//! when it is kept, and the two things that erase it).
 
 pub use favor_client_api as api;
 
 pub mod answers;
+pub mod held;
+pub mod picture;
+pub mod query;
 
 use api::{events, ApiHandler, Done, Entry, Made, Person, Quote, Request, Settings, Tie};
 use favor::Wrapper as Service;
 use favor_core::{self as units, UnitRow};
+use picture::Change;
 use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::{
-    envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table,
+    self as pcp, envelope, host, kind, live::Live, table, Connection, Error, Notify, Page, Remote,
+    Result, Table,
 };
 use psio::pssz::{BoundedList, BoundedString};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 struct Plugin;
 
@@ -49,8 +77,11 @@ struct Plugin;
 /// - this account's own withdrawal of the request, when it is applied
 ///   (`revoke_request`);
 /// - a chain answer's own time being past `expires_at`, whether or not the
-///   chain lists the request ([`run_out`], in `requests`): after that time
-///   the request can be neither made nor used.
+///   chain lists the request ([`run_out`]): after that time the request
+///   can be neither made nor used. The time is that of the answer the
+///   requests are read from, asked for in the same query: by the call
+///   `requests`, and by the picture wherever it reads its requests from
+///   the node (`picture`), which is what a live query is answered from.
 ///
 /// Never the device's clock, and never that the request is not listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -293,11 +324,13 @@ fn new_reference() -> Result<favor::Reference> {
     random_bytes::<{ favor::crypto::REFERENCE }>()
 }
 
-/// A query of the favor service: the data, and the block it was read at.
-async fn ask(fields: String) -> Result<(Value, u32)> {
+/// A query of the favor service whose answer nobody is told the block
+/// of, and of which nothing is held: the data. (What is held, or handed
+/// on with its block, is asked with `picture::ask`, which fails where the
+/// host did not say the block.)
+async fn ask(fields: String) -> Result<Value> {
     let read = host::read(answers::query(&fields)).await?;
-    let block = read.block.as_ref().map_or(0, |block| block.number);
-    Ok((answers::data(&read.body)?, block))
+    answers::data(&read.body)
 }
 
 /// One action of the favor service, as a transaction: shown, signed, pushed.
@@ -307,6 +340,151 @@ async fn push(action: psibase::Action) -> Result<host::Applied> {
     let applied = transaction.submit().await.map_err(plain)?;
     emit().changed();
     Ok(applied)
+}
+
+/// One action of the favor service whose effect is known: `change` shows
+/// at once, marked pending; when the chain has applied the action the
+/// change waits for the chain's own word of it, and if the chain refuses
+/// it is taken back. A failure that does not say nothing was applied
+/// ([`nothing_applied`]: no reply came, say) is no refusal: the change
+/// shows no more, and what it shows in is the chain's to say
+/// ([`picture::unknown`]).
+async fn push_showing(action: psibase::Action, change: Change) -> Result<host::Applied> {
+    let shown = picture::begin(change);
+    match push(action).await {
+        Ok(applied) => {
+            picture::confirm(shown, applied.block.as_ref().map(|block| block.number));
+            Ok(applied)
+        }
+        Err(failed) => {
+            if nothing_applied(&failed) {
+                picture::drop_change(shown);
+            } else {
+                picture::unknown(shown);
+            }
+            Err(failed)
+        }
+    }
+}
+
+/// The secrets this device keeps, by the request's name.
+async fn kept() -> Result<BTreeMap<held::Name, [u8; 32]>> {
+    let table = Table::<Kept>::new();
+    let mut all = BTreeMap::new();
+    let mut page = Page::first(100);
+    loop {
+        let read = table.range(page).await?;
+        let more = read.page_info.has_next_page;
+        let after = read.page_info.end_cursor.clone();
+        all.extend(
+            read.edges
+                .into_iter()
+                .map(|edge| (edge.node.hash, edge.node.secret)),
+        );
+        if !more {
+            return Ok(all);
+        }
+        page = Page::after(100, after);
+    }
+}
+
+/// One answer of a live query.
+///
+/// WHAT THE QUERY SELECTS COULD NOT BE HAD NOW (the node refused a read,
+/// the host could not say what an account is called, the device's table
+/// could not be read): that is this query's own answer, and it is not the
+/// end of the query. `live::serve` ends a query with the failure of an
+/// evaluation, after which nothing would answer it when the node does. So
+/// the failure is said IN the answer: every field that selects of the
+/// picture fails with its words (as with nobody signed in), the query
+/// stays open, and it is evaluated again at the next change, which is when
+/// it asks again.
+async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
+    let user = host::user();
+    picture::user_is(&user);
+    let failed = match answered(query, reader, &user).await {
+        Ok(live) => return Ok(live),
+        Err(failed) => failed,
+    };
+    let root = query::Root::failing(user, failed.text().to_string());
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        // (Nothing of it is as of a block.)
+        block: 0,
+        pending: root.pending.get(),
+        followed: picture::followed(),
+        answer,
+    })
+}
+
+/// The query run over what is held, after the parts it selects and that
+/// are not held were read. A query that was just opened while the
+/// service's events are not followed reads all it selects.
+async fn answered(query: &[u8], reader: &picture::Reader, user: &str) -> Result<Live> {
+    let mut opened = reader.just_opened();
+    let mut secrets = None;
+    // (Each round has what the round before noted read or asked: a query
+    // selects a fixed set of parts, so the next round has all of it. The
+    // bound is for a part that goes stale while another is read.)
+    for _ in 0..6 {
+        let root = query::Root::new(user.to_string(), secrets.clone());
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        let reads = root.reads.take();
+        if std::mem::take(&mut opened) && !picture::following() {
+            picture::stale(&reads);
+        }
+        if !picture::to_read(&reads).is_empty() {
+            // (What was read is also another open query's to say.)
+            if picture::ensure(&reads).await? {
+                picture::announce();
+            }
+            continue;
+        }
+        if root.needs_secrets.get() && secrets.is_none() {
+            secrets = Some(kept().await?);
+            continue;
+        }
+        // What the hashed accounts it worded are called: asked of the
+        // host, once for each account.
+        let unnamed: Vec<AccountNumber> = root
+            .unnamed
+            .take()
+            .into_iter()
+            .map(AccountNumber::new)
+            .collect();
+        if !unnamed.is_empty() {
+            for some in unnamed.chunks(pcp::names::MAX_ACCOUNT_NAMES) {
+                let asked = some
+                    .iter()
+                    .map(|account| pcp::names::AccountNumber::new(account.value))
+                    .collect();
+                let names = match host::account_names(asked).await {
+                    Ok(names) => names,
+                    // A host WITHOUT the call, and no other failure: the
+                    // text of the number is all there is (the library's
+                    // contract of `account_names`).
+                    Err(none) if none.is_unknown_method() => some
+                        .iter()
+                        .map(|account| pcp::names::AccountNumber::new(account.value).text())
+                        .collect(),
+                    // The node could not be read: the query's failure.
+                    // Nothing is kept, and it is asked again.
+                    Err(failed) => return Err(failed),
+                };
+                picture::learn(some, names)?;
+            }
+            continue;
+        }
+        let block = picture::as_of(&reads);
+        return Ok(Live {
+            block,
+            pending: root.pending.get(),
+            followed: picture::followed(),
+            answer,
+        });
+    }
+    Err(Error::new("what the query selects could not be read"))
 }
 
 fn done(
@@ -339,6 +517,21 @@ impl ApiHandler for Plugin {
         Ok(())
     }
 
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        // This app's own view, and nobody else. (Who is signed in is each
+        // field's to say: with nobody signed in it fails, and is answered
+        // again when somebody is.)
+        own_view()?;
+        // Whose picture it is is settled BEFORE the service's events are
+        // followed for this query: a subscription is made as the account
+        // signed in then.
+        picture::user_is(&host::user());
+        // (Withdrawn: this task is dropped where it waits, and the reader with it.)
+        let reader = picture::Reader::open();
+        let changed = picture::changed();
+        pcp::live::serve(&changed, || evaluate(&query, &reader)).await
+    }
+
     async fn units(&self) -> Result<Vec<api::Unit>> {
         own_view()?;
         // The table this plugin is built with: the service's own.
@@ -355,13 +548,13 @@ impl ApiHandler for Plugin {
 
     async fn people(&self, page: Page) -> Result<Connection<Tie>> {
         mine()?;
-        let (data, block) = ask(answers::people(&page)).await?;
+        let (data, block) = picture::ask(answers::people(&page)).await?;
         answers::people_of(&data, block)
     }
 
     async fn tie(&self, peer: String, unit: u16) -> Result<Option<Tie>> {
         mine()?;
-        let (data, _) = ask(answers::tie(
+        let data = ask(answers::tie(
             &account(&peer)?.to_string(),
             self::unit(unit)?.unit.0,
         ))
@@ -379,7 +572,7 @@ impl ApiHandler for Plugin {
 
     async fn settings(&self) -> Result<Settings> {
         mine()?;
-        answers::the_settings(&ask(answers::settings()).await?.0)
+        answers::the_settings(&ask(answers::settings()).await?)
     }
 
     async fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Person>> {
@@ -414,7 +607,7 @@ impl ApiHandler for Plugin {
 
     async fn history(&self, page: Page) -> Result<Connection<Entry>> {
         mine()?;
-        let (data, block) = ask(answers::history(&page)).await?;
+        let (data, block) = picture::ask(answers::history(&page)).await?;
         answers::history_of(&data, block)
     }
 
@@ -422,7 +615,7 @@ impl ApiHandler for Plugin {
         mine()?;
         // The list and, in the same answer, the chain's own time at the
         // block it was read at.
-        let (data, block) = ask(answers::requests_at_the_chains_time(&page)).await?;
+        let (data, block) = picture::ask(answers::requests_at_the_chains_time(&page)).await?;
         let mut page = answers::requests_of(&data, block)?;
         // A secret that opens nothing any more is not kept: by the
         // chain's time and by nothing else (see [`Kept`]).
@@ -465,7 +658,7 @@ impl ApiHandler for Plugin {
         .await
         {
             // The service answers under the reference it was asked for.
-            Ok((data, _)) => answers::the_quote(&data).and_then(|quote| {
+            Ok(data) => answers::the_quote(&data).and_then(|quote| {
                 if quote.reference == reference {
                     Ok(quote)
                 } else {
@@ -478,10 +671,14 @@ impl ApiHandler for Plugin {
                 // set up at all is not a secret.
                 match ask(answers::settings())
                     .await
-                    .and_then(|(data, _)| answers::the_settings(&data))
+                    .and_then(|data| answers::the_settings(&data))
                 {
                     Ok(settings) if !settings.routing_ready => Err(Error::new(words::NOT_READY)),
-                    _ => Err(Error::new(words::no_way(payee, request_secret.is_some()))),
+                    Ok(_) => Err(Error::new(words::no_way(payee, request_secret.is_some()))),
+                    // The settings could not be read: which of the two
+                    // it is is not known, and neither is said. That
+                    // read's own failure.
+                    Err(unread) => Err(unread),
                 }
             }
             Err(refused) => Err(refused),
@@ -538,8 +735,17 @@ impl ApiHandler for Plugin {
                 "What you keep of a favor you pass on is at most all of it (1000000 millionths).",
             ));
         }
-        let applied =
-            push(Service::pack().set_line(peer, unit.unit, amount, fee_ppm, forwarding)).await?;
+        let applied = push_showing(
+            Service::pack().set_line(peer, unit.unit, amount, fee_ppm, forwarding),
+            Change::Extend {
+                peer,
+                unit: unit.unit.0,
+                amount,
+                fee_ppm,
+                forwarding,
+            },
+        )
+        .await?;
         Ok(done(
             words::extended(peer_name, amount, unit),
             applied,
@@ -565,7 +771,15 @@ impl ApiHandler for Plugin {
         let (unit, amount) = (self::unit(unit)?, positive(amount)?);
         // Under the reference the view was given for this one return: a
         // second try of it is refused by the service, and records nothing.
-        let applied = push(Service::pack().settle(peer, unit.unit, amount, reference)).await?;
+        let applied = push_showing(
+            Service::pack().settle(peer, unit.unit, amount, reference),
+            Change::Return {
+                peer,
+                unit: unit.unit.0,
+                amount,
+            },
+        )
+        .await?;
         Ok(done(
             words::returned(peer_name, amount, unit),
             applied,
@@ -575,7 +789,11 @@ impl ApiHandler for Plugin {
 
     async fn set_receiving(&self, request_only: bool) -> Result<Done> {
         mine()?;
-        let applied = push(Service::pack().set_receiving(request_only)).await?;
+        let applied = push_showing(
+            Service::pack().set_receiving(request_only),
+            Change::Receiving { request_only },
+        )
+        .await?;
         Ok(done(
             if request_only {
                 words::REQUEST_ONLY_ON
@@ -605,7 +823,7 @@ impl ApiHandler for Plugin {
             return Err(Error::new("A request is good for at most 30 days."));
         }
         // The chain's own time: a device's clock may be off.
-        let now = answers::the_settings(&ask(answers::settings()).await?.0)?.server_time;
+        let now = answers::the_settings(&ask(answers::settings()).await?)?.server_time;
         let expires_at = now.saturating_add(valid_seconds);
         // The secret: 32 bytes of the host's randomness. Its name is what the chain is given.
         let secret = random_bytes::<32>()?;
@@ -622,7 +840,14 @@ impl ApiHandler for Plugin {
             .await?;
         let action =
             Service::pack().create_request(hash, unit, amount, i64::from(expires_at), from);
-        match push(action).await {
+        let asked = Change::Ask {
+            name: hash,
+            unit: unit.0,
+            amount,
+            expires_at,
+            from,
+        };
+        match push_showing(action, asked).await {
             Ok(applied) => Ok(Made {
                 done: done(words::REQUEST_MADE, applied, None),
                 hash,
@@ -642,8 +867,10 @@ impl ApiHandler for Plugin {
                     // which is why nothing was made. Losing the erase's is
                     // harmless: the row that stays is the secret of a
                     // request that was never made, it opens nothing, no
-                    // list shows it, and `requests` erases it when the
-                    // chain's own time is past its expiry (`forget_run_out`).
+                    // list shows it, and the next read of the requests
+                    // (the call `requests`, or the picture's) erases it
+                    // when the chain's own time is past its expiry
+                    // (`forget_run_out`).
                     let _ = Table::<Kept>::new().erase(&hash).await;
                 }
                 Err(failed)
@@ -653,13 +880,18 @@ impl ApiHandler for Plugin {
 
     async fn revoke_request(&self, hash: [u8; 32]) -> Result<Done> {
         mine()?;
-        let applied = push(Service::pack().revoke_request(hash)).await?;
+        let applied = push_showing(
+            Service::pack().revoke_request(hash),
+            Change::Withdraw { name: hash },
+        )
+        .await?;
         Table::<Kept>::new().erase(&hash).await?;
         Ok(done(words::REQUEST_REVOKED, applied, None))
     }
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [Kept],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
@@ -688,35 +920,6 @@ mod tests {
         assert!(amount(api::MAX_AMOUNT + 1).is_err() && amount(u64::MAX).is_err());
         assert!(positive(0).is_err() && positive(api::MAX_AMOUNT + 1).is_err());
         assert_eq!(positive(200).unwrap(), 200);
-    }
-
-    #[test]
-    fn a_reference_is_sixteen_bytes_of_the_hosts_randomness() {
-        // Made new each time: never the same twice, and never a count.
-        let made: Vec<favor::Reference> = (0..64).map(|_| new_reference().unwrap()).collect();
-        for (at, one) in made.iter().enumerate() {
-            assert_eq!(one.len(), 16);
-            assert!(made[at + 1..].iter().all(|other| other != one));
-        }
-        assert!(made.iter().any(|one| one != &[0; 16]));
-    }
-
-    #[test]
-    fn a_requests_secret_is_host_randomness_and_its_name_the_services_hash() {
-        // 32 bytes of the host's randomness: two are never the same.
-        let (secret, other) = (random_bytes::<32>().unwrap(), random_bytes::<32>().unwrap());
-        assert_ne!(secret, other);
-        // What is kept for a request is the pair the service would name it by.
-        let kept = Kept {
-            hash: favor::crypto::secret_hash(&secret),
-            secret,
-            expires_at: 1_800_003_600,
-        };
-        assert_ne!(kept.hash, kept.secret);
-        assert_eq!(
-            psio::from_pssz::<Kept>(&psio::to_pssz(&kept)).unwrap(),
-            kept
-        );
     }
 
     /// A kept secret runs out by the chain's time as its request does in

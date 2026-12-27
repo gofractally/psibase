@@ -1923,9 +1923,12 @@ name = "favor-cli-view"
 version = "0.29.0"
 dependencies = [
  "favor-client-api",
+ "favor-client-plugin",
  "favor-core",
+ "psibase",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "ratatui",
 ]
 
@@ -1942,6 +1945,7 @@ dependencies = [
 name = "favor-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
  "favor",
  "favor-client-api",
  "favor-core",
@@ -1957,6 +1961,8 @@ dependencies = [
 name = "favor-core"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
+ "psibase",
  "psio",
 ]
 
