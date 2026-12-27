@@ -64,11 +64,13 @@
 //! `psibase.json` the build writes; [`build`] compiles the parts (a Rust
 //! service, so far); [`cpp`] says what builds a C++ part (where its
 //! compiler comes from, and every command that is run: none is run yet);
-//! [`layout`] makes the folder to deploy from parts that are built. A key
-//! or table that is not known is refused, never passed over.
+//! [`kit`] reads what a psibase source tree gives that build; [`layout`]
+//! makes the folder to deploy from parts that are built. A key or table
+//! that is not known is refused, never passed over.
 
 mod build;
 pub mod cpp;
+pub mod kit;
 mod layout;
 mod manifest;
 mod plan;

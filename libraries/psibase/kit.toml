@@ -1,0 +1,191 @@
+# What this tree gives the build of a C++ service. Plain data.
+#
+# One app build (gofractally/psibase#3422, rust/app-build) compiles a C++
+# service against psibase's service library, and compiles that library
+# itself, from the sources named here: nothing of it is taken ready-made.
+# This file says which files that is, and nothing about how they are
+# compiled: the compiler's options are the build's own.
+#
+# The tree's CMake build does not read this file. A test of rust/app-build
+# (tests/kit.rs) holds every list here to the CMake list it is a copy of:
+# a file that is added there is seen here.
+#
+# Every path is from the root of this tree, with `/` between its names.
+
+# psibase's own headers (libraries/psibase/CMakeLists.txt, the include
+# directories of `psibase`).
+headers = [
+    "libraries/psibase/common/include",
+    "libraries/psibase/wasm32-psibase",
+]
+
+# The interface headers of the base services: what a service calls another
+# by. They are the two lists a system service is built with today
+# (packages/system/CMakeLists.txt, `services_system`, and
+# packages/local/CMakeLists.txt, `services_local`), in their order.
+services = [
+    "packages/system/Accounts/include",
+    "packages/system/AuthDelegate/include",
+    "packages/system/AuthAny/include",
+    "packages/system/AuthNone/include",
+    "packages/system/AuthSig/include",
+    "packages/system/CpuLimit/include",
+    "packages/system/Credentials/service/cpp/include",
+    "packages/system/Db/include",
+    "packages/system/Producers/include",
+    "packages/system/HttpServer/include",
+    "packages/system/SetCode/include",
+    "packages/system/StagedTx/service/cpp/include",
+    "packages/system/Transact/include",
+    "packages/system/VerifyBls/include",
+    "packages/system/VerifyBr1/include",
+    "packages/system/VerifyK1/include",
+    "packages/system/VerifyR1/include",
+    "packages/system/VirtualServer/service/cpp/include",
+    "packages/local/XAdmin/include",
+    "packages/local/XDb/include",
+    "packages/local/XEvents/include",
+    "packages/local/XIntro/include",
+    "packages/local/XIndex/include",
+    "packages/local/XHttp/include",
+    "packages/local/XIpfs/include",
+    "packages/local/XKeys/include",
+    "packages/local/XPackages/include",
+    "packages/local/XPeers/include",
+    "packages/local/XProxy/include",
+    "packages/local/XRun/include",
+    "packages/local/XSignup/include",
+    "packages/local/XSites/include",
+    "packages/local/XTimer/include",
+    "packages/local/XTransact/include",
+    "packages/local/XUsage/include",
+]
+
+# PSIO: headers only. It is in the folder the tree's own build fetches it
+# to, at the commit the tree pins (cmake/PsibaseDependencies.cmake). Its
+# header folders are within that folder (libraries/CMakeLists.txt, the
+# include directories of `psio` as a service is given it).
+[psio]
+folder = "external/psio"
+commit = "c9504032f069cdb49c6d6b7f6cf6a7add4a0413d"
+headers = ["cpp/include", "cpp/external/xxhash"]
+
+# Boost: headers only. It is not in this tree: whoever builds says where
+# an unpacked copy is, and it is this version (wasm/boost/CMakeLists.txt,
+# boost_1_81_0).
+[boost]
+version = "1.81"
+
+# ---- the library ---------------------------------------------------------
+#
+# Each [[library]] is one static library, `lib<name>.a`, of the sources
+# named. `headers = true`: its sources are compiled with every header
+# folder above. `defines`: what they are told besides. A library with
+# neither is compiled with nothing but the compiler's own headers.
+
+# (libraries/psibase/CMakeLists.txt, `psibase`, and for a service
+# common/src/codecAbort.cpp.)
+[[library]]
+name = "psibase"
+headers = true
+sources = [
+    "libraries/psibase/common/src/api.cpp",
+    "libraries/psibase/common/src/base64.cpp",
+    "libraries/psibase/common/src/block.cpp",
+    "libraries/psibase/common/src/db.cpp",
+    "libraries/psibase/common/src/indexRequests.cpp",
+    "libraries/psibase/common/src/KvMerkle.cpp",
+    "libraries/psibase/common/src/nativeTables.cpp",
+    "libraries/psibase/common/src/pem.cpp",
+    "libraries/psibase/common/src/Rpc.cpp",
+    "libraries/psibase/common/src/SocketInfo.cpp",
+    "libraries/psibase/common/src/schema.cpp",
+    "libraries/psibase/common/src/trace.cpp",
+    "libraries/psibase/common/src/TransactionTree.cpp",
+    "libraries/psibase/common/src/jwt.cpp",
+    "libraries/psibase/common/src/serviceEntry.cpp",
+    "libraries/psibase/common/src/siteFiles.cpp",
+    "libraries/psibase/common/src/semver.cpp",
+    "libraries/psibase/common/src/fileUtil.cpp",
+    "libraries/psibase/common/src/HttpHeaders.cpp",
+    "libraries/psibase/common/src/usage.cpp",
+    "libraries/psibase/common/src/wif.cpp",
+    "libraries/psibase/common/src/codecAbort.cpp",
+]
+# In the tree's `psibase` and not in this one: each needs the compiled
+# code of an outside library (OpenSSL's, zlib's), and this build links
+# none. A service that calls into one of them is not linked: the linker
+# names what it did not find.
+left-out = [
+    "libraries/psibase/common/src/blockStore.cpp",
+    "libraries/psibase/common/src/crypto.cpp",
+    "libraries/psibase/common/src/package.cpp",
+    "libraries/psibase/common/src/zip.cpp",
+    "libraries/psibase/common/src/WebSocket.cpp",
+]
+
+# (`psibase-service-base`.)
+[[library]]
+name = "psibase-service-base"
+headers = true
+defines = ["COMPILING_SERVICE"]
+sources = [
+    "libraries/psibase/service/src/arguments.cpp",
+    "libraries/psibase/service/src/callInto.cpp",
+    "libraries/psibase/service/src/intrinsic.cpp",
+    "libraries/psibase/service/src/Service.cpp",
+    "libraries/psibase/service/src/Table.cpp",
+]
+
+# (`psibase-service-verbose-abort`.)
+[[library]]
+name = "psibase-service-verbose-abort"
+sources = ["libraries/psibase/service/src/verbose_abort_message.cpp"]
+
+# (`psibase-service-wasi-polyfill`.)
+[[library]]
+name = "psibase-service-wasi-polyfill"
+sources = [
+    "libraries/psibase/service/src/ossl.c",
+    "libraries/psibase/service/src/time.c",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_clock_time_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_environ_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_environ_sizes_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_fdstat_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_fdstat_set_flags.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_filestat_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_prestat_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_prestat_dir_name.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_close.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_read.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_readdir.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_seek.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_fd_write.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_path_filestat_get.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_path_open.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_proc_exit.cpp",
+    "libraries/psibase/service/src/wasi-polyfill/__wasi_random_get.cpp",
+]
+
+# The next two are a library OF THE TOOLCHAIN, changed: a copy of the file
+# `changes` names (in the toolchain's library folder), with the member
+# `without` taken out and the sources named here put in. With the member
+# left in, the linker takes the toolchain's and not the tree's: so a build
+# that does not find the member to take out must stop, and never go on
+# (gofractally/psibase#3483).
+
+# The C library with psibase's small allocator in the place of its own
+# (`c-simple-malloc`).
+[[library]]
+name = "c-simple-malloc"
+changes = "libc.a"
+without = "dlmalloc.o"
+sources = ["libraries/psibase/service/src/simple_malloc.cpp"]
+
+# The C++ runtime with psibase's message of an abort, which does not bring
+# the printf family (`c++abi-replacements`).
+[[library]]
+name = "c++abi-replacements"
+changes = "libc++abi.a"
+without = "abort_message.cpp.o"
+sources = ["libraries/psibase/service/src/abort_message.cpp"]

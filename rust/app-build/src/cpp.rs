@@ -30,10 +30,10 @@
 //!
 //! WHAT A PART IS BUILT WITH IS GIVEN, never looked for ([`Kit`]): the
 //! toolchain ([`toolchain`]) and psibase's service library
-//! ([`Library`]). WHERE THE LIBRARY COMES FROM IS NOT DECIDED
-//! (gofractally/psibase#3422, step 5): made ready by the tree's own
-//! build, or compiled by this one from its sources. Either way a part is
-//! given the same three things of it, so a part's commands do not change.
+//! ([`Library`]). THE LIBRARY IS COMPILED BY THIS BUILD from the sources
+//! a psibase source tree names ([`crate::kit`]): nothing of it is taken
+//! ready-made, and nothing that was compiled outside this build is
+//! linked but the toolchain's own libraries.
 //!
 //! Built so far: a service (the parts a deploy sets as code) that names
 //! no library. Any other C++ part is refused in words.
@@ -161,8 +161,15 @@ pub enum Linked {
 /// (`libraries/psibase/CMakeLists.txt`:
 /// `target_link_libraries(psibase-service-simple-malloc${suffix}
 /// INTERFACE ...)`, which is what `add_system_service` links auth-any
-/// with; `psibase-service-base` brings `psibase`, and `psibase` brings
-/// OpenSSL's `crypto` and `z`).
+/// with; `psibase-service-base` brings `psibase`). Each
+/// [`Linked::Library`] is a library of the kit (`crate::kit`).
+///
+/// NOT AS THE TREE HAS IT: there `psibase` brings OpenSSL's `crypto` and
+/// `z` besides, which are compiled outside the build. Here nothing
+/// compiled outside is linked, so neither is on the line, and the
+/// sources of `psibase` that call into them are not in the kit's
+/// library. A service that needs one of them is not linked: the linker
+/// names what it did not find.
 ///
 /// The order is part of it: `psibase-service-verbose-abort` stands
 /// before `c++`, which has a weak function of the same name, and of two
@@ -176,8 +183,6 @@ pub enum Linked {
 pub const LINKED: &[Linked] = &[
     Linked::Library("psibase-service-base"),
     Linked::Library("psibase"),
-    Linked::Library("crypto"),
-    Linked::Library("z"),
     Linked::Library("psibase-service-verbose-abort"),
     Linked::Toolchain("c++"),
     Linked::Library("c++abi-replacements"),
