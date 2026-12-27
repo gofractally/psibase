@@ -489,6 +489,57 @@ def signed_transaction_file():
         pushed_case("an empty proof before one of 64 bytes", with_two,
                     [b"", some_bytes("proof 2", 64)]),
     ]
+    # A claim alone, member by member and packed (H.2). In JSON `verifier` is the 32 bytes as
+    # 64 hex digits.
+    def claim_case(name, named, raw, note=None):
+        case = {"name": name, "verifier": hx(named), "rawData": hx(raw),
+                "packed": hx(claim(named, raw))}
+        if note:
+            case["note"] = note
+        return case
+
+    claim_cases = [
+        claim_case("a key's claim", verifier, KEY),
+        claim_case("no rawData", code_hash(b"another verifier"), b""),
+        claim_case("a hash whose first eight bytes are zero (made up): it names code as any "
+                   "other does", bytes(8) + bytes(range(0x09, 0x21)), b"\x01\x02"),
+        claim_case("32 zero bytes, which name no code", bytes(32), b"",
+                   "a producer without a key has this claim, with the empty proof; a "
+                   "transaction that holds it is refused by the node, not by the reader"),
+    ]
+
+    # BYTES OF THE FORM BEFORE THE WHOLE HASH ARE NO CLAIM (H.8, test 2). That form was 12 as
+    # a u32 (the size of a fixed part of 8 bytes and one offset), the 8 bytes, 12 again, then
+    # rawData. A reader refuses the transaction that holds one, at the size of the fixed part:
+    # 12 ends inside the 32 bytes.
+    def old_claim(raw):
+        return u32(12) + verifier[:8] + u32(12) + raw
+
+    def refused_case(name, claims, why):
+        packed = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000 * len(claims)),
+                             [credit], claims)
+        proofs = [some_bytes("proof %d" % (i + 1), 64) for i in range(len(claims))]
+        return {"name": name, "transaction": hx(packed), "proofs": [hx(p) for p in proofs],
+                "packed": hx(signed_transaction(packed, proofs)), "why": why}
+
+    # The third case is for a reader that does not read the size of the fixed part and takes
+    # the 32 bytes and the offset where a claim of 32 bytes has them: this claim of the old
+    # form has 36 there, and everything after its first four bytes is a claim of 32 bytes.
+    looks_whole = old_claim(bytes(range(0x40, 0x54)) + u32(36) + b"\x01\x02")
+    assert looks_whole[:4] == u32(12)
+    assert looks_whole[4:] == claim(looks_whole[4:36], b"\x01\x02")[4:]
+    refused = [
+        refused_case("one claim of the form before the whole hash", [old_claim(KEY)],
+                     "the claim's fixed part is 12: 8 bytes and one offset"),
+        refused_case("two claims, the second of the form before the whole hash",
+                     [claim(verifier, KEY), old_claim(KEY)],
+                     "the second claim's fixed part is 12"),
+        refused_case("a claim of the form before the whole hash whose bytes after the size "
+                     "are those of a claim of 32 bytes", [looks_whole],
+                     "the claim's fixed part is 12. A reader that skips that number finds 32 "
+                     "bytes, then 36 where the offset of rawData would be, then two bytes: it "
+                     "takes what is refused"),
+    ]
     named = []
     for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
         for index in (0, 1, 2, 3, 127, 128, 129, 130, 255):
@@ -510,7 +561,16 @@ def signed_transaction_file():
                  "code that checks the claim, 36 again (where rawData begins), then rawData to "
                  "the end of the claim",
                  "a claim whose fixed part is 12, the form before the whole hash, is REFUSED "
-                 "where a transaction is read: it is never read as a shorter claim",
+                 "where a transaction is read: it is never read as a shorter claim. `refused` "
+                 "has the cases: `transaction` is refused where it is read as a transaction; "
+                 "`packed` is the record that is pushed around it, with a proof for each "
+                 "claim, and the transaction in it is refused the same way wherever it is "
+                 "read. `why` is for a person and is not compared",
+                 "`claim` is a claim alone, member by member and `packed`. In JSON `verifier` "
+                 "is the 32 bytes as 64 hex digits and `rawData` is hex (lower case here, as "
+                 "every byte of this file is; a node may write upper case: compare the bytes "
+                 "and not the text). 32 zero bytes name no code; no other 32 bytes are "
+                 "special, and no part of them is read by itself",
                  "every size and every offset is a u32, least significant byte first. A record "
                  "begins with the size of its fixed part, and an offset in that part counts "
                  "from the START OF THE FIXED PART, which is the byte after the size: so what "
@@ -527,8 +587,10 @@ def signed_transaction_file():
                        "packed": hx(login_data(host, nonce))}
                       for host, nonce in (("psibase.io", 0x01020304), ("psibase.io", 0),
                                           ("", 7), ("m\u00fcnchen.example", 0xFFFFFFFF))],
+        "claim": claim_cases,
         "transactions": tx,
         "signedTransaction": pushed,
+        "refused": refused,
         "namedBlock": named,
     }
 

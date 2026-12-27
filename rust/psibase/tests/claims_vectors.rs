@@ -404,6 +404,117 @@ fn a_pushed_transaction_packs_to_the_bytes_the_vectors_say() {
     assert!(empty_proofs >= 2);
 }
 
+/// A claim is 36 as a u32 (the size of its fixed part: the 32 bytes and
+/// one offset), the 32 bytes of the hash of the code that checks it, 36
+/// again (where rawData begins), then rawData
+/// (doc/consensus/claims-build.md, H.2). The cases are the file's
+/// (`claim`); the form is written out here from the rule, so that the
+/// file is held to it as the library is.
+#[test]
+fn a_claim_packs_its_32_bytes() {
+    use psibase::Claim;
+    let file = vectors("signed-transaction.json");
+    let (mut no_code, mut begins_with_zero, mut no_data) = (0, 0, 0);
+    for case in cases(&file, "claim") {
+        let name = case["name"].as_str().unwrap();
+        let verifier = hash(&case["verifier"]);
+        let raw = hex(&case["rawData"]);
+        let packed = hex(&case["packed"]);
+        let size = 36u32.to_le_bytes();
+        assert_eq!(
+            packed,
+            [&size[..], &verifier[..], &size[..], &raw[..]].concat(),
+            "{name}: the file's bytes are not the form of the rule"
+        );
+        let claim = psio::from_pssz::<Claim>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: the claim's bytes are refused: {e}"));
+        assert_eq!(psio::to_pssz(&claim), packed, "{name}: packed back");
+        // Member by member, under the names JSON has: the 32 bytes as 64
+        // hex digits, rawData as hex. The file writes its digits in lower
+        // case; the bytes are compared, whatever case the library writes.
+        let members = serde_json::json!({
+            "verifier": case["verifier"],
+            "rawData": case["rawData"],
+        });
+        let written = serde_json::to_value(&claim).unwrap();
+        let written = written
+            .as_object()
+            .unwrap_or_else(|| panic!("{name}: in JSON it is {written}"));
+        assert_eq!(written.len(), 2, "{name}: in JSON it has {written:?}");
+        for member in ["verifier", "rawData"] {
+            let digits = written[member]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: `{member}` is {}", written[member]));
+            assert_eq!(
+                digits.to_ascii_lowercase(),
+                case[member].as_str().unwrap(),
+                "{name}: `{member}` in JSON"
+            );
+        }
+        let read: Claim =
+            serde_json::from_value(members).unwrap_or_else(|e| panic!("{name}: from JSON: {e}"));
+        assert_eq!(read, claim, "{name}: from JSON");
+        assert_eq!(psio::to_pssz(&read), packed, "{name}: from JSON, packed");
+        no_code += usize::from(verifier == [0u8; 32]);
+        begins_with_zero += usize::from(verifier[..8] == [0u8; 8] && verifier != [0u8; 32]);
+        no_data += usize::from(raw.is_empty());
+    }
+    assert!(
+        no_code == 1 && begins_with_zero >= 1 && no_data >= 2,
+        "the cases lack 32 zero bytes, a hash that begins with 8, or an empty rawData"
+    );
+}
+
+/// BYTES OF THE FORM BEFORE THE WHOLE HASH ARE NO CLAIM
+/// (doc/consensus/claims-build.md, H.8, test 2). A claim was 12 as a u32,
+/// 8 bytes, 12 again, rawData. The reader a node reads a transaction with
+/// refuses a transaction that holds one, at the size of the claim's fixed
+/// part, which ends inside the 32 bytes; it never reads a shorter claim.
+/// The cases are the file's (`refused`): such a claim alone, after a claim
+/// of 32 bytes, and one whose bytes after the size are those of a claim of
+/// 32 bytes.
+#[test]
+fn a_claim_of_the_form_before_the_whole_hash_is_refused() {
+    use psibase::SignedTransaction;
+    const REFUSAL: &str = "pssz: header cuts a known field";
+    let file = vectors("signed-transaction.json");
+    let refused = cases(&file, "refused");
+    assert!(refused.len() >= 3, "{} cases", refused.len());
+    for case in refused {
+        let name = case["name"].as_str().unwrap();
+        let transaction = hex(&case["transaction"]);
+        match psio::from_pssz::<Transaction>(&transaction) {
+            Ok(read) => panic!(
+                "{name}: read as a transaction of {} claim(s)",
+                read.claims.len()
+            ),
+            Err(e) => assert_eq!(e.to_string(), REFUSAL, "{name}"),
+        }
+        assert!(
+            psio::validate_pssz::<Transaction>(&transaction).is_err(),
+            "{name}: the transaction is held valid"
+        );
+        // The record that is pushed around it holds those bytes, and the
+        // transaction in it is refused the same way wherever it is read
+        let packed = hex(&case["packed"]);
+        assert!(
+            packed
+                .windows(transaction.len())
+                .any(|part| part == &transaction[..]),
+            "{name}: `packed` does not hold `transaction`"
+        );
+        let inner = psio::from_pssz::<SignedTransaction>(&packed)
+            .and_then(|pushed| psio::from_pssz::<Transaction>(pushed.transaction.bytes()));
+        match inner {
+            Ok(read) => panic!(
+                "{name}: the pushed record's transaction is read, with {} claim(s)",
+                read.claims.len()
+            ),
+            Err(e) => assert_eq!(e.to_string(), REFUSAL, "{name}: the pushed record"),
+        }
+    }
+}
+
 #[test]
 fn what_a_key_signs_is_as_the_vectors_say() {
     let file = vectors("signed-transaction.json");
