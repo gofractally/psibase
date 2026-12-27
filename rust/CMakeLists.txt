@@ -1293,8 +1293,25 @@ foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
     )
 endforeach()
 set_tests_properties(rust-node-ui-events-test_first_subscriber_reads_again_once PROPERTIES WILL_FAIL TRUE)
+# A socket's sign-in ends when its token ends (gofractally/psibase#3381):
+# the cases of that file that end a token while its socket is open (given
+# up from elsewhere, the account's key replaced, expired, a renewed token),
+# and the three that hold what a socket whose token has ended is told at
+# its next message. An entry of their own: seven more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-sign-in-ends
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1100
+            TestUiEvents.test_log_out_elsewhere_closes_the_tokens_sockets_and_no_event_follows
+            TestUiEvents.test_replaced_key_closes_the_accounts_sockets_and_no_event_follows
+            TestUiEvents.test_a_close_speaks_of_the_token_the_socket_was_last_given
+            TestUiEvents.test_expired_token_ends_its_socket_at_the_next_delivery
+            TestUiEvents.test_query_on_a_socket_whose_token_has_ended_closes_it
+            TestUiEvents.test_subscribe_on_a_socket_whose_token_has_ended_closes_it
+            TestUiEvents.test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts
+)
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once
+    rust-node-ui-events-sign-in-ends
     PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE

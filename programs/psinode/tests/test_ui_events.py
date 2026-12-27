@@ -213,6 +213,19 @@ class Listener:
             return True
         raise AssertionError('unexpected message: %r' % (parse(message),))
 
+async def closing(websocket, seconds=10):
+    '''How a socket that is sent nothing more by the test ends, and the kinds
+    of the messages that came first: ((code, reason), [kind]). 'not closed'
+    in place of the pair where it is still open after `seconds`.'''
+    before = []
+    try:
+        while True:
+            before.append((await asyncio.wait_for(websocket.recv(), seconds))[0])
+    except websockets.exceptions.ConnectionClosed as e:
+        return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+    except asyncio.TimeoutError:
+        return 'not closed', before
+
 class TestUiEvents(unittest.TestCase):
     @testutil.psinode_test
     async def test_block_time_before_the_block_ends(self, cluster):
@@ -1258,6 +1271,12 @@ class TestUiEvents(unittest.TestCase):
         #
         # Before this: the query was answered, read as nobody, and the
         # socket stayed open.
+        #
+        # The look at a query is what ends a socket that holds NO filter
+        # (here alice's: it said who it is and asked nothing). One that
+        # holds a filter does not wait for its next query: it is closed
+        # when its token ends (gofractally/psibase#3381; here bob's, whose
+        # token is given up, and the cases below).
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
@@ -1304,16 +1323,14 @@ class TestUiEvents(unittest.TestCase):
         bob_kept = transact.login('bob')
 
         async with connect() as ws_moved, connect() as ws_given_up, \
-                   connect() as ws_good, connect() as ws_listening:
+                   connect() as ws_good, connect() as ws_asked:
             # While each token is a session, a query on its socket is answered
-            for ws, token in ((ws_moved, alice_token), (ws_given_up, bob_given_up),
+            for ws, token in ((ws_asked, alice_token), (ws_given_up, bob_given_up),
                               (ws_good, bob_kept)):
                 await ws.send(request(token=token))
                 await answered(ws, 1)
-            # One more of alice's, which subscribes and then sends nothing
-            listening = Listener(ws_listening)
-            await listening.sign_in(alice_token)
-            await listening.subscribe([{'service': EMITTER}])
+            # One more of alice's, which says who it is and asks nothing yet
+            await ws_moved.send(request(token=alice_token))
 
             # alice's owner key gives her account another active key, and bob
             # gives one of his two tokens up
@@ -1331,10 +1348,13 @@ class TestUiEvents(unittest.TestCase):
 
             # A query on a socket whose token has ended: the socket is
             # closed and told why, and no answer is given first
-            for ws in (ws_moved, ws_given_up):
-                ended, before = await asked(ws, 2)
-                self.assertEqual(ended, INVALID_TOKEN)
-                self.assertNotIn(RESULT, before)
+            ended, before = await asked(ws_moved, 2)
+            self.assertEqual(ended, INVALID_TOKEN)
+            self.assertNotIn(RESULT, before)
+            # The socket whose token was given up held a filter (its
+            # query's): it was closed when the token was given up, and is
+            # not asked first
+            self.assertEqual(await closing(ws_given_up), (INVALID_TOKEN, []))
             # A query on the socket whose token is still a session is answered
             await answered(ws_good, 2)
             # ... and so is alice's, once she has signed in again under her
@@ -1342,15 +1362,6 @@ class TestUiEvents(unittest.TestCase):
             async with connect() as ws_again:
                 await ws_again.send(request(token=transact.login('alice', keys=[second])))
                 await answered(ws_again, 1)
-
-            # WHAT THIS DOES NOT CHANGE (gofractally/psibase#3381). A socket
-            # that subscribed while its token was a session and sends nothing
-            # afterwards is not looked at again: it stays open, and what is
-            # for alice alone still reaches it. That issue is where this
-            # last step is to be turned round.
-            await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
-                                    {'bit': 0, 'audience': ['alice'], 'text': 'still told'})
-            self.assertEqual([t[0] for t in await listening.texts(1)], ['still told'])
 
     @testutil.psinode_test
     async def test_subscribe_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
@@ -1371,6 +1382,10 @@ class TestUiEvents(unittest.TestCase):
         # asks a query (the subscribe is applied: `subscribed` comes and the
         # socket stays open, reading as alice), or if it is looked at for a
         # message that only unsubscribes (that socket is closed instead).
+        #
+        # alice's sockets hold NO filter when her keys change: one that
+        # holds a filter is closed then and sends no next message
+        # (gofractally/psibase#3381, the cases below).
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
@@ -1408,18 +1423,13 @@ class TestUiEvents(unittest.TestCase):
 
         async with connect() as ws_more, connect() as ws_both, \
                    connect() as ws_less, connect() as ws_good:
-            # Three sockets of alice's and one of bob's, each subscribed to
-            # the emitter while its token is a session; one of alice's to
-            # another service as well
-            listeners = []
-            for ws, token in ((ws_more, alice_token), (ws_both, alice_token),
-                              (ws_less, alice_token), (ws_good, transact.login('bob'))):
-                listener = Listener(ws)
-                await listener.sign_in(token)
-                await listener.subscribe([{'service': EMITTER}])
-                listeners.append(listener)
-            less, good = listeners[2:]
-            await less.subscribe([{'service': SERVICE}])
+            # Three sockets of alice's, which say who they are and ask
+            # nothing yet, and one of bob's, subscribed to the emitter
+            for ws in (ws_more, ws_both, ws_less):
+                await ws.send(request(token=alice_token))
+            less, good = Listener(ws_less), Listener(ws_good)
+            await good.sign_in(transact.login('bob'))
+            await good.subscribe([{'service': EMITTER}])
 
             # alice's owner key gives her account another active key
             await asyncio.to_thread(
@@ -1439,13 +1449,10 @@ class TestUiEvents(unittest.TestCase):
                                              subscribe=filters([{'service': SERVICE}]))),
                 (INVALID_TOKEN, []))
 
-            # An unsubscribe alone is applied: the socket is told from which
-            # block what it is still subscribed to is in effect, and an
-            # event of the emitter no longer reaches it (it reaches bob's
-            # socket, which is subscribed still)
+            # An unsubscribe alone gets no look: the socket stays open (a
+            # block later, by an event that reaches bob's socket, nothing
+            # was said on it and it was not closed)
             await ws_less.send(request(unsubscribe=[emitter]))
-            kind, _, _ = parse(await asyncio.wait_for(ws_less.recv(), 10))
-            self.assertEqual(kind, SUBSCRIBED)
             await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
                                     {'bit': 0, 'audience': ['alice', 'bob'], 'text': 'not wanted'})
             self.assertEqual([t[0] for t in await good.texts(1)], ['not wanted'])
@@ -1642,18 +1649,18 @@ class TestUiEvents(unittest.TestCase):
         # this node's signed, closes the socket with 4401 "invalid_token",
         # and nothing is said first. And a socket signed in with a guest's
         # token that was a session and no longer is, is closed in the same
-        # way at its next query.
+        # way when the token is given up (gofractally/psibase#3381).
         #
         # The guest's tokens are written here, under the node's own key, in
         # the form r-transact writes them (the first step holds that the
         # node takes one). The token that ENDS while its socket is open is
         # given up by its holder (`POST /logout`). An expiry while the
-        # socket is open is not played: a token expires by the node's
-        # clock, in whole seconds, and a test would have to wait for it.
-        # The look at a query is the same call whatever ended the token.
+        # socket is open is played for an account's token
+        # (test_expired_token_ends_its_socket_at_the_next_delivery).
         #
-        # It fails where a guest's token is taken without being looked at,
-        # at the `token` message or at a query.
+        # It fails where a guest's token is taken without being looked at
+        # at the `token` message, and where giving a guest's token up
+        # leaves its socket open.
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
@@ -1710,16 +1717,195 @@ class TestUiEvents(unittest.TestCase):
                         await ended(ws, request(token=token, subscribe=subscribe)),
                         (INVALID_TOKEN, []))
 
-            # The guest gives one token up. The next query on its socket
-            # closes the socket and is not answered first
+            # The guest gives one token up. Its socket is closed and told
+            # why: it is not asked first, and nothing is said on it before
             with a.post('/logout', 'transact',
                         headers={'Authorization': 'Bearer ' + given_up}) as reply:
                 reply.raise_for_status()
-            closed, before = await ended(ws_given_up, head_query(2))
-            self.assertEqual(closed, INVALID_TOKEN)
-            self.assertNotIn(RESULT, before)
+            self.assertEqual(await closing(ws_given_up), (INVALID_TOKEN, []))
             # The other guest's token is what it was
             await answered(ws_good, 2)
+
+    # A SOCKET'S SIGN-IN ENDS WHEN ITS TOKEN ENDS (gofractally/psibase#3381).
+    # A socket that holds a filter was sent that filter's events for as
+    # long as it stayed open, whatever became of the token it was made
+    # under: only its own next subscribe or query had the token looked at.
+    # The node now closes it, 4401 "invalid_token", when the token it is
+    # held to ends: given up from elsewhere, the account's keys replaced,
+    # or expired. Each of the four cases below ends a token in one way and
+    # then has bob's account emit an event for alice and bob: the socket
+    # whose token ended is closed and was sent nothing first, and bob's
+    # socket, and a socket of alice's whose token has not ended, are sent
+    # the event.
+    def sign_in_enders(self, t):
+        '''What the four cases do with, on the node of `socket_owners`.'''
+        transact = Transact(t.a)
+        def socket():
+            return open_socket(t.a, t.url, {})
+        def log_out(token):
+            # From elsewhere: a request of its own, not the socket's
+            with t.a.post('/logout', 'transact', headers=t.bearer(token)) as reply:
+                reply.raise_for_status()
+        async def tell(text):
+            await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
+                                    {'bit': 0, 'audience': ['alice', 'bob'], 'text': text})
+        async def told(listener):
+            return [text for text, _, _ in await listener.texts(1)]
+        return types.SimpleNamespace(transact=transact, socket=socket, log_out=log_out,
+                                     tell=tell, told=told)
+
+    @testutil.psinode_test
+    async def test_log_out_elsewhere_closes_the_tokens_sockets_and_no_event_follows(self, cluster):
+        # alice is signed in twice (two tokens). Two sockets are held to
+        # the first token: one subscribed, one whose filter a query made.
+        # A third is held to her second token. The first token is given up
+        # by a request of its own (`POST /logout`), as another tab or
+        # another device does it.
+        #
+        # Fails where giving a token up leaves a socket held to it open
+        # (it is sent the event: 'not closed', and one message came), and
+        # where it closes more than that token's sockets (her other
+        # socket, or bob's, is sent nothing: that read runs out of time).
+        t = self.socket_owners(cluster)
+        e = self.sign_in_enders(t)
+        f = self.feed_readers(t)
+        second = e.transact.login('alice')
+        self.assertNotEqual(second, t.alice)
+        async with e.socket() as ws_alice, e.socket() as ws_asked, \
+                   e.socket() as ws_second, e.socket() as ws_bob:
+            await t.listen(ws_alice, t.alice)
+            await f.ask(ws_asked, 7, EMITTER, token=t.alice)
+            other = await t.listen(ws_second, second)
+            bob = await t.listen(ws_bob, t.bob)
+
+            e.log_out(t.alice)
+            await e.tell('after')
+            self.assertEqual(await e.told(bob), ['after'])
+            self.assertEqual(await closing(ws_alice), (INVALID_TOKEN, []))
+            self.assertEqual(await closing(ws_asked), (INVALID_TOKEN, []))
+            self.assertEqual(await e.told(other), ['after'])
+
+    @testutil.psinode_test
+    async def test_replaced_key_closes_the_accounts_sockets_and_no_event_follows(self, cluster):
+        # alice's account has a key and she signs in under it. Two sockets
+        # are held to that token: one subscribed, one whose filter a query
+        # made. Her owner key gives the account another active key: the
+        # number her sign-ins are held to moves, and every token made
+        # under the old one ends (gofractally/psibase#2817). She signs in
+        # again under the new key, on a socket of its own.
+        #
+        # Fails where the sockets bound before the key was replaced stay
+        # open ('not closed', and the event came), and where the socket
+        # bound AFTER it is closed with them (it is held to the number as
+        # it is now: its read of the event fails on a closed socket).
+        t = self.socket_owners(cluster)
+        e = self.sign_in_enders(t)
+        f = self.feed_readers(t)
+        a = t.a
+        first, second = PrivateKey(), PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        token = e.transact.login('alice', keys=[first])
+        async with e.socket() as ws_alice, e.socket() as ws_asked, e.socket() as ws_bob, \
+                   e.socket() as ws_again:
+            await t.listen(ws_alice, token)
+            await f.ask(ws_asked, 7, EMITTER, token=token)
+            bob = await t.listen(ws_bob, t.bob)
+
+            await asyncio.to_thread(
+                a.push_action, 'alice', 'auth-sig', 'setActive',
+                {'active': {'key': second.spki_der(), 'seq': 0, 'verifier': None}}, keys=[first])
+            a.wait(new_block())
+            again = await t.listen(ws_again, e.transact.login('alice', keys=[second]))
+
+            await e.tell('after')
+            self.assertEqual(await e.told(bob), ['after'])
+            self.assertEqual(await closing(ws_alice), (INVALID_TOKEN, []))
+            self.assertEqual(await closing(ws_asked), (INVALID_TOKEN, []))
+            self.assertEqual(await e.told(again), ['after'])
+
+    @testutil.psinode_test
+    async def test_a_close_speaks_of_the_token_the_socket_was_last_given(self, cluster):
+        # A socket is held to ONE token: the one of its first `token`
+        # message, then of each later one the node took. A client renews
+        # its token on the living connection by sending the new one alone
+        # (the same account: nothing is dropped). From then on the socket
+        # is held to the renewed token, and a close with 4401 speaks of
+        # that one. A token the node refuses leaves the socket's own in
+        # place (here one that has expired, with a query: answered 401).
+        #
+        # So: the FIRST token is given up, and the socket stays open and is
+        # sent what is for alice. Then the RENEWED token is given up, and
+        # the socket is closed.
+        #
+        # Fails where the socket is held to the token it was first given
+        # (it is closed when that one is given up: the read of 'kept'
+        # fails on a closed socket), and where it is held to none after
+        # the renewal ('not closed', and the event came).
+        t = self.socket_owners(cluster)
+        e = self.sign_in_enders(t)
+        emitter = account_to_number(EMITTER)
+        renewed = e.transact.login('alice')
+        self.assertNotEqual(renewed, t.alice)
+        stale = token_like(renewed, token_key(t.a), exp=int(time.time()) - 600, jti='stale')
+        async with e.socket() as ws, e.socket() as ws_bob:
+            alice = await t.listen(ws, t.alice)
+            bob = await t.listen(ws_bob, t.bob)
+            await alice.sign_in(renewed)
+            await ws.send(request(token=stale, query=Query(
+                9, emitter, target='/common/tapos/head', method='GET')))
+            # (a node may first say `subscribed` again, for the renewed token)
+            message = await asyncio.wait_for(ws.recv(), 15)
+            while message[0] == SUBSCRIBED:
+                message = await asyncio.wait_for(ws.recv(), 15)
+            kind, _, sub, _, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, sub, status), (RESULT, 9, 401))
+
+            e.log_out(t.alice)
+            await e.tell('kept')
+            self.assertEqual(await e.told(bob), ['kept'])
+            self.assertEqual(await e.told(alice), ['kept'])
+
+            e.log_out(renewed)
+            await e.tell('after')
+            self.assertEqual(await e.told(bob), ['after'])
+            self.assertEqual(await closing(ws), (INVALID_TOKEN, []))
+
+    @testutil.psinode_test
+    async def test_expired_token_ends_its_socket_at_the_next_delivery(self, cluster):
+        # A token says when it expires, so the node knows the bound when
+        # the socket is bound and needs no look to hold it: the socket is
+        # closed when the node next has something to send it, past the
+        # bound. Nothing closes it on a timer: past the bound and with
+        # nothing to be sent, it is open still.
+        #
+        # The token is one of alice's, written here under the node's own
+        # key with a few seconds to live (the node gives none out that
+        # short); the case waits those seconds out, by the clock.
+        #
+        # Fails where a socket whose token has expired is sent the event
+        # ('not closed', and one message came), where it is closed before
+        # anything is to be sent (the quiet second fails on a closed
+        # socket), and where expiry closes a socket whose token has time
+        # left (that read runs out of time).
+        t = self.socket_owners(cluster)
+        e = self.sign_in_enders(t)
+        expires = int(time.time()) + 6
+        short = token_like(t.alice, token_key(t.a), exp=expires, jti='short')
+        async with e.socket() as ws_short, e.socket() as ws_long, e.socket() as ws_bob:
+            brief = await t.listen(ws_short, short)
+            # (it was a session when the socket was bound)
+            self.assertLess(time.time(), expires)
+            lasting = await t.listen(ws_long, t.alice)
+            bob = await t.listen(ws_bob, t.bob)
+
+            await asyncio.sleep(max(0, expires + 2 - time.time()))
+            await brief.quiet(1)
+
+            await e.tell('late')
+            self.assertEqual(await e.told(bob), ['late'])
+            self.assertEqual(await closing(ws_short), (INVALID_TOKEN, []))
+            self.assertEqual(await e.told(lasting), ['late'])
 
     # WHAT A SOCKET KEEPS WHERE WHO IT IS CHANGES (gofractally/psibase#2817).
     # A filter reads as the account the socket was when the filter was made,
