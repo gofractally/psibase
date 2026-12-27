@@ -225,7 +225,7 @@ const openAs = async (name) => {
         const guest = page.locator('[data-sidebar="footer"] button', { hasText: "Guest" });
         if (!pressed && !asked && hostOf() === `explorer.${root}` && (await guest.isVisible().catch(() => false))) {
             await guest.click();
-            const signIn = page.getByRole("menuitem", { name: "Sign in or create an account" });
+            const signIn = page.getByRole("menuitem", { name: "Sign in" });
             if (await signIn.isVisible({ timeout: 3000 }).catch(() => false)) {
                 await signIn.click();
                 pressed = true;
