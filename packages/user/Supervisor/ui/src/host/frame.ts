@@ -166,6 +166,7 @@ export type Legacy = {
 };
 
 type Page = {
+    devices?: { close(): void };
     key: string;
     channel: Channel;
     /**
@@ -238,7 +239,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * nothing but a worker the browser ends later; one said for a document that is kept ends a worker under it.
      */
     let leftOnce = false;
-    window.addEventListener("pagehide", () => void (leftOnce = true));
+    let hidden = false;
+    window.addEventListener("pagehide", () => {
+        leftOnce = true;
+        hidden = true;
+        for (const page of pages.values()) page.devices?.close();
+    });
+    window.addEventListener("pageshow", () => {
+        if (!hidden) return;
+        hidden = false;
+        for (const page of pages.values()) devices(page);
+    });
     /** THE ROLE IN USE, as the dock said it on its own channel (`roles-use`); none: undefined. (./acting.ts) */
     let acting: Acting | undefined;
 
@@ -538,6 +549,60 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     // (The device's record is read beside a readable sealed one only to say, once, that they differ: ./entered-as.ts. Nothing is repaired.)
     const entered = enteredAs(accountFor, (line) => console.debug(`client host: ${line}`));
 
+    // Only Home's own, trusted channel owns the account's device session.
+    // A carried app or an acting-as role cannot subscribe or select an account.
+    const devices = (page: Page) => {
+        page.devices?.close();
+        delete page.devices;
+        const user = page.user;
+        const seal = legacy.seal;
+        if (
+            hidden ||
+            page.closed ||
+            !user ||
+            !seal ||
+            acting ||
+            page.sessionApp !== DOCK_APP ||
+            page.channel.app !== DOCK_APP ||
+            page.channel.shell !== undefined ||
+            page.channel.terminal ||
+            page.key !== page.origin + " dock"
+        )
+            return;
+        let active = true;
+        let stop: (() => void) | undefined;
+        page.devices = {
+            close() {
+                if (!active) return;
+                active = false;
+                delete page.devices;
+                stop?.();
+            },
+        };
+        const send = (phase: import("./device-link").DeviceStatus["phase"], peers = 0) => {
+            if (active && !page.closed && page.user === user) page.channel.send({ kind: "device-sync", user, phase, peers });
+        };
+        void Promise.all([chainIdPromise, import("./device-home")])
+            .then(([chain, { homeDevices }]) => {
+                if (!active || page.closed || page.user !== user || !chain) return;
+                stop = homeDevices({
+                    chain,
+                    user,
+                    seal,
+                    report: (state) => send(state.phase, state.peers),
+                    async ticket() {
+                        const whose = ticketWhose(page.sessionApp, page.channel, user, { as: user }, (to, path) =>
+                            siblingUrl(null, to, path),
+                        );
+                        if (!whose.ok || !active) throw Error("not Home");
+                        const ticket = await askTicket(whose.ticket, await tokenOf(page.origin, user)());
+                        if (!ticket || !active) throw Error("no ticket");
+                        return { ticket, socket: whose.socket };
+                    },
+                }).close;
+            })
+            .catch(() => send("error"));
+    };
     // The token is read only if the host asks for it.
     const enter = async (page: Page, user?: string) => {
         const as = user ?? (await who(page));
@@ -555,6 +620,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (told) page.told = told;
         else delete page.told;
         host.attach(page.channel);
+        devices(page);
         if (as && page.channel.shell === undefined) legacy.learn?.(as, tokenOf(page.origin, as));
     };
     const couldNotStart = (page: Page) => (e: unknown) =>
@@ -667,6 +733,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (!page || page.window !== from) return;
         if (request.action === "close") {
             page.closed = true;
+            page.devices?.close();
             pages.delete(key);
             entering.delete(key);
             asks.closed(key);
@@ -829,7 +896,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 }
             }
             // (Refused: no role is in use here, whatever was before.)
+            const changedRole = !!acting !== !!next;
             acting = next;
+            if (changedRole) for (const open of pages.values()) devices(open);
             await Promise.all([...pages.values()].filter((p) => p !== page && !p.closed).map((p) => (p.changing = p.changing.then(() => changed(p)).catch(() => undefined))));
             if (page.closed || page.user !== user) return;
             if (why) return post({ kind: "roles", id: request.id, ok: false, code: why.code, message: why.message });
@@ -1136,6 +1205,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (The account in front changed: the page is on no host until it is entered as the new one, and the host of
         // the account before ends if this was its last page.)
         hosts.leave(page);
+        page.devices?.close();
         page.host = undefined;
         page.user = undefined;
         page.channel.send({

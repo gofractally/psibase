@@ -11,6 +11,7 @@
 //                        shared account
 //   #account-menu-long   a person with four more accounts on this device and nine shared accounts
 import { FUEL_APP, INVITE_APP, PROFILE_APP, WALLET_APP } from "./asks";
+import { deviceLine } from "./device-status";
 import { accountWays } from "./desk";
 import { dummy } from "./hooks-dummy";
 import { roleRowLabel, roleRowWords, rolesDrawn, rowsListed } from "./roles-core";
@@ -71,6 +72,7 @@ export const accountMenuState = (hash: string, el: El, mark: Mark): void => {
         "section",
         { id: "panel-me", class: "panel open", "aria-label": "Your account" },
         el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
+        deviceLine({ user: who, phase: "synced", peers: 1 }),
         el("div", { class: "rule" }),
         el(
             "button",
@@ -78,7 +80,7 @@ export const accountMenuState = (hash: string, el: El, mark: Mark): void => {
             el("div", { class: "line" }, el("span", {}, "Fuel ", el("span", { class: "dim", id: "fuel-percent" }, `${percent}%`)), el("span", { class: "dim" }, "Get resources ›")),
             el("span", { class: "fuel", title: `Fuel: ${percent}%` }, filled),
         ),
-        el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, held ? `${held.amount} ${held.label}` : " "), el("span", { class: "grow" }), el("span", { class: "dim" }, "Wallet ›")),
+        el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, held ? `${held.amount} ${held.label}` : " "), el("span", { class: "grow" }), el("span", { class: "dim" }, "Tokens ›")),
         el("div", { class: "rule" }),
         ...(long ? [el("div", { class: "head" }, el("span", {}, "Switch account")), ...OTHERS.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name)))] : []),
         ...accountWays(true, makeAccountWays()).map((row) =>

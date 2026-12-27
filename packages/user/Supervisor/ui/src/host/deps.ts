@@ -10,9 +10,11 @@ import { socketCodec } from "./codec";
 import { door } from "./door";
 import { failure } from "./events";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
-import type { HostDeps, SubmitRequest, Submitted } from "./host";
+import type { ClientHost, HostDeps, SubmitRequest, Submitted } from "./host";
 import { OWN_NAMES, createPql } from "./pql";
 import { QUERY_WORDS_SHOWN, refusedQuery } from "./refused-query";
+import { sharedTables, validateSharedRow } from "./device-policy";
+import { createSharedTables } from "./shared-sync";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbOutside, memoryOutside } from "./outside-store";
@@ -89,8 +91,20 @@ const checkersNotRead = (e: unknown): string => {
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, chain } = env;
     let tables;
+    let shared: HostDeps["shared"];
     try {
-        tables = createTableStore(env.told ?? user, indexedDbBackend(chain, env.told ?? user));
+        const backend = indexedDbBackend(chain, env.told ?? user);
+        if (user && env.told === undefined && chain) {
+            let refresh: ClientHost["sharedChanged"] | undefined;
+            const replica = createSharedTables({
+                chain, user, backend, shared: sharedTables, validate: validateSharedRow,
+                changed: (...args) => {
+                    void refresh?.(...args).catch(() => env.log("could not refresh shared rows"));
+                },
+            });
+            tables = replica.tables;
+            shared = { listen(fn) { refresh = fn; }, close() { refresh = undefined; replica.close(); } };
+        } else tables = createTableStore(env.told ?? user, backend);
     } catch {
         tables = createTableStore(env.told ?? user, memoryBackend());
     }
@@ -239,7 +253,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             accountNumber,
             connect: () => new WebSocket(env.sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
         },
-        tables,
+        tables, shared,
         subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
         // (No IndexedDB: no host is on the list in this context, and none is contacted.)
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),

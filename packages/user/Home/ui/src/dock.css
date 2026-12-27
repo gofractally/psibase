@@ -483,3 +483,15 @@ body[data-width="narrow"] #carried .press { min-height: 44px; }
 #settings .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 0 0 4px -6px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
 #settings .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 body[data-width="narrow"] #settings .st-main { padding: 8px 16px 40px; }
+
+/* Account menu only. The key warning on the bar always keeps priority. */
+.device-sync { --sync-light: var(--dim); }
+.device-sync[data-phase="synced"] { --sync-light: var(--ok); }
+.device-sync[data-phase="syncing"], .device-sync[data-phase="connecting"] { --sync-light: var(--acc); }
+.device-sync[data-phase="error"], .device-sync[data-phase="locked"] { --sync-light: var(--warn); }
+.device-sync .sync-light { flex: none; width: 8px; height: 8px; margin: 0 12px; border-radius: 50%; background: var(--sync-light); box-shadow: 0 0 0 4px color-mix(in srgb, var(--sync-light) 15%, transparent); }
+.device-sync small { white-space: normal; }
+@media (prefers-reduced-motion: no-preference) {
+    .device-sync[data-phase="syncing"] .sync-light { animation: device-sync 1.4s ease-in-out infinite alternate; }
+    @keyframes device-sync { to { opacity: .45; } }
+}

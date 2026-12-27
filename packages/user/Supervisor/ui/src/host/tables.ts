@@ -62,6 +62,12 @@ export interface TableStore {
     apply(app: string, writes: Write[]): Promise<boolean>;
 }
 
+// Reserved host metadata must also be inaccessible from a host with replication disabled.
+export const clientTable = (name: string) => {
+    if (name.includes("\0")) throw new Error("reserved host table");
+    return name;
+};
+
 const MAX_PAGE = 100;
 
 const pageBounds = (page: Page) => {
@@ -71,7 +77,7 @@ const pageBounds = (page: Page) => {
     if (!Number.isInteger(size) || size < 0) throw new Error("invalid page size");
     const cursor = (c: string | null) => {
         if (!c) return undefined;
-        if (c.length % 2 !== 0 || !/^[0-9a-f]*$/.test(c)) throw new Error("not a cursor");
+        if (c.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(c)) throw new Error("not a cursor");
         return c;
     };
     const after = cursor(page.after);
@@ -125,15 +131,16 @@ export const createTableStore = (
     user: string,
     backend: TableSource,
     lock: Locker = webLocks,
+    scope: "client" | "host" = "client",
 ) => {
     const bound = new Map<string, TableBackend>();
     const of = (app: string, table: string) => bound.get(`${app}/${table}`) ?? backend(app, table);
     const store: TableStore & { bind(app: string, table: string, adapter: TableBackend): void } = {
         /** `app`'s `table` is kept by `adapter` from now on. */
-        bind: (app, table, adapter) => void bound.set(`${app}/${table}`, adapter),
-        get: (app, table, key) => of(app, table).get(key),
+        bind: (app, table, adapter) => void bound.set(`${app}/${clientTable(table)}`, adapter),
+        get: async (app, table, key) => of(app, scope === "host" ? table : clientTable(table)).get(key),
         range: async (app, table, page) => {
-            const source = of(app, table);
+            const source = of(app, scope === "host" ? table : clientTable(table));
             if (source.range) return source.range(page);
             const rows = await source.rows();
             rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -142,6 +149,7 @@ export const createTableStore = (
         apply: (app, writes) =>
             lock(`psibase-client-plugin-tables:${user}:${app}`, async () => {
                 if (!writes.length) return true;
+                if (scope === "client") for (const w of writes) clientTable(w.table);
                 const custom = bound.size && writes.find((w) => bound.has(`${app}/${w.table}`));
                 if (custom) {
                     if (writes.some((w) => w.table !== custom.table))
@@ -167,9 +175,12 @@ export const createTableStore = (
 /** Tables in memory: for tests, and for a browser that refuses IndexedDB. */
 export const memoryBackend = () => {
     const tables = new Map<string, Map<string, string>>();
-    return (app: string, table: string): TableBackend => {
+    const data = (app: string, table: string) => {
         const name = `${app}/${table}`;
-        const rows = () => tables.get(name) ?? tables.set(name, new Map()).get(name)!;
+        return tables.get(name) ?? tables.set(name, new Map<string, string>()).get(name)!;
+    };
+    const tableOf = (app: string, table: string): TableBackend => {
+        const rows = () => data(app, table);
         return {
             rows: async () => [...rows()],
             get: async (key) => rows().get(key) ?? null,
@@ -181,6 +192,25 @@ export const memoryBackend = () => {
             },
         };
     };
+    const applyBatch = async (app: string, writes: Write[]) => {
+        for (const w of writes)
+            if (w.check && (data(app, w.table).get(w.key) ?? null) !== (w.expect ?? null)) return false;
+        for (const { table, key, value } of writes) {
+            if (value === null) data(app, table).delete(key);
+            else data(app, table).set(key, value);
+        }
+        return true;
+    };
+    const tableNames = async (prefix: string) => {
+        const names: { app: string; table: string }[] = [];
+        for (const [name, rows] of tables) {
+            const slash = name.indexOf("/");
+            const table = name.slice(slash + 1);
+            if (rows.size && table.startsWith(prefix)) names.push({ app: name.slice(0, slash), table });
+        }
+        return names;
+    };
+    return Object.assign(tableOf, { applyBatch, tableNames });
 };
 
 const ROWS = "rows";
@@ -326,5 +356,32 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             await applyBatch(app, changes.map(([key, value]) => ({ table, key, value, check: false, expect: null })));
         },
     });
-    return Object.assign(tableOf, { applyBatch });
+    const readBatch = async (app: string, places: Pick<Write, "table" | "key">[]) => {
+        const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
+        const values = await Promise.all(places.map(({ table, key }) => done(store.get([chain, user, app, table, key]))));
+        return values.map((v: string | undefined) => v ?? null);
+    };
+    const tableNames = async (prefix: string) => {
+        const database = await db();
+        return new Promise<{ app: string; table: string }[]>((resolve, reject) => {
+            const names: { app: string; table: string }[] = [];
+            const tx = database.transaction(ROWS, "readonly");
+            const bounds = IDBKeyRange.bound([chain, user], [chain, user, []], false, true);
+            const request = tx.objectStore(ROWS).openKeyCursor(bounds);
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const [, , app, table] = cursor.key as string[];
+                if (typeof app !== "string" || typeof table !== "string") return cursor.continue();
+                if (table < prefix) return cursor.continue([chain, user, app, prefix]);
+                if (!table.startsWith(prefix)) return cursor.continue([chain, user, app, []]);
+                const previous = names[names.length - 1];
+                if (previous?.app !== app || previous.table !== table) names.push({ app, table });
+                cursor.continue([chain, user, app, table, []]);
+            };
+            tx.onabort = () => reject(tx.error ?? new Error("table discovery aborted"));
+            tx.oncomplete = () => resolve(names);
+        });
+    };
+    return Object.assign(tableOf, { applyBatch, readBatch, tableNames, chain, user });
 };

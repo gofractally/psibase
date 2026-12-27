@@ -18,6 +18,7 @@ Each row links to the page with the details.
 | Area | Built | Tested | Details |
 |---|---|---|---|
 | Plugin runtime, `clpsi` and the tokens wallet | built | `wallet_test.py` (ctest `clpsi-drivers`, label `live`) and `Tokens-client-tests` | [Wallet and payments](apps.md#wallet-and-payments), [Terminal implementation](terminal-status.md) |
+| Same-account shared tables | Browser Supervisor replicates opted-in Contacts rows while Home is open. The CLI runs the same lab via `clpsi pside test`. Native terminal tables stay local. | Supervisor `shared-sync.test.ts`, `device-home.test.ts`, `test/home-device.mjs`, Contacts `tests/devices.users.json` | [Browser host](browser-status.md) |
 | Broker as its own crate (`rust/psibase_broker`), linked by `clpsi` and built as `supervisor.wasm` | built | `rs-test-broker` (native); `wallet_test.py` C2 | [Broker behavioral parity](hosts.md#broker-behavioral-parity) |
 | Broker behavioral parity across builds | partly: the same policy cases are not yet run against both builds | `rs-test-broker` and `Supervisor-live-wasm-test`, separately | [Broker behavioral parity](hosts.md#broker-behavioral-parity) |
 | What an account is called | built, with played hosts only | `psibase_client_plugin/tests/names.rs`, `driver::tests`, `host/account-names.test.ts`, `psibase_broker/tests/names.rs`, `host/live-wasm.test.ts` | [What an account is called](hosts.md#what-an-account-is-called) |

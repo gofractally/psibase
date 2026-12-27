@@ -1,0 +1,134 @@
+// Test provider for PsiDE and clpsi. The parent owns test credentials and
+// authenticated introductions. Each device's separate worker owns its tables.
+// No path from one worker to another except through the real device link.
+import { deviceLink, type Intro, type Progress, type Replica, type Seal } from "../src/host/device-link";
+import { sharedTables, validateSharedRow } from "../src/host/device-policy";
+import { createSharedTables, type SharedTableOptions } from "../src/host/shared-sync";
+
+type Wire = { id: number; kind: "open" | "close" | "data" | "progress" | "sent"; data?: Uint8Array; progress?: Progress };
+function proxy(port: MessagePort): Replica {
+    let next = 0;
+    const listeners = new Map<number, (m: Wire) => void>();
+    port.onmessage = ({ data: m }: { data: Wire }) => listeners.get(m.id)?.(m);
+    return {
+        connect(send, progress) {
+            const id = ++next;
+            function close() {
+                listeners.delete(id);
+                port.postMessage({ id, kind: "close" });
+            }
+            listeners.set(id, (m) => {
+                if (m.kind === "progress") progress(m.progress!);
+                if (m.kind === "data") void send(m.data!).then(() => port.postMessage({ id, kind: "sent" }), close);
+            });
+            port.postMessage({ id, kind: "open" });
+            return {
+                close,
+                async receive(data) {
+                    port.postMessage({ id, kind: "data", data });
+                },
+            };
+        },
+    };
+}
+
+export async function createDeviceClient({
+    user,
+    chain,
+    backend,
+    onChange,
+    port,
+}: Pick<SharedTableOptions, "user" | "chain" | "backend"> & { onChange: SharedTableOptions["changed"]; port: MessagePort }) {
+    const store = createSharedTables({
+        user,
+        chain,
+        backend,
+        shared: sharedTables,
+        validate: validateSharedRow,
+        changed: onChange,
+    });
+    const links = new Map<number, { session: ReturnType<typeof store.connect>; waiting: (() => void)[] }>();
+    port.onmessage = ({ data: m }: { data: Wire }) => {
+        const { kind, id, data } = m;
+        if (kind === "open") {
+            const waiting: (() => void)[] = [];
+            const session = store.connect(
+                (bytes) =>
+                    new Promise<void>((done) => {
+                        waiting.push(done);
+                        port.postMessage({ id, kind: "data", data: bytes });
+                    }),
+                (progress) => port.postMessage({ id, kind: "progress", progress }),
+            );
+            links.set(id, { session, waiting });
+            return;
+        }
+        const link = links.get(id);
+        if (!link) return;
+        if (kind === "data")
+            void link.session.receive(data!).catch(() => port.postMessage({ id, kind: "progress", progress: "error" }));
+        if (kind === "sent") link.waiting.shift()?.();
+        if (kind === "close") {
+            links.delete(id);
+            link.session.close();
+            for (const done of link.waiting) done();
+        }
+    };
+    return {
+        tables: store.tables,
+        close() {
+            store.close();
+            port.close();
+        },
+    };
+}
+
+type Setup = {
+    devices: Record<string, string>;
+    openIntro(alias: string, receive: (instance: string, data: Uint8Array) => void): Promise<Intro>;
+};
+export async function createDeviceLab({ devices, openIntro }: Setup) {
+    // A per-run, nonextractable test key for each account replaces the live
+    // passkey-derived Vault. No production key material in an IDE scenario.
+    const accounts = new Map<string, Seal>();
+    for (const account of new Set(Object.values(devices))) {
+        const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+        accounts.set(account, async (op, bytes) => {
+            if (op === "open")
+                return new Uint8Array(
+                    await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12)),
+                );
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes.slice()));
+            const result = new Uint8Array(12 + encrypted.length);
+            result.set(iv);
+            result.set(encrypted, 12);
+            return result;
+        });
+    }
+    const clients = new Map<string, { link: ReturnType<typeof deviceLink>; port: MessagePort }>();
+    return {
+        bind(alias: string, port: MessagePort) {
+            const key = accounts.get(devices[alias]);
+            if (!key || clients.has(alias)) throw Error("Invalid test device");
+            const link = deviceLink(
+                (receive) => openIntro(alias, receive),
+                key,
+                proxy(port),
+                () => {},
+            );
+            clients.set(alias, { link, port });
+            void link.online(true);
+        },
+        online: (alias: string, value: boolean) => clients.get(alias)!.link.online(value),
+        status: (alias: string) => clients.get(alias)!.link.status(),
+        close() {
+            for (const { link, port } of clients.values()) {
+                link.close();
+                port.close();
+            }
+            clients.clear();
+            accounts.clear();
+        },
+    };
+}

@@ -1,3 +1,4 @@
+import { isDeviceReport, type DeviceReport } from "./device-status";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // ONE SUPERVISOR FOR EVERY APP, held by the dock (gofractally/psibase#2444).
 //
@@ -472,6 +473,7 @@ export const userOfState = (payload: unknown): string | undefined => {
 };
 
 export const carrier = (deps: {
+    deviceSync?(report: DeviceReport): void;
     /** To the supervisor's frame. */
     post(message: object): void;
     /** To a page's window, at its app's origin. `transfer`: what of the message is handed over, not copied (a live answer's bytes). */
@@ -1227,6 +1229,10 @@ export const carrier = (deps: {
             }
             if (m.payload.kind === "dock-signed-ask" || m.payload.kind === "dock-signed-over") return signedQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
+                if (m.payload.kind === "device-sync") {
+                    if (isDeviceReport(m.payload)) deps.deviceSync?.(m.payload);
+                    return;
+                }
                 // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`. Or on the list of who may read the record, or on a line of it: `signedWord`. Or its answer to the word that erases what this browser kept: `erasedWord`.)
                 const word = m.payload as { kind?: unknown; id?: unknown };
                 if (word.kind === "reply" && typeof word.id === "number") return void (backgroundWord(OWN, word.id, m.payload) || signedWord(OWN, word.id, m.payload) || erasedWord(word.id, m.payload));

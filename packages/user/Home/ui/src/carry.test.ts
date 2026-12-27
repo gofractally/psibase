@@ -875,3 +875,17 @@ describe("A PRESS OF THE PERSON IN THE DOCK'S OWN UI IS SAID TO THE SUPERVISOR (
         expect([...posted, ...nobody.posted]).toEqual([]);
     });
 });
+
+it("keeps Supervisor device reports on the account menu channel", () => {
+    const deviceSync = vi.fn();
+    const { carry, told } = made("alice", { deviceSync });
+    const status = { kind: "device-sync", user: "alice", peers: 1, phase: "synced" };
+    carry.back(back("dock/home", status));
+    carry.back(back("dock", { ...status, phase: "unknown" }));
+    carry.back(back("dock", { ...status, peers: -1 }));
+    expect(deviceSync).not.toHaveBeenCalled();
+    carry.back(back("dock", status));
+    expect(deviceSync).toHaveBeenCalledTimes(1);
+    expect(deviceSync).toHaveBeenCalledWith(status);
+    expect(told).toHaveLength(0);
+});

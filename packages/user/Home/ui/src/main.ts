@@ -45,6 +45,7 @@
 // list says of it. And THE WELCOME of a new account ("the welcome", below)
 // is an itinerary of the dock's: three apps' own welcome pages, one after
 // the other, and then that landing page.
+import { deviceLine, type DeviceReport } from "./device-status";
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
@@ -139,6 +140,7 @@ const save = () => {
 
 /** Who is signed in to the dock: every frame is this account's. The node's word (this host's session). */
 let who: string | null = null;
+let deviceStatus: DeviceReport | undefined;
 /** Whether the network has answered who is signed in (arrive.ts `knownWho`): until then `who` says nothing. */
 let answered = false;
 /**
@@ -3314,6 +3316,7 @@ const mePanel = (): (Node | string)[] => {
     const words = el("div", { class: "line" }, el("span", {}, "Fuel ", el("span", { class: "dim", id: "fuel-percent" }, fuel && fuel !== "none" ? `${fuel.percent}%` : "")), resources);
     return [
         el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
+        ...(deviceStatus?.user === who ? [deviceLine(deviceStatus)] : []),
         el("div", { class: "rule" }),
         // THE FUEL SECTION IS ONE LINK, to the Resources app. (A network that does not bill has no fuel: no section.)
         // (It could not be read, and the host is connected: its reason and the one press, in the row's own place.)
@@ -3329,7 +3332,7 @@ const mePanel = (): (Node | string)[] => {
             ? []
             : placeShows(moneyCant, link.dark(WALLET_APP)) === "cant"
               ? [cantRow(CANT.money, "money", "me-money")]
-              : [el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, money ?? "\u00a0"), el("span", { class: "grow" }), el("span", { class: "dim" }, "Wallet ›"))]),
+              : [el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, money ?? "\u00a0"), el("span", { class: "grow" }), el("span", { class: "dim" }, "Tokens ›"))]),
         ...(fuel === "none" && !isListed(WALLET_APP) ? [] : [el("div", { class: "rule" })]),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
@@ -5229,6 +5232,7 @@ const start = (account_: string | null) => {
     roleUnreadSaid = false;
     window.clearTimeout(roleRetry);
     sessionAuth.forget();
+    if (deviceStatus?.user !== account_) deviceStatus = undefined;
     who = account_;
     // (THE NETWORK HAS ANSWERED WHO IS SIGNED IN: only now is anything asked for that account.)
     answered = true;
@@ -5270,6 +5274,11 @@ const start = (account_: string | null) => {
         return;
     }
     carry ??= startCarrier(originOf("supervisor", here), {
+        deviceSync(status) {
+            if (who && status.user !== who) return;
+            deviceStatus = status;
+            panelHolds.me.draw();
+        },
         tell: (id, message, transfer) => {
             const shown = pages.get(id);
             shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here), transfer ?? []);

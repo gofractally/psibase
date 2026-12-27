@@ -53,6 +53,9 @@ export const sealWhose = (sessionApp: string, channel: SealChannel, user: string
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`. Anything else is not a state this frame makes.)
     if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
     const app = channel.shell === DOCK_APP ? channel.app : sessionApp;
+    // This namespace binds the private Supervisor device channel. Even
+    // a carried page naming Home may never request its Vault proofs.
+    if (app === DOCK_APP && request.name === "device-sync-v1") return no("refused", "reserved for device sync");
     if (!user) return no("another-account", "nobody is signed in on this page");
     if (typeof request.as !== "string" || request.as !== user) return no("another-account", "this page is not signed in as that account");
     if (typeof request.name !== "string" || !NAME.test(request.name)) return no("refused", "the name is not one data is sealed under");
