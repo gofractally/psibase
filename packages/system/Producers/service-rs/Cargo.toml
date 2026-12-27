@@ -11,10 +11,19 @@ publish = false
 [package.metadata.psibase]
 # The stack, in bytes: what the linker of the module is told (cargo-psibase
 # reads this key), so the module is the same from whatever directory it is
-# built. One page of memory to start with, as the C++ system services have:
-# the stack is 16 KiB and lies first in memory, below the data, so running
-# out of it traps.
-stack-size = 16384
+# built. One page of memory to start with, as the C++ system services
+# have. The stack lies first in memory, below the data, so running out of
+# it traps.
+#
+# 24 KiB, where most system services have 16: 16 KiB was this service's
+# edge. With five actions taken out and nothing else changed, the
+# compiler laid the frames out anew and one path ran out of stack: the
+# proposal that carries at once and finds a set pending (the test
+# `one_producer_decides_at_once`), which runs in 17 KiB and not in 16.
+# Nothing in the tree measures a service's deepest stack, so this is
+# that path's need and 7 KiB over it. It leaves about 15 KiB of the
+# first page to the heap.
+stack-size = 24576
 
 [dependencies]
 psio = { path = "../../../../external/psio/rust/psio" }

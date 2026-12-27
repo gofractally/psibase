@@ -4,7 +4,8 @@ use crate::{account, AccountNumber};
 use psio::pssz::BoundedList;
 
 pub const ROOT: AccountNumber = account!("root");
-pub const PRODUCER_ACCOUNT_WEAK: AccountNumber = account!("producers+2");
+/// The joint account of the producers in force: it takes as many of
+/// them as a decision does.
 pub const PRODUCER_ACCOUNT_STRONG: AccountNumber = account!("producers+3");
 
 /// The most producers a set names, and the most `MaxProducers` allows.
@@ -85,7 +86,7 @@ impl Change {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::Change;
-    use crate::{services::transact::ServiceMethod, AccountNumber, Claim, ConsensusData, Producer};
+    use crate::{services::transact::ServiceMethod, AccountNumber, Claim, Producer};
 
     #[derive(
         Debug,
@@ -117,33 +118,12 @@ mod service {
         unimplemented!();
     }
 
-    #[action]
-    fn setConsensus(consensus: ConsensusData) {
-        unimplemented!();
-    }
-
+    /// The chain's first producers: sent by the service's own account in
+    /// a chain's first block, while the chain has none. Refused after
+    /// that, whoever sends it: the producers change their set by their
+    /// decisions ([`propose`], [`vote`]).
     #[action]
     fn setProducers(producers: Vec<Producer>) {
-        unimplemented!();
-    }
-
-    /// Adds the candidate `name` to the producers, with the key it has
-    /// proven and the finality key it has registered, as they are when the
-    /// action runs. Sent by this service's own account: proposed and voted
-    /// like any action of the producers. It changes the set that is
-    /// current when it runs, so two open proposals do not undo each other.
-    /// For an account that is a producer already it replaces the
-    /// producer's keys by the ones registered since.
-    #[action]
-    fn addProducer(name: AccountNumber) {
-        unimplemented!();
-    }
-
-    /// Removes `name` from the producers; the others stay as they are when
-    /// the action runs. Sent by this service's own account. The last
-    /// producer cannot be removed.
-    #[action]
-    fn removeProducer(name: AccountNumber) {
         unimplemented!();
     }
 
@@ -173,16 +153,6 @@ mod service {
     /// refused. Replacing or removing a key frees the old one.
     #[action]
     fn regFinality(finality: Option<Claim>, proof: Vec<u8>) {
-        unimplemented!();
-    }
-
-    /// Chooses how a block's finality is proved: with `service`, by one
-    /// signature that is the sum of the producers'; with none, by one
-    /// signature of each producer. A change of consensus.
-    /// A service is refused for now: no node proves or checks finality in
-    /// that form yet.
-    #[action]
-    fn setFinality(service: Option<AccountNumber>) {
         unimplemented!();
     }
 
@@ -244,11 +214,6 @@ mod service {
     #[action]
     fn getProducers() -> Vec<AccountNumber> {
         unimplemented!();
-    }
-
-    #[action]
-    fn setMaxProds(maxProds: u8) {
-        unimplemented!()
     }
 
     #[action]

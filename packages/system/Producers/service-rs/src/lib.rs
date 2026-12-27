@@ -13,15 +13,20 @@
 //! ended is said (`producers_core::ProducersUi`) and the last of the
 //! results are kept.
 //!
-//! The doors of before, which take this service's own account as sender
-//! (`setConsensus`, `addProducer`, `removeProducer`, `setFinality`,
-//! `setMaxProds`, and `setProducers` after a chain's first block), are
-//! still here: they go when what calls them has moved.
+//! NOTHING ELSE CHANGES THE SET. `setProducers` is the chain's first
+//! block's alone: sent by this service's own account while the chain has
+//! no producers, it names the first ones, and after that it is refused,
+//! whoever sends it. One producer changes one thing alone: the key of
+//! its own seat, to one it registered with its proof, once in a day at
+//! most (`takeKey`). The producers have one joint account,
+//! `producers+3`, which takes as many of them as a decision does.
 //!
-//! `../../src/Producers.cpp` is the C++ form of the tables 0 to 2 and of
-//! those doors, with one difference until that build has moved: a
-//! checker's yes is the `true` it returns, for a candidate's key and for
-//! a finality key alike (doc/consensus/claims-build.md, 3.3).
+//! `../../src/Producers.cpp` is the C++ form of the tables 0 to 2. It
+//! has none of the decisions yet and still has the doors that took this
+//! service's own account as sender (doc/consensus/cpp-follows.md). One
+//! more difference until that build has moved: here a checker's yes is
+//! the `true` it returns, for a candidate's key and for a finality key
+//! alike (doc/consensus/claims-build.md, 3.3).
 
 use psibase::AccountNumber;
 
@@ -349,10 +354,9 @@ pub mod service {
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
     const NOT_DECIDED_HERE_YET: &str = "the snapshot interval is not decided here yet";
+    const BY_DECISIONS: &str = "the producers are changed by their own decisions";
 
-    // Nothing proves or checks finality by one aggregated signature yet
-    const AGGREGATE_FINALITY_ENABLED: bool = false;
-    const WEAK: AccountNumber = account!("producers+2");
+    // The joint account of the producers in force.
     const STRONG: AccountNumber = account!("producers+3");
     const ACCOUNTS: AccountNumber = account!("accounts");
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
@@ -415,22 +419,12 @@ pub mod service {
         }
     }
 
-    fn threshold_of(data: &ConsensusData, account: AccountNumber) -> usize {
+    // How many of the producers of `data` their joint account takes: as
+    // many as a decision does.
+    fn threshold_of(data: &ConsensusData) -> usize {
         match data {
-            ConsensusData::CftConsensus(c) => {
-                if account == WEAK {
-                    1
-                } else {
-                    crate::needed(c.producers.len(), false)
-                }
-            }
-            ConsensusData::BftConsensus(c) => {
-                if account == WEAK {
-                    (c.producers.len() + 2) / 3
-                } else {
-                    crate::needed(c.producers.len(), true)
-                }
-            }
+            ConsensusData::CftConsensus(c) => crate::needed(c.producers.len(), false),
+            ConsensusData::BftConsensus(c) => crate::needed(c.producers.len(), true),
         }
     }
 
@@ -649,12 +643,6 @@ pub mod service {
         kv_put(native, &status_key(), &status);
     }
 
-    #[action]
-    fn setConsensus(consensus: ConsensusData) {
-        check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
-        set_consensus(consensus);
-    }
-
     // Asks for the consensus `consensus`: its producers and its form.
     fn set_consensus(consensus: ConsensusData) {
         let native = native(KvMode::ReadWrite);
@@ -697,18 +685,29 @@ pub mod service {
         }
     }
 
+    /// THE CHAIN'S FIRST PRODUCERS. Sent by the service's own account in
+    /// a chain's first block, while the chain has none: `producers`, as
+    /// they are given. After that it is refused, whoever sends it and
+    /// however many producers stand behind the sender: the producers
+    /// change their set by their decisions (`propose`, `vote`) and by
+    /// nothing else.
     #[action]
     fn setProducers(producers: Vec<Producer>) {
         check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
         let status = status_to_change();
+        check(
+            producers_of(&status.consensus.current.data).is_empty(),
+            BY_DECISIONS,
+        );
         let from = status.consensus.current.data.clone();
         put_producers(status, from, producers, max_prods());
     }
 
-    // The producers a change made by addProducer or removeProducer starts
-    // from: those of the current consensus, or of the change this block
-    // already asked for. A change announced by an earlier block is
-    // pending, and nothing is added to it or taken from it.
+    // The producers a change of one seat starts from (an admission, a
+    // removal, a key taken): those of the current consensus, or of the
+    // change this block already asked for. A change announced by an
+    // earlier block is pending, and nothing is added to it or taken from
+    // it.
     fn producers_to_change(status: &StatusRow) -> Vec<Producer> {
         check(
             status.consensus.next.is_none() || change_made_in_this_block(status),
@@ -742,34 +741,6 @@ pub mod service {
         }
     }
 
-    #[action]
-    fn addProducer(name: AccountNumber) {
-        check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
-        let status = status_to_change();
-        let mut prods = producers_to_change(&status);
-        let prod = seat_or_abort(name);
-        match prods.iter_mut().find(|p| p.name == name) {
-            Some(existing) => {
-                if *existing == prod {
-                    abort_message(&format!(
-                        "{} is already a producer, with the keys it has registered",
-                        name
-                    ));
-                }
-                *existing = prod;
-            }
-            None => prods.push(prod),
-        }
-        let from = pending_or_current(&status).data.clone();
-        put_producers(status, from, prods, max_prods());
-    }
-
-    #[action]
-    fn removeProducer(name: AccountNumber) {
-        check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
-        remove_producer(name);
-    }
-
     // Asks for the producers without `name`.
     fn remove_producer(name: AccountNumber) {
         let status = status_to_change();
@@ -782,33 +753,6 @@ pub mod service {
         check(!prods.is_empty(), "The last producer cannot be removed");
         let from = pending_or_current(&status).data.clone();
         put_producers(status, from, prods, max_prods());
-    }
-
-    #[action]
-    fn setFinality(service: Option<AccountNumber>) {
-        check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
-        let native = native(KvMode::ReadWrite);
-        let Some(status) = status_row(&native) else {
-            abort_message("Missing status row")
-        };
-        check(
-            status.consensus.next.is_none() || change_made_in_this_block(&status),
-            PENDING,
-        );
-        let next = pending_or_current(&status).clone();
-        if service.is_some() {
-            check(
-                AGGREGATE_FINALITY_ENABLED,
-                "Finality by one aggregated signature cannot be chosen yet: no node proves or checks it",
-            );
-            check(
-                matches!(next.data, ConsensusData::BftConsensus(_)),
-                "Finality by one aggregated signature needs BFT consensus",
-            );
-        }
-        check_verify_services(producers_of(&next.data), service);
-        check_finality(producers_of(&next.data), service);
-        set_next(&native, status, next.data, service);
     }
 
     fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> Checksum256 {
@@ -1463,21 +1407,13 @@ pub mod service {
     }
 
     #[action]
-    fn setMaxProds(maxProds: u8) {
-        check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
-        ProdsConfigTable::read_write()
-            .put(&ProdsConfig { maxProds })
-            .unwrap();
-    }
-
-    #[action]
     fn getMaxProds() -> u8 {
         max_prods()
     }
 
     fn threshold(account: AccountNumber) -> u32 {
-        check(account == WEAK || account == STRONG, "Invalid account");
-        threshold_of(&get_status().consensus.current.data, account) as u32
+        check(account == STRONG, "Invalid account");
+        threshold_of(&get_status().consensus.current.data) as u32
     }
 
     fn anti_threshold(account: AccountNumber) -> u32 {
@@ -1505,7 +1441,7 @@ pub mod service {
     // consensus in force is asked through its own account's auth service,
     // with the transaction's claims, as transact asks the auth service of
     // any sender; those that say yes are counted against the threshold of
-    // `sender` (one of the two accounts of the producers).
+    // `sender` (the producers' joint account).
     //
     // - A key that signs blocks signs nothing else: a producer's claim
     //   (`Producer::auth`) is not looked at, and neither is its absence
@@ -1562,10 +1498,7 @@ pub mod service {
 
     #[action]
     fn canAuthUserSys(user: AccountNumber) {
-        check(
-            user == STRONG || user == WEAK,
-            "Can only authorize predefined accounts",
-        );
+        check(user == STRONG, "Can only authorize predefined accounts");
     }
 
     #[action]
