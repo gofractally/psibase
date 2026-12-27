@@ -1844,6 +1844,26 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
 /// CODE IS, under the limits of its set, so none holds what a claim's
 /// code may not (a float, a vector, an atomic operator).
 ///
+/// WHAT THE BOUND RESTS ON. A unit's worth is "no code we could write
+/// takes more than a nanosecond for it on either reference host": the
+/// rows below, measured on two hosts that are named by their kind, an
+/// Apple arm64 machine of the laptop class whose pages are 16 KiB, and an
+/// x86-64 server whose pages are 4 KiB. MEASURED, NOT PROVEN: these are
+/// the rows thought of, each written to make its operator take as long as
+/// it can (memory and code that are not at hand, an access across the end
+/// of a page, a jump or a call that no processor foresees), and a row
+/// found later that is above a nanosecond a unit is a fault of the table.
+/// The weights follow the worst row and not the usual cost, which is far
+/// lower: what a budget of B units bounds is B times the most a unit can
+/// take, and that is a nanosecond only where every weight covers its
+/// worst row. The usual cost is not what the count is for.
+///
+/// A RUN MEASURES A HOST ONLY WHILE THE HOST DOES NOTHING ELSE. The rows
+/// of plain operators from code at hand (`i64.add`, `memory.size`) take
+/// the same from run to run on an idle host, and a run in which they take
+/// more is no measurement of it. Where runs of an idle host differ, the
+/// highest stands.
+///
 /// A MEASURING TEST: it holds no rule and pins nothing. The times are of
 /// this build and this machine. Run by hand on a host that is to be
 /// measured; not in the set. It is told what a unit of the costliest
@@ -1937,7 +1957,11 @@ fn measure_what_a_counted_unit_buys() {
     // increment visit every place; any other count is put in an order
     // that is drawn, and that is one round through all of them.)
     fn walk(memory: &mut [u8], count: usize, stride: usize) {
-        assert!(count * stride <= memory.len());
+        walk_from(memory, 0, count, stride);
+    }
+    // That walk over places that begin at `first`.
+    fn walk_from(memory: &mut [u8], first: usize, count: usize, stride: usize) {
+        assert!(first + (count - 1) * stride + 4 <= memory.len());
         let mut next: Vec<usize> = (0..count).collect();
         if count.is_power_of_two() {
             for (place, next) in next.iter_mut().enumerate() {
@@ -1953,9 +1977,27 @@ fn measure_what_a_counted_unit_buys() {
             }
         }
         for (place, next) in next.into_iter().enumerate() {
-            let at = place * stride;
-            memory[at..at + 4].copy_from_slice(&((next * stride) as u32).to_le_bytes());
+            let at = first + place * stride;
+            memory[at..at + 4].copy_from_slice(&((first + next * stride) as u32).to_le_bytes());
         }
+    }
+    // The walk over the places 2 bytes before the end of every 4 KiB but
+    // the last: the 4 bytes a load reads there lie in two lines of the
+    // cache and in two pages of the host. (A walk begins at address 0,
+    // which is no place of this one: it is given the address of the
+    // first.)
+    fn across_the_ends(memory: &mut [u8]) {
+        let count = memory.len() / 4096 - 1;
+        walk_from(memory, 4094, count, 4096);
+        memory[..4].copy_from_slice(&4094u32.to_le_bytes());
+    }
+    // The same over the ends of every 16 KiB but the last, which are
+    // the ends of a page on a host whose pages are 16 KiB: every load
+    // lies in two of its pages.
+    fn across_the_ends_of_16(memory: &mut [u8]) {
+        let count = memory.len() / 16384 - 1;
+        walk_from(memory, 16382, count, 16384);
+        memory[..4].copy_from_slice(&16382u32.to_le_bytes());
     }
     fn every_line(memory: &mut [u8]) {
         walk(memory, memory.len() / 64, 64);
@@ -2003,6 +2045,22 @@ fn measure_what_a_counted_unit_buys() {
     }
     fn leaves(memory: &mut [u8]) {
         numbers_under(memory, LEAVES as u64);
+    }
+    // Which of `count` functions each of the `CALLED` calls of a line is
+    // of: every function as often as any other, in turn, or (drawn) in
+    // no order.
+    fn called(count: usize, drawn: bool) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..CALLED).map(|call| call % count).collect();
+        if drawn {
+            let mut state = 0x9e37_79b9_7f4a_7c15u64;
+            for place in (1..CALLED).rev() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                order.swap(place, (state >> 16) as usize % (place + 1));
+            }
+        }
+        order
     }
     // Two-way branches on `$x` that end at the leaf of its number, of the
     // numbers from `low` up to `high`: each `if` halves what is left, so
@@ -2179,12 +2237,20 @@ fn measure_what_a_counted_unit_buys() {
     // The same stores with the addresses as constants of the code, every
     // place once a round in a drawn order: 3 units a store, the fewest
     // there are.
-    let stores_at_constants = |pages: usize, rounds: u64| {
-        let places = pages * 65536 / 4096;
+    //
+    // `across`: the stores are 2 bytes before the end of every so many
+    // bytes but the last (4 KiB, or 16 KiB, which is a page of one of
+    // the hosts), so that the 4 bytes of each lie in two lines of the
+    // cache and in two pages of a host.
+    let stores_at_constants = |pages: usize, across: Option<usize>, rounds: u64| {
+        let apart = across.unwrap_or(4096);
+        let places = pages * 65536 / apart;
         assert!(places.is_power_of_two());
         let stores: String = (0..places)
-            .map(|place| {
-                let at = ((place * 0x4_e6d5 + 0x3_39b1) & (places - 1)) * 4096;
+            .map(|place| ((place * 0x4_e6d5 + 0x3_39b1) & (places - 1)) * apart)
+            .filter(|at| across.is_none() || at + apart < pages * 65536)
+            .map(|at| {
+                let at = if across.is_some() { at + apart - 2 } else { at };
                 format!("(i32.store (i32.const {at}) (local.get $n))\n")
             })
             .collect();
@@ -2309,18 +2375,78 @@ fn measure_what_a_counted_unit_buys() {
     // whatever the count; what differs is how much code it calls into.
     let direct_in_a_line = |count: usize, drawn: bool, rounds: u64| {
         let functions: String = (0..count).map(|i| format!("(func $f{i})\n")).collect();
-        let mut order: Vec<usize> = (0..CALLED).map(|call| call % count).collect();
-        if drawn {
-            let mut state = 0x9e37_79b9_7f4a_7c15u64;
-            for place in (1..CALLED).rev() {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                order.swap(place, (state >> 16) as usize % (place + 1));
-            }
-        }
-        let calls: String = order.iter().map(|i| format!("(call $f{i})\n")).collect();
+        let calls: String = called(count, drawn)
+            .iter()
+            .map(|i| format!("(call $f{i})\n"))
+            .collect();
         format!("(module {functions} {})", run("", "", &calls, "", rounds))
+    };
+    // THE TWIN OF THAT LINE THROUGH A TABLE: every call is a
+    // `call_indirect` of an element that is a constant of the code and
+    // is drawn, in a table of `count` elements, each another function
+    // that does nothing. 2 units a call beside the `call_indirect` (the
+    // constant, and the function that begins). No load gives the element
+    // and no call waits for the last: what is left is the table and the
+    // code the calls go to.
+    let indirect_in_a_line = |count: usize, rounds: u64| {
+        let functions: String = (0..count).map(|i| format!("(func $f{i})\n")).collect();
+        let names: String = (0..count).map(|i| format!("$f{i} ")).collect();
+        let calls: String = called(count, true)
+            .iter()
+            .map(|i| format!("(call_indirect (type $t) (i32.const {i}))\n"))
+            .collect();
+        format!(
+            r#"(module (type $t (func))
+                 (table {count} funcref)
+                 (elem (i32.const 0) {names})
+                 {functions}
+                 {})"#,
+            run("", "", &calls, "", rounds)
+        )
+    };
+    // A CHAIN OF CALLS: `count` functions, each of which calls one other
+    // and does nothing else, and the last calls none. A round goes down
+    // through all of them and comes back up: 2 units a function (the
+    // call, and the function that begins). Which function a function
+    // calls is drawn, so neither the code a call goes to nor the code it
+    // comes back to lies beside the code that ran last; and a call that
+    // comes back so far down is not one a processor keeps the way back
+    // of. `through_a_table`: every call is a `call_indirect` of an
+    // element that is a constant, one unit more a function.
+    let calls_in_a_chain = |count: usize, through_a_table: bool, rounds: u64| {
+        let mut order: Vec<usize> = (0..count).collect();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for place in (1..count).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            order.swap(place, (state >> 16) as usize % (place + 1));
+        }
+        let mut calls: Vec<Option<usize>> = vec![None; count];
+        for pair in order.windows(2) {
+            calls[pair[0]] = Some(pair[1]);
+        }
+        let functions: String = calls
+            .iter()
+            .enumerate()
+            .map(|(i, of)| match of {
+                Some(next) if through_a_table => {
+                    format!("(func $f{i} (call_indirect (type $t) (i32.const {next})))\n")
+                }
+                Some(next) => format!("(func $f{i} (call $f{next}))\n"),
+                None => format!("(func $f{i})\n"),
+            })
+            .collect();
+        let table = if through_a_table {
+            let names: String = (0..count).map(|i| format!("$f{i} ")).collect();
+            format!("(table {count} funcref) (elem (i32.const 0) {names})")
+        } else {
+            String::new()
+        };
+        format!(
+            "(module (type $t (func)) {table} {functions} {})",
+            run("", "", &format!("(call $f{})", order[0]), "", rounds)
+        )
     };
     // One function that does nothing, called 64 times a round: what a
     // call takes where all the code is at hand.
@@ -2337,14 +2463,29 @@ fn measure_what_a_counted_unit_buys() {
     // the `br_if`), `jumps` of them a round, in as many functions as
     // their bytes need (`max_code_bytes` a function; a store is 8 bytes
     // of a body and a jump 7).
-    let jumps_over_code = |jumps: usize, filler: usize, rounds: u64| {
+    //
+    // `by`: the operator that jumps. An `if` whose condition is never 0
+    // and whose other arm is empty, the stores being its `else`: the
+    // same jump for 2 units (the local, the `if`), the fewest a jump
+    // over code has, 6 bytes. A `br_table` whose number is always past
+    // its one entry, so that it leaves two blocks where the entry leaves
+    // one: 4 units (the two blocks, the local, the `br_table`), 12 bytes.
+    let jumps_over_code = |by: &str, jumps: usize, filler: usize, rounds: u64| {
         let skipped: String = (0..filler)
             .map(|i| format!("i32.const {} local.get 0 i32.store\n", 8 * i))
             .collect();
-        let jump = format!("block local.get 0 br_if 0\n{skipped}end\n");
-        let in_a_function = (limit.max_code_bytes as usize - 64) / (7 + 8 * filler);
+        let (jump, bytes) = match by {
+            "br_if" => (format!("block local.get 0 br_if 0\n{skipped}end\n"), 7),
+            "if" => (format!("local.get 0 if else\n{skipped}end\n"), 6),
+            "br_table" => (
+                format!("block block local.get 0 br_table 0 1 end\n{skipped}end\n"),
+                12,
+            ),
+            other => panic!("no jump by {other}"),
+        };
+        let in_a_function = (limit.max_code_bytes as usize - 64) / (bytes + 8 * filler);
         let functions = jumps.div_ceil(in_a_function);
-        assert!(functions * (7 + 8 * filler) * in_a_function < limit.max_module_bytes as usize);
+        assert!(functions * (bytes + 8 * filler) * in_a_function < limit.max_module_bytes as usize);
         let bodies: String = (0..functions)
             .map(|i| {
                 let here = in_a_function.min(jumps - i * in_a_function);
@@ -2364,6 +2505,58 @@ fn measure_what_a_counted_unit_buys() {
                 "(local.set $one (global.get $one))",
                 &called,
                 "",
+                rounds
+            )
+        )
+    };
+    // PLAIN OPERATORS IN MORE CODE THAN A PROCESSOR KEEPS AT HAND. No
+    // operator here has a weight and none is run twice in a round: a
+    // round is `functions` calls, each of a function that is one line of
+    // `in_a_function` steps with no branch in it. A step multiplies the
+    // value by a 64-bit constant and takes an exclusive or with another,
+    // 4 units, each step waiting for the last; the constants are a
+    // step's own, and they are code (24 bytes of a body a step). With
+    // bodies as long as the limits for proofs allow (`max_code_bytes`)
+    // and as many of them as a module's bytes hold (`max_module_bytes`),
+    // the code of a round is several times what a processor keeps beside
+    // its core; with one short body the same steps are run from code at
+    // hand. (A line of constants set to globals shows nothing: the
+    // compiler leaves out every one but the last of a global.)
+    let plain_in_a_line = |in_a_function: usize, functions: usize, rounds: u64| {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut drawn = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let bodies: String = (0..functions)
+            .map(|i| {
+                let steps: String = (0..in_a_function)
+                    .map(|_| {
+                        format!(
+                            "i64.const {:#x} i64.mul i64.const {:#x} i64.xor\n",
+                            drawn() | 1,
+                            drawn()
+                        )
+                    })
+                    .collect();
+                format!("(func $l{i} (param i64) (result i64) local.get 0\n{steps})\n")
+            })
+            .collect();
+        let calls: String = (0..functions)
+            .map(|i| format!("(local.set $x (call $l{i} (local.get $x)))\n"))
+            .collect();
+        format!(
+            r#"(module
+                 (global $x (mut i64) (i64.const 1))
+                 {bodies}
+                 {})"#,
+            run(
+                "(local $x i64)",
+                "(local.set $x (global.get $x))",
+                &calls,
+                "(global.set $x (local.get $x))",
                 rounds
             )
         )
@@ -2645,6 +2838,49 @@ fn measure_what_a_counted_unit_buys() {
             )
         )
     };
+    // THE SAME KIND OF OPERATOR AT PLACES THAT ARE NOT AT HAND: asked 128
+    // times a round for one byte or one element, each time at another
+    // place whose number is a constant of the code. Of the memory, the
+    // places are one in every 4 KiB of the 8 pages, 128 of them; of a
+    // table as large as the limits for proofs allow, one element in
+    // every 512, which is 4 KiB of the table's own memory, 16 of them.
+    // `once` is handed two places, for an operator that has a source.
+    // (`$one` is 1 and `$two` is 2, and neither is a constant to the
+    // compiler; `$v` is a number to add to.)
+    let asked_at_places =
+        |once: &dyn Fn(usize, usize) -> String, of_the_table: bool, rounds: u64| {
+            let (places, apart) = if of_the_table {
+                (elements / 512, 512)
+            } else {
+                (DEFAULT_PAGES * 65536 / 4096, 4096)
+            };
+            assert!(places.is_power_of_two());
+            let asks: String = (0..128usize)
+                .map(|ask| {
+                    let to = ((ask * 0x4_e6d5 + 0x3_39b1) & (places - 1)) * apart;
+                    let from = ((ask * 0x2_c9b5 + 0x1_0007) & (places - 1)) * apart;
+                    once(to, from) + "\n"
+                })
+                .collect();
+            format!(
+                r#"(module (memory (export "memory") {DEFAULT_PAGES})
+                 (table $t {elements} funcref)
+                 (func $f)
+                 (elem $e func $f)
+                 (data $d "da")
+                 (global $one (mut i32) (i32.const 1))
+                 (global $two (mut i32) (i32.const 2))
+                 (global $v (mut i32) (i32.const 0))
+                 {})"#,
+                run(
+                    "(local $one i32) (local $two i32) (local $v i32)",
+                    "(local.set $one (global.get $one)) (local.set $two (global.get $two))",
+                    &asks,
+                    "(global.set $v (local.get $v))",
+                    rounds
+                )
+            )
+        };
 
     let runtime = Runtime::<()>::with_engine(
         EngineHandle::new(
@@ -2730,6 +2966,20 @@ fn measure_what_a_counted_unit_buys() {
             20_000,
         ),
         row(
+            "the same, each load across the end of a 4 KiB (two lines, two host pages)",
+            loads(DEFAULT_PAGES, 20_000),
+            DEFAULT_PAGES,
+            across_the_ends,
+            20_000,
+        ),
+        row(
+            "the same, each load across the end of a 16 KiB",
+            loads(DEFAULT_PAGES, 20_000),
+            DEFAULT_PAGES,
+            across_the_ends_of_16,
+            20_000,
+        ),
+        row(
             "that walk with an i32.store at every place it comes to, 64 a round",
             stores_by_the_walk(DEFAULT_PAGES, 20_000),
             DEFAULT_PAGES,
@@ -2745,7 +2995,21 @@ fn measure_what_a_counted_unit_buys() {
         ),
         row(
             "i32.store at every such place once, the addresses constants in a drawn order",
-            stores_at_constants(DEFAULT_PAGES, 20_000),
+            stores_at_constants(DEFAULT_PAGES, None, 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+        row(
+            "the same stores, each across the end of a 4 KiB (two lines, two host pages)",
+            stores_at_constants(DEFAULT_PAGES, Some(4096), 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+        row(
+            "the same stores, each across the end of a 16 KiB",
+            stores_at_constants(DEFAULT_PAGES, Some(16384), 20_000),
             DEFAULT_PAGES,
             nothing,
             20_000,
@@ -2818,20 +3082,117 @@ fn measure_what_a_counted_unit_buys() {
             200,
         ));
     }
+    for count in [1usize, 64, elements] {
+        rows.push(row(
+            &format!("that line as call_indirect, each of a drawn one of {count} elements"),
+            indirect_in_a_line(count, 200),
+            DEFAULT_PAGES,
+            nothing,
+            200,
+        ));
+    }
+    rows.extend([
+        row(
+            &format!("a chain of {CALLED} functions, each a call of another that is drawn"),
+            calls_in_a_chain(CALLED, false, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            &format!("a chain of {elements} functions, each a call_indirect of a drawn other"),
+            calls_in_a_chain(elements, true, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            "a chain of 64 functions, each a call of another that is drawn",
+            calls_in_a_chain(64, false, 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+    ]);
+    // As many bodies of the longest a claim's code may have as a module's
+    // bytes hold, one being left for the rest of the module.
+    let bodies = (limit.max_module_bytes / limit.max_code_bytes) as usize - 1;
+    let longest = limit.max_code_bytes as usize - 64;
+    rows.extend([
+        row(
+            "64 products and exclusive ors by 64-bit constants, each of the last",
+            plain_in_a_line(64, 1, 100_000),
+            DEFAULT_PAGES,
+            nothing,
+            100_000,
+        ),
+        row(
+            &format!(
+                "a line of {} of them in {bodies} functions, each run once a round",
+                bodies * (longest / 24)
+            ),
+            plain_in_a_line(longest / 24, bodies, 20),
+            DEFAULT_PAGES,
+            nothing,
+            20,
+        ),
+    ]);
     rows.extend([
         row(
             "br_if over 24 stores that never run, 30000 a round",
-            jumps_over_code(30_000, 24, 100),
+            jumps_over_code("br_if", 30_000, 24, 100),
             DEFAULT_PAGES,
             nothing,
             100,
         ),
         row(
             "br_if over 400 stores that never run, 2000 a round",
-            jumps_over_code(2_000, 400, 1_000),
+            jumps_over_code("br_if", 2_000, 400, 1_000),
             DEFAULT_PAGES,
             nothing,
             1_000,
+        ),
+        row(
+            "if over 24 stores of an else that never runs, 30000 a round",
+            jumps_over_code("if", 30_000, 24, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            "if over 400 stores of an else that never runs, 2000 a round",
+            jumps_over_code("if", 2_000, 400, 1_000),
+            DEFAULT_PAGES,
+            nothing,
+            1_000,
+        ),
+        row(
+            "if over 2 stores of an else that never runs, 100000 a round",
+            jumps_over_code("if", 100_000, 2, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            "br_if over 2 stores that never run, 100000 a round",
+            jumps_over_code("br_if", 100_000, 2, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            "br_table that leaves over 2 stores that never run, 100000 a round",
+            jumps_over_code("br_table", 100_000, 2, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            "br_table that leaves over 24 stores that never run, 30000 a round",
+            jumps_over_code("br_table", 30_000, 24, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
         ),
         row(
             "calls and returns: a function that calls itself, a round a descent",
@@ -3040,6 +3401,134 @@ fn measure_what_a_counted_unit_buys() {
             )
         }),
     );
+    // The byte before the end of the `span` bytes a place of the memory
+    // lies in (of the first, for a place in the last): 2 bytes from
+    // there lie in two lines of the cache and, where `span` is a page of
+    // the host, in two of its pages.
+    fn end_of(span: usize, place: usize) -> usize {
+        (place / span + 1).min(DEFAULT_PAGES * 65536 / span - 1) * span - 1
+    }
+    let at_places: [(&str, &dyn Fn(usize, usize) -> String, bool); 13] = [
+        (
+            "memory.copy of 2 bytes across the end of a 4 KiB to across another",
+            &|to: usize, from: usize| {
+                format!(
+                    "(memory.copy (i32.const {}) (i32.const {}) (i32.const 2))",
+                    end_of(4096, to),
+                    end_of(4096, from)
+                )
+            },
+            false,
+        ),
+        (
+            "memory.copy of 2 bytes across the end of a 16 KiB to across another",
+            &|to: usize, from: usize| {
+                format!(
+                    "(memory.copy (i32.const {}) (i32.const {}) (i32.const 2))",
+                    end_of(16384, to),
+                    end_of(16384, from)
+                )
+            },
+            false,
+        ),
+        (
+            "memory.copy of 2 bytes across ends of 16 KiB, its length no constant",
+            &|to: usize, from: usize| {
+                format!(
+                    "(memory.copy (i32.const {}) (i32.const {}) (local.get $two))",
+                    end_of(16384, to),
+                    end_of(16384, from)
+                )
+            },
+            false,
+        ),
+        (
+            "memory.init of 2 bytes across the end of a 4 KiB",
+            &|to: usize, _: usize| {
+                format!(
+                    "(memory.init $d (i32.const {}) (i32.const 0) (local.get $two))",
+                    end_of(4096, to)
+                )
+            },
+            false,
+        ),
+        (
+            "memory.init of 2 bytes across the end of a 16 KiB",
+            &|to: usize, _: usize| {
+                format!(
+                    "(memory.init $d (i32.const {}) (i32.const 0) (local.get $two))",
+                    end_of(16384, to)
+                )
+            },
+            false,
+        ),
+        (
+            "memory.copy of one byte from one place in every 4 KiB to another",
+            &|to: usize, from: usize| {
+                format!("(memory.copy (i32.const {to}) (i32.const {from}) (i32.const 1))")
+            },
+            false,
+        ),
+        (
+            "memory.copy of one byte between such places, length no constant",
+            &|to: usize, from: usize| {
+                format!("(memory.copy (i32.const {to}) (i32.const {from}) (local.get $one))")
+            },
+            false,
+        ),
+        (
+            "memory.init of one byte at one place in every 4 KiB",
+            &|to: usize, _: usize| {
+                format!("(memory.init $d (i32.const {to}) (i32.const 0) (local.get $one))")
+            },
+            false,
+        ),
+        (
+            "table.set of one element in every 512 of the table",
+            &|to: usize, _: usize| format!("(table.set $t (i32.const {to}) (ref.func $f))"),
+            true,
+        ),
+        (
+            "table.get of one element in every 512, and whether it is null",
+            &|to: usize, _: usize| {
+                format!(
+                    "(local.set $v (i32.add (local.get $v)
+                       (ref.is_null (table.get $t (i32.const {to})))))"
+                )
+            },
+            true,
+        ),
+        (
+            "table.fill of one element in every 512",
+            &|to: usize, _: usize| {
+                format!("(table.fill $t (i32.const {to}) (ref.func $f) (local.get $one))")
+            },
+            true,
+        ),
+        (
+            "table.copy of one element in every 512 to another",
+            &|to: usize, from: usize| {
+                format!("(table.copy $t $t (i32.const {to}) (i32.const {from}) (local.get $one))")
+            },
+            true,
+        ),
+        (
+            "table.init of one element in every 512",
+            &|to: usize, _: usize| {
+                format!("(table.init $t $e (i32.const {to}) (i32.const 0) (local.get $one))")
+            },
+            true,
+        ),
+    ];
+    for (name, once, of_the_table) in at_places {
+        rows.push(row(
+            &format!("{name}, 128 a round"),
+            asked_at_places(once, of_the_table, 20_000),
+            DEFAULT_PAGES,
+            written,
+            20_000,
+        ));
+    }
     let by_default = rows.len();
     // ON A CHAIN THAT RAISED ITS LIMITS FOR PROOFS, up to the most they
     // may allow: the walk within larger memories, and the operators that
