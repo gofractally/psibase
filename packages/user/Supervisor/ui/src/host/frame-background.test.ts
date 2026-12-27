@@ -180,7 +180,7 @@ describe("WHICH CHANNELS ARE A PAGE OF THEIR APP (the frame's word, from the ori
         }
     });
 
-    it("the held name `cli` is an origin like any other: its page that names a view opens nothing, and one that names none is a page of its own app", async () => {
+    it("the reserved name `cli` is an origin like any other: its page that names a view opens nothing, and one that names none is a page of its own app", async () => {
         const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
         try {
             const held = aWindow();
