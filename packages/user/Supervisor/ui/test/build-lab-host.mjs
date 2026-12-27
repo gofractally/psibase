@@ -36,6 +36,18 @@ await build({
                 builder.onResolve({ filter: /^@noble\/hashes\// }, ({ path }) => ({
                     path: createRequire(import.meta.url).resolve(path),
                 }));
+                // PsiDE supplies both functions inside the trusted local test worker.
+                // A scenario must never open a network event socket or fetch an
+                // outside list of verifiers. Fail the build if either hook moves.
+                builder.onLoad({ filter: /\/host\/host\.ts$/ }, async ({path}) => {
+                    let contents = await readFile(path, "utf8");
+                    for (const [name, local] of [["createEventSocket", "localEvents"], ["readVerifiers", "localVerifiers"]]) {
+                        const call = "return " + name + "(";
+                        if (contents.split(call).length !== 2) throw Error("Review test host wiring for " + name);
+                        contents = contents.replace(call, "return this.deps." + local + "(");
+                    }
+                    return {loader:"ts", contents};
+                });
                 builder.onLoad({ filter: /\/host\/wasm-module\.ts$/ }, async ({ path }) => {
                     const src = await readFile(path, "utf8");
                     const call = "const instance = await WebAssembly.instantiate(module, imports);";
