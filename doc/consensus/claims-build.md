@@ -2263,9 +2263,9 @@ claims (4.1, "The numbers", 1). The signers below state ONE FIGURE FOR EVERY CLA
 `SigningHead::signature_budget(count)` and `hash_tapos_for(count)` (the three are marked
 GOING); `SIGNATURE_CHECK_GAS` of the TypeScript and of the Python library;
 `claim_gas::signatureCheck` of the C++ library. Under the default pair the figure covers
-the check of a K1 signature by `verify-k1` (by its type a signer states 7,000,000) and of
-an R1 one by `verify-r1` (13,000,000). IT IS UNDER WHAT THE CHECK OF A P-384 SIGNATURE
-NEEDS (131,000,000) AND OF A BLS ONE (390,000,000). A transaction whose one claim is such
+the check of a K1 signature by `verify-k1` (by its type a signer states 18,000,000) and of
+an R1 one by `verify-r1` (36,500,000). IT IS UNDER WHAT THE CHECK OF A P-384 SIGNATURE
+NEEDS (167,000,000) AND OF A BLS ONE (1,127,500,000). A transaction whose one claim is such
 a check uses more than the budget it states, and a node that holds transactions to their
 budgets (4.3) refuses it with `a run is over the budget`. Among more claims it is taken
 only where the others leave it room: the runs together may use what the whole budget
@@ -2288,13 +2288,14 @@ units and each page at that pair's price (`CheckNeed::under`):
 
 | Type of key | Units | Pages | Under the default pair (a page: 250,000) |
 | --- | --- | --- | --- |
-| K1 | 6,750,000 | 1 | 7,000,000 |
-| R1 | 12,750,000 | 1 | 13,000,000 |
-| P-384 | 126,750,000 | 17 | 131,000,000 |
+| K1 | 17,750,000 | 1 | 18,000,000 |
+| R1 | 36,250,000 | 1 | 36,500,000 |
+| P-384 | 166,750,000 | 1 | 167,000,000 |
 
-(`verify-bls`, which checks no account's key: 389,750,000 and 1 page, 390,000,000.) Under
-the default pair every need is what it was before it had two parts. A head whose `setup`
-is larger states more, by its pages, and that covers what the node charges the costliest
+(`verify-bls`, which checks no account's key: 1,127,250,000 and 1 page, 1,127,500,000.)
+Under the default pair the two parts make the one number of the rule (the last column). A
+head whose `setup` is larger states more, by its pages, and that covers what the node
+charges the costliest
 check measured under that pair (`claim_gas::Run::used`). The functions that take a pair
 state under it (`signature_budget`, `key_signature_budget`, `check_needs_under`,
 `key_check_needs_under`); those that take none state under the default pair
@@ -2307,12 +2308,15 @@ its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
 `key_check_need` and so stated the pages at the default price whatever the pair, which was
 wrong in two directions. Under a `setup` LARGER than the default it was under what the
 check is charged, and a node refuses such a transaction: under the default limit, first at
-a `setup` of 7,795,308 for a K1 key, 8,157,052 for a P-384 key and 14,047,216 for an R1 key
-(the pattern's rounding lets some later values through; from 7,808,416, 8,160,176 and
-14,060,324 on, every one is over). Under a `setup` SMALLER than the default it was over
-what the check needs: nothing was refused, and the sender stated room that no check uses
-(at a `setup` of 300,000 a K1 key's need is 6,825,000, not 7,000,000). Under the default
-pair the two are one number, and what the signer signs there did not move by a byte. The
+a `setup` of 19,140,682 for a K1 key, 35,068,364 for an R1 key and 156,240,304 for a P-384
+key (the pattern's rounding lets some later values through; from 19,153,790, 35,094,580
+and 156,345,168 on, every one is over). Under a `setup` SMALLER than the default it was
+over what the check needs: nothing was refused, and the sender stated room that no check
+uses (at a `setup` of 300,000 a K1 key's need is 17,825,000, not 18,000,000). (The setups
+are of the figures measured under the weights, 4.1; with the figures of before them, and
+17 pages for P-384, they were 7,795,308, 14,047,216 and 8,157,052.) Under the default
+pair the two are one number, and what the signer signed there did not move by a byte when
+it began to ask the parts. The
 library's test `a_head_states_the_pages_of_a_check_at_its_own_setup` has the numbers, and
 `the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup` holds the signer to
 the head's statement past them and pins a header, an id and a proof under the default
@@ -2329,8 +2333,8 @@ Refused by the two entry points, and no header is made to sign:
   check of a key of type R1 needs is not measured yet`. No type is without a need today
   (K1, R1 and P-384 each have one), so no key meets this refusal yet;
 - more checks than the chain's whole limit holds, counted BY THE NEED, which has the
-  rule's room, and not by the use measured: under the default pair the 33rd P-384 key is
-  refused, where the limit would hold 42 checks by the largest use measured. By design.
+  rule's room, and not by the use measured: under the default pair the 26th P-384 key is
+  refused, where the limit would hold 33 checks by the largest use measured. By design.
 
 A claim that is for no such key has no need there: a piece of an app's evidence, a proof a
 relay carries, a BLS key (it is no SubjectPublicKeyInfo; `check_need_parts(VERIFY_BLS)` is
@@ -2351,8 +2355,9 @@ of the figure here.
 
 WHO HAS TO MOVE. What the figure holds is known for the four checkers that are measured,
 under the default pair: the check of a K1 or of an R1 signature BY THE DEFAULT VERIFIER OF
-ITS TYPE (`verify-k1`, `verify-r1`) is within it several times over, and the check of a
-P-384 or of a BLS signature is over it. It is NOT KNOWN for a check that is not measured:
+ITS TYPE (`verify-k1`, `verify-r1`) is within it (the costliest K1 check measured 3.7
+times over, the costliest R1 check 1.8 times), and the check of a P-384 or of a BLS
+signature is over it. It is NOT KNOWN for a check that is not measured:
 one by `verify-br1` (an R1 key an account stored with that verifier's code, which the
 terminal signs for: `ForClaim::claim_checker`, `rust/clpsi/src/checker.rs:326`), and one
 of a claim that is for no key (an app's evidence, a carried proof, a witness). So a signer
@@ -2368,7 +2373,7 @@ own code (nothing was run for it); lines are of this tree.
 | Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:31` (hash mode) and `:33` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:87` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
 | the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
 | the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
-| the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key`. OPEN: `header` goes by the bytes of the key alone (`main.rs:209`), so for an R1 key it states the need of `verify-r1` WHICHEVER CODE THE CLAIM NAMES, and the claim names the code stored with the key in the sender's record where there is one (`main.rs:126`). Under the default pair what it states for one R1 key went from 51,000,000 (one `setup` and the figure by count) to 14,000,000 (one `setup` and the need of `verify-r1`): an account whose R1 key is stored with the code of `verify-br1`, which is not measured (4.1), may be refused where it was taken before. The library's own signer states the same way (`key_check_need_parts`, `rust/psibase/src/verifier.rs:682`). No code is changed for it now: when `verify-br1` is measured, the table by verifier gains it and both go by the code the claim names |
+| the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key`. OPEN: `header` goes by the bytes of the key alone (`main.rs:209`), so for an R1 key it states the need of `verify-r1` WHICHEVER CODE THE CLAIM NAMES, and the claim names the code stored with the key in the sender's record where there is one (`main.rs:126`). Under the default pair what it states for one R1 key went from 51,000,000 (one `setup` and the figure by count) to 14,000,000 (one `setup` and the need of `verify-r1` as it was then; 37,500,000 with the need measured under the weights, 4.1): an account whose R1 key is stored with the code of `verify-br1`, which is not measured (4.1), may be refused where it was taken before. The library's own signer states the same way (`key_check_need_parts`, `rust/psibase/src/verifier.rs:686`). No code is changed for it now: when `verify-br1` is measured, the table by verifier gains it and both go by the code the claim names |
 | the node's admin page (its wasm) | `packages/local/XAdmin/ui/wasm/src/lib.rs:373`; its tests: `:743`, `:766`, `:785` | K1 or R1: one claim, the key of the producer's account. The proof is the node's vault's, and the page takes a signature of 64 bytes and no other (`packages/local/XAdmin/ui/src/lib/producer-send.ts:83`). The Rust node's vault makes P-256 keys (`rust/node/psinode-vault/src/lib.rs:850`) | No. NO MOVE NEEDED |
 | the TypeScript library | the figure, `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts:340`; `signatureBudget(limit, setup, count)`, `:360`; `budgetFor`, `tapos.ts:86`, which `hashTapos` (`:96`; no page calls it) and `sequencedTapos` (`:123`) state | It signs nothing: its callers are the three pages below | By its callers |
 | the Vault page | `packages/user/Vault/ui/src/passkey/signing.ts:48` (`oneSignatureBudget`), for a sign-up (`signup.ts:114`) and for an invite's first transaction (`invite.ts:172`) | K1 only: an account's key as the page makes it (`signing.ts:69`, `invite.ts:173`) | No. NO MOVE NEEDED |
@@ -2409,7 +2414,7 @@ WHAT THE TABLE COMES TO:
   covers them; the same holds for a check by `verify-br1`. One such checker can be
   `verify-bls`: the browser's host lets an app prove a BLS signature as evidence
   (`packages/user/Supervisor/ui/src/host/consent.ts:368`), and its check needs
-  390,000,000. OPEN, for the owners of those signers: who states what a claim that is for
+  1,127,500,000. OPEN, for the owners of those signers: who states what a claim that is for
   no key needs (`claims.md`, section 9: "how a wallet learns what a proof needs").
 
 ### 3.5 A service has a claim checked: `call` in the run mode `verify`
@@ -3790,6 +3795,23 @@ the eight of the verifier's own vector file (`packages/system/VerifyP384/listing
 signer-vectors.json`: a key, the 32 bytes signed and the proof of each), so the node's
 tests depend on nothing more for them.
 
+EVERY NUMBER FROM HERE TO "THE NUMBERS" IS OF BEFORE THE WEIGHTS, AND IS TO BE WRITTEN
+AGAIN ON THE JOINED TREE: the counts are of the runs made while every operator counted 1,
+on the modules as they were stored then (`verify-384` with 17 pages), and every time
+"for each unit" is of those counts. UNDER THE WEIGHTS ("The weights", above), with the
+modules as the tree stores them now, each linked with the stack its manifest names and so
+declaring ONE page, the test measured on 26 December on an x86-64 Linux host, twice, by
+two builders from two trees with the engine compiled from each, and on the arm64 Mac
+from one of the trees: an accepted check counts 13,043,687 (K1), 27,611,120 (R1),
+866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
+module's `start` 6,603, and the most the node drew for one check is 13,464,847,
+27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. Those
+four are what the library records and what "The numbers", 1, is made from. On the
+x86-64 host a unit of a checker took 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
+(P-384), the node's own code not optimized; the checks themselves took what they take
+below, within a twentieth, and an instance 36 to 42 µs to make, start and end. The Mac's
+times under the weights are of a loaded machine and are owed.
+
 | Check | Module, bytes | Accepted | The same on its instance | Refused | The module's `start` | Pages of its instance |
 |---|---|---|---|---|---|---|
 | K1 `verifySys` | 108,902 | 4,994,109 | 4,992,522 | 4,992,408 | 1,587 | 1 |
@@ -3968,10 +3990,10 @@ before: 4.9). Each can change as is said with it.
 
    | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 5,301,522 | 7,000,000 |
-   | `verify-r1` | 9,738,520 | 13,000,000 |
-   | `verify-bls` (`verifySys`, one key) | 299,790,819 | 390,000,000 |
-   | `verify-384` | 100,583,284 | 131,000,000 |
+   | `verify-k1` | 13,464,847 | 18,000,000 |
+   | `verify-r1` | 27,984,226 | 36,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 867,199,969 | 1,127,500,000 |
+   | `verify-384` | 128,192,902 | 167,000,000 |
 
    **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
    ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
@@ -3990,25 +4012,32 @@ before: 4.9). Each can change as is said with it.
    node's measurement holds each figure to what the node draws for the stored module, to
    the unit. A verifier that is not measured gets its number by the same rule when it is.
 
-   THE FOUR FIGURES ARE MEASURED ON TWO HOSTS AND ARE THE SAME ON BOTH, TO THE UNIT: an
-   arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine with 4 KiB pages.
-   The same test (`what_the_stored_checkers_use`), which fails where a figure differs by
-   one unit, passed on both from the same sources: the most drawn for one check was
-   5,301,522 (K1), 9,738,520 (R1), 299,790,819 (BLS) and 100,583,284 (P-384, with its 17
-   pages) on each, and so was every count of "Measured", above. That is what the rule
-   says should be: a count hangs on no machine (4.1) and a page is 64 KiB on every host,
-   so what is drawn is arithmetic every node does alike. IT WAS SEEN, NOT ONLY
-   PREDICTED. What differs between the hosts is time, and time is in no figure
-   ("Measured" has the times of both).
+   THE FOUR FIGURES ARE MEASURED UNDER THE WEIGHTS ON TWO HOSTS AND ARE THE SAME ON BOTH,
+   TO THE UNIT: an arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine
+   with 4 KiB pages, there twice, by two builders from two trees, each run with the
+   engine compiled from its own tree. The same test (`what_the_stored_checkers_use`),
+   which fails where a figure differs by one unit, printed 13,464,847 (K1), 27,984,226
+   (R1), 867,199,969 (BLS) and 128,192,902 (P-384) as the most drawn for one check in
+   each of the three runs, and the same counts of an accepted and of a refused check.
+   (The three runs were of trees whose library still held the figures of before the
+   weights, 5,301,522, 9,738,520, 299,790,819 and 100,583,284: each passed every pin of
+   a count and failed at the comparison with the library's figure, and nowhere else.
+   With the figures here the test passes on the x86_64 host; it is not run again on the
+   Mac with them.) That is what the rule says should be: a count hangs on no machine
+   (4.1) and a page is 64 KiB on every host, so what is drawn is arithmetic every node
+   does alike. IT WAS SEEN, NOT ONLY PREDICTED. What differs between the hosts is time,
+   and time is in no figure ("Measured" has the times of before the weights; the Mac's
+   under them are of a loaded machine and are owed).
 
    STILL OWED, by the same rule and from a build that has them: `verify-br1`,
    `verify-fn5` and `verify-mld` ("Not measured, and given no number", below).
 
    THE FIGURES HOLD THE PAGES AT THE DEFAULT `setup` (250,000 a page). On a chain that
-   has written a larger `setup` a page costs more, and a check by `verify-384`, which
-   holds 17, draws more than was measured: at a `setup` of 8,000,000 its pages alone are
-   34,000,000 and its check 130,333,284, which 131,000,000 just covers, and beyond that it
-   does not. SO THE LIBRARY'S TABLE HOLDS A NEED IN TWO PARTS (`CheckNeed`): the units,
+   has written a larger `setup` a page costs more, and a check draws more than was
+   measured: at a `setup` of 20,000,000 the one page of a check by `verify-k1` is
+   5,000,000 and the check 18,214,847, which 18,000,000 does not cover (the first such
+   `setup` for each type of key: 3.4, "The library's own signer states under the pair it
+   is given"). SO THE LIBRARY'S TABLE HOLDS A NEED IN TWO PARTS (`CheckNeed`): the units,
    which hang on no pair, and the pages, as a count. Under a pair the need is the units
    and each page at that pair's price, and the functions that take a pair, a head's among
    them, state that (3.4, "What holds under a head's pair", with the numbers). The
@@ -4025,10 +4054,10 @@ before: 4.9). Each can change as is said with it.
    pair for each key it signs with; `check_needs`, those of several verifiers in their
    order;
    `signature_budget(pair, verifiers)`, the budget that covers them under that pair. One
-   figure for every check (50,000,000, as it was) covers K1 nine times over and R1 five
-   times AND DOES NOT COVER BLS, which draws six times it, nor P-384, which draws twice
-   it; one figure that covered BLS would have every K1 signer state, and be billed for,
-   more than fifty times what its check uses.
+   figure for every check (50,000,000, as it was) covers K1 3.7 times over and R1 1.8
+   times AND DOES NOT COVER BLS, which draws seventeen times it, nor P-384, which draws
+   two and a half times it; one figure that covered BLS would have every K1 signer state,
+   and be billed for, more than sixty times what its check uses.
 
    - **A signer's statement, not consensus.** A node holds a transaction to the budget
      its header states, whatever its signer went by. These numbers change with the
@@ -4121,19 +4150,36 @@ before: 4.9). Each can change as is said with it.
      tools that load a key through the library that fits one, the mining proxy, which has
      moved; the other three have claims that are for no key, and 3.4 says what they need.
 
-     What they state covers a check by `verify-k1` or `verify-r1` several times over, so
-     their senders are billed for more than their checks use. IT COVERS NO BLS CLAIM AND
-     NO P-384 CLAIM, and whether it covers a check by `verify-br1` is not known, since
-     that is not measured. This counts from now on: a node that holds transactions to
+     What they state covers a check by `verify-k1` 3.7 times over and one by `verify-r1`
+     1.8 times, so their senders are billed for more than their checks use. IT COVERS NO
+     BLS CLAIM AND NO P-384 CLAIM, and whether it covers a check by `verify-br1` is not
+     known, since that is not measured. This counts from now on: a node that holds
+     transactions to
      their budgets (4.3) refuses a transaction of these signers whose check does not fit
      the figure, with `a run is over the budget`.
-2. **`setup`: 1,000,000** (`DEFAULT_SETUP`; it was 100,000). 100,000 units run in 2 to 4
-   µs here; making and ending an instance took 11 to 33 µs (release) and up to 75 µs
-   (the node's code not optimized). 1,000,000 units run in 26 to 44 µs at the rates
-   measured: about what the most costly of the three instances took, and two to three
-   times what K1's and R1's took. (On the x86_64 Linux machine: 36 to 52 µs for an
-   instance, the node's code not optimized, and 28 to 80 µs for 1,000,000 units. The
-   same reading.) `setup` is a flat charge and no bound: what an instance
+2. **`setup`: 1,000,000** (`DEFAULT_SETUP`; it was 100,000). AS IT WAS SET, BEFORE THE
+   WEIGHTS: 100,000 units ran in 2 to 4 µs here; making and ending an instance took 11 to
+   33 µs (release) and up to 75 µs (the node's code not optimized). 1,000,000 units ran
+   in 26 to 44 µs at the rates measured then: about what the most costly of the three
+   instances took, and two to three times what K1's and R1's took. (On the x86_64 Linux
+   machine: 36 to 52 µs for an instance, the node's code not optimized, and 28 to 80 µs
+   for 1,000,000 units. The same reading.)
+
+   UNDER THE WEIGHTS IT STAYS. RULED 26 December by the conductor. The weights raised
+   the counts of the checkers and not their times, so 1,000,000 units of a checker now
+   run in 10 to 58 µs on the second host (0.010 to 0.058 ns a unit: "Measured"), where
+   an instance takes 36 to 42 µs as it did. By the way it was derived, the units of a
+   checker that take as long as an instance, `setup` would now be two to three times as
+   much (the counts of K1, R1 and BLS rose 2.6 to 2.9 times). IT IS NOT MOVED, BECAUSE
+   NOTHING IS UNDER-CHARGED BY IT: since the weights a budget is read at a nanosecond a
+   unit, the most any code that was thought of takes ("The weights", above), and at that
+   rate 1,000,000 units stand for a millisecond: six times the most an instance of
+   these checkers was seen to take to make, start and end (154 µs, for the module of 17
+   pages of then, the node's code not optimized, on a busy host; 42 µs at the most in
+   the run under the weights). To move it would move the page with it, a quarter, and
+   so every count that has a page in it, and would bound nothing more.
+
+   `setup` is a flat charge and no bound: what an instance
    costs to make grows with its module's memory and data, which the limits for proofs
    bound, not `setup`. It does not cover compiling a module the node does not hold
    compiled (23 to 39 ms here, what a billion units take). THAT IS NOT ONCE FOR EACH CODE
@@ -4166,7 +4212,8 @@ before: 4.9). Each can change as is said with it.
 
    **What the largest instance the limits for proofs allow takes. MEASURED, and from it
    the charge for a page (4.1, "Memory").** The three instances `setup` was taken from are
-   small: their modules ask for 1 page of memory (K1, R1, BLS; 17 for P-384), 21 KB of
+   small: their modules ask for 1 page of memory (K1, R1, BLS; P-384's asked for 17 then
+   and asks for 1 now), 21 KB of
    data and a table of about 130. The default limits a claim's code is held to allow 512
    pages, a table of 8,192, and a module and a data segment of 8 MiB. On an engine that
    counts a claim's gas, with a pool as the node has it (the engine crate's
@@ -4242,9 +4289,9 @@ before: 4.9). Each can change as is said with it.
       6 µs a page, which is what 130,000 to 300,000 units take to run there. On the
       second: 5.4 ms, 10.5 µs a page, what 130,000 to 375,000 units take to run there.
       (What the figure is held to: "What the charge is held to", below.) With it a check
-      by K1, R1 or BLS draws 250,000 more than it counts and one by P-384 4,250,000 more
-      (3.2% of what
-      its signer states); an instance of 512 pages draws 128,000,000 beside its `setup`,
+      by any of the four standard checkers draws 250,000 more than it counts (one by
+      P-384 drew 4,250,000 more while its module declared 17 pages); an instance of 512
+      pages draws 128,000,000 beside its `setup`,
       so that the default limit holds 33 of them IN ALL THE RUNS OF ONE TRANSACTION'S
       CHECK TOGETHER (4.3, "What a check costs a node": a run is given what the runs
       before it left). Writing them all is then 0.1 s on the first host and 0.18 s on
@@ -4260,6 +4307,26 @@ before: 4.9). Each can change as is said with it.
       limits may allow, and no longer what the default allows: under the default an
       instance holds 8 pages at the most and draws 2,000,000 for them. NOT TAKEN: the
       size of a module (8 MiB by default).
+
+   THE RATES OF THIS PART ARE OF BEFORE THE WEIGHTS: every "ns a unit" of a checker from
+   "What the largest instance the limits for proofs allow takes" to "More than one fault
+   for one charge", every number of units a time is said to be worth, and what the limit
+   is said to be worth in time. No rule and no number of the part is changed for the
+   weights here. Two facts, by the part's own times and the units of "Measured" under
+   the weights:
+   - THE ROW "512 PAGES, EVERY 4 KiB READ AND THEN WRITTEN" IS NO LONGER UNDER THE
+     COSTLIEST CHECKER'S UNIT on the second host. The weights raised the checkers' counts
+     and not their times: P-384's unit there is 0.058 ns where it was 0.080, and the row
+     takes 0.068 ns for each charged unit (0.0679 by its count of then; the weights add
+     to what such a run counts a few hundred thousand units in 129 million). 33 such
+     instances take 0.29 s, and the limit is worth 0.25 s at that unit. The pages that
+     are written without being read (0.0407 to 0.0420 ns) are still under it, 1.4 times.
+   - BY THE WEIGHTS' OWN BOUND, a nanosecond a unit, THE PAGE IS COVERED MANY TIMES: a
+     page is charged 250,000 units and took 10.3 to 17.1 µs there to be had, written and
+     given back, so its charge stands for 15 to 24 times that at the bound.
+
+   What a charge is held to is to be said again in terms of that bound where this part
+   is measured again.
 
    WHAT THE CHARGE IS HELD TO. DECIDED 26 December by the conductor. THE BUDGET BOUNDS
    THE NODE'S TIME BY THE COSTLIEST TIME A CHARGED UNIT CAN BUY, NOT BY THE CHEAPEST. A
@@ -4363,18 +4430,34 @@ before: 4.9). Each can change as is said with it.
      given the gas. That run now maps no page by growing: one page costs 250,000. What
      is left open is there too: a run can still map, unpaid, at most as many pages as
      the gas it was given would have paid for.
-3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
-   numbers above one BLS claim is 391,000,000 (what its signer states and its `setup`),
-   9.1% of the limit, and one transaction's limit holds 10 BLS claims, 32 P-384, 306 R1 or
-   536 K1 (`the_default_limit_holds_this_many_claims_of_each_verifier`). (It held 12 BLS
-   claims while a signer stated 330,000,000; the limit is a default a chain can set.) The
-   least limit that holds one BLS claim at all is 391,000,000. The whole limit runs in a
-   tenth to a fifth of a second of one core on the first host and in 0.12 to 0.34 s on
-   the second (0.028 to 0.080 ns a unit). The smallest step a budget can state is
-   `limit / 1,048,512`, 4,096 units: under a thousandth of a K1 check. Nothing measured
-   asks for another number; what would is a wish that no one transaction's proofs take
-   more than some time on the slowest producer. A quarter of it (2^30) still holds 2 BLS
-   claims or 134 K1.
+3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). WHAT IT HOLDS UNDER
+   THE WEIGHTS: with the numbers above one BLS claim is 1,128,500,000 (what its signer
+   states and its `setup`), 26.3% of the limit, and one transaction's limit holds 3 BLS
+   claims, 25 P-384, 114 R1 or 226 K1
+   (`the_default_limit_holds_this_many_claims_of_each_verifier`). THAT IS COUNTED BY THE
+   NEED, as a signer states it, with the rule's room: by the largest use measured the
+   same limit would hold 33 checks of a P-384 signature, and the 26th P-384 key is
+   refused all the same (3.4; the two numbers are of two things and do not contradict).
+   (While every operator counted 1 the limit held 10 BLS claims, 32 P-384, 306 R1 or 536
+   K1, and 12 BLS claims while a signer stated 330,000,000.) The least limit that holds
+   one BLS claim at all is 1,128,500,000: a quarter of the default (2^30) holds none, and
+   56 K1. The smallest step a budget can state is `limit / 1,048,512`, 4,096 units:
+   under a thousandth of a K1 check.
+
+   IT STAYS, AND `setup` WITH IT. RULED 26 December by the conductor, with the weights.
+   UNDER THE WEIGHTS THE LIMIT IS FOR THE FIRST TIME A BOUND IN TIME: a unit is at most a
+   nanosecond of one core in any code that was thought of ("The weights", above), so one
+   transaction's proofs take about 4.3 s of one core at the worst. (Before, the limit
+   bounded no time: it ran in a tenth to a fifth of a second in the checkers, and by the
+   rows measured since, a call through a table takes 57 ns and counted 1 then, which
+   makes the same limit minutes.) In the four checkers the whole limit runs in 0.04 to
+   0.25 s on
+   the second host (0.010 to 0.058 ns a unit: "Measured"); it ran in 0.12 to 0.34 s
+   there before the weights. TO HOLD TEN BLS CLAIMS AGAIN the limit would have to be
+   2.63 times larger (11,285,000,000): a second change of consensus, with a worst case
+   of 11 s or more for one transaction's proofs. So THREE BLS CLAIMS IS WHAT THE DEFAULT
+   HOLDS, and a chain that wants more writes its own pair in table 32 (4.2), and its own
+   worst case with it. `setup` stays because nothing is under-charged by it (2, above).
 
 The pair of 2 and 3 is the DEFAULT: the pair of a chain that has not written one, and a
 chain changes it by writing table 32 (4.2). The default itself is a rule between nodes
@@ -6056,7 +6139,10 @@ is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`, 80, which the servic
 writes. THAT FIGURE IS THE PRICE RECOMMENDED TO THE OWNER, NOT A SETTLED ONE, AND IT MAY
 CHANGE; the constant's own comment says it is set again after the weights of a run's count
 change. (80 ps is what a unit took in the costliest standard checker on the slower of the
-two measured hosts, 4.1: 0.080 ns.) At that rate the whole default limit, stated, is billed
+two measured hosts BEFORE THE WEIGHTS, 4.1: 0.080 ns. Under the weights the same unit
+measured 0.058 ns there, and a checker's count is 1.3 to 2.9 times what it was: THE FIGURE
+IS NOT MOVED HERE, and is the owner's to set again.) At that rate the whole default limit,
+stated, is billed
 as 343.6 ms, and the one figure a signer by count states for a check (50,000,000) as 4 ms.
 No page and no plugin sets the rate: the action is all there is.
 
@@ -6976,20 +7062,23 @@ step, from this text and the vector files:
   | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
 
   The Rust library's four figures, from which what a signer states is made (4.1, "The
-  numbers"), are older than both columns: they were measured while every operator
-  counted 1, on the modules as they were stored then (5,051,522, 9,488,520, 299,540,819
-  and 96,333,284). The first weights fitted under what a signer states from them, by
-  the 30% of the rule. These do not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
-  NOW PASSES IS REFUSED (`a run is over the budget`), on every node that counts, until
-  the figure is measured again under these weights: every transaction the Rust
-  library's signers sign for `verify-k1` (they state 7,000,000; the node draws
-  13,464,847 with the page), `verify-r1` (13,000,000; 27,984,226) or `verify-bls`
-  (390,000,000; 867,199,969). For `verify-384` what they state (131,000,000) still
-  covers the module of one page that the node's tests store (128,192,902), by 2%, and
-  not a module of 17 pages (132,192,902). Two tests of the Rust node program are red
-  until the figures follow:
+  numbers"), WERE older than both columns: they were measured while every operator
+  counted 1, on the modules as they were stored then (5,301,522, 9,738,520, 299,790,819
+  and 100,583,284: the largest counts of then, 5,051,522, 9,488,520, 299,540,819 and
+  96,333,284, each with its pages). The first weights fitted under what a signer stated
+  from them, by
+  the 30% of the rule. These did not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
+  PASSES IS REFUSED (`a run is over the budget`), on every node that counts. THE
+  FIGURES HAVE FOLLOWED: the library records the right column with the one page of each
+  (the node draws 13,464,847, 27,984,226, 867,199,969 and 128,192,902), and its signers
+  state 18,000,000, 36,500,000, 1,127,500,000 and 167,000,000 (4.1, "The numbers", 1).
+  The two tests of the Rust node program that were red until then pass:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
-  and `what_the_stored_checkers_use`. The one figure that the C++ library's signers
+  and `what_the_stored_checkers_use`. A SIGNER BUILT WITH THE FIGURES OF BEFORE IS STILL
+  REFUSED for `verify-k1` (it states 7,000,000), `verify-r1` (13,000,000) and
+  `verify-bls` (390,000,000). What it states for `verify-384` (131,000,000) covers the
+  module of one page that the node's tests store, by 2%, and not a module of 17 pages
+  (132,192,902). The one figure that the C++ library's signers
   and the browser's library state for every check (`signatureCheck`,
   `SIGNATURE_CHECK_GAS`: 50,000,000) still covers a check by `verify-k1` (by the rule a
   signer would state 18,000,000) and by `verify-r1` (36,500,000, so what that figure
