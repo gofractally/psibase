@@ -2032,7 +2032,8 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
 //   another status; at the step's start, at the press and at the first reading, whether this browser holds the
 //   cookie named `__Secure-VISITOR` (that it is there; never its value); and the console's lines that say a call
 //   failed, by the call's name alone.
-// NO LATER STEP LEANS ON THIS BROWSER: the steps after this one are in ${A}'s, which nobody signed out.
+// ONE STEP MORE IS IN THIS BROWSER, the log-in told after this one, which holds nothing. NO STEP AFTER THAT LEANS ON
+// THIS BROWSER: they are in ${A}'s, which nobody signed out.
 /** How long the sign-in page is given to show its first screen after "Sign out of this browser". */
 const SIGN_OUT_BOUND = 10000;
 await step(c, `"Sign out of this browser", pressed on the accounts screen of the first browser, which the other device has signed out again and whose vault keeps an old key of ${C}'s. That the browser is then signed out (the page shows its first screen, and the vault keeps no key) is the walk's OPEN check (issue 3414). What the vault keeps after the press, whether ${C} is still listed and what a second press does are told as found`, async (page) => {
@@ -2116,6 +2117,201 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
     }
     await signsRead();
     return `signing key #${now.seq} on the chain; before the press the vault kept one key, an older one${saidBefore ? `, and the accounts screen already said "${saidBefore}"` : ""}. TOLD AS FOUND, and held by nothing: what the page shows was read ${first.ms} ms after the press; THE VAULT'S KEY STORE, read then in a new tab at the vault's own address from the vault's database, KEEPS ${keeps(left)} (in every place the vault has in this browser: ${keeps(everywhere)}); the accounts screen lists ${JSON.stringify(listed)}; ${second}; the node's answers after the first reading, a second press among them: ${answersSaid(atRead.at)}; the console's lines that say a call failed, from the first press to the step's end, by the call's name alone: ${callsFailedSaid(c.log)}`;
+});
+
+// THE ACCOUNT LOGS IN AGAIN IN THAT BROWSER (TOLD, AND HELD BY NOTHING). The step above leaves the first browser as a
+// person can find theirs: signed out by the other device, "Sign out of this browser" pressed, this host's token
+// passed over by the node and, after the press, no cookie named `__Secure-VISITOR` in the browser (each told there,
+// as found). Here ${C} logs in on the sign-in page by its name and its passkey, as a person would: the sign-in
+// page's address for the wallet is typed; where the page shows the accounts first it is brought to its form for a
+// name by its own presses ("Choose an account", "Log in to another account"); ${C}'s name is typed; "Log in" is
+// pressed, in view; and the passkey's password is typed where a page asks for it. Nothing else is pressed. TWICE:
+// the second try begins at the address again, whichever way the first ended.
+//   WHY IT IS WALKED: by a reading of the pages this log-in is refused at every try, the page back at its form with
+//   "Could not check <name> with the network, so nobody was signed in. Try again." (Supervisor ui
+//   src/sign-in/main.ts: the check of the name against the chain could not be made). That is a reading: this step
+//   holds neither end, and a run says which it is.
+//   TOLD OF EACH TRY, in a line of its own printed as the try ends: the presses that led to the form; how the try
+//   ended (the app entered, and whose session the wallet's host has; or what the form says under its fields, word
+//   for word; or the end screen's words where that screen stands; or that no end came within LOG_IN_BOUND, and what
+//   the tab shows); how often the passkey was asked for and where its password was typed; the node's answers with
+//   status 401 from the press of "Log in" to that end, each as method, host's first name and path, with or without
+//   the node's sign of a token it passed over (`PASSED_OVER`), and the answers that carried that sign with another
+//   status; the console's lines that say a call failed, by the call's name alone, and how often it said that the
+//   account could not be checked against the chain; and whether the browser holds the cookie named
+//   `__Secure-VISITOR` at the press and at the end (that it is there; never its value). No token, no cookie's value
+//   and nothing an address asks is written.
+//   NOTHING HERE ENDS THE WALK: a try that cannot be made (no form, no press) is told as that.
+// NO LATER STEP LEANS ON THIS BROWSER, whichever way the log-in ends: the steps after this one are in ${A}'s browser,
+// which nobody signed out; the walk's last step reads ${A}'s vault and signs ${A}'s browser out, and ${C} was never
+// in it.
+/** How long the end of a log-in is looked for after the press of "Log in". */
+const LOG_IN_BOUND = 60000;
+await step(c, `${C} LOGS IN AGAIN IN THE FIRST BROWSER, left as the step above left it, the way a person would: the sign-in page's address for the wallet typed, the page's own presses to its form for a name where it shows the accounts first, ${C}'s name typed, "Log in" pressed, and the passkey's password typed where a page asks for it; and once more. NOTHING OF IT IS HELD: how each try ended, the node's answers with status 401 and those with its sign of a token passed over, the console's lines that say a call failed, and whether the browser holds the cookie named ${VISITOR} are told as found`, async (tab) => {
+    /** What the sign-in page's form says under its fields (`#notice`), where that is shown; "": nothing. */
+    const formSays = () =>
+        tab
+            .evaluate(() => {
+                const said = document.getElementById("notice");
+                return said && !said.hidden ? (said.textContent ?? "").replace(/\s+/g, " ").trim() : "";
+            })
+            .catch(() => "");
+    /** Whether the tab is at the sign-in page. */
+    const atSignIn = () => {
+        const at = new URL(tab.url());
+        return at.host === `supervisor.${root}` && at.pathname === "/sign-in.html";
+    };
+    /** The sign-in page's screen that is up, with its words as drawn (200 characters of them at most); null: the tab is not at that page, or it shows no screen. */
+    const screenNow = () =>
+        atSignIn()
+            ? tab
+                  .evaluate(() => {
+                      const view = [...document.querySelectorAll(".si-view")].find((one) => !one.hidden);
+                      return view ? { view: view.id, says: (view.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200) } : null;
+                  })
+                  .catch(() => null)
+            : null;
+    /** One press as a person makes it: the first such control, once it is shown, brought into view. */
+    const pressInView = async (selector) => {
+        const one = tab.locator(selector).first();
+        await one.waitFor({ state: "visible", timeout: T });
+        await one.scrollIntoViewIfNeeded();
+        await one.click({ timeout: T });
+    };
+    /** The screen `view` is waited out, 5 s at the most: the press made on it is not made twice. */
+    const goneFrom = async (view) => {
+        for (const end = Date.now() + 5000; Date.now() < end && (await screenNow())?.view === view; ) await tab.waitForTimeout(100);
+    };
+    /**
+     * ONE TRY, told in a line of its own as it ends (`which`: that line's first words). Gives how it ended, in words.
+     * Nothing in it ends the step: what cannot be done is told as that.
+     */
+    const aTry = async (which) => {
+        const road = [];
+        const others = [];
+        const typed = [];
+        let ended = "";
+        let atPress = null;
+        let pressedAt = 0;
+        let after = 0;
+        try {
+            await tab.goto(`${SIGN_IN}?app=${wallet}&path=/`).catch(() => {});
+            // TO THE FORM FOR A NAME, by the page's own presses: T at the most.
+            for (const until = Date.now() + T; ; ) {
+                const shown = await screenNow();
+                if (shown?.view === "view-welcome") break;
+                if (Date.now() > until) {
+                    ended = `NO FORM FOR A NAME within ${T / 1000} s of the address typed: the tab is at ${placeSaid(tab.url())}${shown ? `, where the sign-in page shows ${shown.view}: "${shown.says}"` : ""}`;
+                    break;
+                }
+                if (shown?.view === "view-account") {
+                    await pressInView('#view-account:not([hidden]) #acct-list button[data-login="another"]');
+                    road.push(`"Log in to another account"`);
+                    await goneFrom("view-account");
+                } else if (shown?.view === "view-manage") {
+                    await pressInView('#view-manage #mg-below button.si-link:has-text("Choose an account")');
+                    road.push(`"Choose an account"`);
+                    await goneFrom("view-manage");
+                } else await tab.waitForTimeout(300);
+            }
+            // THE NAME, typed; the form's button is to say "Log in" for it, T at the most: where it does not, nothing is pressed.
+            const saidBefore = ended ? "" : await formSays();
+            if (!ended) {
+                await tab.fill("#start-name", C);
+                const offers = await buttonSays(tab, "Log in").then(
+                    () => "Log in",
+                    async () => ((await tab.locator("#btn-create-label").innerText().catch(() => "")) ?? "").trim(),
+                );
+                if (offers !== "Log in") ended = `WITH ${C}'S NAME TYPED THE FORM'S BUTTON DID NOT COME TO SAY "Log in" within ${T / 1000} s: it says "${offers}", and the form says under its fields "${await formSays()}"`;
+            }
+            if (!ended) {
+                // (Counted from here: the console's lines, the passkey pages passed and the passkey asked for are this try's own.)
+                c.log.length = 0;
+                c.visited.length = 0;
+                atPress = await markOfFirst();
+                await pressInView("#view-welcome:not([hidden]) #btn-create");
+                pressedAt = Date.now();
+                // THE ROUND. The walk types the passkey's password where a page asks for it and PRESSES NOTHING ELSE.
+                // IT IS OVER when the tab has stood at a place of an app's for a second; or the form for a name is up
+                // again, with something said under it, or for 5 s with nothing said; or the end screen has stood for
+                // 8 s; or LOG_IN_BOUND is up.
+                let away = false;
+                let appSince = 0;
+                let backSince = 0;
+                let doneSince = 0;
+                for (;;) {
+                    const at = new URL(tab.url());
+                    const shown = await screenNow();
+                    if (!atSignIn() && at.host !== `vault.${root}` && !at.pathname.startsWith("/common/")) {
+                        appSince ||= Date.now();
+                        if (Date.now() - appSince >= 1000) {
+                            const whose = (await sessionSub(c, wallet)) ?? "nobody";
+                            ended = `${at.host === `${wallet}.${root}` && whose === C ? "THE APP WAS ENTERED" : "THE TAB WAS TAKEN ON FROM THE SIGN-IN PAGE"}: it is at ${placeSaid(tab.url())}, and the wallet's host has ${whose}'s session`;
+                            break;
+                        }
+                    } else appSince = 0;
+                    if (shown?.view !== "view-welcome") away = true;
+                    if (shown?.view === "view-welcome") {
+                        const says = await formSays();
+                        if (says && (away || says !== saidBefore)) {
+                            ended = `THE SIGN-IN PAGE SHOWS ITS FORM FOR A NAME AGAIN, and says under it: "${says}"`;
+                            break;
+                        }
+                        if (away) {
+                            backSince ||= Date.now();
+                            if (Date.now() - backSince > 5000) {
+                                ended = `THE SIGN-IN PAGE SHOWS ITS FORM FOR A NAME AGAIN, and says nothing under it; the screen reads "${shown.says}"`;
+                                break;
+                            }
+                        }
+                    } else backSince = 0;
+                    if (shown?.view === "view-done") {
+                        doneSince ||= Date.now();
+                        if (Date.now() - doneSince > 8000) {
+                            ended = `THE SIGN-IN PAGE'S END SCREEN STANDS, with nothing pressed on it: "${shown.says}"`;
+                            break;
+                        }
+                    } else doneSince = 0;
+                    // (Any other screen of the sign-in page that asks the person something is written down, and not pressed.)
+                    if (shown && !["view-welcome", "view-working", "view-done", "view-password"].includes(shown.view) && !others.includes(shown.view)) others.push(shown.view);
+                    if (Date.now() - pressedAt > LOG_IN_BOUND) {
+                        ended = `NO END within ${LOG_IN_BOUND / 1000} s of the press: the tab is at ${placeSaid(tab.url())}${shown ? `, where the sign-in page shows ${shown.view}: "${shown.says}"` : `, which says "${(await text(tab)).slice(0, 200)}"`}`;
+                        break;
+                    }
+                    // THE PASSKEY'S PASSWORD (this passkey gives no secret of its own: the password IS its question).
+                    const where = (await visible(tab, "#fb-ask:not([hidden]) #fb-input")) ? "vault" : (await visible(tab, "#view-password:not([hidden]) #pw-input")) ? "sign-in" : "";
+                    if (where) {
+                        await tab.fill(where === "vault" ? "#fb-input" : "#pw-input", c.password);
+                        await tab.click(where === "vault" ? '#fb-form button[type="submit"]' : '#pw-form button[type="submit"]');
+                        const asked = where === "vault" ? "where the vault's page asked for it" : "on the sign-in page's own screen for it";
+                        if (!typed.includes(asked)) typed.push(asked);
+                    }
+                    await tab.waitForTimeout(300);
+                }
+            }
+        } catch (err) {
+            // (Of what could not be done: its first line, with nothing an address asks.)
+            ended ||= `THE WALK COULD NOT GO ON: ${String(err?.message ?? err).split("\n")[0].replace(/\?\S*/g, "").slice(0, 240)}; the tab is at ${placeSaid(tab.url())}`;
+        } finally {
+            if (pressedAt) after = Date.now() - pressedAt;
+        }
+        const atEnd = await markOfFirst();
+        await signsRead();
+        const begun = `${which}: the sign-in page's address for the wallet typed${road.length ? `, then ${road.join(" and ")} pressed` : ""}`;
+        if (!pressedAt) {
+            tell(`${begun}. "Log in" WAS NOT PRESSED: ${ended}. THE COOKIE NAMED ${VISITOR} in this browser then: ${atEnd.visitor}`);
+            return ended;
+        }
+        const did = hopped(c);
+        const notChecked = c.log.filter((line) => line.includes("Could not check the account against the chain")).length;
+        tell(
+            `${begun}; ${C}'s name typed and "Log in" pressed. HOW IT ENDED, read ${after} ms after the press: ${ended}. THE PASSKEY from the press on: asked for ${did.get} time(s), made ${did.create} time(s), the tab at the vault's passkey page ${did.hops} time(s); its password typed ${typed.join(" and ") || "nowhere"}. THE SIGN-IN PAGE'S SCREENS THAT ASKED SOMETHING MORE, none of them pressed: ${others.join(", ") || "none"}. THE NODE'S ANSWERS from the press of "Log in" to that end, each as method, host and path, "the sign" being the node's sign of a token it passed over (held by nothing): ${answersSaid(atPress.at, atEnd.at)}. THE COOKIE NAMED ${VISITOR} in this browser: at the press ${atPress.visitor}; at the end ${atEnd.visitor}. THE CONSOLE from the press on: the lines that say a call failed, by the call's name alone: ${callsFailedSaid(c.log)}; and it said ${notChecked} time(s) that the account could not be checked against the chain`,
+        );
+        return ended;
+    };
+    const first = await aTry("THE FIRST TRY");
+    const second = await aTry("A SECOND TRY");
+    return `TOLD AS FOUND, and held by nothing (each try's own line is above). THE FIRST TRY: ${first}. A SECOND TRY, from the address again: ${second}`;
 });
 
 // "REMOVE FROM THIS BROWSER", on the sign-in page's accounts screen (Supervisor ui src/sign-in/manage.ts `remove`;
