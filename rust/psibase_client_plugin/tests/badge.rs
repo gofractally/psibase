@@ -267,8 +267,13 @@ fn badge_is_answered_to_the_apps_own_view_and_to_nobody_else() {
     const NOT_FOR_YOU: &str = "badge: an app's badge is answered to its own view";
     start();
     holds(ALICE, &two());
-    // The landing page's plugin (which is answered an app's card).
-    assert_eq!(refused(&one(asked("www", "www", 1)), 1, "www"), NOT_FOR_YOU);
+    // The landing page's plugin (which is answered an app's card), by the
+    // name the card's gate lets through.
+    let landing = pcp::card::LANDING;
+    assert_eq!(
+        refused(&one(asked(landing, landing, 1)), 1, landing),
+        NOT_FOR_YOU
+    );
     // Another app's plugin, for its own page.
     assert_eq!(
         refused(&one(asked("shop", "shop", 2)), 2, "shop"),

@@ -31,6 +31,10 @@ use tokens_client_plugin::api;
 use tokens_client_plugin::callers::{Caller, CALLERS};
 
 const VIEW: &str = "tokens/view";
+/// The landing page's app, the dock: the one other app the wallet answers
+/// its card to. (Written out here, not read from the library: a change of
+/// the library's name for it alone fails these tests.)
+const LANDING: &str = "home";
 
 /// How the refusal of a caller begins.
 fn not_the_caller() -> String {
@@ -681,11 +685,12 @@ fn a_plugin_the_wallet_calls_asks_for_its_own_page_under_the_grant_and_not_while
 
 /// THE LANDING PAGE's plugin is told the wallet's card, for the landing
 /// page; no other app is, nor the landing page's plugin on a chain
-/// another app began.
+/// another app began. The landing page is the dock, `home`: the app of the
+/// name it had before (`www`, which no package makes) is any other app.
 #[test]
 fn the_card_is_for_the_landing_pages_plugin_on_its_own_page() {
     let mut store = wallet_of_alice();
-    let (outcome, _) = stamped(&mut store, "www", "www", "card", psio::to_pssz(&()));
+    let (outcome, _) = stamped(&mut store, LANDING, LANDING, "card", psio::to_pssz(&()));
     let Outcome::Ok(body) = outcome else {
         panic!("{outcome:?}")
     };
@@ -697,8 +702,9 @@ fn the_card_is_for_the_landing_pages_plugin_on_its_own_page() {
     );
     for (origin, from) in [
         ("shop", "shop"),
-        ("shop", "www"),
-        ("tokens", "www"),
+        ("www", "www"),
+        ("shop", LANDING),
+        ("tokens", LANDING),
         ("tokens", "profiles"),
     ] {
         let (outcome, _) = stamped(&mut store, origin, from, "card", psio::to_pssz(&()));
@@ -724,7 +730,7 @@ fn a_refill_is_the_resource_apps_plugin_for_its_own_page() {
         ("shop", "shop"),
         ("shop", fuel),
         ("tokens", fuel),
-        ("www", fuel),
+        (LANDING, fuel),
     ] {
         let (outcome, out) = stamped(&mut store, origin, from, "refuel", refill());
         assert!(
@@ -762,7 +768,7 @@ fn oldest_movement(trustee: &str, beneficiary: &str, kind: u8) -> Vec<u8> {
 fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
     let fuel = tokens_client_plugin::logic::RESOURCE_APP;
     let kind = tokens_client_plugin::logic::FUEL_KIND;
-    for origin in ["www", "shop", "tokens", fuel] {
+    for origin in [LANDING, "shop", "tokens", fuel] {
         fresh(move || {
             let mut store = wallet_of_alice();
             let (outcome, out) = stamped(
@@ -797,7 +803,7 @@ fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
             let mut store = wallet_of_alice();
             let (_, out) = stamped(
                 &mut store,
-                "www",
+                LANDING,
                 fuel,
                 "first_fuel",
                 psio::to_pssz(&(1u32,)),
@@ -826,9 +832,9 @@ fn the_first_fuel_is_told_to_no_other_app_and_no_view() {
     let fuel = tokens_client_plugin::logic::RESOURCE_APP;
     let mut store = wallet_of_alice();
     for (origin, from) in [
-        ("www", "shop"),
+        (LANDING, "shop"),
         ("shop", "shop"),
-        ("www", "www"),
+        (LANDING, LANDING),
         (fuel, "shop"),
     ] {
         let (outcome, out) = stamped(
@@ -847,10 +853,10 @@ fn the_first_fuel_is_told_to_no_other_app_and_no_view() {
     let its_view = format!("{fuel}/view");
     for (origin, from) in [
         (fuel, its_view.as_str()),
-        ("www", "www/view"),
+        (LANDING, "home/view"),
         ("tokens", VIEW),
         ("tokens", "tokens"),
-        ("www", HOST),
+        (LANDING, HOST),
         ("", ""),
     ] {
         let (outcome, out) = stamped(
@@ -897,7 +903,7 @@ fn held_in_token_7() -> Vec<u8> {
 fn an_app_is_told_what_it_holds_itself_and_nobody_elses_under_any_origin() {
     for (origin, from) in [
         ("shop", "shop"),
-        ("www", "shop"),
+        (LANDING, "shop"),
         ("tokens", "shop"),
         ("bank", "shop"),
         ("shop", "bank"),
@@ -986,8 +992,8 @@ fn a_read_of_the_persons_own_balances_is_still_refused_on_a_chain_another_app_be
         ("my_permission", psio::to_pssz(&(1u32,))),
     ]);
     for (origin, from) in [
-        ("www", "bank"),
-        ("www", fuel),
+        (LANDING, "bank"),
+        (LANDING, fuel),
         ("shop", fuel),
         ("tokens", fuel),
     ] {
@@ -1477,22 +1483,22 @@ mod through_the_broker {
             Scripted::default(),
             Scripted::default(),
         );
-        assert!(broker.add_plugin("www", Box::new(landing.clone())));
+        assert!(broker.add_plugin(LANDING, Box::new(landing.clone())));
         assert!(broker.add_plugin(fuel, Box::new(resources.clone())));
-        view.send_next(request("www", "cards", 1, vec![]));
-        assert!(broker.add_view("www", Box::new(view.clone())));
+        view.send_next(request(LANDING, "cards", 1, vec![]));
+        assert!(broker.add_view(LANDING, Box::new(view.clone())));
         run(&mut broker, &mut store);
         let cards = landing.asked("cards");
         landing.send_next(Envelope {
             on_behalf_of: Some(cards.request),
             ..request(fuel, "card", 51, vec![])
         });
-        broker.notify("www", "poke", vec![]);
+        broker.notify(LANDING, "poke", vec![]);
         run(&mut broker, &mut store);
         let card = resources.asked("card");
         assert_eq!(
             (card.from.as_str(), card.origin.as_deref()),
-            ("www", Some("www"))
+            (LANDING, Some(LANDING))
         );
         let serving = |method: &str, id: u64, body: Vec<u8>| Envelope {
             on_behalf_of: Some(card.request),
@@ -1552,7 +1558,7 @@ mod through_the_broker {
             let said = resources.answered(request).expect("an answer").unwrap_err();
             assert!(
                 said.starts_with(&format!("{}{fuel} may not ", not_the_caller()))
-                    && said.contains("www"),
+                    && said.contains(LANDING),
                 "{said}"
             );
         }
