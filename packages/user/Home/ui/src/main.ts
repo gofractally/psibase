@@ -48,8 +48,9 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
+import { type Goes, type Known, blockAsker, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -84,7 +85,7 @@ import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, key
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -243,19 +244,39 @@ const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAut
  */
 const sessionAuth = oneAnswer<string | undefined>();
 const sessionAuthNow = (): string | undefined => (who ? sessionAuth.known(inUse(who, rolePath))?.answer : undefined);
+/**
+ * WHAT THE DOCK KNOWS NOW of the reasons a page may be framed by, WITH WHAT IT DOES NOT KNOW YET SAID AS THAT
+ * (what-goes.ts `Known`; arrive.ts `framing`; gofractally/psibase#3428). `mayShow` reads the same things and says
+ * "no" to what is not known: right for making a frame, and it stays the rule for that. WHAT TAKES AWAY asks this.
+ * Not kept: the accounts service's answer for the account in use. Not confirmed: the stack in use (`roleAuth` is
+ * then the services as LAST confirmed). Not known: where an account stands that the store has not named.
+ */
+const knownNow = (): Known => ({
+    inDock,
+    sessionAuth: who ? sessionAuth.known(inUse(who, rolePath)) : undefined,
+    stack: { inUse: rolePath.length > 0, confirmed: roleConfirmed, auth: roleAuth },
+    networksOwn: (app) => networksOwnKnown({ listed: isListed(app), offered: menuOffers(app), standing: standings.get(app), silent: silentOwn.has(app), account: mayBeAccount(app, accountNumber) }),
+});
 /** Resolves whether the auth service of the account now in use is answered (false: that account is no longer the one in use). */
 const readSessionAuth = (): Promise<boolean> => {
     const as = who;
     if (!as || !answered) return Promise.resolve(false);
     const of = inUse(as, rolePath);
     const still = () => who === as && inUse(as, rolePath) === of;
-    return sessionAuth.read(of, () =>
+    const kept = !!sessionAuth.known(of);
+    const read = sessionAuth.read(of, () =>
         askTillAnswered(
             () => roles.authServiceOf(of),
             still,
             (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
         ),
     );
+    // (THE ANSWER IS KEPT NOW: what waited for it is decided, before whoever asked goes on. `settle`.)
+    if (kept) return read;
+    return read.then((is) => {
+        if (is && still()) settle();
+        return is;
+    });
 };
 /**
  * WHERE THE PERSON WAS GOING when the dock took them to the store's page of an app they have not installed
@@ -407,7 +428,9 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
         silentOwn.add(app);
         dropGone();
         silentOwn.delete(app);
-        return;
+        // (Taken away. Or kept, by the one rule: a service of the stack as last confirmed, while the stack is confirmed
+        // again, what-goes.ts. The dock's words for a page that did not come up are then over its place, below.)
+        if (frames.get(app) !== frame) return;
     }
     // ("Account & keys": the dock's own line over its place goes when it is shown, and says so when it did not come up.)
     if (app === KEYS_APP) drawKeysLine();
@@ -991,6 +1014,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
                 if (who !== as) return;
                 const wanted = accountAsking.take(app);
                 if (said) standings.set(app, said.answer);
+                // (WHERE THE ACCOUNT STANDS IS KEPT NOW: what waited for it is decided. `settle`.)
+                if (said) settle();
                 // (Only if the person is still where they asked from: no app in front, or the line about this very account.)
                 if (!wanted || active || (stray && stray.app !== app)) return;
                 // (One of the network's own pages: framed, as it was asked for.)
@@ -1558,20 +1583,63 @@ const dropOnTop = (gone: (app: string) => boolean) => {
 };
 
 /**
+ * WHAT GOES NOW, by what the dock keeps and what it knows (what-goes.ts `whatGoes`, where the rule is tested without a
+ * page; gofractally/psibase#3428): the blocks, the bar's offer and line, what the desk keeps, the frames, and what is
+ * on top of the stage. ONLY WHAT THE DOCK KNOWS IT MAY NOT FRAME; what it does not know of yet stays until its answer
+ * is kept (`settle`).
+ */
+const goesNow = (): Goes =>
+    whatGoes(
+        {
+            storeSaid: dockRead,
+            blocked: Object.keys(asksNow() ?? {}),
+            offer: offer?.askerApp,
+            refused,
+            open: desk.open,
+            places: Object.keys(desk.routes),
+            loaded: [...frames.keys()],
+            front: active,
+            onTop: [asking?.app, asking?.askerApp, wanted?.app, outside?.app, hostWanted?.app].filter((app): app is string => app !== undefined),
+        },
+        knownNow(),
+    );
+/**
+ * AN ANSWER THAT WAS NOT THERE IS KEPT NOW (the accounts service said the auth service of the account in use; the
+ * frame confirmed the stack; the chain said where an account stands): WHAT WAITED FOR IT IS DECIDED. The places that
+ * take away run again, by what is known now. Nothing runs on a clock, and nothing is asked for it here. Before the
+ * account's list is read there is nothing to decide: the first settling of `start` does it.
+ */
+const settle = () => {
+    if (!who || !appsRead) return;
+    const goes = goesNow();
+    if (!goes.frames.length && !goes.desk.length && !goes.front && !goes.blocks.length && !goes.offer && !goes.refused) return;
+    dropGone();
+    if (refused && goesNow().refused) refused = undefined;
+    dropAsks();
+    drawDesktop();
+    draw();
+};
+
+/**
  * NOTHING OF AN APP THAT LEFT THE ACCOUNT'S LIST STAYS LOADED (the store just said the list: `watchDock`). The person
  * removed it in the store (here, or on another device), or the dock had framed it from this device's stale copy of
  * the list before the store answered. Its frame is taken away at once (the page stops; its channels to the supervisor
  * are closed: `forget`), with what was on top of it or opened for it (`dropOnTop`), and the desk keeps nothing of
  * it. IF IT WAS IN FRONT the person is where an address naming it would bring them now: through `show`, so the
  * store's page of it (or the dock's plain line).
+ *
+ * WHAT GOES IS `whatGoes`' TO SAY (`goesNow`), AND NOTHING GOES ON "NOT KNOWN": the desk keeps the place of an app
+ * the dock does not know of yet, and a frame is taken where the reason it was made by is known to be gone. (Such a
+ * frame may go while its place stays: in front, it is asked for again through `show`, which waits for the answer.)
  */
 const dropGone = () => {
-    const front = active && !mayShow(active) ? { app: active, path: desk.routes[active] } : undefined;
-    const gone = leftTheList(desk, frames.keys(), mayShow);
-    if (!gone.length && !front) return;
-    dropOnTop((app) => !mayShow(app));
+    const goes = goesNow();
+    const front = active !== undefined && goes.front ? { app: active, path: desk.routes[active] } : undefined;
+    if (!goes.frames.length && !goes.desk.length && !front) return;
+    dropOnTop((app) => goes.onTop.includes(app));
+    for (const app of goes.desk) closed(desk, app);
     // (The frame, and every record of the page: the one function a close uses too, open-apps.ts.)
-    for (const app of gone) opens.drop(app);
+    for (const app of goes.frames) opens.drop(app);
     save();
     if (front) {
         active = undefined;
@@ -1641,8 +1709,11 @@ const dockSaid = (cards: StoreCard[]) => {
     // (The account's apps are known: the dock is present for those that may reach it while closed.)
     peer.sync();
     // (The app an approval was refused for is installed now, or the app that asked is gone: nothing to say.)
-    if (refused && (mayShow(refused.app) || !mayShow(refused.askerApp))) refused = undefined;
+    if (refused && goesNow().refused) refused = undefined;
     dropAsks();
+    // (A BLOCK ON AN APP OUTSIDE THE LIST waits for the chain's word on its account, which nobody else asks for: the
+    // dock asks now, once for an app and a load. No block outside the list, no request. what-goes.ts `blockAsker`.)
+    void blocksAsked.run(Object.keys(asksNow() ?? {}));
     try {
         if (who) localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), who, apps));
     } catch {
@@ -2964,6 +3035,8 @@ const roleRead = () => {
 const confirmedRole = () => {
     roleRead();
     roleConfirmed = true;
+    // (THE STACK IS CONFIRMED: what waited for it is decided, before the pages that waited are shown. `settle`.)
+    settle();
     // (The person acts as themselves again, and the frame has said so: their figures are watched again. `roleChanged`)
     if (!rolePath.length) watchFigures();
     hearMembers();
@@ -4688,6 +4761,45 @@ const putUp = (asked: Asked) => {
     draw();
     underAsking(true);
 };
+/** THE TWO ASKINGS, as an approval page and a block put them (`asks`, `blocksAsked`): the shared flights, and what is kept of the store's answer. */
+const askStoreAbout = (app: string) => storeFlights.ask(app, () => asked(hooks.app(app)).then((answer) => ({ answer }), () => undefined));
+const keepStoreAbout = (app: string, answer: StoreCard | null) => {
+    storeAskedOf.add(app);
+    if (answer) noteCards([answer]);
+};
+const askChainAbout = (app: string) =>
+    standingFlights.ask(app, () => {
+        const as = who;
+        let asks = 0;
+        return askTillAnswered(
+            () => (asks++, roles.standingOf(app)),
+            () => who === as && asks < STORE_ASKS,
+            (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
+        );
+    });
+/**
+ * A BLOCK ON AN APP OUTSIDE THE ACCOUNT'S LIST (what-goes.ts `blockAsker`, where it is tested without a page;
+ * gofractally/psibase#3428). Whether the block stays rests on where the app's account stands, and nobody asks the
+ * chain that unless a page of the account is opened. So once the store has said the list (`dockSaid`) the dock asks:
+ * the store first, then the chain, THE SAME TWO ASKINGS AS FOR A PAGE, kept the same way, with their time limit;
+ * once for an app and a load of the dock, and never for an account with no block outside its list.
+ */
+const blocksAsked = blockAsker<StoreCard | null, Standing>({
+    known: () => knownNow(),
+    said: () => ({
+        account: (app) => mayBeAccount(app, accountNumber),
+        storeNamed: (app) => storeKnown.has(app),
+        storeAsked: (app) => storeAskedOf.has(app),
+        storeAsking: (app) => storeFlights.flies(app),
+        offered: menuOffers,
+        standing: (app) => standings.get(app),
+    }),
+    askStore: askStoreAbout,
+    keepStore: keepStoreAbout,
+    askChain: askChainAbout,
+    keepChain: (app, answer) => void standings.set(app, answer),
+    settle: () => settle(),
+});
 /**
  * WHAT THE DOCK DOES WITH A REQUEST FOR AN APPROVAL, with everything it reads and does handed over (ask-waits.ts
  * `askWaits`, where it is tested without a page): things as they are at each asking, the two askings `show` puts
@@ -4713,22 +4825,14 @@ const asks = askWaits<Asked, StoreCard | null, Standing>({
         standing: (app) => standings.get(app),
     }),
     where: (asked) => ({ who, inUse: who ? inUse(who, rolePath) : undefined, frame: pages.get(asked.asker)?.frame, front: active, roleLeft: !!roleLeft }),
-    askStore: (app) => storeFlights.ask(app, () => asked(hooks.app(app)).then((answer) => ({ answer }), () => undefined)),
-    keepStore: (app, answer) => {
-        storeAskedOf.add(app);
-        if (answer) noteCards([answer]);
+    askStore: (app) => askStoreAbout(app),
+    keepStore: (app, answer) => keepStoreAbout(app, answer),
+    askChain: (app) => askChainAbout(app),
+    keepChain: (app, answer) => {
+        standings.set(app, answer);
+        // (WHERE THE ACCOUNT STANDS IS KEPT NOW: what waited for it is decided. `settle`.)
+        settle();
     },
-    askChain: (app) =>
-        standingFlights.ask(app, () => {
-            const as = who;
-            let asks = 0;
-            return askTillAnswered(
-                () => (asks++, roles.standingOf(app)),
-                () => who === as && asks < STORE_ASKS,
-                (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
-            );
-        }),
-    keepChain: (app, answer) => void standings.set(app, answer),
     show: putUp,
     // (Drawn by `drawBar`: `refused`, `offer`.)
     refused: (asked, why) => void (refused = { app: asked.app, askerApp: asked.askerApp, ...(why === "unchecked" ? { unchecked: true as const } : {}) }),
@@ -4950,9 +5054,12 @@ const readAsksGone = (account: string) => {
 /** Which apps are blocked NOW: the account's setting without the blocks dropped here. */
 const asksNow = (): Record<string, boolean> | undefined => asksWithout(settings?.get().asks, asksGone);
 const dropAsks = () => {
-    if (offer && !mayShow(offer.askerApp)) offer = undefined;
+    // (ONLY FOR AN APP THE DOCK KNOWS IT MAY NOT FRAME, `goesNow`: one it does not know of yet keeps its block, and
+    // the offer about it stays, until the answer is kept. gofractally/psibase#3428.)
+    const goes = goesNow();
+    if (offer && goes.offer) offer = undefined;
     const before = asksGone.size;
-    for (const app of Object.keys(settings?.get().asks ?? {})) if (!mayShow(app)) asksGone.add(app);
+    for (const app of goes.blocks) asksGone.add(app);
     if (asksGone.size !== before) keepAsksGone();
 };
 /**
@@ -5248,6 +5355,8 @@ const start = (account_: string | null) => {
     storeFlights.clear();
     standingFlights.clear();
     asks.clear();
+    // (No block of the account before is asked about any more, and each of this one's is asked about anew.)
+    blocksAsked.clear();
     refused = undefined;
     offer = undefined;
     featured = [];
@@ -5427,8 +5536,10 @@ const start = (account_: string | null) => {
         settled = true;
         appsRead = true;
         // WHAT WAS KEPT FROM BEFORE is held to the list too: an app that is not one of the network's is not kept open.
-        desk.open = desk.open.filter(mayShow);
-        for (const app of Object.keys(desk.routes)) if (!mayShow(app)) delete desk.routes[app];
+        // (ONLY AN APP THE DOCK KNOWS IT MAY NOT FRAME, `goesNow`. One it does not know of yet, as every app outside
+        // the list is here on a visit after the first, where the accounts service was asked a moment ago, keeps its
+        // place until the answer is kept: `settle`. gofractally/psibase#3428.)
+        for (const app of goesNow().desk) closed(desk, app);
         save();
         drawDesktop();
         draw();
