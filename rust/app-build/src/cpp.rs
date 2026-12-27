@@ -1,8 +1,9 @@
 //! What builds a C++ part: the programs that are run, in order, and
 //! every word each is given.
 //!
-//! NOTHING IS RUN HERE YET. [`commands`] says what would be run, as data,
-//! and [`shown`] writes it down, a command a line.
+//! [`commands`] says what is run, as data, [`shown`] writes it down, a
+//! command a line, and [`run`] runs one of them. Run so far: a compile.
+//! The link waits for the library to be compiled.
 //!
 //! A C++ part is built by one compile of each `.cpp` file of its place
 //! and one link of the objects, both by the toolchain's `clang++`:
@@ -36,12 +37,15 @@
 //! linked but the toolchain's own libraries.
 //!
 //! Built so far: a service (the parts a deploy sets as code) that names
-//! no library. Any other C++ part is refused in words.
+//! no library and asks for the interfaces of the base services only
+//! ([`asks_for_the_base_only`]). Any other C++ part is refused in words.
 
-use crate::{App, Language, Role, Unit};
+use crate::{kit, App, Language, Role, Unit};
 use std::ffi::OsStr;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::process;
 
 // ---- where the compiler comes from --------------------------------------
 
@@ -240,18 +244,25 @@ pub struct Command {
     pub makes: PathBuf,
 }
 
-impl fmt::Display for Command {
-    /// One line: the part, what is done, and the command as a shell
-    /// takes it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Command {
+    /// The part and what is done: `[service] src/AuthAny.cpp`.
+    pub fn label(&self) -> String {
         let does = match &self.does {
             Does::Compile { source } => source.as_str(),
             Does::Link => "link",
         };
+        format!("[{}] {does}", self.role.table())
+    }
+}
+
+impl fmt::Display for Command {
+    /// One line: the part, what is done, and the command as a shell
+    /// takes it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "[{}] {does}: {}",
-            self.role.table(),
+            "{}: {}",
+            self.label(),
             word(&self.program.display().to_string())
         )?;
         for arg in &self.args {
@@ -432,4 +443,163 @@ fn within(source: &str, place: &str) -> bool {
             || source
                 .strip_prefix(place)
                 .is_some_and(|rest| rest.starts_with('/')))
+}
+
+// ---- running a command ---------------------------------------------------------
+
+/// Runs one command, as it is written: the program, with its words as
+/// they are, in no shell. The folder of the file it makes is made first,
+/// and a file of that name that is there already is removed, so that
+/// what is there afterwards is what this run left.
+///
+/// What the program said is given back where it ended well (a compiler's
+/// warnings; mostly nothing). Where it did not, or left no file, that is
+/// the fault, with the command and what it said.
+pub fn run(command: &Command) -> Result<String, String> {
+    let label = command.label();
+    let made = &command.makes;
+    if let Some(folder) = made.parent() {
+        fs::create_dir_all(folder)
+            .map_err(|why| format!("{label}: {}: {why}", folder.display()))?;
+    }
+    if made.exists() {
+        fs::remove_file(made).map_err(|why| format!("{label}: {}: {why}", made.display()))?;
+    }
+    let ended = process::Command::new(&command.program)
+        .args(&command.args)
+        .stdin(process::Stdio::null())
+        .output()
+        .map_err(|why| {
+            format!(
+                "{label}: {} could not be run ({why}). Nothing was made",
+                command.program.display()
+            )
+        })?;
+    let mut said = String::from_utf8_lossy(&ended.stdout).into_owned();
+    said.push_str(&String::from_utf8_lossy(&ended.stderr));
+    if !ended.status.success() {
+        return Err(format!(
+            "{label} failed: the command ended with {}. The command, and what it said:\n\
+             {command}\n{}",
+            ended.status,
+            said.trim_end()
+        ));
+    }
+    if !made.is_file() {
+        return Err(format!(
+            "{label} failed: the command ended well and left no {}. The command:\n{command}",
+            made.display()
+        ));
+    }
+    Ok(said)
+}
+
+// ---- what a part asks for ------------------------------------------------------
+
+/// How a service's interface is asked for: `#include
+/// <services/system/Transact.hpp>`.
+pub const SERVICES: &str = "services/";
+
+/// A C++ part is given the interfaces of THE BASE SERVICES, which the
+/// kit of the psibase tree names (`services`), and the project's own
+/// headers. A part that asks for the interface of another service is
+/// refused here, in words, before any compiler is run: what such an
+/// interface is built from is not said until a project has a lock
+/// (gofractally/psibase#3422, step 7).
+///
+/// Read for it: every source of the part, each file of the project they
+/// ask for, and each interface of the base they ask for, since an
+/// interface can ask for another. A line is taken as it is written: one
+/// that a condition switches off counts.
+pub fn asks_for_the_base_only(
+    project: &Path,
+    app: &App,
+    kit: &kit::Description,
+    psibase: &Path,
+) -> Result<(), String> {
+    for unit in &app.units {
+        let Language::Cpp { sources } = &unit.language else {
+            continue;
+        };
+        let own = unit.own_headers.as_ref().map(|folder| project.join(folder));
+        // The files to read, in the order they were asked for: where the
+        // file is, and how a person names it.
+        let mut files: Vec<(PathBuf, String)> = sources
+            .iter()
+            .map(|source| (project.join(source), source.clone()))
+            .collect();
+        let mut next = 0;
+        while next < files.len() {
+            let (file, name) = files[next].clone();
+            next += 1;
+            // (a file that cannot be read is the compiler's to refuse)
+            let Ok(bytes) = fs::read(&file) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            for (number, line) in text.lines().enumerate() {
+                let Some((asked, quoted)) = included(line) else {
+                    continue;
+                };
+                // the project's own: beside the file that asks, or in
+                // the project's headers
+                let beside = file.parent().filter(|_| quoted).map(|at| at.join(asked));
+                let in_own = own.as_ref().map(|folder| folder.join(asked));
+                let found = match beside.into_iter().chain(in_own).find(|at| at.is_file()) {
+                    Some(at) => {
+                        let name = match at.strip_prefix(project) {
+                            Ok(within) => within.display().to_string(),
+                            Err(_) => at.display().to_string(),
+                        };
+                        Some((at, name))
+                    }
+                    None if !asked.starts_with(SERVICES) => continue,
+                    // the base's
+                    None => kit
+                        .services
+                        .iter()
+                        .find(|folder| psibase.join(folder).join(asked).is_file())
+                        .map(|folder| {
+                            (
+                                psibase.join(folder).join(asked),
+                                format!("psibase's {folder}/{asked}"),
+                            )
+                        }),
+                };
+                match found {
+                    Some(found) => {
+                        if !files.iter().any(|(at, _)| *at == found.0) {
+                            files.push(found);
+                        }
+                    }
+                    None => {
+                        return Err(format!(
+                            "[{}] asks for <{asked}> ({name} line {}), the interface of a \
+                             service that is not of the base: no folder of the kit's `services` \
+                             holds it ({}), and the project's own headers do not. The interface \
+                             of another service is given when the project has a lock \
+                             (gofractally/psibase#3422, step 7)",
+                            unit.role.table(),
+                            number + 1,
+                            kit::DESCRIPTION
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a line asks for, where it is an `#include`: the path, and
+/// whether it is in quotes.
+fn included(line: &str) -> Option<(&str, bool)> {
+    let rest = line.trim_start().strip_prefix('#')?.trim_start();
+    let rest = rest.strip_prefix("include")?.trim_start();
+    if let Some(rest) = rest.strip_prefix('<') {
+        Some((&rest[..rest.find('>')?], false))
+    } else {
+        let rest = rest.strip_prefix('"')?;
+        Some((&rest[..rest.find('"')?], true))
+    }
 }
