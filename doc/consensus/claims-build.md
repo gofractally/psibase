@@ -130,9 +130,10 @@ signatures) are unchanged: they hand over what they hand over today.
   `LoginData` = `rootHost`, `nonce` (u32).
 - CommonApi: `GET /common/tapos/head` answers `SigningHead`, packed, as
   `application/octet-stream`. It is what `Transact::signingHead` answers, the pair with
-  it (4.2, "The head a signer reads"): in the Rust build the pair in force for the block
-  the answer names; in the C++ build, the one in the packages, the default pair whatever
-  the chain's row holds, until that build reads the row (4.9).
+  it (4.2, "The head a signer reads"): the pair in force for the block the answer names.
+  (The C++ build, the one in the packages, answered the default pair whatever the chain's
+  row held; its reading of the row is written, gofractally/psibase#3467, and was not
+  compiled where it was written: 4.7, at its end.)
 - `XAdmin/src/Handover.cpp` and `XKeys/.../VaultSign.hpp` sign `signedHash`.
 
 ### 2.6 Signers and testers
@@ -2990,11 +2991,12 @@ change being final, when the answer still names a block before the change and ca
 the pair before it (4.2); held to the record's current pair, a sign-in would be held
 in that stretch to a pair its signer was not told. A sign-in names no block and is
 never in one, so this is a node's own door and NO RULE BETWEEN NODES: no node checks
-what another's door took. What `signingHead` answers hangs on the build of `Transact`
-(4.2): the Rust build answers the pair in force for the block it names; the C++ build,
-the one in the packages, answers the default pair whatever the chain's row holds, so
-on a chain booted from the packages the door goes by the default pair until that build
-reads the row (4.9). Where the answer has no head, or a pair whose setup is 0 (under
+what another's door took. What `signingHead` answers is the pair in force for the block
+it names (4.2): in the Rust build of `Transact`, and in the C++ build, the one in the
+packages, as it is written since gofractally/psibase#3467 (not compiled where it was
+written: 4.7, at its end). A set of packages built before that answers the default pair
+whatever the chain's row holds, and the door there goes by the default pair. Where the
+answer has no head, or a pair whose setup is 0 (under
 which the rule would hold nothing), the door refuses with 503, `this chain has no limit
 for proofs yet`, and never takes that for "no bound". Two things the door does NOT do.
 It reads the budget of a sign-in with no claim not at all (the library's rule, and the
@@ -3364,8 +3366,9 @@ STATES. Each part below says BUILT or NOT BUILT. NOTHING OF THIS STEP IS IN THE 
 PROGRAM WRITTEN IN C++, which accepts any `claimBudget` (4.9): the two do not agree on a
 block until it follows.
 BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Transact` and
-`VirtualServer`, and NOT in the C++ build of `Transact`, which is the one in the packages,
-so no chain booted from the packages bills a transaction for its proofs yet.
+`VirtualServer`. In the C++ build of `Transact`, which is the one in the packages, it is
+WRITTEN AND WAS NOT COMPILED OR RUN WHERE IT WAS WRITTEN (4.7, at its end), so no run has
+shown yet that a chain booted from the packages bills a transaction for its proofs.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -4373,13 +4376,15 @@ before: 4.9). Each can change as is said with it.
      `06c997bae7` (one commit after `4edc6fa192`, where this work began) and against
      the set of `2073d56ad5` (240 commits before `4edc6fa192`); it was seen failing
      against the older set only. It has not run against a set built from the tree this
-     was written at. THAT TEST PASSES WHERE A REAL SIGNER DOES NOT: a signer reads the
+     was written at. THAT TEST PASSED WHERE A REAL SIGNER DID NOT: a signer reads the
      head from the chain, the chain's answer is `Transact`'s,
-     and the `Transact` of the packages is the C++ build, which answers the default
-     pair whatever the row says (4.2, "The head a signer reads"). The test compares
-     what the chain's own answer and the tester's head NAME and not their pairs; it is
-     to compare the pairs, and sign for the chain's own answer, when that build reads
-     the row.
+     and the `Transact` of the packages is the C++ build, which answered the default
+     pair whatever the row said (4.2, "The head a signer reads"). The test compared
+     what the chain's own answer and the tester's head NAME and not their pairs. That
+     build reads the row as it is written now (gofractally/psibase#3467), and the test
+     compares the pairs too: an assertion that HAS NOT RUN, and that fails against any
+     set of packages built before that change. Still to do there: a transaction signed
+     for the chain's own answer.
    - **Who does not yet.** Some signers still state one figure for every claim
      (`claim_gas::SIGNATURE_CHECK`, 50,000,000, by `SigningHead::signature_budget(count)`
      and `hash_tapos_for(count)`; the three are marked GOING in the library). THE LIST
@@ -4912,12 +4917,19 @@ hold theirs, to `table.default` of `vectors/claim-gas.json`.)
     the library's signer signs for the answer and the node takes the transaction; with
     the default pair in the answer's place the node refuses it, `a run is over the
     budget`.
-  - NOT BUILT IN THE C++ BUILD of `Transact` (`signingHead` of `Transact.hpp` hands the
-    library its `defaultPair`), AND THAT IS THE BUILD IN THE PACKAGES: the Rust build is
-    in no package and runs as the stored module of the Rust node's test only. So every
-    chain booted from the packages, a tester's chain among them, still answers the
-    default pair whatever its row says, and a signer that reads its head there states
-    under a pair no node holds it to once the row is written.
+  - WRITTEN IN THE C++ BUILD of `Transact`, AND NOT COMPILED OR RUN WHERE IT WAS WRITTEN
+    (gofractally/psibase#3467), AND THAT IS THE BUILD IN THE PACKAGES: the Rust build is
+    in no package and runs as the stored module of the Rust node's test only.
+    `signingHead` of `Transact.hpp` reads the row (`ClaimGasRow` of
+    `psibase/nativeTables.hpp`, which the C++ library did not declare before; no row: the
+    default record) and answers `claim_gas::inForce` for the block its answer names,
+    chosen after the block is. What holds it: the package test
+    `a_test_signs_under_the_pair_its_chain_wrote` (4.1, "Who asks the table") compares the
+    pair of the chain's own answer with the pair of the tester's head on a chain that
+    wrote a pair; it has not run with this build. A chain booted from a set of packages
+    built before that change still answers the default pair whatever its row says, and
+    a signer that reads its head there states under a pair no node holds it to once the
+    row is written.
 - NOT BUILT, and not the node's: an action of a system service by which the producers
   write the row. A test writes it with a privileged test service. Such an action is
   given the new pair alone and makes the rest of the row itself: the previous pair from
@@ -6494,10 +6506,10 @@ it is not among the stored modules a test of the node can load.
   limits for proofs like any other, so what refuses on those limits there is what B2a to
   B2d name (4.3); B0 is asked of no sign-in, for it names no block.
 
-### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; NOT BUILT in the C++ Transact)
+### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; WRITTEN, NOT COMPILED, in the C++ Transact)
 
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
-after the actions and the callbacks and only where resource monitoring is on and authority
+after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
 `VirtualServer::useCpuSys(sender, nanoseconds, proofGas)`, then `finishTx`.
 
@@ -6766,8 +6778,8 @@ BUILT, and what holds it:
    G1 to G6; the transaction that makes the put and a second one after it in that block
    are billed under the pair before, and one that names that block, a block later, under
    the changed pair) (`rust/node/psinode-native/tests/system_services.rs`). Their chain
-   has resource monitoring on and, at `vserver`, a module that takes every call and does
-   nothing; the arguments are read from the transaction's trace. They show nothing of
+   has `vserver` set as the billing service and, there, a module that takes every call and
+   does nothing; the arguments are read from the transaction's trace. They show nothing of
    what a billing service does with the argument.
 3. `VirtualServer` (one build, in Rust: `packages/system/VirtualServer/service`): the
    third argument, the rate's field and its action, and the service's view in the library
@@ -6833,18 +6845,31 @@ BUILT, and what holds it:
    and fails against any set built before this change (`the number of fields differs
    (2 / 3)`): it too waits for such a set.
 
-NOT BUILT: THE C++ BUILD OF `Transact`, WHICH IS THE ONE IN THE PACKAGES
-(`packages/system/Transact/src/Transact.cpp`; the Rust build is in no package and runs as
-the stored module of the Rust node's test only). It passes 0 for the third argument: it
-bills no proof gas yet. So on a chain booted from the packages no transaction is billed
-for its proofs, whatever it states. THAT A REAL TRANSACTION WITH A CLAIM IS BILLED ON A
-PACKAGED CHAIN IS NOT BUILT UNTIL THE C++ TRANSACT READS THE BUDGET. What it needs is its
-own reading of the budget, with what the C++ library has already (`psibase/claims.hpp`:
-`namedBlock`, `claim_gas::inForce`, `claim_gas::gas`): the claim gas record read from
-`native` (this build reads it nowhere yet: its `signingHead` answers the default pair,
-4.2), the pair in force at the block the transaction names, the gas of its `claimBudget`
-under that pair's limit, 0 with no claim; and a test of its own that holds the argument,
-as the tests of item 2 hold the Rust build's.
+WRITTEN, AND NOT COMPILED OR RUN WHERE IT WAS WRITTEN: THE C++ BUILD OF `Transact`,
+WHICH IS THE ONE IN THE PACKAGES (`packages/system/Transact/src/Transact.cpp`; the Rust
+build is in no package and runs as the stored module of the Rust node's test only;
+gofractally/psibase#3467). It passed 0 for the third argument, so on a chain booted from
+the packages no transaction was billed for its proofs, whatever it stated. Now it hands
+what the Rust build hands, worked out the same way (`statedProofGas`, the twin of
+`stated_proof_gas`): the claim gas record read from `native`, the pair in force at the
+block the transaction names, the gas of its `claimBudget` under that pair's limit, 0 with
+no claim and no row read for it. The functions were the C++ library's already
+(`psibase/claims.hpp`: `namedBlock`, `claim_gas::inForce`, `claim_gas::gas`); WHAT IT
+LACKED WAS THE ROW, which `psibase/nativeTables.hpp` declares now (`ClaimGasRow`, native
+table 32, 36 bytes), read member by member from the Rust library's row and held with it
+to `table` of `vectors/claim-gas.json` (the case "claims: the claim gas row is the bytes
+the vectors say" of `libraries/psibase/common/tests/claims_vectors.cpp`, beside the Rust
+library's `the_claim_gas_row_is_the_bytes_the_vectors_say`). The same reading serves its
+`signingHead` (4.2). A test of its own holds the argument on the default chain: the case
+"Transact hands the billing service the gas a transaction states for its proofs" of
+`packages/system/Transact/test/Transact-test.cpp` (one claim: the gas of the budget
+stated; no claim: 0; read from each transaction's trace). NOT HELD IN C++: the pair of
+the block NAMED on a chain that changed its pair, which the second and the third test of
+item 2 hold for the Rust build; no C++ test writes the record. NONE OF THIS WAS COMPILED
+OR RUN WHERE IT WAS WRITTEN, so THAT A REAL TRANSACTION WITH A CLAIM IS BILLED ON A
+PACKAGED CHAIN IS SHOWN BY NO RUN YET. The node program written in C++ is as it was: it
+accepts any budget a transaction states (4.9), so on a chain that program runs the gas
+billed is what the transaction states, and nothing there holds the transaction to it.
 
 THE THIRD ARGUMENT COULD NOT BE ADDED IN THE RUST BUILDS ALONE. `VirtualServer` has one
 build, but in C++ there is the header that declares its actions for C++ callers
@@ -6875,7 +6900,8 @@ in these places, all of them changed together:
 
 THE C++ LINES OF THIS CHANGE WERE WRITTEN AND NOT COMPILED WHERE THEY WERE WRITTEN: the
 header's two declarations and two reflection lines, the one call in `Transact.cpp` (a
-zero of the parameter's type, with a line that says this build bills no proof gas yet),
+zero of the parameter's type, with a line that says this build bills no proof gas yet;
+both are gone since the change described above),
 and the twin file's line, edited by hand in its generator's form. Nothing else in C++ was
 changed. What holds them, none of it run there: the build of `Transact`, the C++ test
 `VirtualServer-test`, and the C++ test that writes the twin file, which must leave the
@@ -7415,13 +7441,14 @@ pages of an instance not drawn, made with and grown by).
     `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` and
     `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
     (4.7): an accepted transaction's whole stated gas reaches `useCpuSys` FROM THE RUST
-    BUILD OF `Transact`, on a chain with resource monitoring on and a module at `vserver`
+    BUILD OF `Transact`, on a chain with `vserver` set as the billing service and a module there
     that takes every call and does nothing; the third holds the pair it is stated under in
     the block that changes the pair. (Seen failing with the service handing two arguments;
     with the header's 16 bits handed as they are; with 0 handed; and, the second test and
     the third, with the gas worked out under the record's current pair whatever block is
-    named.) NOT BUILT: the same from the C++ build of `Transact`, the one in the packages,
-    which hands 0.
+    named.) WRITTEN, NOT RUN: the same from the C++ build of `Transact`, the one in the
+    packages. Its case in `Transact-test.cpp` (4.7, at its end) holds the first of the
+    three on the default chain; the other two have no C++ test.
 
 THE BILLING SERVICE'S PACKAGE TESTS, AND WHAT A RUN OF THEM ON A BUILT SET OF PACKAGES
 SHOULD SHOW (none ran where it was written: 4.7, item 3). At a tree before the tests of
@@ -8314,16 +8341,20 @@ step, from this text and the vector files:
   holds there as well: the bytes above the page are state that a run writes and reads,
   and an engine that kept fewer of them, or cut an address elsewhere, answers another
   way;
-- `Transact::signingHead` (4.2, "The head a signer reads"): the C++ build reads the row
+- `Transact::signingHead` (4.2, "The head a signer reads"): WRITTEN, NOT COMPILED OR RUN
+  WHERE IT WAS WRITTEN (gofractally/psibase#3467). The C++ build reads the row
   (no row: the default record) and answers the pair in force for the block its answer
   names, chosen after the block is, as the Rust build does. The tester's test
-  `a_test_signs_under_the_pair_its_chain_wrote` then compares the pairs of the two heads
-  and signs for the chain's own answer (4.1, "Who asks the table"). The door for a
+  `a_test_signs_under_the_pair_its_chain_wrote` compares the pairs of the two heads
+  (4.1, "Who asks the table"); STILL TO DO there: a transaction signed for the chain's
+  own answer. The door for a
   sign-in (`RTransact`, 3.5) needs no change of its own for it: it takes its pair from
   this answer, and with the row read a sign-in is held to the pair in force for the
   block the node's answer names, which is what a signer who asked that node was told;
-- `Transact` (4.7): the C++ build reads the budget and hands `useCpuSys` the gas the
-  transaction states, where it hands 0 now, with a test of its own that holds the argument.
+- `Transact` (4.7): WRITTEN, NOT COMPILED OR RUN WHERE IT WAS WRITTEN
+  (gofractally/psibase#3467). The C++ build reads the budget and hands `useCpuSys` the
+  gas the transaction states, where it handed 0, with a test of its own that holds the
+  argument on the default chain (4.7, at its end).
   (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
   declares the third parameter and the rate's action already);
 - the checkers the C++ services build are other code than the Rust builds measured here,
@@ -8344,9 +8375,10 @@ step, from this text and the vector files:
   OTHER WAY, THE MOST CHECKS ONE TRANSACTION CAN STATE FELL TO THE RULE'S COUNTS: 226 of a
   K1 signature where that head let a signer state 240, 114 of an R1 one where it let 118,
   84 by count where it let 85 (25 of a P-384 one and 3 of a BLS one either way). The
-  default pair is the rule's in both libraries now. What stays is the bullet on
-  `Transact::signingHead` above: the C++ build does not read the row, so a chain that
-  writes a pair of its own is still answered the default one by it.)
+  default pair is the rule's in both libraries now. What stayed was the bullet on
+  `Transact::signingHead` above: the C++ build did not read the row, so a chain that
+  wrote a pair of its own was still answered the default one by it, until the change
+  that bullet names.)
 
 - COMPILED CODE STORED BEFORE THE RULE OF WHAT CODE NAMED BY ITS ID MAY HOLD IS KEPT OUT
   (the first bullet of this list is the rule). A module found in a store of compiled code

@@ -2540,7 +2540,13 @@ impl Host for NativeFunctions {
         // applies no limit. The exact value is not visible to wasm and does
         // not affect consensus.
         if tc.block_context.is_producing.get() {
-            tc.set_watchdog(std::time::Duration::from_nanos(nanoseconds));
+            let limit = std::time::Duration::from_nanos(nanoseconds);
+            // (kept to be read whether or not it ends the run: a tester's
+            // chain ends no run at it unless its test asks)
+            tc.block_context.armed_run_limit.set(Some(limit));
+            if tc.block_context.system_context.cut_runs.get() {
+                tc.set_watchdog(limit);
+            }
         }
         Ok(())
     }

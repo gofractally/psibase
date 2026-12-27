@@ -5,6 +5,7 @@
 #include <psibase/Table.hpp>
 #include <psibase/storedCode.hpp>
 #include <psibase/block.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/db.hpp>
 #include <psibase/usage.hpp>
 
@@ -54,7 +55,10 @@ namespace psibase
    static constexpr NativeTableNum markedOutletTable = 29;  // subjective
    // The record of recent blocks (RecentBlockRow): the node's alone
    static constexpr NativeTableNum recentBlockTable = 30;  // objective
-   // 31 and 32 are reserved for the code ID and claim gas tables.
+   // 31 is kept for the code ID table, which this library does not
+   // declare yet (the Rust library's CODE_ID_TABLE).
+   // The claim gas record (ClaimGasRow): one row, which a service writes
+   static constexpr NativeTableNum claimGasTable = 32;  // objective
    // Node-owned deployment directory committed by the block header.
    static constexpr NativeTableNum deploymentTable = 33;  // objective
    static_assert(deploymentTable != recentBlockTable);
@@ -1305,6 +1309,70 @@ namespace psibase
    // (for a service that reads the record: it never writes it)
    using RecentBlockTable = Table<RecentBlockRow, &RecentBlockRow::slot>;
 
+   // The claim gas record (doc/consensus/claims.md, section 7;
+   // claims-build.md, 4.2): the chain's limit for the proofs of one
+   // transaction and its charge for making one verify code ready, the pair
+   // that was in force before, and the number of the block that changed
+   // it (claim_gas::Record). One row of the `native` database, table
+   // claimGasTable (32); its key is the table and the index, 3 bytes.
+   //
+   // THE FORM IS THE RUST LIBRARY'S ROW, read from it member by member:
+   // `ClaimGasRow` of rust/psibase/src/native_tables.rs (lines 228 to 238
+   // when this was written). limit, setup, previousLimit and
+   // previousSetup, 8 bytes each, then changeBlock, 4; least significant
+   // byte first; 36 bytes packed, with nothing before the members (the
+   // definition will not change). Both rows are held to `table` of
+   // doc/consensus/vectors/claim-gas.json, its number, key, default and
+   // row: this one by the case "claims: the claim gas row is the bytes
+   // the vectors say" (tests/claims_vectors.cpp), that one by
+   // `the_claim_gas_row_is_the_bytes_the_vectors_say`.
+   //
+   // Absent: ClaimGasRow{}, the record of a chain that never set a pair
+   // (the default pair as both pairs, never changed). A service with a
+   // write handle to `native` writes the row and the Rust node program
+   // holds each put to the record's rule. This declaration is for the
+   // services, which read the row; the node program written in C++ does
+   // not read it yet (doc/consensus/claims-build.md, 4.9).
+   struct ClaimGasRow
+   {
+      // The pair in force
+      std::uint64_t limit = claim_gas::defaultLimit;
+      std::uint64_t setup = claim_gas::defaultSetup;
+      // The pair before it: what a transaction is held to that names a
+      // block before `changeBlock`
+      std::uint64_t previousLimit = claim_gas::defaultLimit;
+      std::uint64_t previousSetup = claim_gas::defaultSetup;
+      // The block in which the pair changed; 0 where it never did
+      BlockNum changeBlock = 0;
+
+      static constexpr auto db = psibase::DbId::native;
+      static auto           key() -> KeyPrefixType
+      {
+         return std::tuple{claimGasTable, nativeTablePrimaryIndex};
+      }
+
+      // The record the row holds
+      constexpr claim_gas::Record record() const
+      {
+         return claim_gas::Record{
+             .current     = {.limit = limit, .setup = setup},
+             .previous    = {.limit = previousLimit, .setup = previousSetup},
+             .changeBlock = changeBlock,
+         };
+      }
+
+      // 36 bytes packed
+      PSIO_REFLECT(ClaimGasRow,
+                   definitionWillNotChange(),
+                   limit,
+                   setup,
+                   previousLimit,
+                   previousSetup,
+                   changeBlock)
+      friend bool operator==(const ClaimGasRow&, const ClaimGasRow&) = default;
+   };
+   using ClaimGasTable = Table<ClaimGasRow, SingletonKey{}>;
+
    struct Native
    {
       using Tables = ExternTables<void,
@@ -1342,7 +1410,13 @@ namespace psibase
                                   MarkedOutletTable,
                                   // 30 is the node's own; a service
                                   // reads it
-                                  RecentBlockTable>;
+                                  RecentBlockTable,
+                                  // 31 is kept for the code ID table,
+                                  // which is not declared here yet:
+                                  // `void` holds its place
+                                  void,
+                                  // 32: a service writes it
+                                  ClaimGasTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};

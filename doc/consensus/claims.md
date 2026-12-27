@@ -1135,9 +1135,9 @@ each point with its exact refusal texts and says what of it is built):
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
   processor time. What a unit of gas costs is the billing service's rule.
-  (BUILT in the Rust builds of both services. The C++ build of Transact, the one in the
-  packages, hands 0, so a chain booted from the packages bills nothing for proofs yet:
-  `claims-build.md`, 4.7.)
+  (BUILT in the Rust builds of both services. In the C++ build of Transact, the one in the
+  packages, it is written and was not compiled or run where it was written, so no run has
+  shown a chain booted from the packages billing for proofs yet: `claims-build.md`, 4.7.)
 
 ## 8. What a signer does, in order
 
@@ -1185,9 +1185,9 @@ still holds it (the head is less than 128 blocks past it), otherwise the head it
 no signature on a fork without it. The service Transact answers it (action `signingHead`): the
 block from the status row and the record of recent blocks (the cases `headNamed` of the vector
 file pin which block), and the pair from the claim gas record (native table 32), the one in
-force for the block the answer names (section 7). That is the Rust build of Transact. The C++
-build, the one in the packages, does not read the claim gas record yet and answers the default
-pair whatever the chain's row holds (`claims-build.md`, 4.2).
+force for the block the answer names (section 7). That is the Rust build of Transact, and the
+C++ build, the one in the packages, as it is written now: its reading of the claim gas record
+was not compiled or run where it was written (`claims-build.md`, 4.2).
 It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` only.
 
 ## 9. Fixed, and what may still move

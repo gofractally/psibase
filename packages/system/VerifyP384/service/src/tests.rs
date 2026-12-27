@@ -374,14 +374,16 @@ fn a_minimal_chain_has_no_verify_384_and_auth_sig_takes_no_p384_key_there() {
 // FAULT: the tester stated every budget under the default pair, so a test
 // on a chain that wrote a pair signed what no node takes.
 //
-// NOT HELD HERE: the pair of the chain's own answer to a signer
-// (`transact::signingHead`). The Transact of the packages is the C++
-// build, which answers the default pair whatever the row says (4.2, NOT
-// BUILT there; the Rust build's answer is held by the Rust node's test
+// THE PAIR OF THE CHAIN'S OWN ANSWER TO A SIGNER (`transact::signingHead`)
+// is compared with the tester's, beside what the two heads name. The
+// Transact of the packages is the C++ build, which answered the default
+// pair whatever the row said until it read the row
+// (gofractally/psibase#3467; the Rust build's answer is held by the Rust
+// node's test
 // `transact_answers_a_signer_the_pair_in_force_for_the_block_it_names`).
-// What the two heads name is compared; the pair is to be, with a
-// transaction signed for the chain's own answer, when that build reads
-// the row.
+// THAT COMPARISON HAS NOT RUN where it was written, and it fails against
+// a set of packages built before that change. Still to do: a transaction
+// signed for the chain's own answer.
 #[test]
 fn a_test_signs_under_the_pair_its_chain_wrote() {
     use p256::ecdsa::signature::hazmat::PrehashSigner;
@@ -446,7 +448,7 @@ fn a_test_signs_under_the_pair_its_chain_wrote() {
     assert_ne!(stated, by_default);
 
     // The chain's own answer to a signer names what the tester's head
-    // names. (Its pair: see above.)
+    // names, and carries the pair the chain wrote.
     let own = psibase::services::transact::Wrapper::push(&chain)
         .signingHead()
         .get()
@@ -467,6 +469,7 @@ fn a_test_signs_under_the_pair_its_chain_wrote() {
             head.refBlockId
         )
     );
+    assert_eq!(own.pair(), WRITTEN);
 
     // Signed as the tester states: taken.
     assert_eq!(transact_signed(&chain, USER, &key, sign), None);

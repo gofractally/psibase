@@ -24,20 +24,54 @@ namespace SystemService
 
    namespace
    {
-      // Whether resource monitoring is on, as read once in this transaction:
-      // each reading is a call to open the table, which a traced transaction
-      // records. Only `resMonitoring` changes the row, and it sets this.
-      std::optional<bool> resMonitoringCache;
+      // The service that bills, if one is set (`BillingServiceTable`), as
+      // read once in this transaction: each reading is a call to open the
+      // table, which a traced transaction records. Only `setBillingService`
+      // changes the row, and it sets this.
+      //
+      // The calls are the billing interface `VirtualServer` declares, sent
+      // to the account of the row: the same calls with the same arguments
+      // whichever account that is.
+      std::optional<AccountNumber> billingServiceCache;
+      bool                         billingServiceRead = false;
 
-      bool resMonitoringEnabled()
+      std::optional<AccountNumber> billingService()
       {
-         if (!resMonitoringCache)
+         if (!billingServiceRead)
          {
-            auto table  = Transact::Tables(Transact::service).open<ResMonitoringConfigTable>();
-            auto config = table.get({});
-            resMonitoringCache = config && config->enabled;
+            auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
+            auto row   = table.get({});
+            billingServiceCache.reset();
+            if (row)
+               billingServiceCache = row->service;
+            billingServiceRead = true;
          }
-         return *resMonitoringCache;
+         return billingServiceCache;
+      }
+
+      // THE DEFAULT RUN LIMIT (gofractally/psibase#3471): the time the run
+      // of a transaction is given, with or without a billing service. The
+      // row's, or the starting value where there is none. One row read.
+      //
+      // THE LIMIT ACTS ONLY WHERE A BLOCK IS BEING PRODUCED, AND IS NO RULE
+      // OF BLOCKS. It is handed to the node with the host call
+      // `setMaxCpuTime` (the Rust node's `set_max_cpu_time`), which ends a
+      // run that is over it only on a node that is producing the block (or
+      // running a trial or a query); a node that applies a block applies
+      // no limit, whatever the block's transactions took where it was
+      // made.
+      //
+      // THIS SERVICE MAKES THE HOST CALL ITSELF (it is privileged) and asks
+      // no service for it. A call of `cpu-limit` is a call in another run
+      // mode, and the answer of every such call is recorded in the block
+      // (doc/consensus/block-sections.md, section 1): the default would
+      // then be one more call and one more recorded item for every
+      // transaction of every chain. So it costs a block nothing, and no
+      // trace shows it.
+      std::uint64_t runLimit()
+      {
+         auto row = Transact::Tables(Transact::service, KvMode::read).open<RunLimitTable>().get({});
+         return row ? row->nanoseconds : Transact::defaultRunLimitNs;
       }
 
       // WHAT A TRANSACTION STORED (gofractally/psibase#2437).
@@ -288,10 +322,10 @@ namespace SystemService
          snap.put({stat.head->header.time, psibase::Seconds{0}});
       }
 
-      if (resMonitoringEnabled())
+      if (auto billing = billingService())
       {
          auto _ = recurse();
-         to<VirtualServer>().notifyBlock(stat.current.blockNum);
+         to<VirtualServer>(*billing).notifyBlock(stat.current.blockNum);
       }
    }
 
@@ -1122,15 +1156,17 @@ namespace SystemService
          {
             flags |= AuthInterface::firstAuthFlag;
 
-            if (resMonitoringEnabled())
+            if (auto billing = billingService())
             {
-               // If resMonitoring is disabled, no CPU limit is set for the transaction
+               // (Told the payer, the billing service may set another run
+               // limit for the transaction, in the place of the default
+               // armed for it: `runLimit`.)
                //
                // The system's own: the payer's fuel escrow may be taken
                // here and its credit row made. The check of authority
                // below is not: it runs code the account chose.
                SystemStorage sys;
-               to<VirtualServer>().setBillableAcc(act.sender());
+               to<VirtualServer>(*billing).setBillableAcc(act.sender());
             }
          }
          if (readOnly)
@@ -1176,19 +1212,52 @@ namespace SystemService
       return enforceAuth;
    }
 
-   void Transact::resMonitoring(bool enable)
+   // Names the service that bills, or none (see `BillingServiceTable`).
+   // THE NULL ACCOUNT SAYS NONE, and is the one form of it: it takes the
+   // row away, and no row is kept that names nobody. (A chain starts with
+   // none; it needs no billing service.) Sent by this account alone:
+   // whoever may act as `transact` decides who bills, and no service
+   // turns itself on.
+   //
+   // THE FIRST CALL: a service that is named is called here, once, after
+   // the row is written. None calls nobody, and the service that billed is
+   // not told. What is set already is left as it is: nothing is written
+   // and nobody is called.
+   void Transact::setBillingService(psibase::AccountNumber service)
    {
-      check(getSender() == VirtualServer::service, "Wrong sender");
+      check(getSender() == getReceiver(), "Wrong sender");
       auto _ = recurse();
 
-      Transact::Tables(Transact::service)
-          .open<ResMonitoringConfigTable>()  //
-          .put({.enabled = enable});
-      resMonitoringCache = enable;
-      // Monitoring starts here: what the transaction stored before is not
-      // told at its settlement (the resource service has just counted the
-      // whole database, `init`).
-      if (enable && storageWindow.open)
+      std::optional<AccountNumber> named;
+      if (service != AccountNumber{})
+         named = service;
+      if (named == billingService())
+         return;
+
+      auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
+      if (named)
+         table.put({*named});
+      else
+         table.erase({});
+      // (before the call: asked from inside its start who bills, the
+      // service is told its own account)
+      billingServiceCache = named;
+      billingServiceRead  = true;
+      if (!named)
+         return;
+
+      // The start action of the billing interface. If it aborts, this
+      // action does, and nothing of it is kept: no service is named that
+      // did not start.
+      to<VirtualServer>(*named).startBilling();
+
+      // The service is told from HERE on, the return of its start action:
+      // what the transaction stored up to here is not told at its
+      // settlement. A service that counts what the chain holds counts it
+      // in its start, with the row that names it and the rows it writes
+      // there itself. So its count and what it is told meet at this
+      // reading, wherever an installer cuts its list into transactions.
+      if (storageWindow.open)
       {
          auto sections              = storageWindow.sections;
          storageWindow              = {};
@@ -1197,20 +1266,39 @@ namespace SystemService
          storageWindow.sectionStart = storageWindow.start;
          storageWindow.actionStart  = storageWindow.start;
          storageWindow.sections     = sections;
-         // (Nor what the root actions before this one stored: the
-         // resource service has counted it with the rest.)
+         // (Nor what the root actions before this one stored.)
          storedByAction.clear();
       }
    }
 
-   bool Transact::isResMonitoring()
+   // The service that bills, or the null account where none is named
+   psibase::AccountNumber Transact::getBillingService()
    {
-      return resMonitoringEnabled();
+      return billingService().value_or(AccountNumber{});
+   }
+
+   // Sets the default run limit, in nanoseconds (see `RunLimitTable`).
+   // Sent by this account alone, as `setBillingService` is. A limit under
+   // the least is refused: every transaction is given the default, the one
+   // that sets it again too, and a chain whose default cuts every
+   // transaction could not be given another.
+   void Transact::setRunLimit(std::uint64_t nanoseconds)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      check(nanoseconds >= leastRunLimitNs, "the default run limit is at least 50 ms");
+      Transact::Tables(Transact::service).open<RunLimitTable>().put({nanoseconds});
+   }
+
+   std::uint64_t Transact::getRunLimit()
+   {
+      return runLimit();
    }
 
    void Transact::systemWrite(bool enable)
    {
-      check(getSender() == VirtualServer::service, "Wrong sender");
+      // Only the service that bills, and nobody where none is set
+      auto billing = billingService();
+      check(billing && *billing == getSender(), "Wrong sender");
       if (enable)
          beginSystemStorage();
       else
@@ -1320,6 +1408,33 @@ namespace SystemService
       statusTable.put(status);
    }
 
+   // THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS, in the
+   // units a run is counted in: what its sender is billed for them,
+   // whatever the checks used (doc/consensus/claims-build.md, 4.7). It is
+   // the library's reading of the header's 16 bits (claim_gas::gas) under
+   // the pair the node held the transaction to, the one in force at the
+   // block it names (claim_gas::inForce, by that block's number:
+   // namedBlock, which reads no row). The record is read here, at the end
+   // of the transaction, and the node read it before the transaction ran:
+   // the two agree, because a transaction of the block that changes the
+   // pair names an earlier block and is held to the pair before by both
+   // (4.2). As the Rust build works it out (`stated_proof_gas`,
+   // service-rs/src/state.rs).
+   //
+   // A transaction with no claim states nothing: 0, and no row is read
+   // for it.
+   static std::uint64_t statedProofGas(const Tapos& tapos, const std::vector<Claim>& claims)
+   {
+      if (claims.empty())
+         return 0;
+      // (`checkTapos` has refused a transaction that names no block)
+      const auto& stat = getStatus();
+      check(stat.head.has_value(), namesNoBlock);
+      const auto named = namedBlock(stat.head->header.blockNum, tapos.refBlockIndex);
+      check(named.has_value(), namesNoBlock);
+      return claim_gas::gas(claim_gas::inForce(claimGasRecord(), named).limit, tapos.claimBudget);
+   }
+
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
@@ -1335,7 +1450,7 @@ namespace SystemService
       // A reading kept from an earlier transaction is not this one's: every
       // node must read the row at the same point, whether or not it runs
       // transactions in one instance of this service.
-      resMonitoringCache.reset();
+      billingServiceRead = false;
       // FIRST READING of what the execution has stored
       // (gofractally/psibase#2437): before anything of this transaction
       // has run or written. See StorageWindow.
@@ -1392,9 +1507,19 @@ namespace SystemService
       Actor<CpuLimit> cpuLimit(Transact::service, CpuLimit::service, CallFlags::runModeRpc);
       Actor<Accounts> accounts(Transact::service, Accounts::service);
 
-      if (enforceAuth && resMonitoringEnabled())
+      if (enforceAuth)
       {
-         to<VirtualServer>().prestartTx(trxSender.value());
+         // THE DEFAULT RUN LIMIT IS ARMED HERE (`runLimit`): for every
+         // transaction whose authority is checked, before that check. NOT
+         // for the transactions of a chain's first block, where an install
+         // may be long, and NOT for the node's own transaction at the
+         // start of a block: the authority of neither is checked. The
+         // billing service, where one is set, may set another limit after
+         // this, for the transaction it is told the payer of; the limit
+         // set last holds.
+         psibase::raw::setMaxCpuTime(runLimit());
+         if (auto billing = billingService())
+            to<VirtualServer>(*billing).prestartTx(trxSender.value());
       }
 
       for (auto act : trx.actions())
@@ -1408,15 +1533,15 @@ namespace SystemService
             if (first)
             {
                // Anything that could be billed should be done after first auth, because first
-               //   auth may set a billable subaccount on the VirtualServer.
+               //   auth may set a billable subaccount on the billing service.
 
-               if (resMonitoringEnabled())
+               if (auto billing = billingService())
                {
                   uint64_t      netUsage = t.size();
                   AccountNumber sender   = act.sender();
                   // The system's own (an escrow may be taken here too)
                   SystemStorage sys;
-                  to<VirtualServer>().useNetSys(sender, netUsage);
+                  to<VirtualServer>(*billing).useNetSys(sender, netUsage);
                }
             }
          }
@@ -1468,7 +1593,9 @@ namespace SystemService
       }
 
       check(!trx.actions().empty(), "transaction must have at least one action");
-      if (resMonitoringEnabled())
+      // (read here and not before: an action of the transaction may have
+      // set the service, or another, or none)
+      if (auto billing = billingService())
       {
          // What the system stored after the window, up to here: on the
          // capacity curve, and nobody's charge. What settlement itself
@@ -1477,9 +1604,11 @@ namespace SystemService
          add(stored.system, since(stored.windowEnd, closedAt));
          if (enforceAuth)
          {
+            // (worked out first: reading it is part of the time billed)
+            const std::uint64_t      proofGas = statedProofGas(tapos, claims);
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
-            // The C++ build of Transact bills no proof gas yet.
-            to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count(), uint64_t{0});
+            to<VirtualServer>(*billing).useCpuSys(trx.actions()[0].sender(), cpuUsage.count(),
+                                                  proofGas);
          }
          // ONE settlement of the transaction, storage included: each root
          // action's net is a use of disk or a free, in order, and the
@@ -1487,7 +1616,7 @@ namespace SystemService
          // gofractally/psibase#2445). A transaction of the boot has no
          // payer: the resource service counts what it stored as bytes
          // nobody paid for.
-         to<VirtualServer>().finishTx(storedByAction, stored.system);
+         to<VirtualServer>(*billing).finishTx(storedByAction, stored.system);
       }
 
       if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
@@ -1506,11 +1635,11 @@ namespace SystemService
       // charge; told to the resource service so that the capacity curve
       // holds every byte there is, and only when there is a net (settlement
       // rewrites rows that exist, which is none).
-      if (resMonitoringEnabled())
+      if (auto billing = billingService())
       {
          auto tail = since(getStorageUsage(), stored.windowEnd);
          if (tail.objectiveAdded != tail.objectiveRemoved)
-            to<VirtualServer>().sysStored(tail);
+            to<VirtualServer>(*billing).sysStored(tail);
       }
 
       trxData = std::span<const char>{};

@@ -940,6 +940,19 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // Whether a limit that a service arms for a run of the chain
+    // (`setMaxCpuTime`) ends the run: 0 no, which a chain starts with,
+    // anything else yes (`TestChain::set_cut_runs`).
+    linker.func_wrap(
+        M,
+        "testerCutRuns",
+        |mut caller: Caller<'_, State>, chain: u32, on: u32| -> HostResult<()> {
+            let state = caller.data_mut();
+            chain_of(state, chain)?.set_cut_runs(on != 0);
+            Ok(())
+        },
+    )?;
+
     // The chain's vault: 1 makes and unlocks it with the test secret, 2
     // locks it (`TestChain::set_vault`).
     linker.func_wrap(
