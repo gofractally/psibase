@@ -639,9 +639,6 @@ LISTED = together(
         packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
         packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
         packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
-        packages/user/Supervisor/ui/src/plugin/checkers-request.test.ts
-        packages/user/Supervisor/ui/src/plugin/empty-bytes.test.ts
-        packages/user/Supervisor/ui/src/plugin/plugin-host.ts
         packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
         packages/user/Supervisor/ui/src/sign-in/device.ts
         packages/user/Vault/ui/src/passkey/checker-label.test.ts
