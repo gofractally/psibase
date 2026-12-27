@@ -2438,12 +2438,6 @@
       "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
       "where": "client-plugin/src/plugin.rs:4348"
     },
-    "name_token": {
-      "class": "write",
-      "why": "One transaction built by the symbol plugin's assign.",
-      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
-      "where": "client-plugin/src/plugin.rs:4420"
-    },
     "unname_token": {
       "class": "write",
       "why": "One transaction built by the symbol plugin's unassign.",
@@ -2593,6 +2587,36 @@
       "why": "Erases a read grant from the device's table.",
       "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
       "where": "client-plugin/src/plugin.rs:5255"
+    },
+    "name_token": {
+      "class": "write",
+      "why": "Writes or removes the person's own name for the token in the device's table of the person's list. No transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:526; signed_in, :514).",
+      "where": "client-plugin/src/plugin.rs:5825"
+    },
+    "move_token": {
+      "class": "write",
+      "why": "Writes the person's order of tokens in the device's table of the person's list.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:526; signed_in, :514).",
+      "where": "client-plugin/src/plugin.rs:5836"
+    },
+    "move_issuer": {
+      "class": "write",
+      "why": "Writes the person's order of issuers in the device's table of the person's list.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:526; signed_in, :514).",
+      "where": "client-plugin/src/plugin.rs:5842"
+    },
+    "group_by_issuer": {
+      "class": "write",
+      "why": "Writes whether the list is grouped by issuer in the device's table of the person's list.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:526; signed_in, :514).",
+      "where": "client-plugin/src/plugin.rs:5848"
+    },
+    "fold_issuer": {
+      "class": "write",
+      "why": "Writes which issuers' groups are folded away in the device's table of the person's list.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:526; signed_in, :514).",
+      "where": "client-plugin/src/plugin.rs:5854"
     },
     "request_read": {
       "class": "write",
