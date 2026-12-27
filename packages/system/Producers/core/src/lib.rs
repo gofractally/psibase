@@ -166,6 +166,21 @@ mod tests {
         assert_eq!(Change::Remove(alice).key(), (1, alice.value));
         assert_eq!(Change::MaxProducers(21).key(), (3, 21));
         assert_eq!(Change::SnapshotInterval(3_600).key(), (4, 3_600));
+        // A release: the first 8 bytes of its id, least significant
+        // first, and nothing of the rest.
+        let mut release = [0xff; 32];
+        release[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            Change::Upgrade { release }.key(),
+            (5, 0x0807_0605_0403_0201)
+        );
+        assert_eq!(Change::GoBack(9).key(), (6, 9));
+        assert_eq!(Change::MaxBlockSize(1 << 20).key(), (7, 1 << 20));
+        assert_eq!(Change::MaxCallDepth(12).key(), (8, 12));
+        assert_eq!(Change::MaxServices(48).key(), (9, 48));
+        assert_eq!(Change::MaxUiEvents(4_096).key(), (10, 4_096));
+        assert_eq!(Change::Freeze(alice).key(), (11, alice.value));
+        assert_eq!(Change::Unfreeze(alice).key(), (12, alice.value));
         // A set: its names, their order and its form all tell two apart.
         let set = |bft, names: &[AccountNumber]| Change::Set {
             bft,
@@ -188,6 +203,16 @@ mod tests {
             largest_set(),
             Change::MaxProducers(128),
             Change::SnapshotInterval(u32::MAX),
+            Change::Upgrade {
+                release: [0xff; 32],
+            },
+            Change::GoBack(u32::MAX),
+            Change::MaxBlockSize(u32::MAX),
+            Change::MaxCallDepth(u32::MAX),
+            Change::MaxServices(u32::MAX),
+            Change::MaxUiEvents(u32::MAX),
+            Change::Freeze(account!("alice")),
+            Change::Unfreeze(account!("alice")),
         ]
         .into_iter()
         .enumerate()
@@ -196,6 +221,8 @@ mod tests {
             assert_eq!(packed[0], number as u8, "{change:?}");
             assert_eq!(change.kind(), number as u8);
             assert_eq!(psio::from_pssz::<Change>(&packed).unwrap(), change);
+            // (an event carries any of them: the set is the largest)
+            assert!(packed.len() <= MAX_CHANGE_DATA, "{change:?}");
         }
         // A set of more names than a set may have is not a change.
         let over = psio::to_pssz(&Change::Set {
@@ -328,7 +355,7 @@ mod tests {
         }
     }
 
-    /// A READER BUILT WITH FIVE KINDS READS AN EVENT OF A SIXTH. The two
+    /// A READER READS AN EVENT OF A KIND ADDED AFTER IT WAS BUILT. The two
     /// events that carry a change carry the kind's number beside it and
     /// the change as bytes of its own, which the reader of the event does
     /// not look into: of a kind it does not have it still reads the
@@ -341,7 +368,8 @@ mod tests {
     /// a page drops a decision it could have shown by its number).
     #[test]
     fn an_event_of_a_kind_not_known_here_is_still_read() {
-        // The kinds as a later service has them: the five, and one more.
+        // The kinds as a later service has them: those of today, and
+        // one more.
         #[allow(dead_code)]
         #[derive(psio::PsszPack)]
         enum Later {
@@ -353,7 +381,15 @@ mod tests {
             },
             MaxProducers(u8),
             SnapshotInterval(u32),
+            Upgrade { release: [u8; 32] },
+            GoBack(u32),
+            MaxBlockSize(u32),
+            MaxCallDepth(u32),
+            MaxServices(u32),
+            MaxUiEvents(u32),
             Freeze(AccountNumber),
+            Unfreeze(AccountNumber),
+            Rename(AccountNumber),
         }
         // The data of the two events as a service packs them, made here
         // alone: the members in their order, the change a list of bytes.
@@ -378,17 +414,17 @@ mod tests {
             at: u32,
         }
         let (alice, bob) = (account!("alice"), account!("bob"));
-        let sixth = psio::to_pssz(&Later::Freeze(alice));
-        assert_eq!(sixth[0], 5);
+        let later = psio::to_pssz(&Later::Rename(alice));
+        assert_eq!(later[0], 13);
         assert!(
-            psio::from_pssz::<Change>(&sixth).is_err(),
+            psio::from_pssz::<Change>(&later).is_err(),
             "the reader has this kind"
         );
 
         let data = psio::to_pssz(&Proposed {
             id: 7,
-            kind: 5,
-            change: sixth.clone(),
+            kind: 13,
+            change: later.clone(),
             proposer: bob,
             proposed: 100,
             expires: 604_900,
@@ -406,15 +442,15 @@ mod tests {
         };
         assert_eq!(
             (id, kind, proposer, proposed, expires),
-            (7, 5, bob, 100, 604_900)
+            (7, 13, bob, 100, 604_900)
         );
-        assert_eq!(change.bytes(), sixth);
+        assert_eq!(change.bytes(), later);
         assert!(change.decode().is_err());
 
         let data = psio::to_pssz(&Decided {
             id: 7,
-            kind: 5,
-            change: sixth.clone(),
+            kind: 13,
+            change: later.clone(),
             outcome: APPLIED,
             yes: 3,
             no: 1,
@@ -436,9 +472,9 @@ mod tests {
         };
         assert_eq!(
             (id, kind, outcome, yes, no, block, at),
-            (7, 5, APPLIED, 3, 1, 40, 130)
+            (7, 13, APPLIED, 3, 1, 40, 130)
         );
-        assert_eq!(change.bytes(), sixth);
+        assert_eq!(change.bytes(), later);
         assert!(change.decode().is_err());
 
         // A kind the reader has: the bytes are the change.
