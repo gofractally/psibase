@@ -249,7 +249,10 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
  *
  * NOT INSIDE `forgetAccountKey`: its other callers take away a key that is no longer the account's, and sign nobody out.
  *
- * EACH OF THE THREE IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
+ * A FOURTH, which the passkey does not bring back: a vault's secret that is held here from its backup file, waiting
+ * for the passkey, is held no longer (store.ts `dropRestoresOf`; gofractally/psibase#3461). The file brings it back.
+ *
+ * EACH OF THEM IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
  * does not leave the others undone: a key that could not be deleted still has its vault locked (it then signs nothing:
  * `signWithKept`) and its grants dropped, and a vault that could not be locked still has its key deleted. AND EACH
  * VAULT UNDER THE NAME IS TRIED whatever became of the lock of another. The sign-out fails once all were tried, with
@@ -263,6 +266,9 @@ export const signedOutHere = async (account: string): Promise<void> => {
     await tried(async () => {
         for (const id of await store.vaultIdsOf(account)) await tried(() => store.lock(id, false));
     });
+    // AND WHAT IS HELD FROM A BACKUP FILE FOR A VAULT OF THE ACCOUNT'S, waiting for its passkey (session.ts
+    // `restoreVault`; gofractally/psibase#3461), is held no longer: whoever gave the file has left.
+    await tried(() => store.dropRestoresOf(account));
     if (failures.length) throw failures[0];
 };
 

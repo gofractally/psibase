@@ -1,11 +1,20 @@
 // @vitest-environment node
-// A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET (gofractally/psibase#3461; store.ts `VaultRecord.check`).
+// A LOCKED VAULT THAT NO PASSKEY AT HAND OPENS IS OPENED WITH ITS BACKUP FILE (gofractally/psibase#3461).
 //
-// A locked vault's record holds nothing that a secret handed in from outside can be checked against: its wrappers
-// open only under a passkey's key, and a state is kept only once there is something to keep. THE CHECK VALUE tells
-// whether a secret is this vault's own while the vault is locked (store.ts `opensCheck`). It is written by the opening
-// that has the secret at hand (session.ts `openWith`): at the making, and at the next opening of a record that has
-// none. Once, and never replaced. It stays in this browser's record.
+// THE CHECK VALUE (store.ts `VaultRecord.check`). A locked vault's record holds nothing that a secret handed in from
+// outside can be checked against: its wrappers open only under a passkey's key, and a state is kept only once there
+// is something to keep. The check value tells whether a secret is this vault's own while the vault is locked (store.ts
+// `opensCheck`). It is written by the opening that has the secret at hand (session.ts `openWith`): at the making, and
+// at the next opening of a record that has none. Once, and never replaced. It stays in this browser's record.
+//
+// THE ROAD. The file and its password are given where the account has a vault (session.ts `restoreVault`): a file
+// whose secret opens the record's check is this vault's own and its secret is held for a few minutes; any other is
+// refused in words, with nothing written and nothing held, and so is every file where the record has no check. The
+// account's passkey is then used. Where it opens no wrapper of the locked vault, THE VAULT'S OWN UNLOCK AND NO OTHER
+// (passkey/ops.ts `openOwnWith`) looks whether the passkey is the account's, and only then is what is held taken,
+// checked again against the record, and wrapped under that passkey BESIDE the wrappers that are there (session.ts
+// `openWith`). Nothing of the record is replaced or removed, and the file's state is never taken: the record's own
+// stands.
 //
 // THE STORE IS THE REAL ONE over the stand-in the vault's tests share (browser.testkit.ts); the test keeps the vault's
 // rows itself and changes them as somebody with the browser's own tools can. WHAT ANOTHER TAB DOES BETWEEN TWO STEPS
@@ -17,7 +26,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { accountNumber, stateKey } from "./derive";
-import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { activeSecret, ownerSecret, publicKeyHex, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { userIdFor } from "./passkey/labels";
 import type { VaultRecord } from "./store";
 import { type OpenedHow, openVault } from "./vault.testkit";
 
@@ -37,6 +47,9 @@ let rows: Map<string, unknown>;
 let reads: ((id: string) => void) | undefined;
 let session: typeof import("./session");
 let store: typeof import("./store");
+let keystore: typeof import("./keystore");
+let ops: typeof import("./passkey/ops");
+let passkeys: typeof import("./passkey/passkey");
 
 /** A browser that keeps nothing yet: its rows, and the vault's modules loaded anew. */
 const anotherBrowser = async () => {
@@ -49,6 +62,9 @@ const anotherBrowser = async () => {
     );
     session = await import("./session");
     store = await import("./store");
+    keystore = await import("./keystore");
+    ops = await import("./passkey/ops");
+    passkeys = await import("./passkey/passkey");
 };
 beforeEach(async () => {
     // (The vault's own page: its window is the top one.)
@@ -96,6 +112,70 @@ const bytesOf = (check: VaultRecord["check"]) => check && { nonce: bytesToHex(ch
 const checkTakenOut = () => {
     const { check: _none, ...rest } = record()!;
     rows.set(ID, rest);
+};
+
+/** The passkey another vault of alice's is made with, in another browser; and a passkey that is not alice's. */
+const ELSEWHERE = 0x2c;
+const STRANGER = 0x3d;
+/** What the form says of a file that is another vault's, and of a vault whose record has nothing to check a file against. */
+const ANOTHER_VAULT = "That backup is of another vault of alice's. Nothing was changed.";
+const NO_CHECK = "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.";
+
+/** How `run` ended: what it answered, or the words it failed with. */
+const ending = (run: Promise<unknown>): Promise<unknown> =>
+    run.then(
+        (answered) => answered,
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    );
+/** Whether a vault is held from a backup file for alice's vault, waiting for the passkey. */
+const held = () => store.holdsRestore(ID);
+/** The file and its password are given for alice's vault: how that ended (nothing: the file was taken, and its secret is held). */
+const given = (file: string, password = PASSWORD) => ending(session.restoreVault("alice", file, password));
+/** Alice's record as the storage keeps it now: a copy, to compare with later. (Of a locked vault: it holds no key of the browser's.) */
+const copied = () => structuredClone(record());
+/** ALICE'S VAULT AS IT IS WHEN ITS PASSKEY IS LOST: made with her first passkey, a backup file of it saved, locked. The file. */
+const lockedWithItsFile = async () => {
+    await opened(OWN, { fresh: true });
+    const file = await session.backupFile("alice", PASSWORD);
+    await store.lock(ID);
+    return file;
+};
+/** One of an app's public keys under alice's vault, which is open here. */
+const appKey = async () => bytesToHex((await session.keysOf("alice"))!.publicKey("notes", { seed: "bitcoin", suite: "bip39-bip32-k1-v1", path: [0] }));
+/**
+ * What a use of the passkey `secret` unlocks, as the vault's pages have it after the passkey's answer. `says`: the
+ * account the passkey says it is for (its user id); it says nothing where none is given.
+ */
+const used = (secret: number, says?: string) =>
+    passkeys.unlockWith({
+        credentialId: new Uint8Array(16).fill(secret),
+        secret: new Uint8Array(64).fill(secret),
+        secretIs: "passkey",
+        ...(says ? { userId: userIdFor(says, bytesToHex(CHAIN)) } : {}),
+    });
+/** The chain's record of alice, her keys being those the passkey `secret` makes (passkey/whose.ts reads it). */
+const chainNaming = (secret: number) => {
+    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+    const n = accountNumber("alice");
+    return { owner: { key: publicKeyHex(ownerSecret(CHAIN, root, n, 0n)), seq: 0n }, active: { key: publicKeyHex(activeSecret(CHAIN, root, n, 0n, 0n)), seq: 0n } };
+};
+/** The chain's record of alice cannot be read: the node does not answer. */
+const UNREAD = "unread";
+/**
+ * THE VAULT'S OWN UNLOCK with what the passkey `secret` unlocked (passkey/ops.ts `beginUnlock`): what became of it.
+ * `chain`: alice's record as the chain has it, or `UNREAD`. `says`: the account the passkey says it is for.
+ */
+const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> | typeof UNREAD, says?: string) => {
+    const begun = await ops.beginUnlock("alice");
+    const kept = await used(secret, says);
+    try {
+        return await begun.openOwn(kept, false, async () => {
+            if (chain === UNREAD) throw new Error("the node did not answer");
+            return chain;
+        });
+    } finally {
+        kept.wipe();
+    }
 };
 
 describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the opening that has the secret at hand", () => {
@@ -223,5 +303,229 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the ope
             ["kind", "version", "chainId", "account", "kdf", "nonce", "data"],
             ["version", "chain", "account", "revision", "wrapper", "state"],
         ]);
+    });
+});
+
+describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's password, then a new passkey of the account", () => {
+    it("HER OWN FILE AND A NEW PASSKEY OF HERS: the vault opens, the new passkey's wrapper stands beside the old one, and an app's key is the one it was", async () => {
+        await opened(OWN, { fresh: true });
+        const before = await appKey();
+        const file = await session.backupFile("alice", PASSWORD);
+        await store.lock(ID);
+        // (With nothing held, the new passkey opens nothing.)
+        expect(await ending(opened(LATER, { takesHeld: true }))).toBe("wrong-passkey");
+        expect([await given(file), await held()]).toEqual([undefined, true]);
+        expect(await opened(LATER, { takesHeld: true })).toBe("unlocked");
+        expect([record()!.wrappers.length, await appKey(), await held()]).toEqual([2, before, false]);
+    });
+
+    it("AFTERWARDS, LOCKED AGAIN: the new passkey alone opens it, to the app's key it had, and so does the old one", async () => {
+        await opened(OWN, { fresh: true });
+        const before = await appKey();
+        const file = await session.backupFile("alice", PASSWORD);
+        await store.lock(ID);
+        expect(await given(file)).toBeUndefined();
+        await opened(LATER, { takesHeld: true });
+        await store.lock(ID);
+        const withNew = [await ending(opened(LATER)), await ending(appKey())];
+        await store.lock(ID);
+        expect([withNew, await ending(opened(OWN)), record()!.wrappers.map((w) => w.credentialId[0])]).toEqual([["unlocked", before], "unlocked", [OWN, LATER]]);
+    });
+
+    it("A SUB-SEED DESTROYED AFTER THE FILE WAS SAVED STAYS DESTROYED: what is held carries no state, and the record's own state is as it was", async () => {
+        await opened(OWN, { fresh: true });
+        await session.createErasable("alice", "notes", "erasable/diary");
+        const file = await session.backupFile("alice", PASSWORD);
+        expect(Object.keys(JSON.parse(file) as object)).toContain("state");
+        // (The passkey again, for the destroying.)
+        await store.lock(ID);
+        await opened(OWN, { fresh: true });
+        await session.destroyErasable("alice", "notes", "erasable/diary");
+        await store.lock(ID);
+        const state = structuredClone(record()!.state);
+        expect(state).toBeDefined();
+        expect(await given(file)).toBeUndefined();
+        const waiting = rows.get(`restore:${ID}`) as { state?: unknown };
+        expect(await opened(LATER, { takesHeld: true })).toBe("unlocked");
+        expect([waiting.state, record()!.state, (await session.keysOf("alice"))!.listErasable("notes")]).toEqual([undefined, state, []]);
+    });
+
+    it("WHAT COMES FROM THE FIRST PASSKEY'S SECRET STAYS: the account's public key roots are the same after the opening, and a box sealed under an app's settings key before the loss opens", async () => {
+        /** With alice's vault open: her two public key roots, and her settings key in an app. */
+        const fromP = async () => {
+            const v = (await store.recall(ID))!;
+            try {
+                const roots = (await session.rootsOf("alice", v))!;
+                return { roots: [bytesToHex(roots.enc), bytesToHex(roots.sig)], settings: (await session.settingsKeyOf("alice", "home", v))! };
+            } finally {
+                v.fill(0);
+            }
+        };
+        await opened(OWN, { fresh: true });
+        const before = await fromP();
+        const box = await session.sealBytes(before.settings, "alice", "home", "note", new TextEncoder().encode("kept"));
+        const file = await session.backupFile("alice", PASSWORD);
+        await store.lock(ID);
+        expect(await given(file)).toBeUndefined();
+        expect(await opened(LATER, { takesHeld: true })).toBe("unlocked");
+        const after = await fromP();
+        const opens = await ending(session.openBytes(after.settings, "alice", "home", "note", box).then((plain) => new TextDecoder().decode(plain)));
+        expect([after.roots, opens, record()!.rooted, record()!.portable]).toEqual([before.roots, "kept", true, undefined]);
+    });
+
+    it("A FILE OF ANOTHER VAULT OF HERS (the same network and account, the right password): refused at the form in words, nothing is held, the record is as it was, and the passkey still opens nothing", async () => {
+        // (Made in another browser, with another passkey of hers.)
+        await opened(ELSEWHERE, { fresh: true });
+        const theirs = await session.backupFile("alice", PASSWORD);
+        await anotherBrowser();
+        await lockedWithItsFile();
+        const before = copied();
+        expect([await given(theirs), await held()]).toEqual([ANOTHER_VAULT, false]);
+        expect([await ending(opened(LATER, { takesHeld: true })), record()]).toEqual(["wrong-passkey", before]);
+    });
+
+    it("THE SECRET OF ANOTHER VAULT, HELD (put there by hand): the passkey adds nothing, the record is as it was, and what was held is gone", async () => {
+        await lockedWithItsFile();
+        const before = copied();
+        await store.holdRestore(ID, passkey(ELSEWHERE).p);
+        expect([await ending(opened(LATER, { takesHeld: true })), record(), await held()]).toEqual(["wrong-passkey", before, false]);
+    });
+
+    it("A RECORD WITH NO CHECK: the form refuses in the words of that, whatever is given, and holds nothing; and the vault's own secret, held by hand, is not taken either", async () => {
+        const file = await lockedWithItsFile();
+        checkTakenOut();
+        const before = copied();
+        expect([await given(file), await given("no file at all"), await held()]).toEqual([NO_CHECK, NO_CHECK, false]);
+        // (The vault's secret is its first passkey's own.)
+        await store.holdRestore(ID, passkey(OWN).p);
+        expect([await ending(opened(LATER, { takesHeld: true })), record()]).toEqual(["wrong-passkey", before]);
+    });
+
+    it("WHAT THE FILE'S READER REFUSES IS REFUSED HERE AS WHERE THERE IS NO VAULT, each in its own words: nothing is held, and the record is as it was", async () => {
+        const file = await lockedWithItsFile();
+        const fields = JSON.parse(file) as Record<string, unknown>;
+        const before = copied();
+        const said = [
+            await given(JSON.stringify({ ...fields, account: "bob" })),
+            await given(JSON.stringify({ ...fields, chainId: "08".repeat(32) })),
+            await given(file, "correct horse battery?"),
+            await given("no file at all"),
+            await given(JSON.stringify({ ...fields, kdf: { ...(fields.kdf as object), N: 2 ** 20, r: 4 } })),
+        ];
+        expect(said).toEqual([
+            "That backup is of bob's vault, not alice's.",
+            "That backup is of a vault on another network.",
+            "The password does not open that backup.",
+            "That is not a vault backup file.",
+            "This backup was made in a way this version cannot read.",
+        ]);
+        expect([await held(), record()]).toEqual([false, before]);
+    });
+
+    it("THE HELD SECRET RUNS OUT AFTER FIVE MINUTES: a moment before, it is held; then it is not, the passkey opens nothing, and the record is as it was", async () => {
+        const file = await lockedWithItsFile();
+        const before = copied();
+        const at = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+        expect(await given(file)).toBeUndefined();
+        clock.mockReturnValue(at + 5 * 60 * 1000 - 1);
+        const aMomentBefore = await held();
+        clock.mockReturnValue(at + 5 * 60 * 1000);
+        expect([aMomentBefore, await held(), await ending(opened(LATER, { takesHeld: true })), record()]).toEqual([true, false, "wrong-passkey", before]);
+    });
+
+    it("THE RECORD IS ANOTHER ONE BY THE TIME THE WRAPPER IS WRITTEN (a sign-up in another tab started the vault again): nothing is added to it, whichever of the opening's reads the other came before", async () => {
+        // (The record a new sign-up makes for the name, with another passkey: another secret, another check.)
+        await opened(ELSEWHERE, { forNewAccount: true });
+        await store.lock(ID);
+        const theirs = copied()!;
+        const fileGiven = async () => {
+            await anotherBrowser();
+            expect(await given(await lockedWithItsFile())).toBeUndefined();
+        };
+        // (How often the opening reads the record.)
+        await fileGiven();
+        let n = 0;
+        reads = (id) => void (id === ID && ++n);
+        expect(await opened(LATER, { takesHeld: true })).toBe("unlocked");
+        reads = undefined;
+        expect(n).toBeGreaterThan(1);
+        const wrappers: unknown[] = [];
+        for (let nth = 1; nth <= n; ++nth) {
+            await fileGiven();
+            let seen = 0;
+            reads = (id) => {
+                // (A vault that is started again carries its count of locks over: store.ts `create`.)
+                if (id === ID && ++seen === nth) rows.set(ID, { ...structuredClone(theirs), locks: record()!.locks });
+            };
+            await ending(opened(LATER, { takesHeld: true }));
+            reads = undefined;
+            wrappers.push(record()!.wrappers.map((w) => w.credentialId[0]));
+        }
+        expect(wrappers).toEqual(Array.from({ length: n }, () => [ELSEWHERE]));
+    });
+});
+
+describe("WHO TAKES WHAT IS HELD, AND WHAT ENDS IT", () => {
+    it("THE FILE AND ITS PASSWORD ARE RIGHT AND THE PASSKEY AT HAND IS NOT ALICE'S: the vault's own unlock adds nothing, the secret stays held, and her own passkey then opens the vault", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const before = copied();
+        // (The chain names the keys her new passkey makes.)
+        const chain = chainNaming(LATER);
+        expect([await ownUnlock(STRANGER, chain), record(), await held()]).toEqual([{ outcome: "not-its-passkey", read: true }, before, true]);
+        expect([await ownUnlock(LATER, chain), record()!.wrappers.length, await held()]).toEqual([{ outcome: "unlocked" }, 2, false]);
+    });
+
+    it("THE CHAIN STILL NAMES THE LOST PASSKEY'S KEYS, AND THE NEW PASSKEY SAYS ALICE: the vault opens, as a vault may be made with such a passkey; one that says bob adds nothing", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const before = copied();
+        const chain = chainNaming(OWN);
+        expect([await ownUnlock(STRANGER, chain, "bob"), record(), await held()]).toEqual([{ outcome: "not-its-passkey", read: true }, before, true]);
+        expect([await ownUnlock(LATER, chain, "alice"), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, 2]);
+    });
+
+    it("THE CHAIN'S RECORD OF ALICE CANNOT BE READ: a passkey that does not say alice adds nothing, and the answer says the record was not read; one that says alice opens the vault", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const before = copied();
+        expect([await ownUnlock(STRANGER, UNREAD), record(), await held()]).toEqual([{ outcome: "not-its-passkey", read: false }, before, true]);
+        expect([await ownUnlock(LATER, UNREAD, "alice"), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, 2]);
+    });
+
+    it("THE VAULT'S OWN UNLOCK WITH NOTHING HELD: a passkey that opens no wrapper opens nothing, as ever, whoever's it is; and the passkey that opens a wrapper opens the vault", async () => {
+        await lockedWithItsFile();
+        const before = copied();
+        const chain = chainNaming(LATER);
+        expect([await ownUnlock(LATER, chain), await ownUnlock(STRANGER, chain), record()]).toEqual([{ outcome: "wrong-passkey" }, { outcome: "wrong-passkey" }, before]);
+        expect(await ownUnlock(OWN, chain)).toEqual({ outcome: "unlocked" });
+    });
+
+    it("THE SIGN-IN'S OPENING (`adopt`) DOES NOT TAKE WHAT IS HELD: a passkey that opens nothing adds nothing there, and the secret stays held for the vault's own unlock", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const before = copied();
+        const kept = await used(LATER);
+        const adopted = await ops.adopt(kept, "alice", 0n, 0n, await ops.unlockBegins("alice")).finally(() => kept.wipe());
+        expect([adopted.vault, record(), await held()]).toEqual(["wrong-passkey", before, true]);
+    });
+
+    it("AN ORDINARY UNLOCK LEAVES NOTHING HELD: the passkey that opens a wrapper has no use for the file", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const wasHeld = await held();
+        expect([wasHeld, await opened(OWN), await held(), record()!.wrappers.length]).toEqual([true, "unlocked", false, 1]);
+    });
+
+    it("A SIGN-OUT LEAVES NOTHING HELD FOR THE ACCOUNT'S VAULTS, also where a restore waits and there is no vault yet; what is held for another account stays", async () => {
+        const BOBS = `${bytesToHex(CHAIN)}:bob`;
+        const file = await lockedWithItsFile();
+        expect(await given(file)).toBeUndefined();
+        await store.holdRestore(BOBS, new Uint8Array(32).fill(5));
+        const wasHeld = await held();
+        await keystore.signedOutHere("alice");
+        expect([wasHeld, await held(), await store.holdsRestore(BOBS)]).toEqual([true, false, true]);
+        // (A browser with no vault of hers: the file is read to restore it, and she is signed out before the passkey.)
+        await anotherBrowser();
+        expect(await given(file)).toBeUndefined();
+        const waited = await held();
+        await keystore.signedOutHere("alice");
+        expect([waited, await held(), await opened(LATER)]).toEqual([true, false, "created"]);
     });
 });

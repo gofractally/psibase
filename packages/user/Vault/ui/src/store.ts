@@ -437,16 +437,23 @@ export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["
  * ones that are there (section 10: both stand until the old one is taken
  * away, which is harmless).
  *
- * `since`: the vault's count of locks where the unlock that adds it began. The wrapper holds a V that was read from
- * the open vault: where the vault was locked since, it is not added (`LockedMeanwhile`).
+ * `since`: the vault's count of locks where the unlock that adds it began. Where the vault was locked since, the
+ * wrapper is not added (`LockedMeanwhile`).
+ *
+ * `checked`: handed where the wrapper holds a V that did NOT come from the open vault but from the vault's backup file
+ * (session.ts `openWith`; gofractally/psibase#3461): the check value that V was found to open (`opensCheck`). THE
+ * WRAPPER IS ADDED ONLY WHERE THE RECORD HAS THAT VERY CHECK INSIDE THE WRITE: a record that is another one by then (a
+ * sign-up started the vault again, with another secret) is left as it is, and the answer is false. True: added.
  */
-export const addWrapper = async (id: string, wrapper: Wrapper, since: number) => {
-    await update(id, (record) => {
+export const addWrapper = async (id: string, wrapper: Wrapper, since: number, checked?: VaultRecord["check"]): Promise<boolean> => {
+    const added = await update(id, (record) => {
         if (!record) throw new Error("No vault to add a passkey to.");
         if (locksOf(record) !== since) throw new LockedMeanwhile();
+        if (checked && !sameCheck(record.check, checked)) return undefined;
         return { ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] };
     });
-    await copied(id);
+    if (added) await copied(id);
+    return added !== undefined;
 };
 
 /**
@@ -499,6 +506,11 @@ export const portableOf = async (id: string, v: Uint8Array, key: Uint8Array): Pr
 };
 
 const checkAad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}\ncheck`);
+/** Whether two check values are one and the same, byte for byte. Never where either is none. */
+const sameCheck = (a: VaultRecord["check"], b: VaultRecord["check"]): boolean => {
+    const same = (x: Uint8Array, y: Uint8Array) => x.length === y.length && x.every((byte, i) => byte === y[i]);
+    return !!a && !!b && same(a.nonce, b.nonce) && same(a.tag, b.tag);
+};
 
 /**
  * Keeps the check value of the vault `id` (`VaultRecord.check`) under `key`, the state key of its V (derive.ts
@@ -759,6 +771,9 @@ export const takeProved = async (id: string) =>
 // A vault read from a backup file, waiting for the account's passkey to be
 // used so that it can be wrapped under it. Kept as the unlocked cache is:
 // under a key the browser will not export, for a few minutes.
+//
+// WHAT ENDS IT BEFORE ITS TIME: its taking, by the unlock that wraps it (`takeRestore`); an unlock of the vault that
+// had no need of it (`dropRestore`); and a sign-out of the account (`dropRestoresOf`).
 
 interface Restoring {
     id: string;
@@ -798,6 +813,24 @@ export const heldRestore = async (id: string): Promise<Pick<VaultRecord, "byKey"
  * account has no vault here yet, a vault held from its backup file, in the record's place.
  */
 export const markOf = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => (await load(id)) ?? (await heldRestore(id));
+
+/** Whether a vault is held from a backup file for the vault `id` and has not run out: asked without taking it. */
+export const holdsRestore = async (id: string): Promise<boolean> => {
+    const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
+    return !!found && found.until > Date.now();
+};
+
+/** What is held from a backup file for the vault `id` is held no longer. (Nothing is done where nothing is held.) */
+export const dropRestore = (id: string) => run("readwrite", (s) => s.delete(`restore:${id}`));
+
+/**
+ * What is held from a backup file for ANY VAULT UNDER `account`'S NAME is held no longer, whatever chain it names, and
+ * also where the account has no vault here yet (a restore that waits for the passkey). Another account's stays.
+ */
+export const dropRestoresOf = async (account: string) => {
+    const HELD = "restore:";
+    for (const id of await idsWith(HELD)) if (accountOfVault(id.slice(HELD.length)) === account) await deleteRecord(id);
+};
 
 export const takeRestore = async (id: string): Promise<{ v: Uint8Array; state?: VaultRecord["state"] } | undefined> => {
     const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;

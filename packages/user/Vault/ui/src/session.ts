@@ -174,6 +174,12 @@ export const openWith = async (
      * THE OPENING (store.ts `Opens`): an opening is written with one or not at all.
      */
     began: store.Opens,
+    /**
+     * THIS IS THE VAULT'S OWN UNLOCK, AND THE PASSKEY WAS FOUND TO BE THE ACCOUNT'S (passkey/ops.ts `openOwnWith`):
+     * where the key opens no wrapper of a LOCKED vault, the vault's secret that is held from its backup file
+     * (`restoreVault`) is taken. For every other caller it is not: what is held stays where it is.
+     */
+    takesHeld: boolean,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     const found = await store.load(id);
@@ -201,26 +207,47 @@ export const openWith = async (
                     // Not this wrapper's key.
                 }
             }
+            let fromFile = false;
             if (!v) {
-                // The account's passkey was replaced (it was recovered with a
-                // new one). If the vault is unlocked here, V is at hand: it is
-                // wrapped for the new passkey too, checked to open with it,
-                // and from now on the new passkey opens the vault (section
-                // 10). If the vault is locked, nothing here can read V, and
-                // the vault is left exactly as it is: it comes back from its
-                // backup file.
+                // THE KEY OPENS NO WRAPPER: the account's passkey was replaced (it was recovered with a new one).
+                //
+                // If the vault is unlocked here, V is at hand: it is wrapped for the new passkey too, checked to open
+                // with it, and from now on the new passkey opens the vault (section 10).
+                //
+                // If the vault is locked, nothing here can read V, and the vault is left exactly as it is. UNLESS
+                // THIS IS THE VAULT'S OWN UNLOCK AND THE VAULT'S SECRET IS HELD FROM ITS BACKUP FILE (`takesHeld`,
+                // `restoreVault`; gofractally/psibase#3461): what is held is taken, and IT IS CHECKED HERE AGAIN
+                // against the record's check value, whatever the form found. This is the one place a wrapper is
+                // added: no caller can add one of a secret that was not checked here. One that is not this vault's,
+                // and any where the record has no check: the vault is left exactly as it is.
                 const open = await store.recall(id);
-                if (!open) throw new Error("wrong-passkey");
-                // (From here `open` is wiped with `v`, however this ends.)
-                v = open;
-                const added = await store.wrap(id, key, credentialId, open);
+                const held = open || !takesHeld ? undefined : await store.takeRestore(id);
+                const brought = open ?? held?.v;
+                if (!brought) throw new Error("wrong-passkey");
+                // (From here it is wiped with `v`, however this ends.)
+                v = brought;
+                fromFile = !open;
+                if (fromFile) {
+                    const checkKey = stateKey(v, { chainId: await chainId(), account });
+                    try {
+                        if (!(await store.opensCheck(id, checkKey, record.check))) throw new Error("wrong-passkey");
+                    } finally {
+                        checkKey.fill(0);
+                    }
+                }
+                const added = await store.wrap(id, key, credentialId, brought);
                 const again = await store.unwrap(id, key, added);
-                if (again.length !== open.length || again.some((b, i) => b !== open[i])) throw new Error("wrong-passkey");
+                if (again.length !== brought.length || again.some((b, i) => b !== brought[i])) throw new Error("wrong-passkey");
                 again.fill(0);
-                // (The wrapper holds a V read from the open vault: it is added only where the vault was not locked
-                // since this unlock began.)
-                await store.addWrapper(id, added, began.locks);
+                // (Added BESIDE the wrappers that are there, and only where the vault was not locked since this
+                // unlock began. A secret from the file: only where the record still has the check it opened, inside
+                // the write. store.ts `addWrapper`.)
+                if (!(await store.addWrapper(id, added, began.locks, fromFile ? record.check : undefined))) throw new Error("wrong-passkey");
             }
+            // AN UNLOCK THAT HAD NO NEED OF IT ENDS WHAT IS HELD FROM A BACKUP FILE FOR THIS VAULT: the key at hand
+            // opens the vault, and a secret that waits for a passkey has nothing left to wait for. (A key that opened
+            // nothing has left by now, and what is held stays for its minutes.)
+            if (!fromFile) await store.dropRestore(id).catch(() => undefined);
         }
         // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
         // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
@@ -786,19 +813,43 @@ const readBackup = async (account: string, text: string, password: string): Prom
     return { v, state: form.state ?? undefined, byKey: file.byKey === true };
 };
 
+/** What is said of a vault whose record has nothing that a backup file can be checked against (store.ts `VaultRecord.check`). */
+const NO_CHECK = "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.";
+
 /**
- * Reads a vault from a backup file and holds it until the account's
- * passkey is used: it is then wrapped under that passkey (`openWith`), with
- * the same secret and so the same keys. Only where the account has no
- * vault: one that exists is never replaced.
+ * READS A VAULT FROM ITS BACKUP FILE AND HOLDS ITS SECRET UNTIL THE ACCOUNT'S PASSKEY IS USED, which then wraps it
+ * (`openWith`): the same secret, and so the same keys.
+ *
+ * WHERE THE ACCOUNT HAS NO VAULT HERE, the vault is restored: what is held is the file's secret, its state, and its
+ * hint of what opened the vault last.
+ *
+ * WHERE IT HAS ONE (gofractally/psibase#3461: a locked vault that no passkey at hand opens), THE FILE MUST BE THIS
+ * VAULT'S OWN, which it is exactly where its secret opens the record's check value (store.ts `VaultRecord.check`).
+ * "The same account on the same network" is not that: an account has two vaults with two secrets once a second
+ * browser made one. A file of another vault is refused in words, and so is every file where the record has no check:
+ * nothing is written and nothing is held. OF THE VAULT'S OWN FILE THE SECRET ALONE IS HELD: the record's own state
+ * stands (what was destroyed since the file was saved stays destroyed), and so does its mark of what opens it. The
+ * vault that exists is never replaced.
  */
 export const restoreVault = async (account: string, text: string, password: string) => {
     const id = await idOf(account);
-    if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
+    const record = await store.load(id);
+    // (Before the file is read: nothing a file holds can be checked against such a record.)
+    if (record && !record.check) throw new Error(NO_CHECK);
     const read = await readBackup(account, text, password);
     try {
-        // (The file's hint goes with what is held to the unlock that follows.)
-        await store.holdRestore(id, read.v, read.state, read.byKey);
+        if (!record) {
+            // (The file's hint goes with what is held to the unlock that follows.)
+            await store.holdRestore(id, read.v, read.state, read.byKey);
+            return;
+        }
+        const checkKey = stateKey(read.v, { chainId: await chainId(), account });
+        try {
+            if (!(await store.opensCheck(id, checkKey, record.check))) throw new Error(`That backup is of another vault of ${account}'s. Nothing was changed.`);
+        } finally {
+            checkKey.fill(0);
+        }
+        await store.holdRestore(id, read.v);
     } finally {
         read.v.fill(0);
     }
