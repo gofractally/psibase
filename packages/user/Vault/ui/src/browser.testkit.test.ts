@@ -41,7 +41,7 @@ describe("the database: rows under their own id or under a key given beside them
         const entry = { id: "its own id", until: 7 };
         await run(held, "held", (s) => s.put(entry, "a handle"));
         await run(vaults, "vaults", (s) => s.put({ id: "own-page", at: 1 }));
-        expect(await run(held, "held", (s) => s.get("a handle"))).toBe(entry);
+        expect(await run(held, "held", (s) => s.get("a handle"))).toEqual(entry);
         expect(await run(held, "held", (s) => s.get("its own id"))).toBeUndefined();
         expect(await run(vaults, "vaults", (s) => s.get("own-page"))).toEqual({ id: "own-page", at: 1 });
         expect(await run(vaults, "vaults", (s) => s.get("a handle"))).toBeUndefined();
@@ -50,7 +50,7 @@ describe("the database: rows under their own id or under a key given beside them
         expect(() => (held.transaction("held").objectStore() as Store).put({ until: 1 })).toThrow("DataError");
         // ANOTHER DOCUMENT OVER THE SAME STORAGE finds the rows, and makes nothing anew.
         const again = await opened(fakeIndexedDB(stored), "psibase-passkey", "held", undefined, made);
-        expect(await run(again, "held", (s) => s.get("a handle"))).toBe(entry);
+        expect(await run(again, "held", (s) => s.get("a handle"))).toEqual(entry);
         expect(made.times).toBe(2);
         expect([...rowsOf(stored, "psibase-passkey", "held").keys()]).toEqual(["a handle"]);
         // AND A DOCUMENT WITH STORAGE OF ITS OWN finds none of it.
@@ -107,6 +107,54 @@ describe("the database: rows under their own id or under a key given beside them
         await run(db, "vaults", (s) => s.delete("key:alice"));
         expect(await run(db, "vaults", (s) => s.get("key:alice"))).toBeUndefined();
         expect([...rowsOf(stored, "psibase-vault", "vaults").keys()]).toEqual(["key:bob"]);
+    });
+
+    it("A ROW IS COPIED ON ITS WAY IN AND ON ITS WAY OUT, as the browser copies it: what the one who handed it in changes afterwards is not kept, nor what a reader changes in the row it was handed, nor what a cursor's reader changes; only a write is. And A KEY THE BROWSER WILL NOT EXPORT comes through the copy and still opens what it sealed", async () => {
+        const stored = newStorage();
+        const db = await opened(fakeIndexedDB(stored), "psibase-vault", "vaults", "id", { times: 0 });
+        const handedIn = { id: "alice", wrappers: [{ n: 1 }], provisional: true as boolean | undefined };
+        const writing = run(db, "vaults", (s) => s.put(handedIn));
+        // (Changed as soon as it was handed in, before the transaction has had its turn: the copy was made at the call.)
+        handedIn.wrappers.push({ n: 2 });
+        await writing;
+        const kept = () => rowsOf(stored, "psibase-vault", "vaults").get("alice");
+        expect(kept()).toEqual({ id: "alice", wrappers: [{ n: 1 }], provisional: true });
+        // A READER CHANGES THE ROW IT WAS HANDED IN PLACE (a field taken out, a list added to) AND WRITES NOTHING.
+        const read = await run<typeof handedIn>(db, "vaults", (s) => s.get("alice"));
+        delete read.provisional;
+        read.wrappers.push({ n: 3 });
+        expect(kept()).toEqual({ id: "alice", wrappers: [{ n: 1 }], provisional: true });
+        expect(await run(db, "vaults", (s) => s.get("alice"))).toEqual({ id: "alice", wrappers: [{ n: 1 }], provisional: true });
+        // (The same for the row a cursor hands out.)
+        await new Promise<void>((resolve) => {
+            const tx = db.transaction("vaults");
+            const cursor = (tx.objectStore() as Store).openCursor();
+            cursor.onsuccess = () => void ((cursor.result as { value: typeof handedIn } | null)?.value.wrappers.push({ n: 4 }));
+            tx.oncomplete = () => resolve();
+        });
+        expect(kept()).toEqual({ id: "alice", wrappers: [{ n: 1 }], provisional: true });
+        // WRITTEN, it is kept.
+        await run(db, "vaults", (s) => s.put(read));
+        expect(kept()).toEqual({ id: "alice", wrappers: [{ n: 1 }, { n: 3 }] });
+        // (A row that is ADDED is copied as one that is put.)
+        const added = { id: "carol", wrappers: [{ n: 1 }] };
+        const adding = new Promise<void>((resolve) => {
+            const tx = db.transaction("vaults");
+            (tx.objectStore() as { add(row: unknown): unknown }).add(added);
+            tx.oncomplete = () => resolve();
+        });
+        added.wrappers.push({ n: 2 });
+        await adding;
+        expect(rowsOf(stored, "psibase-vault", "vaults").get("carol")).toEqual({ id: "carol", wrappers: [{ n: 1 }] });
+        // A KEY THAT CANNOT BE EXPORTED, kept in a row with bytes it sealed (the vault's unlocked cache is such a row): read back, it opens them.
+        const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new Uint8Array([1, 2, 3]));
+        await run(db, "vaults", (s) => s.put({ id: "bob", cache: { key, iv, data } }));
+        const { cache: back } = await run<{ cache: { key: CryptoKey; iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer } }>(db, "vaults", (s) => s.get("bob"));
+        expect(back.key).not.toBe(key);
+        expect(back.key.extractable).toBe(false);
+        expect([...new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: back.iv }, back.key, back.data))]).toEqual([1, 2, 3]);
     });
 });
 

@@ -1,0 +1,502 @@
+// @vitest-environment node
+// EVERY WRITER OF A VAULT'S RECORD READS IT AND WRITES IT IN ONE TRANSACTION (gofractally/psibase#3462; store.ts
+// `update`), AND AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT.
+//
+// Each writer read the record in one transaction and wrote it back in another, with the whole record as it had read
+// it. Whatever another tab wrote between the two was lost: a lock (the vault was open again, with the cache the
+// writer had read), a passkey's wrapper, a sub-seed. And nothing told an unlock that a lock had come since it began:
+// a sign-out's lock of a vault that was locked already wrote nothing at all.
+//
+// THE STORE IS THE REAL ONE over the stand-in the vault's tests share (browser.testkit.ts), which runs the
+// transactions over the vault's records one at a time. WHAT ANOTHER TAB DOES BETWEEN TWO STEPS is started as the
+// record is about to be read for the n-th time (`asItIsRead`), for EVERY read the step under test makes: it then has
+// its turn right after that read, before whatever the step does next.
+import { bytesToHex, randomBytes } from "@noble/hashes/utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
+import { ERASABLE, IMPORTED } from "./core";
+import { accountNumber, stateKey } from "./derive";
+import { exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import type { VaultRecord, Wrapper } from "./store";
+
+const CHAIN = new Uint8Array(32).fill(7);
+const ID = `${bytesToHex(CHAIN)}:alice`;
+/** What an unlock that began before a lock ends with. */
+const LOCKED_MEANWHILE = "The vault was locked while it was being opened. Use the passkey again.";
+/** A phrase the vault takes in (the standard's first test phrase). */
+const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/** The vault's rows, as its storage keeps them. */
+let rows: Map<string, unknown>;
+/** Told the id of each of the vault's rows as it is about to be read. */
+let reads: ((id: string) => void) | undefined;
+/** What is done right after what a passkey unlocked was read from where it is held (the tests of `pk/adopt` and `pk/open-vault`). */
+let afterTake: (() => Promise<unknown>) | undefined;
+let session: typeof import("./session");
+let store: typeof import("./store");
+let keystore: typeof import("./keystore");
+let ops: typeof import("./passkey/ops");
+let passkeys: typeof import("./passkey/passkey");
+let held: typeof import("./passkey/held");
+
+beforeEach(async () => {
+    vi.resetModules();
+    rows = new Map();
+    reads = undefined;
+    afterTake = undefined;
+    vi.stubGlobal(
+        "indexedDB",
+        fakeIndexedDBOver(rows, (id) => reads?.(id)),
+    );
+    // (The vault's own page: its window is the top one.)
+    const window: Record<string, unknown> = {};
+    window.top = window;
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", fakeJar().document());
+    vi.stubGlobal("fetch", async (url: string) => (url === "/common/chainid" ? new Response(JSON.stringify(bytesToHex(CHAIN))) : new Response("", { status: 404 })));
+    // (What a passkey unlocked is read from where it is held as ever; `afterTake` then has its turn.)
+    vi.doMock("./passkey/held", async () => {
+        const real = await vi.importActual<typeof import("./passkey/held")>("./passkey/held");
+        return {
+            ...real,
+            take: async (handle: string) => {
+                const kept = await real.take(handle);
+                await afterTake?.();
+                return kept;
+            },
+        };
+    });
+    session = await import("./session");
+    store = await import("./store");
+    keystore = await import("./keystore");
+    ops = await import("./passkey/ops");
+    passkeys = await import("./passkey/passkey");
+    held = await import("./passkey/held");
+});
+afterEach(() => {
+    vi.doUnmock("./passkey/held");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+/** What a passkey makes for alice: her vault's wrap key and P, as passkey/ops.ts `openVaultWith` makes them. */
+const passkey = (secret: number) => {
+    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+    const n = accountNumber("alice");
+    return { key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
+};
+/** The passkey alice's vault is made with, and one she was given later. */
+const OWN = 0x2a;
+const LATER = 0x2b;
+/** What a use of the passkey `secret` unlocks, as the vault's pages have it after the passkey's answer. */
+const used = (secret: number) => passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" });
+
+const record = () => rows.get(ID) as VaultRecord | undefined;
+/** Whether alice's vault is open here, asked as its pages ask. */
+const isOpen = async () => {
+    const v = await store.recall(ID);
+    v?.fill(0);
+    return v !== undefined;
+};
+/** How `run` ended: what it answered, or the words it failed with. */
+const ending = (run: Promise<unknown>): Promise<unknown> =>
+    run.then(
+        (answered) => answered,
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    );
+/** The vault's lock count as its storage keeps it (none: 0): what an unlock reads where it begins. */
+const locks = () => record()?.locks ?? 0;
+
+/** `other` is started, and not waited for, as alice's record is about to be read for the `nth` time from now. How `other` ended, once it has. */
+const asItIsRead = (nth: number, other: () => Promise<unknown>) => {
+    let seen = 0;
+    let started: Promise<unknown> | undefined;
+    reads = (id) => {
+        if (id === ID && ++seen === nth) started = ending(other());
+    };
+    return async () => {
+        const ended = await started;
+        reads = undefined;
+        return ended;
+    };
+};
+/** How often `step` reads alice's record, on a vault that `fresh` has just set up. */
+const readsOf = async (fresh: () => Promise<unknown>, step: () => Promise<unknown>): Promise<number> => {
+    await fresh();
+    let seen = 0;
+    reads = (id) => void (id === ID && ++seen);
+    await ending(step());
+    reads = undefined;
+    return seen;
+};
+
+/** A wrapper as the store keeps one (the store does not open it). */
+const wrapper = (n: number): Wrapper => ({ credentialId: new Uint8Array(16).fill(n), nonce: new Uint8Array(12).fill(n), wrapped: new Uint8Array(48).fill(n) });
+
+/**
+ * ALICE'S VAULT AS A SIGN-UP LEAVES IT, in storage that is emptied first: made for a new account (so not yet the
+ * account's own), open, the passkey just used for the vault's page, its V not from the passkey. Every writer below
+ * has something of its own to write to it.
+ */
+const signedUp = async () => {
+    reads = undefined;
+    rows.clear();
+    const k = passkey(OWN);
+    await session.openWith("alice", k.key, k.credentialId, true, true);
+};
+
+/** One writer of the record: what it does, and whether its write is in the record. */
+interface Writer {
+    name: string;
+    run: () => Promise<unknown>;
+    landed: (r: VaultRecord) => boolean;
+}
+const WRITERS: Writer[] = [
+    { name: "a passkey's wrapper is added (`addWrapper`)", run: () => store.addWrapper(ID, wrapper(LATER), 0), landed: (r) => r.wrappers.length === 2 },
+    { name: "what opened the vault is noted (`noteOpenedBy`)", run: () => store.noteOpenedBy(ID, true), landed: (r) => r.byKey === true },
+    { name: "P is kept beside V (`keepPortable`)", run: () => store.keepPortable(ID, new Uint8Array(32).fill(3), new Uint8Array(32).fill(4)), landed: (r) => r.portable !== undefined },
+    { name: "the vault is made the account's own (`confirm`)", run: () => store.confirm(ID), landed: (r) => r.provisional === undefined },
+    { name: "a sub-seed is made in the state (`createErasable`)", run: () => session.createErasable("alice", "notes", `${ERASABLE}one`), landed: (r) => r.state !== undefined },
+    { name: "the passkey's freshness is spent (`takeProved`)", run: () => store.takeProved(ID), landed: (r) => r.proved === undefined },
+];
+
+describe("TWO WRITERS OF ONE RECORD LOSE NEITHER WRITE: the second is started as the first reads the record, at each of the first's reads", () => {
+    for (const first of WRITERS)
+        for (const second of WRITERS.filter((w) => w !== first))
+            it(`${first.name}, and meanwhile ${second.name}: both are in the record`, async () => {
+                const said: unknown[] = [];
+                const n = await readsOf(signedUp, first.run);
+                expect(n).toBeGreaterThan(0);
+                for (let nth = 1; nth <= n; ++nth) {
+                    await signedUp();
+                    const other = asItIsRead(nth, second.run);
+                    await ending(first.run());
+                    await other();
+                    said.push({ nth, first: first.landed(record()!), second: second.landed(record()!) });
+                }
+                expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, first: true, second: true })));
+            });
+
+    it("THE WRAPPER'S CASE: two passkeys are each given a wrapper in the same moment, and the vault keeps both beside its own", async () => {
+        await signedUp();
+        const other = asItIsRead(1, () => store.addWrapper(ID, wrapper(0x2c), 0));
+        await store.addWrapper(ID, wrapper(LATER), 0);
+        await other();
+        expect(record()!.wrappers.map((w) => w.credentialId[0]).sort()).toEqual([OWN, LATER, 0x2c]);
+    });
+
+    /** The names of the sub-seeds alice's state holds. */
+    const subSeeds = async () => {
+        const v = (await store.recall(ID))!;
+        const contents = await store.readContents(ID, stateKey(v, { chainId: CHAIN, account: "alice" }));
+        return Object.keys(contents.erasable ?? {}).sort();
+    };
+
+    it("TWO SUB-SEEDS MADE IN THE SAME MOMENT, at each read of the first's making: the state holds both (the later change is made on the state that is really there)", async () => {
+        const make = (name: string) => () => session.createErasable("alice", "notes", `${ERASABLE}${name}`);
+        const said: unknown[] = [];
+        const n = await readsOf(signedUp, make("one"));
+        for (let nth = 1; nth <= n; ++nth) {
+            await signedUp();
+            const other = asItIsRead(nth, make("two"));
+            const first = await ending(make("one")());
+            said.push({ nth, first, second: await other(), held: await subSeeds() });
+        }
+        expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, first: undefined, second: undefined, held: [`notes\n${ERASABLE}one`, `notes\n${ERASABLE}two`] })));
+    });
+
+    it("THE SAME SUB-SEED ASKED FOR TWICE IN THE SAME MOMENT: it is made ONCE, and the other is told that it exists; its bytes are not made anew under the one who was answered", async () => {
+        const make = () => session.createErasable("alice", "notes", `${ERASABLE}one`);
+        const said: unknown[] = [];
+        const n = await readsOf(signedUp, make);
+        for (let nth = 1; nth <= n; ++nth) {
+            await signedUp();
+            const other = asItIsRead(nth, make);
+            const ended = [await ending(make()), await other()].map((e) => e ?? "made").sort();
+            said.push({ nth, ended, held: await subSeeds() });
+        }
+        expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, ended: ["That sub-seed exists already.", "made"], held: [`notes\n${ERASABLE}one`] })));
+    });
+
+    it("TWO MAKINGS OF ONE VAULT IN THE SAME MOMENT, the second started at each read the first makes of the record: ONE makes it and the other is told there is one, and the vault keeps the wrapper of the one that made it (it is not made twice, the later over the earlier)", async () => {
+        const THERE = "This account already has a vault in this browser.";
+        const k = passkey(OWN);
+        const empty = async () => {
+            reads = undefined;
+            rows.clear();
+        };
+        const make = () => session.openWith("alice", k.key, k.credentialId, false);
+        const said: unknown[] = [];
+        const n = await readsOf(empty, make);
+        expect(n).toBeGreaterThan(1);
+        for (let nth = 1; nth <= n; ++nth) {
+            await empty();
+            const other = asItIsRead(nth, () => store.create(ID, wrapper(0x2c)));
+            const first = await ending(make());
+            const second = await other();
+            // (Which of the two was answered that it made the vault, and whose wrapper the vault keeps.)
+            said.push({ nth, told: [first, second].filter((ended) => ended === THERE).length, made: first === "created" ? OWN : 0x2c, kept: record()!.wrappers.map((w) => w.credentialId[0]) });
+        }
+        expect(said).toEqual(said.map((s, i) => ({ nth: i + 1, told: 1, made: (s as { made: number }).made, kept: [(s as { made: number }).made] })));
+        // (And both ways round were seen: the second made it where it came before the first's making, and not after.)
+        expect(new Set(said.map((s) => (s as { made: number }).made))).toEqual(new Set([OWN, 0x2c]));
+    });
+});
+
+describe("A LOCK THAT LANDS WHILE A WRITER IS AT WORK LEAVES THE VAULT LOCKED, and the writer's write is not lost: the lock is started as the writer reads the record, at each of its reads", () => {
+    for (const writer of WRITERS)
+        it(`${writer.name}, and meanwhile the account is signed out (the lock a sign-out makes): the vault is locked, and the write is in the record`, async () => {
+            const said: unknown[] = [];
+            const n = await readsOf(signedUp, writer.run);
+            for (let nth = 1; nth <= n; ++nth) {
+                await signedUp();
+                const lock = asItIsRead(nth, () => store.lock(ID, false));
+                await ending(writer.run());
+                await lock();
+                said.push({ nth, open: await isOpen(), landed: writer.landed(record()!) });
+            }
+            expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, open: false, landed: true })));
+        });
+
+    // THE OTHER WAY ROUND: THE LOCK IS A WRITER TOO, and must not write back a record it read before another's write.
+    // (For the two writers that write at once, need no open vault and hold themselves to no count. A wrapper is not
+    // added after a lock and a sub-seed is not made in a locked vault: those are refused, not lost, and have their
+    // own tests below. P is sealed before it is written, which takes longer than the lock does.)
+    for (const writer of WRITERS.filter((w) => /`(noteOpenedBy|confirm)`/.test(w.name)))
+        it(`the account is signed out, and meanwhile ${writer.name} (started as the lock reads the record, at each of its reads): the vault is locked, and the write is in the record`, async () => {
+            const said: unknown[] = [];
+            const n = await readsOf(signedUp, () => store.lock(ID, false));
+            expect(n).toBeGreaterThan(0);
+            for (let nth = 1; nth <= n; ++nth) {
+                await signedUp();
+                const other = asItIsRead(nth, writer.run);
+                await store.lock(ID, false);
+                await other();
+                said.push({ nth, open: await isOpen(), landed: writer.landed(record()!) });
+            }
+            expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, open: false, landed: true })));
+        });
+
+    it("A PHRASE IS BROUGHT IN (`importPhrase`, which leaves the vault usable at once), and meanwhile the account is signed out: THE VAULT IS LOCKED whichever read the lock came at; the phrase is kept where the vault's secret was read before the lock, and where it was not the import says that the passkey is needed", async () => {
+        const bring = () => session.importPhrase("alice", "notes", `${IMPORTED}one`, PHRASE);
+        const said: unknown[] = [];
+        const n = await readsOf(signedUp, bring);
+        expect(n).toBeGreaterThan(2);
+        for (let nth = 1; nth <= n; ++nth) {
+            await signedUp();
+            const lock = asItIsRead(nth, () => store.lock(ID, false));
+            const ended = await ending(bring());
+            await lock();
+            // (Told, with the rest: the import either kept the phrase and said nothing, or kept nothing and said why.)
+            said.push({ nth, open: await isOpen(), saidAndKept: `${ended === undefined ? "done" : ended}; ${record()!.state ? "kept" : "nothing kept"}` });
+        }
+        expect(said.map((s) => (s as { open: boolean }).open)).toEqual(said.map(() => false));
+        expect(new Set(said.map((s) => (s as { saidAndKept: string }).saidAndKept))).toEqual(new Set(["done; kept", "Your passkey is needed for this.; nothing kept"]));
+    });
+});
+
+describe("AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT: every lock raises the vault's count, and an unlock writes only where the count is the one it read as it began", () => {
+    /** Alice's vault, made by her passkey, the account's own, and locked by a sign-out. */
+    const lockedVault = async () => {
+        reads = undefined;
+        rows.clear();
+        const k = passkey(OWN);
+        await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p);
+        await store.lock(ID, false);
+        expect(await isOpen()).toBe(false);
+        return k;
+    };
+
+    it("A SIGN-OUT'S LOCK OF A VAULT THAT IS LOCKED ALREADY IS A LOCK TOO: V is not kept by an unlock that read the count before it (`remember`); the unlock fails in words and the vault stays locked. Begun after it, the unlock lands", async () => {
+        await lockedVault();
+        const begun = locks();
+        await store.lock(ID, false);
+        const ended = await ending(store.remember(ID, new Uint8Array(32).fill(9), begun));
+        expect({ ended, open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, open: false });
+        expect(await ending(store.remember(ID, new Uint8Array(32).fill(9), locks()))).toBeUndefined();
+        expect(await isOpen()).toBe(true);
+    });
+
+    it("AN OPENING THAT IS HANDED WHAT WAS READ BEFORE THE PASSKEY WAS ASKED FOR (`openWith`): a lock since then, and the opening fails with the sentence and the vault stays locked; the passkey used again opens it", async () => {
+        const k = await lockedVault();
+        const begun = { locks: locks() };
+        await store.lock(ID, false);
+        const ended = await ending(session.openWith("alice", k.key, k.credentialId, true, false, false, k.p, false, begun));
+        expect({ ended, open: await isOpen(), proved: await store.isProved(ID) }).toEqual({ ended: LOCKED_MEANWHILE, open: false, proved: false });
+        expect(await session.openWith("alice", k.key, k.credentialId, true, false, false, k.p, false, { locks: locks() })).toBe("unlocked");
+        expect({ open: await isOpen(), proved: await store.isProved(ID) }).toEqual({ open: true, proved: true });
+    });
+
+    it("A LOCK AT ANY MOMENT OF AN OPENING WITH THE VAULT'S OWN PASSKEY (started at each read the opening makes of the record): the vault is locked afterwards, whatever the opening answered", async () => {
+        const open = (k: ReturnType<typeof passkey>) => session.openWith("alice", k.key, k.credentialId, true, false, false, k.p);
+        const said: unknown[] = [];
+        const n = await readsOf(lockedVault, () => open(passkey(OWN)));
+        expect(n).toBeGreaterThan(2);
+        for (let nth = 1; nth <= n; ++nth) {
+            const k = await lockedVault();
+            const lock = asItIsRead(nth, () => store.lock(ID, false));
+            await ending(open(k));
+            await lock();
+            said.push({ nth, open: await isOpen(), proved: await store.isProved(ID) });
+        }
+        expect(said).toEqual(said.map((_, i) => ({ nth: i + 1, open: false, proved: false })));
+    });
+
+    it("A LOCK AT ANY MOMENT OF AN OPEN VAULT'S TAKING A NEW PASSKEY (the account's passkey was replaced; `openWith` wraps V for it): the vault is locked afterwards; and a lock that came before the wrapper was written leaves NO wrapper for the new passkey", async () => {
+        /** Alice's vault, open, made by the passkey she had before. */
+        const openVault = async () => {
+            const k = await lockedVault();
+            await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p);
+            expect(await isOpen()).toBe(true);
+        };
+        const later = passkey(LATER);
+        const take = () => session.openWith("alice", later.key, later.credentialId, false, false, false, later.p);
+        const said: { nth: number; open: boolean; wrappers: number; ended: unknown }[] = [];
+        const n = await readsOf(openVault, take);
+        expect(n).toBeGreaterThan(3);
+        for (let nth = 1; nth <= n; ++nth) {
+            await openVault();
+            const lock = asItIsRead(nth, () => store.lock(ID, false));
+            const ended = await ending(take());
+            await lock();
+            said.push({ nth, open: await isOpen(), wrappers: record()!.wrappers.length, ended });
+        }
+        expect(said.map((s) => s.open)).toEqual(said.map(() => false));
+        // (The opening's first two reads are its look at the record and its reading of V: a lock at either came before the wrapper.)
+        expect(said.slice(0, 2).map((s) => ({ wrappers: s.wrappers, ended: s.ended }))).toEqual([
+            { wrappers: 1, ended: "wrong-passkey" },
+            { wrappers: 1, ended: LOCKED_MEANWHILE },
+        ]);
+        // (And with no lock at all the new passkey is given its wrapper, as before.)
+        await openVault();
+        expect(await take()).toBe("unlocked");
+        expect(record()!.wrappers.length).toBe(2);
+    });
+
+    it("A SIGN-UP'S VAULT THAT IS STARTED AGAIN (it was made for an account that never came to be, and a new sign-up of the name makes it anew): locked since the new sign-up's passkey was asked for, NOTHING IS MADE ANEW and the making fails with the sentence. Made anew, the vault keeps the count of the one it replaces: an unlock begun before a lock of that one does not land on the new one", async () => {
+        const first = passkey(OWN);
+        const again = passkey(LATER);
+        /** A sign-up's vault as it is left where the sign-up was given up. */
+        const leftBySignUp = async () => {
+            reads = undefined;
+            rows.clear();
+            await session.openWith("alice", first.key, first.credentialId, false, true, true, first.p);
+        };
+        const signUpAgain = (begun?: { locks: number }) => session.openWith("alice", again.key, again.credentialId, false, true, true, again.p, false, begun);
+        const madeFor = () => record()!.wrappers.map((w) => w.credentialId[0]);
+
+        await leftBySignUp();
+        const begun = { locks: locks() };
+        await store.lock(ID, false);
+        expect({ ended: await ending(signUpAgain(begun)), madeFor: madeFor(), open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, madeFor: [OWN], open: false });
+
+        await leftBySignUp();
+        // (What an unlock in another tab read before the lock that follows.)
+        const early = locks();
+        await store.lock(ID, false);
+        expect({ ended: await signUpAgain(), madeFor: madeFor() }).toEqual({ ended: "created", madeFor: [LATER] });
+        // (The other tab's unlock would keep ITS secret for a vault that is another's now.)
+        expect(await ending(store.remember(ID, new Uint8Array(32).fill(9), early))).toBe(LOCKED_MEANWHILE);
+    });
+});
+
+describe("THE UNLOCK BEGINS WHERE THE PERSON IS ASKED FOR THE PASSKEY (passkey/ops.ts `beginUnlock`, which the vault's passkey page calls before it asks): what is read there is what the writes hold themselves to", () => {
+    /** Alice's vault made by her passkey through the page's own road, then locked by a sign-out of hers. */
+    const vaultThenSignedOut = async () => {
+        expect(await (await ops.beginUnlock("alice")).open(await used(OWN), false)).toBe("created");
+        await keystore.signedOutHere("alice");
+        expect(await isOpen()).toBe(false);
+    };
+
+    it("THE PASSKEY QUESTION IS OPEN AND THE ACCOUNT IS SIGNED OUT IN ANOTHER TAB, then the passkey is answered: the unlock fails with the sentence and the vault stays locked. Asked again, the passkey opens it", async () => {
+        await vaultThenSignedOut();
+        const opening = await ops.beginUnlock("alice");
+        expect(opening.record?.id).toBe(ID);
+        // (While the person looks at the passkey sheet.)
+        await keystore.signedOutHere("alice");
+        const ended = await ending(opening.open(await used(OWN), true));
+        expect({ ended, open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, open: false });
+        expect(await (await ops.beginUnlock("alice")).open(await used(OWN), true)).toBe("unlocked");
+        expect(await isOpen()).toBe(true);
+    });
+
+    /** A key file's key is brought in for alice at the sign-in page (`pk/keep-brought`): a key of hers is kept here, and she has no vault. */
+    const keyFileBroughtIn = (key = randomBytes(32)) => ops.passkeyOp({ op: "pk/keep-brought", account: "alice", privateKey: exportedKeyPem(key) });
+    const keysKept = () => [...rows.keys()].filter((id) => id.startsWith("key:")).length;
+
+    it("AN ACCOUNT THAT HAS A KEY HERE AND NO VAULT (signed in with a key file), the passkey question open, and it is signed out in another tab: NO VAULT IS MADE by the answer, which fails with the sentence. Also where its key was brought in again since. Not signed out, the vault is made; and a key brought in only AFTER the question does not stop the making", async () => {
+        const said: unknown[] = [];
+        for (const meanwhile of ["signed out", "signed out, and the key file brought in again", "nothing", "a key file brought in"] as const) {
+            reads = undefined;
+            rows.clear();
+            const key = randomBytes(32);
+            if (meanwhile !== "a key file brought in") await keyFileBroughtIn(key);
+            const before = keysKept();
+            const opening = await ops.beginUnlock("alice");
+            expect(opening.record).toBeUndefined();
+            if (meanwhile.startsWith("signed out")) await keystore.signedOutHere("alice");
+            if (meanwhile.endsWith("brought in again") || meanwhile === "a key file brought in") await keyFileBroughtIn(key);
+            const ended = await ending(opening.open(await used(OWN), true));
+            said.push({ meanwhile, keysBefore: before, ended, vault: record() ? "made" : "none" });
+        }
+        expect(said).toEqual([
+            { meanwhile: "signed out", keysBefore: 1, ended: LOCKED_MEANWHILE, vault: "none" },
+            { meanwhile: "signed out, and the key file brought in again", keysBefore: 1, ended: LOCKED_MEANWHILE, vault: "none" },
+            { meanwhile: "nothing", keysBefore: 1, ended: "created", vault: "made" },
+            { meanwhile: "a key file brought in", keysBefore: 0, ended: "created", vault: "made" },
+        ]);
+    });
+});
+
+describe("WHERE THE PASSKEY WAS ANSWERED ON ANOTHER PAGE and what it unlocked is held (the sign-in page's `pk/adopt` and `pk/open-vault`): what the unlock holds itself to is read BEFORE what is held is read, so a lock that lands right after that reading is seen", () => {
+    /** Alice's vault, made by her passkey, locked; and what a later use of that passkey unlocked, held under a handle. */
+    const lockedAndHeld = async () => {
+        const k = passkey(OWN);
+        await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p);
+        await store.lock(ID, false);
+        return held.hold(await used(OWN));
+    };
+    for (const op of ["pk/open-vault", "pk/adopt"] as const)
+        it(`\`${op}\`: the vault's lock lands as soon as what the passkey unlocked was read; the opening fails with the sentence, the vault stays locked${op === "pk/adopt" ? ", and no signing key is kept for the account" : ""}. With no lock it opens`, async () => {
+            const ask = (handle: string) => ops.passkeyOp({ op, handle, account: "alice", ...(op === "pk/adopt" ? { ownerSeq: "0", activeSeq: "0" } : {}) } as never);
+            const handle = await lockedAndHeld();
+            afterTake = () => store.lock(ID, false);
+            const ended = await ending(ask(handle));
+            afterTake = undefined;
+            expect({ ended, open: await isOpen(), keys: [...rows.keys()].filter((id) => id.startsWith("key:")).length }).toEqual({ ended: LOCKED_MEANWHILE, open: false, keys: 0 });
+            await ask(handle);
+            expect(await isOpen()).toBe(true);
+        });
+});
+
+describe("A STATE THAT ANOTHER WRITER KEEPS REPLACING (store.ts `editContents`): the change is made again on what is really there, a few times, and then fails in words with nothing written", () => {
+    it("the state is another each time the change comes to write: the change fails in words, and the state is one of the other writer's two, never a mix", async () => {
+        await signedUp();
+        // Two states of alice's vault, each sealed as the vault seals one: the other writer's.
+        await session.createErasable("alice", "notes", `${ERASABLE}one`);
+        const one = record()!.state!;
+        await session.createErasable("alice", "notes", `${ERASABLE}two`);
+        const two = record()!.state!;
+        const v = (await store.recall(ID))!;
+        const key = stateKey(v, { chainId: CHAIN, account: "alice" });
+        // (A change reads the record, seals, then reads it again inside its write: at every second read the other writer has been.)
+        let seen = 0;
+        let edits = 0;
+        reads = (id) => {
+            if (id === ID && ++seen % 2 === 0) rows.set(ID, { ...record()!, state: record()!.state === one ? two : one });
+        };
+        const ended = await ending(
+            store.editContents(ID, key, (contents) => {
+                ++edits;
+                contents.imported.x = "y";
+            }),
+        );
+        reads = undefined;
+        expect({ ended, edits: edits > 1, state: record()!.state === one || record()!.state === two }).toEqual({
+            ended: "The vault's contents kept changing while they were being written. Try again.",
+            edits: true,
+            state: true,
+        });
+    });
+});

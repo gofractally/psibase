@@ -93,6 +93,9 @@ interface Brought {
 /** The accounts a record's key was brought in for; none for a key handed in with no name, and for an account's own that nobody brought in. */
 const broughtOf = (kept: Kept | undefined): Brought[] => (Array.isArray(kept?.broughtFor) ? kept.broughtFor.filter((b) => typeof b?.account === "string") : []);
 
+/** Whether a key record is one `forgetAccountKey` takes away for `account`: the account's own, or one brought in for it. */
+const keptFor = (kept: Kept | undefined, account: string): kept is Kept => kept?.account === account || broughtOf(kept).some((b) => b.account === account);
+
 const recordId = (publicId: string) => `key:${publicId}`;
 const bound = (id: string) => new TextEncoder().encode(`psibase/vault/keystore/v1\n${id}`);
 
@@ -189,22 +192,57 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
 export const forgetAccountKey = async (account: string): Promise<void> => {
     for (const id of await store.idsWith("key:")) {
         const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account || broughtOf(kept).some((b) => b.account === account)) await store.deleteRecord(id);
+        if (keptFor(kept, account)) await store.deleteRecord(id);
     }
 };
 
 /**
- * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs and by nothing else: the dock's "Sign out"
- * (`ks/left`) and the sign-in page's (passkey/ops.ts `pk/forget-account`). Three things, and the account's passkey is
- * what brings each back: its signing key kept here goes (`forgetAccountKey`), every grant kept here for it goes
- * (enter/kept.ts), and ITS VAULT HERE IS LOCKED (gofractally/psibase#3453; #2334, section 8: signing out clears the
- * cache). Another account's are not touched.
+ * THE KEYS KEPT HERE FOR `account` AS THEY ARE NOW, FOR AN UNLOCK THAT BEGINS WHERE THE ACCOUNT HAS NO VAULT HERE
+ * (store.ts `Begun.beside`; gofractally/psibase#3462). An account signed in from a key file has a key here and no
+ * vault, so no count of locks tells an unlock of its that the account was signed out since. But either sign-out
+ * takes its kept keys away (`signedOutHere`, `forgetAccountKey`), and they lie in the store the vault is made in: the
+ * making reads them again in its own transaction and makes nothing where one of them is gone or is another now.
+ *
+ * `ids`: every record `forgetAccountKey` would take away now. `stand`: whether each, read again, is still there, still
+ * for the account, and sealed as it was (each sealing has a nonce of its own: the same key brought in again after a
+ * sign-out is another record under the same id). A key that is kept only SINCE does not count against the making.
+ *
+ * WHAT ELSE MOVES ONE: a key of the account kept anew meanwhile for another reason (signed in again in another tab,
+ * the same key file brought in again, a key found replaced and taken away). The making then gives up once, and the
+ * passkey used again makes the vault.
+ */
+export const keptKeysThen = async (account: string): Promise<store.Beside> => {
+    const then: { id: string; iv: Uint8Array }[] = [];
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (keptFor(kept, account)) then.push({ id, iv: kept.iv });
+    }
+    return {
+        ids: then.map((was) => was.id),
+        stand: (now) =>
+            then.every((was, i) => {
+                const kept = now[i] as Kept | undefined;
+                return keptFor(kept, account) && kept.iv.length === was.iv.length && kept.iv.every((byte, at) => byte === was.iv[at]);
+            }),
+    };
+};
+
+/**
+ * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs: the dock's "Sign out" (`ks/left`) and the
+ * sign-in page's (passkey/ops.ts `pk/forget-account`). AND BY AN UNLOCK THAT FINDS THE ACCOUNT WAS SIGNED OUT SINCE IT
+ * BEGAN, in a place whose storage that sign-out did not reach (passkey/ops.ts `givesUpSignedOut`; gofractally/
+ * psibase#3462): what the unlock opened or kept here meanwhile is closed as the sign-out would have closed it. By
+ * nothing else. Three things, and the account's passkey is what brings each back: its signing key kept here goes
+ * (`forgetAccountKey`), every grant kept here for it goes (enter/kept.ts), and ITS VAULT HERE IS LOCKED
+ * (gofractally/psibase#3453; #2334, section 8: signing out clears the cache). Another account's are not touched.
  *
  * THE LOCK: every vault kept here under the account's name, whatever chain it was made for, as its key goes whatever
  * chain that names (`forgetAccountKey`). The network is not asked which chain this is: somebody leaving a shared
  * machine off-line leaves no vault open in it. NOT ITS HOLDER'S LOCK (store.ts `lock`): the passkey that signs the
- * account in again is what opens it. The vault's record is left as it is, and a passkey that opens none of its
- * wrappers is handed nothing of it (session.ts `openWith`).
+ * account in again is what opens it. The vault's record keeps all it holds, and a passkey that opens none of its
+ * wrappers is handed nothing of it (session.ts `openWith`). ITS COUNT OF LOCKS GOES UP, ALSO WHERE THE VAULT WAS LOCKED
+ * ALREADY: an unlock that another tab began before this sign-out does not land after it (store.ts `lock`, `remember`;
+ * gofractally/psibase#3462).
  *
  * ONLY WHAT THIS PLACE'S STORAGE HOLDS. A frame whose storage the browser keeps apart finds no vault here and locks
  * none: the vault's own storage is then closed by the first page of the vault that starts (`forgetStaleKeys`).

@@ -11,9 +11,19 @@
 //   - each request answers through its `onsuccess`, in the order the requests were made; a request made inside an
 //     `onsuccess` belongs to the same transaction, which ends (`oncomplete`) when none is left;
 //   - a request can be made only as the transaction is made and inside one of its `onsuccess` calls: one made later
-//     (after an `await`) is refused, as the browser refuses it;
+//     (after an `await`) is refused, as the browser refuses it. (Stricter than a browser in a second point: a request
+//     made after an `await` of something that is settled already, right after the transaction was made, is taken by
+//     a browser, which ends a transaction's turn only once the waiting steps of that moment have all run. Refused
+//     here. Stricter is the safe side: what passes here passes there. The direction that matters is the one this has
+//     right: after an `await` of anything that takes its own time (WebCrypto, the network) the browser refuses.)
 //   - a request that fails (an `add` over a row that is there) ends the transaction with `onerror` and `onabort`, and
 //     what it wrote before is taken back.
+//
+// A ROW IS COPIED ON ITS WAY IN AND ON ITS WAY OUT, as the browser copies it (the structured clone: bytes, a key the
+// browser will not export, what is nested): what a caller changes in a row it was handed, or in one it handed in, is
+// not kept unless it is written. A stand-in that handed out the very row it keeps would take a change made in place
+// for a write, and a writer that never wrote would pass. (A test that looks at `rowsOf`, or keeps the rows itself,
+// has the kept rows themselves: it can change them as somebody with the browser's own tools can.)
 //
 // A stand-in that nobody checked proves nothing: browser.testkit.test.ts holds each of these, with what was turned in
 // this file to see it fail.
@@ -46,7 +56,10 @@ const lanes = new WeakMap<Map<string, unknown>, { busy: boolean; waiting: (() =>
  */
 export type Fails = (op: "put" | "delete", key: string) => unknown;
 
-/** A database that is open: `tables`, its object stores. Rows are kept as they are handed in, not copied. */
+/** A row as the browser hands it over, in or out: a copy of it, whole (the structured clone). */
+const copyOf = <T>(row: T): T => structuredClone(row);
+
+/** A database that is open: `tables`, its object stores. A row is copied as it is handed in and as it is handed out. */
 const openDatabase = (name: string, tables: Tables, fails?: Fails) => ({
     createObjectStore: (store: string, options?: { keyPath?: string }) => void tables.set(store, { keyPath: options?.keyPath, rows: new Map() }),
     close: () => undefined,
@@ -128,17 +141,20 @@ const openDatabase = (name: string, tables: Tables, fails?: Fails) => ({
             if (failed !== undefined) throw failed;
         };
         const api = {
-            get: (key: string) => request(() => (table.reads?.(key), table.rows.get(key))),
+            get: (key: string) => request(() => (table.reads?.(key), copyOf(table.rows.get(key)))),
+            // (The copy is made as the row is handed in, as the browser makes it: what the caller changes in it after is not kept.)
             put: (row: unknown, key?: unknown) => {
                 const at = keyOf(row, key);
-                return request(() => (refused("put", at), table.rows.set(at, row), at));
+                const kept = copyOf(row);
+                return request(() => (refused("put", at), table.rows.set(at, kept), at));
             },
             // (As the browser's: where a row of that key is there already, the request fails and the transaction with it.)
             add: (row: unknown, key?: unknown) => {
                 const at = keyOf(row, key);
+                const kept = copyOf(row);
                 return request(() => {
                     if (table.rows.has(at)) throw new Error("ConstraintError: a row of that key is there already");
-                    return table.rows.set(at, row), at;
+                    return table.rows.set(at, kept), at;
                 });
             },
             delete: (key: string) => request(() => (refused("delete", key), void table.rows.delete(key))),
@@ -154,7 +170,7 @@ const openDatabase = (name: string, tables: Tables, fails?: Fails) => ({
                     // (A row that went since the cursor was opened is passed over.)
                     while (i < keys.length && !table.rows.has(keys[i])) ++i;
                     const key = keys[i];
-                    req.result = i < keys.length ? { key, value: table.rows.get(key), delete: () => void table.rows.delete(key), continue: () => ask(answer(i + 1)) } : null;
+                    req.result = i < keys.length ? { key, value: copyOf(table.rows.get(key)), delete: () => void table.rows.delete(key), continue: () => ask(answer(i + 1)) } : null;
                     answered(req);
                 };
                 ask(answer(0));
