@@ -1,14 +1,90 @@
 use crate as psibase;
 /// This service manages the active producers.
 use crate::{account, AccountNumber};
+use psio::pssz::BoundedList;
 
 pub const ROOT: AccountNumber = account!("root");
 pub const PRODUCER_ACCOUNT_WEAK: AccountNumber = account!("producers+2");
 pub const PRODUCER_ACCOUNT_STRONG: AccountNumber = account!("producers+3");
 
+/// The most producers a set names, and the most `MaxProducers` allows.
+pub const MAX_SET: usize = 128;
+
+/// A vote: none (a vote taken back).
+pub const NONE: u8 = 0;
+/// A vote: yes.
+pub const YES: u8 = 1;
+/// A vote: no.
+pub const NO: u8 = 2;
+
+/// One kind of change the producers decide (`propose`). A PSSZ variant:
+/// the number of an alternative is part of the interface. Declared here,
+/// once: the service and its readers use this declaration
+/// (`producers_core::Change` is this type).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub enum Change {
+    /// 0: a registered candidate joins the producers, with the key it
+    /// has registered.
+    Admit(AccountNumber),
+    /// 1: a producer leaves.
+    Remove(AccountNumber),
+    /// 2: the whole set, in this order, and the form of consensus (BFT,
+    /// or else CFT). A producer in force keeps the key in force; a
+    /// candidate takes the key it has registered.
+    Set {
+        bft: bool,
+        producers: BoundedList<AccountNumber, MAX_SET>,
+    },
+    /// 3: the most producers a set may name.
+    MaxProducers(u8),
+    /// 4: the time between snapshots, in seconds (0: none).
+    SnapshotInterval(u32),
+}
+
+impl Change {
+    /// Which kind it is: the alternative's number.
+    pub fn kind(&self) -> u8 {
+        match self {
+            Change::Admit(_) => 0,
+            Change::Remove(_) => 1,
+            Change::Set { .. } => 2,
+            Change::MaxProducers(_) => 3,
+            Change::SnapshotInterval(_) => 4,
+        }
+    }
+
+    /// What makes two changes the same decision: the kind and its
+    /// subject. `Admit`, `Remove`: the account. `MaxProducers`,
+    /// `SnapshotInterval`: the value. `Set`: the first 8 bytes of the
+    /// SHA-256 of its packing, least significant first.
+    pub fn key(&self) -> (u8, u64) {
+        let subject = match self {
+            Change::Admit(account) | Change::Remove(account) => account.value,
+            Change::Set { .. } => {
+                let hash = crate::sha256(&psio::to_pssz(self));
+                u64::from_le_bytes(hash[..8].try_into().unwrap())
+            }
+            Change::MaxProducers(most) => u64::from(*most),
+            Change::SnapshotInterval(seconds) => u64::from(*seconds),
+        };
+        (self.kind(), subject)
+    }
+}
+
 #[crate::service(name = "producers", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
+    use super::Change;
     use crate::{services::transact::ServiceMethod, AccountNumber, Claim, ConsensusData, Producer};
 
     #[derive(
@@ -107,6 +183,42 @@ mod service {
     /// that form yet.
     #[action]
     fn setFinality(service: Option<AccountNumber>) {
+        unimplemented!();
+    }
+
+    /// Opens a decision for `change`, with the sender's yes, and returns
+    /// its number. Where a decision for the same change is open, this is
+    /// the sender's yes there, and that decision's number is returned.
+    /// The votes are counted at once: a producer that is enough alone has
+    /// made the change when this returns.
+    ///
+    /// The sender is a producer in force. Refused, with the reason, where
+    /// the change cannot be decided as things stand, where 32 decisions
+    /// are open, and where the sender's yes decides it and it cannot be
+    /// made now.
+    #[action]
+    fn propose(change: Change) -> u32 {
+        unimplemented!();
+    }
+
+    /// The sender's vote on decision `id`: [`YES`](super::YES),
+    /// [`NO`](super::NO), or [`NONE`](super::NONE) to take its vote back.
+    /// The vote it already has there changes nothing. The votes are then
+    /// counted: the yes that reaches the number needed makes the change
+    /// in this transaction, and is refused whole, with the reason, where
+    /// the change cannot be made now.
+    ///
+    /// The sender is a producer in force. A decision past its time is
+    /// retired as expired by this, and the vote counts for nothing.
+    #[action]
+    fn vote(id: u32, vote: u8) {
+        unimplemented!();
+    }
+
+    /// Takes decision `id` back: it ends as withdrawn. By its proposer,
+    /// whether or not it is still a producer.
+    #[action]
+    fn withdraw(id: u32) {
         unimplemented!();
     }
 

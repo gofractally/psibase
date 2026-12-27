@@ -9,10 +9,13 @@
 #![allow(non_snake_case)]
 
 use psibase::AccountNumber;
-use psio::pssz::{BoundedList, BoundedString};
+use psio::pssz::BoundedString;
 
-/// The most producers a set names, and the most `MaxProducers` allows.
-pub const MAX_SET: usize = 128;
+/// The kinds of change, the most producers a set names and the three
+/// votes are declared once, with the service's interface (`propose` and
+/// `vote` take them), and are the same here.
+pub use psibase::services::producers::{Change, MAX_SET, NO, NONE, YES};
+
 /// The most bytes of a candidate's node address.
 pub const MAX_ENDPOINT: usize = 256;
 /// The most bytes of the data of one UI event (the node's limit).
@@ -28,75 +31,6 @@ pub const EXPIRED: u8 = 3;
 pub const WITHDRAWN: u8 = 4;
 /// How a decision ended: its change stopped being possible.
 pub const VOID: u8 = 5;
-
-/// A vote: none (a vote taken back).
-pub const NONE: u8 = 0;
-/// A vote: yes.
-pub const YES: u8 = 1;
-/// A vote: no.
-pub const NO: u8 = 2;
-
-/// One kind of change the producers decide. A PSSZ variant: the number
-/// of an alternative is part of the interface.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub enum Change {
-    /// 0: a registered candidate joins the producers, with the key it
-    /// has registered.
-    Admit(AccountNumber),
-    /// 1: a producer leaves.
-    Remove(AccountNumber),
-    /// 2: the whole set, in this order, and the form of consensus (BFT,
-    /// or else CFT). A producer in force keeps the key in force; a
-    /// candidate takes the key it has registered.
-    Set {
-        bft: bool,
-        producers: BoundedList<AccountNumber, MAX_SET>,
-    },
-    /// 3: the most producers a set may name.
-    MaxProducers(u8),
-    /// 4: the time between snapshots, in seconds (0: none).
-    SnapshotInterval(u32),
-}
-
-impl Change {
-    /// Which kind it is: the alternative's number.
-    pub fn kind(&self) -> u8 {
-        match self {
-            Change::Admit(_) => 0,
-            Change::Remove(_) => 1,
-            Change::Set { .. } => 2,
-            Change::MaxProducers(_) => 3,
-            Change::SnapshotInterval(_) => 4,
-        }
-    }
-
-    /// What makes two changes the same decision: the kind and its
-    /// subject. `Admit`, `Remove`: the account. `MaxProducers`,
-    /// `SnapshotInterval`: the value. `Set`: the first 8 bytes of the
-    /// SHA-256 of its packing, least significant first.
-    pub fn key(&self) -> (u8, u64) {
-        let subject = match self {
-            Change::Admit(account) | Change::Remove(account) => account.value,
-            Change::Set { .. } => {
-                let hash = psibase::sha256(&psio::to_pssz(self));
-                u64::from_le_bytes(hash[..8].try_into().unwrap())
-            }
-            Change::MaxProducers(most) => u64::from(*most),
-            Change::SnapshotInterval(seconds) => u64::from(*seconds),
-        };
-        (self.kind(), subject)
-    }
-}
 
 /// The most bytes of a packed [`Change`]: `Set` with [`MAX_SET`] names of
 /// 8 bytes, and 16 for what stands before them (the alternative's number
@@ -181,6 +115,7 @@ pub enum ProducersUi {
 mod tests {
     use super::*;
     use psibase::{account, UiEvents};
+    use psio::pssz::BoundedList;
 
     fn largest_set() -> Change {
         Change::Set {
