@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Code is named by its whole hash: no file names it by a short id unseen.
+
+A claim names the code that checks it by the 32 bytes of that code's hash,
+and nothing finds code by a shorter name (doc/consensus/claims-build.md,
+"The whole hash"; gofractally/psibase#3275). The tree still holds the form
+it had before: a name of 8 bytes for code, in names, in words, and in the
+bytes that files no compiler reads form by hand. This check knows every
+file that holds it, and fails on one it does not know.
+
+WHAT IS LOOKED FOR, line by line:
+
+  - the old names, in every file: NAMES below, as they are written;
+  - the words that say "id" of code, in every file, in either case and
+    with `id` or `ids`: the four of NARROW wherever they stand, and the
+    three of WIDE where the same line, the line before it or the line
+    after it holds a word for code (one of NEIGHBOURS);
+  - the width a short name had, in every file: "8 bytes", "8-byte" or
+    "16 hex" on a line that also says `code` or `checker`;
+  - in the kinds of file no compiler reads (UNCOMPILED): a claim's first
+    member read or written as `service` (`claim.service`,
+    `claim["service"]`, a member `service` that holds `verify-...`, a
+    member `service` with `rawData` as the member after it); the record's
+    `aggregateFinality` as an account; the scripts' function that gives a
+    key type's checker by its account; and the texts "8 zero bytes",
+    "16-byte entries" and "16 hex digits". Where an interface is described
+    in words (DESCRIBED), "8 bytes" and "16 hex" wherever they stand;
+  - in every source file: the method verifySys beside a member `service`,
+    outside the one place of each language that forms that action
+    (ONE_PLACE).
+
+THE LIST. LISTED has every file that may still hold any of it, each with:
+
+  - its KEEPER: this set, which takes a claim to the whole hash, or the
+    browser side, by the file's folder (BROWSER_SIDE);
+  - the STEP that mends it;
+  - its KIND. It FORMS OR SIGNS a claim: code of the file makes, signs,
+    checks or carries a claim or the name of a claim's code, or is the
+    test, the vector or the script of code that does; every file whose
+    code holds an old name is of this kind. It SHOWS one: a page, or what
+    feeds one, that shows a key's checker and forms no claim. It is A
+    TEXT: only its words are found, in a document, in the description of
+    an interface or in comments. Or it MAY STAY: what is found names no
+    code by an id, and the entry says what it is instead, and gives each
+    pattern with the number of its lines: one line more in that file
+    fails.
+
+A file that holds a pattern and is not listed fails. So does a listed file
+that holds none any more, and one listed under a keeper its folder is not
+of: the list only shrinks, and it is always the truth.
+
+usage: check-code-by-hash.py --self-test   the patterns' and the list's own cases
+"""
+import re
+import sys
+
+# The names an id of code had: the search the list began with, and the
+# other names that go or are renamed with it. As they are written; a
+# longer name that holds one matches too.
+NAMES = [
+    'code_id', 'claimed_code_id', 'CodeIdRow', 'CODE_ID_TABLE', 'codeIdTable',
+    'CodeIdRefusal', 'bind_code_id', 'code_of_id', 'codeId', 'CodeId',
+    'claimedCodeId', 'bindCodeId', 'code-id.json', 'ClaimIds', 'claim_ids',
+    'claimIds', 'codeOfId',
+    'verify_by_id', 'checker_id', 'checkerId', 'ZERO_ID', 'not_an_id',
+    'CODE_BY_ID_HAS_TAIL_CALL', 'id_as_account',
+]
+
+# The words that say "id" of code, wherever they stand.
+NARROW = ['id of the code', "code's id", 'code id', 'named by its id']
+
+# The words that say "id" of many things (a request, a block, a row):
+# asked only beside a word for code.
+WIDE = ['by its id', 'an id is', 'whose id']
+NEIGHBOURS = ['code', 'checker', 'claim', 'verif']
+
+# The kinds of file no compiler reads: nothing fails to build when one of
+# them still reads a claim's first member as `service`, or says 8 bytes.
+UNCOMPILED = {'ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'py', 'sh',
+              'json', 'wit', 'graphql'}
+# Of those, the kinds that describe an interface in words.
+DESCRIBED = {'wit', 'graphql'}
+# The kinds of file that form an action in code.
+SOURCE = {'rs', 'c', 'cc', 'cpp', 'h', 'hpp', 'ts', 'tsx', 'mts', 'cts', 'js',
+          'jsx', 'mjs', 'cjs', 'py', 'sh'}
+
+# The one place of each language that forms the entry action of a claim's
+# code (claims-build.md, H.5).
+ONE_PLACE = {
+    'rust/psibase/src/service_entry.rs',
+    'libraries/psibase/common/src/serviceEntry.cpp',
+}
+
+THIS_SCRIPT = 'tools/check-code-by-hash.py'
+
+
+def _phrase(phrase, before=''):
+    """A phrase as whole words: in either case, and with `id` or `ids`."""
+    words = re.escape(phrase).replace('id', 'ids?')
+    return re.compile(r'(?<![A-Za-z])%s(?:%s)(?![A-Za-z])' % (before, words), re.IGNORECASE)
+
+
+def _held(phrase):
+    """The texts in small letters one of which a line holds where the phrase
+    is found, with `id` or with `ids`."""
+    return sorted({phrase, phrase.replace('id ', 'ids ')})
+
+
+PAIR = 'service, then rawData'
+ENTRY = 'verifySys beside a member service'
+WIDTH = '8 bytes or 16 hex beside code'
+
+# A member `service`, as it is written in a file no compiler reads: bare or
+# in quotes, the quotes as they are or behind backslashes, then `:` or `=`.
+_SERVICE = r"""(?<![A-Za-z0-9_])service\\*["']?\s*[:=]\s*"""
+
+# (name; kinds of file, or None for every file; what a line is searched
+# for; texts in small letters one of which every line it finds holds)
+PATTERNS = [(name, None, re.compile(re.escape(name)), [name.lower()]) for name in NAMES]
+PATTERNS += [(phrase, None, _phrase(phrase), _held(phrase)) for phrase in NARROW]
+PATTERNS += [
+    ('claim.service', UNCOMPILED, re.compile(r'claim\.service(?![A-Za-z0-9_])'), ['claim.service']),
+    ('claim["service"]', UNCOMPILED, re.compile(r"""claim\[["']service["']\]"""), ['claim[']),
+    ('"service": "verify-', UNCOMPILED, re.compile(_SERVICE + r"""\\*["']verify-"""), ['verify-']),
+    # A claim's two members, written out: `service`, and `rawData` as the
+    # member after it (`service: account, rawData` is one case). An action
+    # has `method` between the two.
+    (PAIR, UNCOMPILED, re.compile(_SERVICE + r"""[^,{}]*,\s*\\*["']?rawData(?![A-Za-z0-9_])"""), ['rawdata']),
+    # typed as an account, or holding an account's name where a hash is
+    # 64 hex digits
+    ('aggregateFinality as an account', UNCOMPILED, re.compile(
+        r"""aggregateFinality["']?: ?(?:optional\(account\)|account(?![A-Za-z])|"(?![0-9a-fA-F]{64}")[^"]*")"""),
+     ['aggregatefinality']),
+    ('verifier_for_key_type', UNCOMPILED, re.compile(r'verifier_for_key_type'), ['verifier_for_key_type']),
+    ('8 zero bytes', UNCOMPILED, re.compile(r'(?<![0-9])8 zero bytes', re.IGNORECASE), ['8 zero bytes']),
+    ('16-byte entries', UNCOMPILED, re.compile(r'(?<![0-9])16-byte entr', re.IGNORECASE), ['16-byte entr']),
+    ('16 hex digits', UNCOMPILED, re.compile(r'(?<![0-9])16 hex digits', re.IGNORECASE), ['16 hex']),
+    ('8 bytes', DESCRIBED, re.compile(r'(?<![0-9])8 bytes', re.IGNORECASE), ['8 bytes']),
+    ('16 hex', DESCRIBED, re.compile(r'(?<![0-9])16 hex', re.IGNORECASE), ['16 hex']),
+]
+# The same pair with `rawData` on the line after `service`.
+PAIR_BEGUN = re.compile(_SERVICE + r'[^,{}]*,\s*$')
+PAIR_ENDED = re.compile(r"""^\s*\\*["']?rawData(?![A-Za-z0-9_])""")
+# "named by its id" is a pattern of its own, above.
+WIDE_PATTERNS = [(phrase, _phrase(phrase, before='(?<!named )'), _held(phrase)) for phrase in WIDE]
+NEIGHBOUR = re.compile('|'.join(NEIGHBOURS), re.IGNORECASE)
+VERIFY_SYS = re.compile(r'verifySys')
+# The width a short name of code had, as bytes or as hex digits.
+WIDTHS = ['8 bytes', '8-byte', '16 hex']
+A_WIDTH = re.compile(r'(?<![0-9])(?:%s)' % '|'.join(WIDTHS), re.IGNORECASE)
+OF_CODE = re.compile(r'code|checker', re.IGNORECASE)
+MEMBER_SERVICE = re.compile(r"""(?:\.service(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.])service["']?\s*[:=](?![:=]))""")
+
+
+def kind_of(path):
+    name = path.rsplit('/', 1)[-1]
+    return name.rsplit('.', 1)[-1] if '.' in name else ''
+
+
+def may_hold(path, text):
+    """False where nothing can be found in a file of this text. Not built:
+    the unit comes first."""
+    return False
+
+
+def found_in(path, lines, every_line=False):
+    """What the lines of one file hold: {the pattern's name: the number of
+    its lines}. Not built: the unit comes first."""
+    return {}
+
+
+# ---- the list ----
+
+# Keepers.
+SET = 'this set'
+BROWSER = 'the browser side'
+# What the browser side keeps, by folder: the browser's hosts and the pages
+# that show a key's checker, the pages' shared library, and the terminal's
+# signer with the two crates beside it. Every other folder is this set's.
+BROWSER_SIDE = (
+    'packages/shared-ui/',
+    'packages/system/Accounts/',
+    'packages/system/AuthDelegate/ui/',
+    'packages/system/AuthSig/ui/',
+    'packages/system/MultiAuth/ui/',
+    'packages/user/Home/',
+    'packages/user/Host/',
+    'packages/user/Hosts/',
+    'packages/user/KeyRoots/',
+    'packages/user/Profiles/',
+    'packages/user/Supervisor/',
+    'packages/user/Vault/',
+    'rust/clpsi/',
+    'rust/psibase_broker/',
+    'rust/psibase_vault/',
+)
+# Kinds.
+FORMS, SHOWS, TEXT, STAYS = 'forms or signs a claim', 'shows a claim', 'a text', 'may stay'
+KINDS = (FORMS, SHOWS, TEXT, STAYS)
+
+
+def keeper_of(path):
+    return BROWSER if path.startswith(BROWSER_SIDE) else SET
+
+
+def listed(keeper, step, kind, paths, why=None):
+    """Entries of one keeper, step and kind: `paths` is one path a line. For
+    the kind that may stay, a line is the path and then each pattern with
+    the number of its lines, as `pattern=lines`, divided by two spaces."""
+    assert kind in KINDS, kind
+    assert (kind == STAYS) == (why is not None), 'an entry that may stay gives its reason, and no other does'
+    entries = {}
+    for line in paths.strip().splitlines():
+        parts = [part.strip() for part in line.strip().split('  ') if part.strip()]
+        if not parts:
+            continue
+        counts = None
+        if kind == STAYS:
+            counts = {}
+            for part in parts[1:]:
+                name, lines = part.rsplit('=', 1)
+                counts[name] = int(lines)
+            assert counts, parts[0] + ': an entry that may stay names its patterns and their lines'
+        else:
+            assert len(parts) == 1, line
+        assert parts[0] not in entries, parts[0]
+        entries[parts[0]] = (keeper, step, kind, why, counts)
+    return entries
+
+
+def together(*groups):
+    entries = {}
+    for group in groups:
+        for path, entry in group.items():
+            assert path not in entries, path + ' is listed twice'
+            entries[path] = entry
+    return entries
+
+
+LISTED = together(
+)
+
+
+def _shown(counts):
+    return ', '.join('%s: %d' % (name, counts[name]) for name in sorted(counts))
+
+
+def judge(found, entries, landing=False):
+    """What is wrong between what the files hold and the list: a line each.
+    Not built: the unit comes first."""
+    return []
+
+
+# ---- the unit ----
+
+def self_test():
+    failed = []
+
+    def holds(path, text, expected, what):
+        got = found_in(path, text.split('\n'))
+        if got != expected:
+            failed.append('%s: %r in %s gives %r, not %r' % (what, text, path, got, expected))
+        if found_in(path, text.split('\n'), every_line=True) != got or bool(got) > may_hold(path, text):
+            failed.append('%s: %r in %s is passed over by the shorter way' % (what, text, path))
+
+    # Every old name, alone on a line and inside a longer line. (A longer
+    # name that holds a shorter one is found under both.)
+    for name in NAMES:
+        expected = {other: 1 for other in NAMES if other in name}
+        holds('a/b.rs', name, expected, 'an old name')
+        holds('a/b.md', 'let x = %s(y);' % name, expected, 'an old name in a line')
+    holds('a/b.rs', 'the hash of the code', {}, 'no old name')
+    holds('a/b.rs', 'verify_by_hash, checker_hash, ZERO_HASH, not_a_hash, ClaimHashes, codeHash', {},
+          'the new names')
+
+    # The four phrases, wherever they stand: either case, a plural, and
+    # never inside another word.
+    for phrase in NARROW:
+        holds('a/b.rs', '// the %s is read' % phrase, {phrase: 1}, 'a phrase')
+        holds('a/b.md', phrase.upper(), {phrase: 1}, 'a phrase in capitals')
+        holds('a/b.ts', phrase.replace('id', 'ids'), {phrase: 1}, 'a phrase, plural')
+    holds('a/b.md', 'open it in the vscode ide', {}, 'a word that only holds the letters')
+    holds('a/b.md', 're-encode identically', {}, 'a word that only holds the letters')
+    holds('a/b.md', 'the code identifier', {}, 'a longer word after the phrase')
+    holds('a/b.md', "the barcode's id", {}, 'a longer word before the phrase')
+
+    # The three wider phrases: only beside a word for code.
+    for phrase in WIDE:
+        for word in NEIGHBOURS:
+            holds('a/b.rs', 'the %s, %s short' % (word, phrase), {phrase: 1}, 'a wide phrase, the word on its line')
+            holds('a/b.rs', 'a %s\n%s\nnothing' % (word, phrase), {phrase: 1}, 'a wide phrase, the word a line before')
+            holds('a/b.rs', 'nothing\n%s\na %s' % (phrase, word), {phrase: 1}, 'a wide phrase, the word a line after')
+            holds('a/b.rs', 'a %s\nnothing\n%s\nnothing\na %s' % (word, phrase, word), {},
+                  'a wide phrase, the word two lines away')
+        holds('a/b.rs', 'a request, %s' % phrase, {}, 'a wide phrase alone')
+        holds('a/b.rs', 'a block %s and a row' % phrase, {}, 'a wide phrase alone')
+        holds('a/b.rs', 'a CLAIM %s' % phrase.upper(), {phrase: 1}, 'a wide phrase in capitals')
+    holds('a/b.rs', 'the checker is named by its id', {'named by its id': 1}, 'the narrow phrase inside a wide one')
+    holds('a/b.rs', 'a claim whose identity is known', {}, 'a longer word after a wide phrase')
+
+    # The width of a short name, on a line with a word for code.
+    for width in WIDTHS:
+        for word in ('code', 'checker', 'Checker', 'codeHash'):
+            holds('a/b.rs', '// the %s is %s long' % (word, width), {WIDTH: 1}, 'a width, the word on its line')
+            holds('a/b.md', '%s of the %s' % (width.upper(), word), {WIDTH: 1}, 'a width in capitals')
+            holds('a/b.rs', '// the %s\n// is %s long' % (word, width), {}, 'a width, the word a line before')
+        holds('a/b.rs', '// a number of %s' % width, {}, 'a width alone')
+        holds('a/b.rs', '// a claim of %s' % width, {}, 'a width beside another word')
+    holds('a/b.rs', '// the code is 2048 bytes, a key 48 bytes, a name 116 hex digits', {}, 'other widths')
+
+    # What only a file no compiler reads is asked.
+    verify, pair = '"service": "verify-', PAIR
+    uncompiled = [
+        ({'claim.service': 1}, 'if (claim.service !== service) {'),
+        ({'claim["service"]': 1}, "key = claim['service']"),
+        ({'claim["service"]': 1}, 'key = claim["service"]'),
+        ({verify: 1}, 'signer = {"service": "verify-k1"}'),
+        ({verify: 1}, "signer = { service: 'verify-k1' };"),
+        ({verify: 1}, 'signer = dict(service="verify-k1")'),
+        ({verify: 1, pair: 1}, '{"service": "verify-k1", "rawData": "00"}'),
+        ({verify: 1, pair: 1}, 'key = "{\\"service\\":\\"verify-k1\\",\\"rawData\\":\\"00\\"}"'),
+        ({pair: 1}, 'const Claim = record("Claim", { service: account, rawData: bytes });'),
+        ({pair: 1}, "claim = {'service':k['service'],'rawData':k['rawData']}"),
+        ({pair: 1}, 'return {"service":verifier_for(kind), "rawData":key}'),
+        ({pair: 1}, '    service: checker,\n    rawData: key,'),
+        ({pair: 1}, '    "service": "x",\n    "rawData": "00"'),
+        ({'aggregateFinality as an account': 1}, '    aggregateFinality: optional(account),'),
+        ({'aggregateFinality as an account': 1}, '    "aggregateFinality": "verify-bls",'),
+        ({'verifier_for_key_type': 1}, 'checker = verifier_for_key_type(kind)'),
+        ({'8 zero bytes': 1}, 'what it gives is 8 zero bytes, which name nothing'),
+        ({'16-byte entries': 1}, 'no whole number of 16-byte entries'),
+        ({'16 hex digits': 1}, 'written as 16 hex digits'),
+    ]
+    for expected, line in uncompiled:
+        for kind in ('ts', 'py', 'json', 'sh', 'mjs'):
+            holds('a/b.' + kind, line, expected, 'a file no compiler reads')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+        holds('a/b.cpp', line, {}, 'a file a compiler reads')
+    holds('a/b.ts', '{ sender: a, service: b, method: c, rawData: d }', {}, 'an action: a member between the two')
+    holds('a/b.ts', '    service: checker,\n    method: m,\n    rawData: key,', {}, 'an action, a member a line')
+    holds('a/b.ts', '{ service: a, rawDataSize: 4 }', {}, 'another member after it')
+    holds('a/b.py', 'subservice = x, rawData', {}, 'a longer word before the member')
+    holds('a/b.json', '{"service": "tokens", "rawData": "00"}', {pair: 1}, 'a pair under another account')
+    holds('a/b.json', '"aggregateFinality": null,', {}, 'no finality by a sum')
+    holds('a/b.json', '"aggregateFinality": "%s",' % ('5e' * 32), {}, 'a finality named by a hash')
+    holds('a/b.ts', 'claim.serviceName', {}, 'another member')
+    holds('a/b.ts', 'the 18 zero bytes and 116 hex digits', {}, 'other numbers')
+    for kind in ('wit', 'graphql'):
+        holds('a/b.' + kind, '/// what checks it, EXACTLY 8 BYTES', {'8 bytes': 1}, 'an interface in words')
+        holds('a/b.' + kind, '/// its checker, EXACTLY 8 BYTES', {'8 bytes': 1, WIDTH: 1}, 'an interface in words')
+        holds('a/b.' + kind, '/// written as 16 hex digits', {'16 hex': 1, '16 hex digits': 1}, 'an interface in words')
+        holds('a/b.' + kind, '/// 1 to 16 of them, 48 bytes', {}, 'other numbers')
+    holds('a/b.ts', '// a number of 8 bytes', {}, '8 bytes outside an interface in words')
+
+    # The entry action formed by hand.
+    by_hand = 'let action = Action {\n    service: claim.service,\n    method: MethodNumber::from("verifySys"),\n};'
+    holds('a/b.rs', by_hand, {ENTRY: 1}, 'the entry formed by hand')
+    holds('a/b.cpp', 'Action act{.service = claim.service,\n           .method  = MethodNumber{"verifySys"}};', {ENTRY: 1},
+          'the entry formed by hand')
+    holds('a/b.rs', 'if action.service == service && action.method == verifySys {', {ENTRY: 1},
+          'the entry read by hand')
+    for place in sorted(ONE_PLACE):
+        holds(place, by_hand, {}, 'the one place of a language')
+    holds('a/b.rs', 'method: MethodNumber::from("verifySys"),', {}, 'the method alone')
+    holds('a/b.rs', 'the verifySys of a verify service', {}, 'the method beside a word and no member')
+    holds('a/b.md', by_hand, {}, 'a text that shows the entry')
+
+    # The list. A key at rest may stay, with its pattern and its lines.
+    verify_k1 = '"service": "verify-'
+    key = {verify_k1: 2}
+    stays = listed(SET, 'none', STAYS, 'node/keys.json  %s=2' % verify_k1, why='a key at rest')
+    host = 'packages/user/Supervisor/ui/src/host/'
+    signs = listed(BROWSER, 'Hc', FORMS, host + 'sign.ts')
+    shows = listed(BROWSER, '5m', SHOWS, host + 'show.ts')
+    words = listed(BROWSER, 'Hc', TEXT, host + 'words.ts')
+    texts = listed(SET, 'Hc', TEXT, 'doc/claims.md')
+
+    def judged(found, entries, expected, what, landing=False):
+        got = judge(found, entries, landing)
+        if len(got) != expected:
+            failed.append('%s: %d wrong, not %d: %r' % (what, len(got), expected, got))
+
+    judged({'node/keys.json': key}, stays, 0, 'a key at rest that may stay')
+    judged({'node/keys.json': {verify_k1: 3}}, stays, 1, 'a key at rest with one line more')
+    judged({'node/keys.json': {verify_k1: 1}}, stays, 1, 'a key at rest with one line fewer')
+    judged({'node/keys.json': dict(key, codeId=1)}, stays, 1, 'a key at rest and another pattern')
+    judged({}, stays, 1, 'a listed file that holds nothing any more')
+    judged({'node/keys.json': key, 'new/file.rs': {'code_id': 1}}, stays, 1, 'a file that is not listed')
+    judged({host + 'sign.ts': {'codeId': 1}}, signs, 0, 'a listed file to be mended')
+    judged({host + 'sign.ts': {'codeId': 40}}, signs, 0, 'a listed file to be mended, whatever it holds')
+    judged({host + 'sign.ts': {'codeId': 1}}, listed(SET, 'Hc', FORMS, host + 'sign.ts'), 1,
+           "a file of the browser side's folders listed as this set's")
+    judged({'node/run.rs': {'code_id': 1}}, listed(BROWSER, 'Hc', FORMS, 'node/run.rs'), 1,
+           "a file of this set's folders listed as the browser side's")
+    judged({'node/keys.json': key}, stays, 0, 'the landing: what may stay', landing=True)
+    judged({host + 'sign.ts': {'codeId': 1}}, signs, 1, "the landing: a file that forms a claim, the browser side's",
+           landing=True)
+    judged({host + 'show.ts': {'codeId': 1}}, shows, 0, "the landing: a file that shows a claim, the browser side's",
+           landing=True)
+    judged({host + 'words.ts': {'code id': 1}}, words, 0, "the landing: a text of the browser side", landing=True)
+    judged({'doc/claims.md': {'code id': 1}}, texts, 1, 'the landing: a text of this set', landing=True)
+    judged({'a.rs': {'code_id': 1}}, listed(SET, 'Hc', FORMS, 'a.rs'), 1, 'the landing: a file of this set',
+           landing=True)
+    judged({'a.ts': {'codeId': 1}}, listed(SET, 'Hc', SHOWS, 'a.ts'), 1,
+           'the landing: a file of this set that shows a claim', landing=True)
+
+    for line in failed:
+        print('self-test: wrong answer: %s' % line)
+    if failed:
+        print('check-code-by-hash: self-test FAILED (%d wrong answers)' % len(failed))
+        return 1
+    print('check-code-by-hash: self-test passed (%d names, %d phrases, %d lines of files no compiler reads)'
+          % (len(NAMES), len(NARROW) + len(WIDE), len(uncompiled)))
+    return 0
+
+
+def main(argv):
+    if len(argv) == 2 and argv[1] == '--self-test':
+        return self_test()
+    sys.stderr.write(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
