@@ -6544,6 +6544,100 @@ is of a run on x86-64 Linux, warnings denied:
     `recorded_at_ceilings`, `recorded_mutations`,
     `differences_with_the_webassembly_validator` and `recorded_table`.)
 
+BUILT, nothing an author writes in a custom section reaches the compiler (`claims.md`,
+section 7; gofractally/psibase#3420). Each "seen failing" of these three is of a run on
+x86-64 Linux, warnings denied:
+
+43. THE ONE PLACE is `stack_meter::with_costs`
+    (`rust/node/psizam/src/engine/stack_meter.rs`), which `EngineHandle::compile_metered`
+    hands every module through, and its unit test
+    `no_custom_section_of_an_authors_is_handed_on_but_the_profile`: a module of two
+    functions with thirteen custom sections before, between and after its own (the two
+    of which the compiler refuses a module; an author's own costs and an author's own
+    word to hold the start function back; names; debugging information; branch hints;
+    a list of features; a section whose name only begins as the profile's does; one of
+    no name; the profile twice; and one whose name is of 100,001 bytes) comes out as
+    its own sections in their order, the profile where it stood each time, and the
+    node's two, byte for byte. The same module made ready for a tester program's own
+    use keeps every byte of it. THE SECTION OF THE LONG NAME: the engine's parser takes
+    a name of at most 100,000 bytes, and admission holds the name of a custom section
+    to the limit `max_symbol_bytes`, whose ceiling is that number, so no admitted
+    module has a longer one. The one place does not lean on the ceiling: it leaves the
+    sections out first and counts the module's functions in what is left, so that no
+    parser of the engine's is given a section that is left out, there or in a compiler.
+    `a_module_whose_sections_cannot_be_read_is_refused`: a section that says it is
+    longer than the module, and a custom section whose name is longer than the section,
+    are handed to no compiler. (Seen failing with the place as it was: the first, at
+    the first section that was to be left out.) BRANCH HINTS need no test of an
+    engine's setting: a section that is not handed on is read under no setting.
+    PLANTED IN THE ONE PLACE, each taken out again and the sources compared with what
+    they were, on x86-64 Linux, warnings denied: every custom section handed on, as
+    before the rule (the unit test, and of 44 the first, second, fourth and fifth); the
+    profile left out too (the unit test, the fifth of 44, and the two tests that a
+    module which declares the profile is compiled without a pool and is run by the
+    profile's rules); the two names of interface types left out and no other (the unit
+    test, and of 44 the second and the fourth); every section kept whose name begins as
+    the profile's does (the unit test alone); the functions counted in the module as
+    its author wrote it (the unit test alone, at the long name); and one more call that
+    hands an engine a module as it is, in the engine crate's sources (the last of 44
+    alone).
+44. `rust/node/psizam/tests/sections_the_engine_reads.rs`, where a module is asked of
+    admission for a service and for a claim, and of a cache of the engines of a
+    service's run and of a claim's, as a node asks one:
+    - `a_section_of_interface_types_never_reaches_the_compiler`: `webidl-bindings` and
+      `wasm-interface-types`, empty and not, after everything the module holds and
+      before it: admitted and compiled.
+    - `an_authors_stack_costs_never_reach_the_compiler`: an author's own costs of no
+      byte, of three bytes, of one cost too few, of one too many, of one byte too many,
+      and of the right length (2^30 bytes for each function, and nothing for each):
+      admitted and compiled, and the run enters 170 frames under a stack budget of
+      4,096 bytes and 2,730 under 65,536, as the module without the section does, so
+      the costs it runs under are the node's.
+    - `an_authors_defer_start_changes_nothing`: with an author's own, empty or not, a
+      module's start function is held back until a budget is set, as without it.
+    - `code_with_an_authors_section_runs_as_the_code_without_it`: each of eleven
+      sections, after and before: the same result and the same count on the engine of a
+      claim's run, the same frames on the engine of a service's.
+    - `every_engine_of_a_node_is_handed_the_module_without_its_authors_sections`: the
+      three sets of engines a node makes (a service's run, the index threads, a claim's
+      run), each code version, with a pool and, for a module that declares the profile
+      of one page, without one: a module with a section of interface types is compiled
+      by every one.
+    - `no_road_to_the_compiler_goes_round_the_one_place`: the sources of the node's four
+      crates are read for every way the engine has of taking a module to compile, and
+      there are four, each handed what it is known to be handed: `compile_metered`; the
+      module of the node's own bytes with which it finds a pool's memories, through the
+      one place too; the unit test of 41; and the tester program's own test module,
+      which is neither a claim's code nor a service's and is compiled on an engine of
+      its own with the names of its functions, for the developer whose test it is. A
+      service inside the tester is compiled by the node's own cache, so by the first.
+      One more such call anywhere in those sources fails the test.
+    (Seen failing with the place as it was: the first, the second, the fourth and the
+    fifth, each in the compiler's words, and the unit test of 43.)
+45. In the node (`rust/node/psinode-native/tests/native_functions.rs`):
+    `a_claims_code_is_run_as_the_run_vectors_say` holds the node to
+    `vectors/claim-code-run.json`, 27 modules: each is stored; a transaction with one
+    claim that names it is checked and the claim accepted with the count the file
+    states, the same as the code without the section (570; 572 where the start
+    function is what accepts), having called no code and held one page; and the same
+    code given to an account and called as a service returns. The file is what the
+    test's table makes, the test holds it to that, and each count is stated by the
+    rule's numbers. `a_block_whose_claim_names_code_with_an_authors_section_is_applied`:
+    a producer takes a transaction whose claim names code with a `webidl-bindings`, or
+    with an author's costs of no byte, and a node that checks a block which holds such
+    a claim applies it. `an_authors_stack_costs_and_defer_start_change_nothing_of_a_run_in_the_node`
+    stands as it was. (Seen failing with the place as it was, and again with every
+    custom section handed on by a planted fault: the first at its second
+    case and the second at its first, each in the compiler's words. Until this rule the
+    test in their place held what was found: such a claim was refused in the compiler's
+    words, and a block that held one was refused as the block's own fault.)
+
+THE KEY OF COMPILED CODE is of the bytes as they are stored (the hash of the code, the
+limits, the code version), in memory and in a store. Two modules that differ in a
+custom section alone are two codes and are compiled once each, to the same code: the
+rule changes no key. The number that keeps out what was compiled before a change of
+what the compiler is handed moves with it (`ARTIFACT_REVISION`: 4).
+
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
@@ -6717,6 +6811,28 @@ step, from this text and the vector files:
   outside the pool every time without a word. (4) COMPILED CODE STORED BEFORE THE RULE
   is kept out as of the rule for a claim's code (below): the Rust node program's
   number is 3 with this rule;
+- NOTHING AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER (`claims.md`,
+  section 7; 4.8, 43 to 45; gofractally/psibase#3420). NOT BUILT in the native node
+  program written in C++, which hands its compiler a module as its author wrote it,
+  with the node's two sections after it. So that program refuses, in its compiler's
+  words, a claim whose code has a section named `webidl-bindings` or
+  `wasm-interface-types`, or an author's own `psizam.stack-costs` of another length
+  than one cost for each function, where the Rust node program accepts the claim; and a
+  block that holds such a claim is taken by the one program and refused by the other.
+  The piece: where that program makes a module ready for its compiler (the costs and
+  the word to hold the start function back are put after it there), every section of
+  id 0 is to be left out first, whatever its name, but `psizam.execution`; every other
+  section stays as it is and in its place. In ONE place that every road to its compiler
+  passes, for a claim's code and for a service's, with a test that no road goes round
+  it. Its cases: `vectors/claim-code-run.json`, 27 modules, each accepted with the
+  count the file states, and the Rust tests of 4.8, 43 to 45. TWO THINGS OF THAT PROGRAM
+  TO SETTLE WITH IT: its engines for the debugging of services read the names of
+  functions and debugging information out of those sections
+  (`libraries/psibase/native/tests/psizam-debug-service.wasm` and
+  `psizam-debug-dwarf-service.wasm` are its test modules for it), and under this rule
+  they are handed none; the Rust node program has no such engine, so nothing is lost
+  there. And its store of compiled code is to be keyed anew where the rule is built
+  (the Rust node program's number is 4 with it);
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
@@ -6733,8 +6849,9 @@ step, from this text and the vector files:
   is loaded without being judged again, so a store filled before the rule can hand a node
   the compiled code of a module the rule refuses. The Rust node program keeps it out by a
   number in the key of everything it stores, moved where what is admitted changes
-  (`ARTIFACT_REVISION` of `rust/node/psizam/src/engine/config.rs`: 2 with the rule, and
-  3 since no code holds externref). NOT
+  (`ARTIFACT_REVISION` of `rust/node/psizam/src/engine/config.rs`: 2 with the rule, 3
+  since no code holds externref, and 4 since the compiler is handed a module without
+  its author's custom sections). NOT
   BUILT in the native node program written in C++: where it builds the rule, it is to
   move the part of its own key that says what it admits, or begin with an empty store, so
   that nothing compiled before the rule is loaded after it.

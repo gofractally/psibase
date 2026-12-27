@@ -823,6 +823,36 @@ service's and a claim's alike, and this document does not state them:
 name), 3.3 and 4.2, and `NOTES-engine.md` beside it, 8.2, says how the engine runs such
 a module.
 
+NOTHING ELSE THAT AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER
+(gofractally/psibase#3420). Code is judged before it is compiled, and no step of a
+compiler is to be part of the judgment: no answer of a node is to be a compiler's word
+on bytes that admission did not judge. A custom section is such bytes, and the engine's
+compiler reads custom sections by their names. It refuses
+a module that has a section named `webidl-bindings` or `wasm-interface-types`. It takes
+the stack cost of each function from a section `psizam.stack-costs`, and the word to
+hold a module's start function back from a section `psizam.defer-start`: the node
+writes both itself, after everything a module holds, and the compiler holds EVERY
+section of the first name to one cost of four bytes for each function, an author's with
+the node's. And where an engine is set to, it reads the names of functions (`name`),
+debugging information (the sections whose names begin `.debug_`) and the branch hints.
+So A NODE HANDS THE COMPILER A MODULE WITHOUT ITS AUTHOR'S CUSTOM SECTIONS: every section
+of id 0 is left out, whatever its name, whatever it holds and wherever it stands, but
+`psizam.execution`, which admission judged and the run needs; every other section is
+handed on as it is, in its place; and the node's own two come after them. This is of
+every code, a service's as a claim's, on every engine of a node. A module with a custom
+section of its author's is therefore taken and run as the same module without it: the
+same result, and for a claim the same count. What is STORED is the module as its author
+wrote it, and the id of code is the hash of those bytes (section 5): two modules that
+differ in a custom section alone are two codes with two ids that run alike. The limits
+on a module, on the length of a custom section's name among them, are asked of the
+bytes as they are stored. (`vectors/claim-code-run.json`: code that accepts, with each
+of eleven custom sections after everything it holds and before it, and code whose start
+function accepts, with three: each is accepted as the code without the section is, and
+counts the same, 570 and 572.) ONE CASE OF THE COMPILER'S WORD IS KNOWN AND OPEN
+(gofractally/psibase#3420), of an operator and of no custom section, and this rule does
+not mend it: a `br_table` whose labels differ in the types of their operands is admitted,
+and no engine compiles it (`rust/node/psizam/NOTES-admission.md`, 4.1 and 5.2).
+
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
 may store such code and run it as a service; what is refused is running it by its id. The
@@ -1145,6 +1175,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge: 27 modules by their bytes, each accepted with what its run counts. Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |

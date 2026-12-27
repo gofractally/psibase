@@ -215,6 +215,8 @@ Per store (shim:702-750; `Runtime::instantiate`): `StoreLimits` with
 that interrupts if the store's flag is raised and otherwise continues one tick.
 
 Per module (`EngineHandle::compile_metered`; shim:427-453, `stack_meter.rs`):
+every custom section the module's author wrote left out, but `psizam.execution`
+(not in the shim: section 5, "What the compiler is handed"); then
 the costs appended as `psizam.stack-costs`, then an empty `psizam.defer-start`;
 `CodeBuilder` with an optional `CompileCancel`; the four entry points looked
 up and their signatures checked (shim:391-411).
@@ -314,6 +316,38 @@ of a node asks a pool for a component instance or a fiber). The unit test
 full on the pinned engine and holds the words, so an engine that words one anew
 fails the test, where it would otherwise end a node's run for want of a slot.
 
+**What the compiler is handed** (`stack_meter::with_costs`;
+gofractally/psibase#3420; `doc/consensus/claims.md`, section 7). The engine's
+compiler reads custom sections by their names (the fork's
+`crates/environ/src/compile/module_environ.rs`): it refuses a module with a
+`webidl-bindings` or a `wasm-interface-types`; it holds every
+`psizam.stack-costs` to one cost for each function and takes the last; it takes
+`psizam.defer-start` and `psizam.execution`; it reads `name` always, the
+`.debug_` sections where an engine makes debugging information, and
+`metadata.code.branch_hint` where an engine is set to (the node's are not:
+`wasm_branch_hinting(false)`). Admission judges none of that but
+`psizam.execution`. So the module is handed on WITHOUT ITS AUTHOR'S CUSTOM
+SECTIONS, but for that one: every section of id 0 is left out, whatever its
+name, and the node's own two are put after everything the module holds. The C++
+hands its compiler the module as its author wrote it, with the two after it;
+this crate did so too. ONE PLACE does it, which every road to the compiler
+passes, a claim's code and a service's alike: `with_costs`, under
+`EngineHandle::compile_metered`. The test
+`no_road_to_the_compiler_goes_round_the_one_place` reads the sources of the four
+crates of the node for every way the engine has of taking a module to compile,
+and holds them to the four that are known: that one; the module of the node's
+own bytes with which it finds the memories of a pool (`ranges.rs`), through
+`with_costs` too; a unit test's own modules (`error.rs`); and the tester
+program's own test module (`psitest/src/engine.rs`, `stack_meter::unmetered`),
+which is neither a claim's code nor a service's and keeps what its author wrote,
+the names of its functions among it, for the developer whose test it is. A
+service inside the tester is compiled by the node's own cache. Whether an engine
+reads branch hints is thereby no question: a section that is not handed on is
+read under no setting. No engine of this node, and none of the tester's
+services, is made for the debugging of services (the C++ has such engines, which
+read names and debugging information from these sections: under this rule they
+would be handed none).
+
 A host error keeps its type across any depth of wasm and host frames
 (`HostError::downcast`); the failure of a nested call is the failure of the
 host function that made it, unchanged, so the outermost caller sees the
@@ -335,6 +369,12 @@ the module's start function (shim:1101-1119).
 | Refused code, 1,024 keys | `ModuleCache::refused` | `VmEngine.hpp:36-52` |
 | Artifacts: record `artifact ‖ key ‖ SHA-256(artifact ‖ key)`, returned only if intact and under its own key | `ArtifactCache`, `ArtifactStore` | `NativeAotCache.hpp:102-140` |
 | Artifact key | `artifact_key`: SHA-256 over the tag `psinode-rs-wasmtime-artifact-v1`, code hash, the 28 limits, version, features, profile, the debugging options, `build_identity()` | ECW:213-229 (`psibase-wasmtime-artifact-v5`, `pzwt_identity`) |
+
+A key is of the code as it is stored (its hash), so what the compiler is handed
+changes no key: two modules that differ in a custom section alone are two codes,
+compiled once each, to the same code. `ARTIFACT_REVISION`, part of the build's
+identity, moves where what is admitted or what the compiler is handed changes:
+it is 4.
 
 The two implementations' keys cannot coincide (different tag, different
 identity string), so neither loads the other's artifacts even from a shared

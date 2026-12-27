@@ -627,7 +627,12 @@ impl EngineHandle {
 /// 3: no code holds the type externref (`admission::module::no_externref`;
 /// gofractally/psibase#3420). A store filled before it could hold the
 /// compiled code of a module that writes the type.
-const ARTIFACT_REVISION: u32 = 3;
+///
+/// 4: the compiler is handed a module without the custom sections its
+/// author wrote, but for `psizam.execution` (`stack_meter::with_costs`;
+/// gofractally/psibase#3420). What was compiled before it was compiled
+/// from more than that.
+const ARTIFACT_REVISION: u32 = 4;
 
 /// Identifies what this build compiles a module into: the engine's source,
 /// this crate, and the target. Part of every key under which a compiled

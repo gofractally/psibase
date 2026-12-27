@@ -13088,118 +13088,257 @@ fn service_called(
         .map(|text| (text.to_string(), chain.last_cause))
 }
 
-/// The first line of what the compiler says of a section of interface
-/// types. Its words, and more lines of them, with two addresses.
-const NO_INTERFACE_TYPES: &str = "failed to parse WebAssembly module: Support for interface \
-    types has temporarily been removed from `wasmtime`.\n";
-const NOT_ONE_COST: &str = "failed to parse WebAssembly module: psizam.stack-costs does not \
-    have one cost per defined function";
+/// [`with_custom_section`], with the section before everything the module
+/// holds, right after the 8 bytes of its header.
+fn with_custom_section_first(wasm: &[u8], name: &str, content: &[u8]) -> Vec<u8> {
+    let section = with_custom_section(&[], name, content);
+    [&wasm[..8], &section[..], &wasm[8..]].concat()
+}
 
-/// CODE THAT ADMISSION ADMITS AND THE COMPILER REFUSES: a custom section
-/// named `webidl-bindings` or `wasm-interface-types`, or an author's own
-/// `psizam.stack-costs` that does not hold one cost for each function.
+/// One run case of `doc/consensus/vectors/claim-code-run.json`: code, and
+/// what the check of a claim that names it comes to. `Ok`: the claim is
+/// accepted, and this is what its run counted. `Err`: the check fails, in
+/// these words.
+struct RunCase {
+    name: String,
+    wasm: Vec<u8>,
+    outcome: Result<u64, &'static str>,
+}
+
+/// What a claim's code of [`small_code`] counts where it accepts and does
+/// nothing else, by the rule's numbers: `psibase_alloc` is entered for the
+/// proof and gives its constant (1 for the function that begins, 1 for the
+/// constant), and `called` is entered and accepts.
+const SMALL_ACCEPTS: u64 = (1 + 1) + (1 + ACCEPTS);
+
+/// THE RUN CASES (`doc/consensus/claims.md`, section 7).
 ///
-/// THE CHAIN STORES IT: the rule a chain holds stored code to admits it.
-///
-/// AS A CLAIM'S CODE: the check of the transaction's proofs refuses the
-/// claim in the COMPILER'S words, as a failure of the code (`Other`, cause
-/// `Code`) and not as one of the node's own. So a producer takes no such
-/// transaction, and a node that checks a block which holds one refuses the
-/// BLOCK ITSELF (the door marks a block invalid for a failure of this
-/// kind): the answer is the compiler's, made after admission, and it
-/// stands as a rule.
-///
-/// AS A SERVICE'S CODE: a call of the service ends the caller's
-/// transaction with the same words and the cause `Code` (10).
-#[test]
-fn code_the_compiler_refuses_is_stored_and_fails_in_the_compilers_words_where_it_is_loaded() {
-    use psinode_native::error::Cause;
+/// NOTHING AN AUTHOR WRITES IN A CUSTOM SECTION REACHES THE COMPILER
+/// (gofractally/psibase#3420), so code with such a section is run as the
+/// code without it, and counts the same: a section of which the compiler
+/// refuses a module (`webidl-bindings`, `wasm-interface-types`); an
+/// author's own `psizam.stack-costs`, of a length the compiler refuses
+/// and of the right one, and an author's own `psizam.defer-start`, the two
+/// the node writes itself; the sections a compiler reads where it is set
+/// to (`name`, `.debug_info`, `metadata.code.branch_hint`); and two it
+/// reads nowhere. After everything the module holds, and before it. And
+/// code whose start function is what accepts, which the node's own
+/// `psizam.defer-start` holds back until the run has its gas.
+fn run_cases() -> Vec<RunCase> {
+    let mut cases = Vec::new();
     let plain = small_code("1", "", RETURNS_ONE);
-    let cases = [
-        (
-            "webidl-bindings",
-            with_custom_section(&plain, "webidl-bindings", b""),
-            NO_INTERFACE_TYPES,
-        ),
+    cases.push(RunCase {
+        name: "code of no custom section, which accepts".to_string(),
+        wasm: plain.clone(),
+        outcome: Ok(SMALL_ACCEPTS),
+    });
+    let sections: [(&str, &str, Vec<u8>); 11] = [
+        ("webidl-bindings", "empty", vec![]),
         (
             "wasm-interface-types",
-            with_custom_section(&plain, "wasm-interface-types", b""),
-            NO_INTERFACE_TYPES,
+            "of eight bytes",
+            b"anything".to_vec(),
+        ),
+        ("psizam.stack-costs", "of no cost", vec![]),
+        (
+            "psizam.stack-costs",
+            "of one cost for its two functions",
+            vec![0; 4],
         ),
         (
-            "psizam.stack-costs of no cost",
-            with_custom_section(&plain, "psizam.stack-costs", b""),
-            NOT_ONE_COST,
+            "psizam.stack-costs",
+            "of 2^30 bytes for each of its two functions",
+            [0x00, 0x00, 0x00, 0x40].repeat(2),
+        ),
+        ("psizam.defer-start", "empty", vec![]),
+        ("psizam.defer-start", "of one byte", b"x".to_vec()),
+        ("name", "that is no list of names", b"no names".to_vec()),
+        (
+            ".debug_info",
+            "that is no debugging information",
+            b"nothing".to_vec(),
         ),
         (
-            "psizam.stack-costs of one cost for two functions",
-            with_custom_section(&plain, "psizam.stack-costs", &[0; 4]),
-            NOT_ONE_COST,
+            "metadata.code.branch_hint",
+            "of hints for no function",
+            vec![0],
         ),
+        ("target_features", "of no feature", vec![0]),
     ];
-    let mut chain = Chain::running("inquiry-compiler-refuses");
-    // (the same code with no section more is taken, both ways)
-    let row = store_code(&mut chain, &plain, 0);
-    assert!(claim_checked(&chain, &row).is_ok());
-    assert_eq!(service_called(&mut chain, "plain", &row), None);
-    for (at, (name, module, words)) in cases.iter().enumerate() {
-        // Stored: `store_code` holds the put to no error
-        let row = store_code(&mut chain, module, 0);
-        // As a claim's code
-        let refused = claim_checked(&chain, &row).expect_err(name);
-        assert!(
-            matches!(refused, psinode_native::Error::Other(_)),
-            "{name}: {refused:?}"
-        );
-        assert_eq!(refused.cause(), Some(Cause::Code), "{name}");
-        assert!(refused.what().starts_with(words), "{name}: {refused:?}");
-        if *words == NOT_ONE_COST {
-            assert_eq!(refused.what(), *words, "{name}");
+    for (section, what, content) in &sections {
+        cases.push(RunCase {
+            name: format!(
+                "the same code with a custom section `{section}` {what} after everything it holds"
+            ),
+            wasm: with_custom_section(&plain, section, content),
+            outcome: Ok(SMALL_ACCEPTS),
+        });
+        cases.push(RunCase {
+            name: format!(
+                "the same code with a custom section `{section}` {what} before everything it holds"
+            ),
+            wasm: with_custom_section_first(&plain, section, content),
+            outcome: Ok(SMALL_ACCEPTS),
+        });
+    }
+    // Code whose start function accepts, and whose `called` does nothing:
+    // the start function begins (1) and accepts, `psibase_alloc` as above,
+    // and `called` begins (1) and runs its `nop` (1).
+    const STARTS: u64 = (1 + ACCEPTS) + (1 + 1) + (1 + 1);
+    let starts = small_code(
+        "1",
+        &format!("(func $init {RETURNS_ONE}) (start $init)"),
+        "(nop)",
+    );
+    cases.push(RunCase {
+        name: "code of no custom section whose start function accepts".to_string(),
+        wasm: starts.clone(),
+        outcome: Ok(STARTS),
+    });
+    for (section, what, content) in [
+        ("psizam.defer-start", "empty", vec![]),
+        (
+            "psizam.stack-costs",
+            "of no cost for its three functions",
+            vec![],
+        ),
+        ("webidl-bindings", "empty", vec![]),
+    ] {
+        cases.push(RunCase {
+            name: format!(
+                "the code whose start function accepts, with a custom section `{section}` {what} after everything it holds"
+            ),
+            wasm: with_custom_section(&starts, section, &content),
+            outcome: Ok(STARTS),
+        });
+    }
+    cases
+}
+
+/// A CLAIM'S CODE IS RUN AS THE RUN VECTORS SAY
+/// (`doc/consensus/vectors/claim-code-run.json`, which the native node
+/// program written in C++ is to be held to as well). Each case's code is
+/// stored; a transaction with one claim that names it is checked, and the
+/// claim is accepted with the count the case states, having called no code
+/// and held one page, or the check fails in the case's words. And the same
+/// code is given to an account and called as a service: it returns where
+/// the claim is accepted.
+///
+/// The file is what the table of [`run_cases`] makes, and this test holds
+/// it to that (`PSIBASE_WRITE_CLAIM_RUN_VECTORS=1` writes it): a count is
+/// stated by the rule's numbers in the table, and is not read from a run.
+#[test]
+fn a_claims_code_is_run_as_the_run_vectors_say() {
+    let cases = run_cases();
+    let mut chain = Chain::running("claim-code-run");
+    let mut listed = Vec::new();
+    let lower = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    for (at, case) in cases.iter().enumerate() {
+        let name = &case.name;
+        let row = store_code(&mut chain, &case.wasm, 0);
+        let checked = claim_checked(&chain, &row);
+        let as_a_service = service_called(&mut chain, &format!("run{at}"), &row);
+        match case.outcome {
+            Ok(counted) => {
+                let run = checked.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(
+                    (run.counted, run.called, run.pages),
+                    (counted, 0, 1),
+                    "{name}"
+                );
+                assert_eq!(as_a_service, None, "{name}");
+                listed.push(serde_json::json!({
+                    "name": name,
+                    "wasm": lower(&case.wasm),
+                    "verdict": "accept",
+                    "counted": counted,
+                }));
+            }
+            Err(words) => {
+                let refused = checked.expect_err(name);
+                assert_eq!(refused.what(), words, "{name}");
+                listed.push(serde_json::json!({
+                    "name": name,
+                    "wasm": lower(&case.wasm),
+                    "verdict": "refuse",
+                    "text": words,
+                }));
+            }
         }
-        // A producer does not take the transaction
+    }
+    // (a file of one verdict alone would hold a node to half of it; the
+    // refusals come with the cases of the one-page profile)
+    assert!(cases.iter().any(|case| case.outcome.is_ok()));
+    let text = serde_json::to_string_pretty(&serde_json::json!({
+        "what": "gofractally/psibase#3420: what a node does with code a claim names where the code holds what admission does not judge (doc/consensus/claims.md, section 7). cases: `wasm` is a module, as its bytes in lower-case hex. It is stored as code of code version 0 on a chain with the default limits, and a transaction with one claim that names it by its id, whose proof is the 7 bytes `a proof`, has its proofs checked under the default pair. `verdict` accept: the claim is accepted; the run called no other code and its instance held one page; `counted` is what the run used but for what hangs on the pair, that is the engine's count and the node's charges for its calls (claims-build.md, 4.1). `verdict` refuse: the check fails; `text` is the Rust node program's words for it, which are no rule between nodes: the refusal is. THE RULE OF THE FIRST CASES: nothing an author writes in a custom section reaches the compiler, but `psizam.execution`, so code with such a section is accepted as the code without it is and counts the same. Written by the Rust node program's test a_claims_code_is_run_as_the_run_vectors_say from its own table (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1), which states each count by the rule's numbers.",
+        "cases": listed,
+    }))
+    .unwrap()
+        + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/claim-code-run.json");
+    if std::env::var_os("PSIBASE_WRITE_CLAIM_RUN_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        recorded == text,
+        "doc/consensus/vectors/claim-code-run.json is not what the table of this test makes \
+         (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1 writes it)"
+    );
+}
+
+/// A TRANSACTION WHOSE CLAIM NAMES CODE WITH A SECTION OF WHICH THE
+/// COMPILER REFUSES A MODULE IS TAKEN, AND A BLOCK THAT HOLDS IT IS
+/// APPLIED (gofractally/psibase#3420). The compiler is handed the module
+/// without the section, so no answer of a node is the compiler's word on
+/// what an author wrote there: a producer takes the transaction, and a
+/// node that checks a block which holds it applies the block.
+#[test]
+fn a_block_whose_claim_names_code_with_an_authors_section_is_applied() {
+    let plain = small_code("1", "", RETURNS_ONE);
+    for (at, module) in [
+        with_custom_section(&plain, "webidl-bindings", b""),
+        with_custom_section(&plain, "psizam.stack-costs", b""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        // A producer takes the transaction
+        let mut chain = Chain::running(&format!("authors-section-taken{at}"));
+        let row = store_code(&mut chain, module, 0);
         let trx = claims_trx(
             chain.head_slot(),
             one_claim_budget(),
             &[(id_number(&row), b"a proof".to_vec())],
             None,
         );
-        assert_eq!(chain.take(trx).err(), Some(refused.what()), "{name}");
-        // As a service's code
-        let (text, cause) = service_called(&mut chain, &format!("refused{at}"), &row).expect(name);
-        assert_eq!(text, refused.what(), "{name}");
-        assert_eq!(cause, Some(Cause::Code as u32), "{name}");
-    }
+        assert_eq!(chain.take(trx), Ok(()), "{at}");
 
-    // A BLOCK THAT HOLDS SUCH A CLAIM, made by a producer that checks
-    // nothing and says it checked, on a chain built like this one: the
-    // node that checks refuses the block as the block's own fault.
-    let (_, module, words) = &cases[0];
-    let twin = |name: &str| -> (Chain, u64) {
-        let mut chain = Chain::running(name);
-        let id = id_number(&store_code(&mut chain, module, 0));
-        (chain, id)
-    };
-    let (mut producer, id) = twin("inquiry-compiler-refuses-made");
-    let trx = claims_trx(
-        producer.head_slot(),
-        one_claim_budget(),
-        &[(id, b"a proof".to_vec())],
-        None,
-    );
-    assert_eq!(producer.take_block_unchecked(vec![trx]), Ok(()));
-    let block = producer.last.clone().expect("the block");
-    let (mut follower, _) = twin("inquiry-compiler-refuses-applied");
-    let head = follower.head_slot();
-    let refused = follower
-        .apply_as_the_door_sees_it(&block, true)
-        .expect_err("a block with a claim whose code no engine compiles");
-    assert!(
-        matches!(refused, psinode_native::Error::Other(_)),
-        "{refused:?}"
-    );
-    assert_eq!(refused.cause(), Some(Cause::Code));
-    assert!(refused.what().starts_with(words), "{refused:?}");
-    assert_eq!(follower.head_slot(), head, "the block is not applied");
+        // A block that holds such a claim, made by a producer that checks
+        // nothing and says it checked, on a chain built like this one: the
+        // node that checks applies it.
+        let twin = |name: String| -> (Chain, u64) {
+            let mut chain = Chain::running(&name);
+            let id = id_number(&store_code(&mut chain, module, 0));
+            (chain, id)
+        };
+        let (mut producer, id) = twin(format!("authors-section-made{at}"));
+        let trx = claims_trx(
+            producer.head_slot(),
+            one_claim_budget(),
+            &[(id, b"a proof".to_vec())],
+            None,
+        );
+        assert_eq!(producer.take_block_unchecked(vec![trx]), Ok(()), "{at}");
+        let block = producer.last.clone().expect("the block");
+        let (mut follower, _) = twin(format!("authors-section-applied{at}"));
+        let head = follower.head_slot();
+        follower
+            .apply_as_the_door_sees_it(&block, true)
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_ne!(follower.head_slot(), head, "{at}: the block is applied");
+    }
 }
 
 /// AN AUTHOR'S OWN `psizam.stack-costs` OF THE RIGHT LENGTH AND AN AUTHOR'S

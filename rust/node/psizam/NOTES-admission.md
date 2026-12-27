@@ -224,7 +224,7 @@ Module level:
 | a section is consumed exactly | guarded_ptr.hpp:74 |
 | LEB128: u32 at most 5 bytes, u64 and s64 at most 10, s32 at most 5, unused bits zero (signed: equal to the sign); padding accepted; varuint1 is the byte 0 or 1 | leb128.hpp:75, :166 |
 | names (custom section, import module and field, export) are UTF-8: shortest form, no surrogates, at most U+10FFFF | parser:318 |
-| `metadata.code.branch_hint` is read and must read exactly; other custom sections (the name section too) are skipped | parser:544, :603 |
+| `metadata.code.branch_hint` is read and must read exactly; other custom sections (the name section too) are skipped. (What admission skips, the compiler is not handed: every custom section but `psizam.execution` is left out of the module a compiler gets, the engine notes, section 5, "What the compiler is handed") | parser:544, :603 |
 | section counts: `<=` the limit and `<=` the bytes left in the section | parser:3390 |
 | a function type: form 0x60; parameter and result types among i32 i64 f32 f64 funcref externref v128; results `<= 16` and `<= 128` bytes at 8 each, 16 for v128 | parser:839-875 |
 | import: names `<= max_symbol_bytes`; a function's type index exists | parser:625 |

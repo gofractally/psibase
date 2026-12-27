@@ -1,26 +1,27 @@
-//! MODULES THAT ADMISSION ADMITS, AND WHAT THE ENGINE THEN SAYS OF THEM: AN
-//! INQUIRY, AND WHAT WAS MENDED AFTER IT (gofractally/psibase#3420).
+//! WHAT AN AUTHOR WRITES INTO A MODULE THAT ADMISSION DOES NOT JUDGE, AND
+//! WHAT THE ENGINE THEN DOES WITH IT (gofractally/psibase#3420).
 //!
-//! Admission judges a module before a compiler is given it. The engine
-//! reads four custom sections by their names when it compiles, and
-//! admission reads none of the four:
+//! Admission judges a module before a compiler is given it, and the
+//! compiler is no part of the judgment. The engine reads custom sections
+//! by their names when it compiles: `webidl-bindings` and
+//! `wasm-interface-types`, of which it refuses a module; `name`, the
+//! `.debug_` sections and `metadata.code.branch_hint`; and three of its
+//! own, `psizam.stack-costs` and `psizam.defer-start`, in which the node
+//! itself tells the compiler the stack cost of each function and to hold
+//! the start function back, and `psizam.execution`.
 //!
-//! * `webidl-bindings` and `wasm-interface-types`;
-//! * `psizam.stack-costs`, in which the node itself hands the compiler the
-//!   stack cost of each function, appended after everything the module
-//!   holds;
-//! * `psizam.defer-start`, which the node appends too.
+//! THE RULE THESE TESTS HOLD: NOTHING AN AUTHOR WRITES IN A CUSTOM SECTION
+//! REACHES THE COMPILER, but `psizam.execution`, which admission reads and
+//! judges. The node hands the compiler the module without its author's
+//! custom sections and with the node's own two after everything it holds
+//! (`stack_meter::with_costs`, under `EngineHandle::compile_metered`). So
+//! a module with such a section is compiled and runs as the module without
+//! it. The stored bytes, and the id of the code, are those of the module
+//! as its author wrote it.
 //!
-//! And both read `psizam.execution`. Each test of those builds the smallest
-//! module with one of them and states what is seen, in the engine as it
-//! is: whether admission admits the module, for a service and for a claim,
-//! and whether the engines of a service's run and those of a claim's run
-//! then compile it, with the words where they do not. Those tests mend
-//! nothing.
-//!
-//! The two tests of `externref` hold what was mended: no code writes the
-//! type, and the engine without a pool stands in for a full pool and for
-//! nothing else.
+//! And two things more that the same inquiry mended: no code writes the
+//! type `externref`, and the engine without a pool stands in for a full
+//! pool and for nothing else.
 
 use psizam::admission::{admit_for_a_claim, admit_with, Scope, VmOptions};
 use psizam::engine::testing::Double;
@@ -183,13 +184,6 @@ fn frames_under(wasm: &[u8], budget: u32) -> (i32, bool) {
 const ADMITTED: &str = "admitted";
 const COMPILED: &str = "compiled";
 const WITHOUT_A_POOL: &str = "compiled without a pool";
-/// The first line of what the compiler says of a section of interface
-/// types. Its words, and more lines of them, with two addresses.
-const INTERFACE_TYPES: &str = "the compiler: failed to parse WebAssembly module: \
-    Support for interface types has temporarily been removed from `wasmtime`.\n";
-const NOT_ONE_COST: &str = "the compiler: failed to parse WebAssembly module: \
-    psizam.stack-costs does not have one cost per defined function";
-
 /// THE MODULE OF THESE TESTS, WITH NO SECTION MORE, IS ADMITTED AND
 /// COMPILED: what every other test here differs from.
 #[test]
@@ -204,13 +198,14 @@ fn the_module_of_these_tests_is_admitted_and_compiled() {
     );
 }
 
-/// (a) A CUSTOM SECTION NAMED `webidl-bindings` OR `wasm-interface-types`:
-/// ADMISSION ADMITS THE MODULE, FOR A SERVICE AND FOR A CLAIM, AND NO
-/// ENGINE COMPILES IT. Wherever the section stands and whatever it holds.
-/// The refusal is the compiler's, in its words; admission reads the
-/// section's name and passes over the rest.
+/// (a) A CUSTOM SECTION NAMED `webidl-bindings` OR `wasm-interface-types`
+/// NEVER REACHES THE COMPILER. The compiler refuses a module in which it
+/// finds one; it is handed the module without it. So the module is
+/// compiled as the module without the section is, by the engines of a
+/// service's run and by those of a claim's, wherever the section stands
+/// and whatever it holds.
 #[test]
-fn a_section_of_interface_types_is_admitted_and_no_engine_compiles_the_module() {
+fn a_section_of_interface_types_never_reaches_the_compiler() {
     let plain = service("1", "");
     for name in ["webidl-bindings", "wasm-interface-types"] {
         for (place, wasm) in [
@@ -219,35 +214,39 @@ fn a_section_of_interface_types_is_admitted_and_no_engine_compiles_the_module() 
             ("first, empty", with_section_first(&plain, name, b"")),
             ("first", with_section_first(&plain, name, b"anything")),
         ] {
-            let [stored, claim, service_engines, claim_engines] = seen(&wasm);
-            assert_eq!((&*stored, &*claim), (ADMITTED, ADMITTED), "{name}, {place}");
-            for said in [service_engines, claim_engines] {
-                assert!(said.starts_with(INTERFACE_TYPES), "{name}, {place}: {said}");
-            }
+            assert_eq!(
+                seen(&wasm),
+                [ADMITTED, ADMITTED, COMPILED, COMPILED],
+                "{name}, {place}"
+            );
         }
     }
-    // (a name that only begins so is no such section)
-    assert_eq!(
-        seen(&with_section(&plain, "webidl-bindings2", b"")),
-        [ADMITTED, ADMITTED, COMPILED, COMPILED]
-    );
 }
 
-/// (b) AN AUTHOR'S OWN `psizam.stack-costs` THAT DOES NOT HOLD ONE COST OF
-/// FOUR BYTES FOR EACH FUNCTION THE MODULE DEFINES: ADMISSION ADMITS THE
-/// MODULE AND NO ENGINE COMPILES IT. The node appends its own section of
-/// that name after everything the module holds, and the compiler takes the
-/// costs of the last one; but it holds EVERY section of the name to the
-/// length, the author's with the node's.
+/// (b) AN AUTHOR'S OWN `psizam.stack-costs` NEVER REACHES THE COMPILER,
+/// WHATEVER ITS LENGTH. The compiler holds every section of that name to
+/// one cost of four bytes for each function, and takes the costs of the
+/// last: it is handed the node's alone. So a module whose author wrote one
+/// of another length is compiled, and one of the right length changes
+/// nothing: under a stack budget of 4,096 bytes a run enters 170 frames of
+/// `deep` and ends for the budget, under 65,536 bytes 2,730, the same with
+/// no section of the author's, with one that says each function costs
+/// nothing (under which the run would reach its 5,000 frames and end by
+/// itself) and with one that says each costs 2^30 bytes (under which not
+/// one frame would be entered).
 #[test]
-fn an_authors_stack_costs_of_another_length_are_admitted_and_no_engine_compiles_the_module() {
+fn an_authors_stack_costs_never_reach_the_compiler() {
     let plain = service("1", "");
+    assert_eq!(frames_under(&plain, 4096), (170, true));
+    assert_eq!(frames_under(&plain, 65536), (2730, true));
     for (what, content) in [
         ("nothing", vec![]),
         ("three bytes", vec![0; 3]),
         ("one cost too few", vec![0; 4 * (FUNCTIONS - 1)]),
         ("one cost too many", vec![0; 4 * (FUNCTIONS + 1)]),
         ("one byte too many", vec![0; 4 * FUNCTIONS + 1]),
+        ("2^30 each", [0x00, 0x00, 0x00, 0x40].repeat(FUNCTIONS)),
+        ("0 each", vec![0; 4 * FUNCTIONS]),
     ] {
         for (place, wasm) in [
             ("last", with_section(&plain, "psizam.stack-costs", &content)),
@@ -258,49 +257,24 @@ fn an_authors_stack_costs_of_another_length_are_admitted_and_no_engine_compiles_
         ] {
             assert_eq!(
                 seen(&wasm),
-                [ADMITTED, ADMITTED, NOT_ONE_COST, NOT_ONE_COST],
+                [ADMITTED, ADMITTED, COMPILED, COMPILED],
                 "{what}, {place}"
             );
+            assert_eq!(frames_under(&wasm, 4096), (170, true), "{what}, {place}");
+            assert_eq!(frames_under(&wasm, 65536), (2730, true), "{what}, {place}");
         }
-    }
-}
-
-/// (b) AN AUTHOR'S OWN `psizam.stack-costs` OF THE RIGHT LENGTH CHANGES
-/// NOTHING: THE MODULE RUNS WITH THE NODE'S COSTS. Under a stack budget of
-/// 4,096 bytes a run enters 170 frames of `deep` and ends for the budget,
-/// under 65,536 bytes 2,730: the same with no section of the author's,
-/// with one that says each function costs nothing (under which the run
-/// would reach its 5,000 frames and end by itself), and with one that
-/// says each costs 2^30 bytes (under which not one frame would be
-/// entered).
-#[test]
-fn an_authors_stack_costs_of_the_right_length_change_nothing() {
-    let plain = service("1", "");
-    let dear = with_section(
-        &plain,
-        "psizam.stack-costs",
-        &[0x00, 0x00, 0x00, 0x40].repeat(FUNCTIONS),
-    );
-    let free = with_section(&plain, "psizam.stack-costs", &vec![0; 4 * FUNCTIONS]);
-    for (what, wasm) in [("none", &plain), ("2^30 each", &dear), ("0 each", &free)] {
-        assert_eq!(
-            seen(wasm),
-            [ADMITTED, ADMITTED, COMPILED, COMPILED],
-            "{what}"
-        );
-        assert_eq!(frames_under(wasm, 4096), (170, true), "{what}");
-        assert_eq!(frames_under(wasm, 65536), (2730, true), "{what}");
     }
     // (and with room for them all the run ends by itself)
     assert_eq!(frames_under(&plain, 1 << 20), (5000, false));
 }
 
-/// (c) AN AUTHOR'S OWN `psizam.defer-start` CHANGES NOTHING. The node
-/// appends one to every module it compiles, so the start function of
-/// every module is held back until the node has set a stack budget, and
-/// runs under it: with nothing of the budget the start function ends for
-/// the budget and has not run, with a budget it runs. The same with the
-/// author's section, empty or not, and without it.
+/// (c) AN AUTHOR'S OWN `psizam.defer-start` NEVER REACHES THE COMPILER
+/// EITHER, AND CHANGES NOTHING. The node appends one to every module it
+/// compiles, so the start function of every module is held back until the
+/// node has set a stack budget, and runs under it: with nothing of the
+/// budget the start function ends for the budget and has not run, with a
+/// budget it runs. The same with the author's section, empty or not, and
+/// without it.
 #[test]
 fn an_authors_defer_start_changes_nothing() {
     let starts = service(
@@ -352,6 +326,252 @@ fn an_authors_defer_start_changes_nothing() {
         };
         assert_eq!(started(0), (Some(TrapKind::StackOverflow), 0), "{what}");
         assert_eq!(started(1 << 16), (None, 1), "{what}");
+    }
+}
+
+/// Custom sections an author can write, by their names: the two of which
+/// the compiler refuses a module, the two the node writes itself (of a
+/// length the compiler refuses, and of the right one), those the compiler
+/// reads where it is set to (the names of functions, debugging
+/// information, branch hints: one that admission reads too, and holds to
+/// its form), and two it reads nowhere.
+fn authors_sections() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("webidl-bindings", vec![]),
+        ("wasm-interface-types", b"anything".to_vec()),
+        ("psizam.stack-costs", vec![]),
+        (
+            "psizam.stack-costs",
+            [0x00, 0x00, 0x00, 0x40].repeat(FUNCTIONS),
+        ),
+        ("psizam.defer-start", vec![]),
+        ("psizam.defer-start", b"x".to_vec()),
+        ("name", b"not a name section".to_vec()),
+        (".debug_info", b"no debugging information".to_vec()),
+        // (branch hints for no function)
+        ("metadata.code.branch_hint", vec![0]),
+        ("target_features", vec![0]),
+        ("an author's own", b"anything".to_vec()),
+    ]
+}
+
+/// What `peek` of the address 0 gives on the engine of a claim's run (no
+/// pool, every operator counted), and what the call counted.
+fn claims_peek(wasm: &[u8]) -> (i32, u64) {
+    let options = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
+    let runtime = Runtime::<()>::new(options, &[]).unwrap();
+    let costs = admit_for_a_claim(wasm, &VmOptions::default(), 0, Scope::Chain)
+        .unwrap()
+        .costs;
+    let module = runtime
+        .engine()
+        .compile_metered(wasm, &costs, None)
+        .unwrap();
+    let mut instance = runtime
+        .instantiate(&module, (), InstanceLimits::of(&VmOptions::default()))
+        .unwrap();
+    instance.set_fuel(1_000_000);
+    instance.init_without_start(1 << 16).unwrap();
+    let before = instance.fuel().unwrap();
+    match instance.call_dynamic("peek", &[Value::I32(0)]).unwrap()[..] {
+        [Value::I32(byte)] => (byte, before - instance.fuel().unwrap()),
+        ref other => panic!("{other:?}"),
+    }
+}
+
+/// CODE WITH A CUSTOM SECTION OF ITS AUTHOR'S RUNS AS THE CODE WITHOUT IT:
+/// the same result and the same count on the engine of a claim's run, and
+/// the same frames under a stack budget on the engine of a service's run.
+/// For each of the sections above, after everything the module holds and
+/// before it.
+#[test]
+fn code_with_an_authors_section_runs_as_the_code_without_it() {
+    let plain = service("1", "");
+    let without = (claims_peek(&plain), frames_under(&plain, 4096));
+    assert_eq!(without.0 .0, 0x5a);
+    assert_eq!(without.1, (170, true));
+    for (name, content) in authors_sections() {
+        for (place, wasm) in [
+            ("last", with_section(&plain, name, &content)),
+            ("first", with_section_first(&plain, name, &content)),
+        ] {
+            assert_eq!(
+                seen(&wasm),
+                [ADMITTED, ADMITTED, COMPILED, COMPILED],
+                "{name}, {place}"
+            );
+            assert_eq!(
+                (claims_peek(&wasm), frames_under(&wasm, 4096)),
+                without,
+                "{name}, {place}"
+            );
+        }
+    }
+}
+
+/// EVERY ENGINE OF A NODE IS HANDED THE MODULE THE SAME WAY. A node makes
+/// three sets of engines (those of a service's run, those of the index
+/// threads, those of a claim's run), each with an engine with a pool and
+/// one without for each code version. A module with a section of which the
+/// compiler refuses a module is compiled by every one of them, as a node
+/// asks its cache for it: with a pool, and, where it declares the profile
+/// of one page, which no pool takes, without one.
+#[test]
+fn every_engine_of_a_node_is_handed_the_module_without_its_authors_sections() {
+    let imports = host_imports::<Double>().unwrap();
+    let options = VmOptions::default();
+    let marked = with_section(&service("1 1", ""), "webidl-bindings", b"");
+    let one_page = memory16(&marked, 16);
+    for (set, engines) in [
+        (
+            "a service's run",
+            Runtimes::new(false, 4, &imports).unwrap(),
+        ),
+        (
+            "the index threads",
+            Runtimes::metered(false, 4, &imports).unwrap(),
+        ),
+        (
+            "a claim's run",
+            Runtimes::metered_every_operator(false, 4, &imports).unwrap(),
+        ),
+    ] {
+        for version in [0, 1, 2] {
+            for (wasm, poolless) in [(&marked, false), (&one_page, true)] {
+                let cache = ModuleCache::new(&engines, 8, None);
+                let mut key = key_of(wasm, &options);
+                key.vm_version = version;
+                let compiled = cache
+                    .obtain(
+                        &key,
+                        &options,
+                        Scope::Local,
+                        || Ok::<_, String>(wasm.clone()),
+                        None,
+                    )
+                    .unwrap_or_else(|e| panic!("{set}, version {version}: {e}"));
+                assert_eq!(compiled.poolless, poolless, "{set}, version {version}");
+            }
+        }
+    }
+}
+
+/// NO ROAD TO THE COMPILER GOES ROUND THE ONE PLACE. The sources of the
+/// node's crates are read for every way the engine has of taking a module
+/// to compile, and each is where it is known to be:
+///
+/// * `EngineHandle::compile_metered` (`runtime.rs`), which every engine of
+///   a node compiles code with, a claim's and a service's: it hands the
+///   compiler what `stack_meter::with_costs` gives it;
+/// * the module the node makes itself to find the memories of a pool
+///   (`ranges.rs`), fixed bytes of the node's own, through `with_costs`
+///   too;
+/// * the unit test of what a full pool says (`error.rs`), on modules of
+///   its own text;
+/// * the tester program's own test module (`psitest/src/engine.rs`), on an
+///   engine of its own, with the names of its functions for a developer:
+///   it is neither a claim's code nor a service's. A service inside the
+///   tester is compiled by the node's own cache, and so by the first.
+///
+/// One more anywhere in these sources fails this test: it is then to be
+/// shown to drop what an author wrote, or to compile no code of a chain,
+/// before it is added here.
+#[test]
+fn no_road_to_the_compiler_goes_round_the_one_place() {
+    let node = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    // (the engine's ways of taking a module, or a component, to compile)
+    const WAYS: [&str; 9] = [
+        "CodeBuilder::new(",
+        "Module::new(",
+        "Module::from_binary(",
+        "Module::from_file(",
+        "Module::from_trusted_file(",
+        "Module::validate(",
+        "precompile_module(",
+        "precompile_component(",
+        "Component::",
+    ];
+    fn sources(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for package in ["psizam", "psinode-native", "psinode", "psitest"] {
+        let mut files = Vec::new();
+        sources(&node.join(package).join("src"), &mut files);
+        assert!(!files.is_empty(), "{package}");
+        files.sort();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                // (a comment compiles nothing)
+                let code = line.split("//").next().unwrap();
+                for way in WAYS {
+                    if code.contains(way) {
+                        // what is handed over: this line and the two before
+                        let from = at.saturating_sub(2);
+                        found.push((
+                            format!(
+                                "{package}/{}",
+                                file.strip_prefix(node.join(package)).unwrap().display()
+                            ),
+                            way,
+                            lines[from..=at].join(" "),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let known: Vec<(&str, &str, &str)> = vec![
+        (
+            "psitest/src/engine.rs",
+            "Module::from_binary(",
+            "stack_meter::unmetered(wasm)",
+        ),
+        (
+            "psizam/src/engine/error.rs",
+            "Module::new(",
+            "Engine::new(&config)",
+        ),
+        (
+            "psizam/src/engine/ranges.rs",
+            "Module::new(",
+            "stack_meter::with_costs(EMPTY_MEMORY, &[])",
+        ),
+        (
+            "psizam/src/engine/runtime.rs",
+            "CodeBuilder::new(",
+            "stack_meter::with_costs(wasm, costs)",
+        ),
+    ];
+    let mut roads: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(file, way, _)| (file.as_str(), *way))
+        .collect();
+    roads.sort();
+    assert_eq!(
+        roads,
+        known
+            .iter()
+            .map(|(file, way, _)| (*file, *way))
+            .collect::<Vec<_>>(),
+        "{found:#?}"
+    );
+    // (and each is handed what it is known to be handed)
+    for (file, way, handed) in known {
+        let (_, _, lines) = found
+            .iter()
+            .find(|(f, w, _)| (f.as_str(), *w) == (file, way))
+            .unwrap();
+        assert!(lines.contains(handed), "{file}: {lines}");
     }
 }
 

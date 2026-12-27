@@ -214,8 +214,10 @@ version admits or measures must raise `ARTIFACT_REVISION` (`config.rs`, part of 
 identity), and where it is of version 0, by whose rules a claim's code is run, it must see
 too that no token made before the change is taken. (Followed where code named by its id
 came to hold no float and no vector: the revision is 2. And where no code came to hold the
-type externref, `claims.md`, section 7: the revision is 3. The token needed nothing either
-time: a node takes one only where the process that takes it made the run and remembers it,
+type externref, `claims.md`, section 7: the revision is 3. And where the compiler came to
+be handed a module without its author's custom sections, the same section: the revision is
+4. The token needed nothing any of these times: a node takes one only where the process
+that takes it made the run and remembers it,
 `claims-build.md`, 4.5, so no token outlives the program that made it.)
 
 - Held by the node's tests `verify_mode_makes_no_tail_call_by_account_or_by_id` and
