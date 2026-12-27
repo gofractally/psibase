@@ -493,11 +493,12 @@ file states one, it is a line of that file's `rule`, written by
    claim as it is read, `verifier` and `rawData` what is read, `dropped` the
    bytes after `rawData`, `plain` the bytes the claim that was read packs to
    (two byte strings for one claim), and `transaction` the file's first
-   transaction with `packed` as its claim. `refused` has fifteen
+   transaction with `packed` as its claim. `refused` has seventeen
    transactions a reader must refuse: three with a claim of the form before
    the whole hash (alone; after a claim of 32 bytes; and one whose bytes
    after the size are those of a claim of 32 bytes, which a reader that
-   skips the size takes), and twelve for the shapes above. THE BYTES TO
+   skips the size takes), and fourteen for the shapes above, each of the
+   sizes 37, 38 and 39 among them. THE BYTES TO
    REFUSE ARE `transaction`, where it is read as a transaction. `packed` is
    not bytes that are refused as they stand, which `packed` of a refused
    case is in other files of this folder: it is the record that is pushed

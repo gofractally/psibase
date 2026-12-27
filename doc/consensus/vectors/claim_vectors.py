@@ -608,6 +608,10 @@ def signed_transaction_file():
         # OVER 36 a fixed part grows by whole places of 4 bytes
         refused_case("a fixed part of 37", [shaped(37, [37], b"\x00" + data)],
                      "one byte over 36 is no whole place of 4 bytes", PARTIAL),
+        refused_case("a fixed part of 38", [shaped(38, [38], b"\x00\x00" + data)],
+                     "two bytes over 36 are no whole place of 4 bytes", PARTIAL),
+        refused_case("a fixed part of 39", [shaped(39, [39], b"\x00\x00\x00" + data)],
+                     "three bytes over 36 are no whole place of 4 bytes", PARTIAL),
         # AT 36 the offset is 36
         refused_case("a fixed part of 36 and an offset of 38",
                      [shaped(36, [38], b"\xee\xee" + data)],
