@@ -3560,10 +3560,18 @@ fn decide(chain: &Chain, change: Change) -> Result<u32, psibase::Error> {
 /// longer keeps; and from an upgrade whose result has left the last 32,
 /// with which what it kept goes too.
 ///
+/// A LIMIT OF THIS VERSION: where the account's own act took the oldest
+/// folder out of its files before, the upgrade that would take it out
+/// is refused, in the file store's words, which name the account and
+/// the path. The repair is the account's: the same folder at the same
+/// path again; then the same proposal is made.
+///
 /// Faults it catches: one account left upgraded; the oldest folder left
 /// in the account's files (they grow by one folder an upgrade, for
 /// ever); a going back to a folder the account's files no longer hold;
-/// the way back kept after its result left.
+/// the way back kept after its result left; a refusal that names
+/// neither the account nor the path (the producers read "nothing is at
+/// that path" and cannot tell what to put back).
 #[psibase::test_case(packages("Producers"))]
 fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<(), psibase::Error> {
     settle(&chain);
@@ -3716,9 +3724,39 @@ fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<()
     assert_eq!((runs(wren), runs(robin)), (2, 2));
     assert_eq!(running(&chain, wren), row(wren, 2, Some(1)));
 
+    // THE OLDEST FOLDER ALREADY GONE: wren itself takes the first out of
+    // its files. The upgrade that brings a third would take it out, and
+    // is refused: the store says which folder of which account is not
+    // there. Nothing of the third runs.
+    let oldest = says(1, wren).folder;
+    ipfs::Wrapper::push_from(&chain, wren)
+        .unpin(place(&oldest))
+        .get()?;
+    chain.start_block();
+    assert_eq!(kept(wren), [false, true, false]);
+    let named_third = name_release(&chain, A, &releases[2]).get()?;
+    let to_third = Change::Upgrade {
+        release: named_third,
+    };
+    propose(&chain, A, to_third.clone()).match_error(&format!(
+        "there is no folder {} in the files of wren",
+        place(&oldest)
+    ))?;
+    assert_eq!((runs(wren), runs(robin)), (2, 2));
+    assert_eq!(running(&chain, wren), row(wren, 2, Some(1)));
+    assert_eq!(kept(wren), [false, true, false]);
+    // THE REPAIR: wren puts the same folder at the same path again (the
+    // store still has it: its publisher keeps it), and the same proposal
+    // is made.
+    ipfs::Wrapper::push_from(&chain, wren)
+        .setPath(place(&oldest), files::Cid::node(oldest).to_string())
+        .get()?;
+    chain.start_block();
+    assert_eq!(kept(wren), [true, true, false]);
+
     // THE THIRD, of wren alone: wren keeps the third and the second, and
     // the first is taken out of its files. Robin's are as they were.
-    let third = upgrade_to(3)?;
+    let third = decide(&chain, to_third)?;
     assert_eq!((runs(wren), runs(robin)), (3, 2));
     assert_eq!(running(&chain, wren), row(wren, 3, Some(2)));
     assert_eq!(kept(wren), [false, true, true]);
@@ -3754,30 +3792,43 @@ fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<()
 }
 
 /// S34. A SERVICE THAT CHECKS SIGNATURES IS NOT GIVEN OTHER CODE WHILE A
-/// CHANGE OF THE PRODUCERS WAITS. SetCode refuses that, whoever asks; a
-/// release that holds such a service is refused meanwhile by the vote
-/// that would decide it, in this service's words and before any account
-/// of the release is touched, and is decided after: the decision stays
-/// open and the release named. While nothing waits such a service is
+/// NEW SET OF PRODUCERS WAITS. SetCode refuses that, whoever asks. The
+/// vote that would carry a release that holds such a service is refused
+/// meanwhile, in this service's words, which name the waiting set and
+/// the service, and before any account of the release is touched. The
+/// decision stays OPEN with the votes it had: the refused vote is not
+/// counted and the decision does not end. The same vote, sent once the
+/// set is in force, carries it. While nothing waits such a service is
 /// upgraded as any account is, and signatures are checked by its new
 /// code.
 ///
-/// Fault it catches: the check not made here (the first accounts of the
-/// release are made, then SetCode refuses the one that checks
+/// Faults it catches: the check not made here (the first accounts of
+/// the release are made, then SetCode refuses the one that checks
 /// signatures: the producers read "Cannot update verify services while
-/// a consensus update is pending" with no account named).
+/// a consensus update is pending", with no account named); the check
+/// made each time the votes are counted (a set that waits for a few
+/// blocks ends the open decision as void, and the release is named and
+/// voted on again from nothing).
 #[psibase::test_case(packages("Producers"))]
 fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    settle(&chain);
+    network(&chain, &[B, C], false)?;
     chain.new_account(X)?;
-    candidate(&chain, B)?;
+    candidate(&chain, D)?;
     let signer = key(7);
     let verify = verifier_for(&public(&signer)).unwrap();
     let wren = account!("wren");
     owned_by_root(&chain, wren)?;
     let (checker, other) = (module_of(&chain, verify), module_of(&chain, PRODUCERS));
+    // A decision of the three producers in force: proposed by one,
+    // carried by a second.
+    let both_decide = |change: Change| -> Result<u32, psibase::Error> {
+        let id = propose(&chain, A, change).get()?;
+        vote(&chain, B, id, YES).get()?;
+        assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+        Ok(id)
+    };
 
     // Two releases of the service that checks signatures, the second
     // with wren beside it.
@@ -3808,7 +3859,7 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
 
     // WHILE NOTHING WAITS it is upgraded, and checks signatures.
     let id = name_release(&chain, A, &first).get()?;
-    decide(&chain, Change::Upgrade { release: id })?;
+    both_decide(Change::Upgrade { release: id })?;
     assert_eq!(code_of(&chain, verify), Some(deployed(&verify1)));
     chain.new_account(Y)?;
     keyed(&chain, Y, &signer);
@@ -3822,26 +3873,39 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
     signed(&key(8)).match_error(NOT_THE_SENDERS)?;
     signed(&signer).ok()?;
 
-    // A SET IS DECIDED AND WAITS.
-    decide(&chain, set_of(false, &[A, B]))?;
-    assert_eq!(pending(&chain), Some(vec![A, B]));
+    // The second release is named and its decision opened: one yes of
+    // the two it needs.
     let id = name_release(&chain, A, &second).get()?;
-    let change = Change::Upgrade { release: id };
-    let refused = format!(
-        "{verify} checks signatures: its code is not changed while a change of the producers waits"
+    let open = propose(&chain, A, Change::Upgrade { release: id }).get()?;
+    let as_opened = decision(&chain, open).expect("open");
+    assert_eq!((&as_opened.yes, &as_opened.no), (&vec![A], &vec![]));
+
+    // A SET IS DECIDED AND WAITS. (A set that one producer decides alone
+    // does not wait a block on these chains: three are in force here.)
+    both_decide(set_of(false, &[A, B, D]))?;
+    assert_eq!(pending(&chain), Some(vec![A, B, D]));
+    said(&chain);
+
+    // THE VOTE THAT WOULD CARRY THE UPGRADE IS REFUSED, and says why.
+    let waiting = format!(
+        "a new set of producers is waiting: the upgrade of {verify} is made once it is in force"
     );
-    propose(&chain, A, change.clone()).match_error(&refused)?;
-    assert_eq!(pending(&chain), Some(vec![A, B]));
+    vote(&chain, B, open, YES).match_error(&waiting)?;
+    // The decision is open as it was, the vote not counted; nothing of
+    // the release runs, and nothing is said.
+    assert_eq!(decision(&chain, open), Some(as_opened));
+    assert_eq!(ended(&chain, open), None);
+    assert!(named(&chain, &id).is_some());
     assert_eq!(code_of(&chain, verify), Some(deployed(&verify1)));
     assert_eq!(code_of(&chain, wren), None);
     assert_eq!(running(&chain, wren), None);
-    assert!(named(&chain, &id).is_some());
+    assert_eq!(pending(&chain), Some(vec![A, B, D]));
+    assert_eq!(said(&chain), vec![]);
 
-    // ONCE IT HAS TAKEN OVER the same release is decided, by the two
-    // producers now in force.
+    // ONCE THE SET IS IN FORCE the same vote carries it: two yes of the
+    // three now in force.
     settle(&chain);
-    assert_eq!(in_force(&chain), vec![A, B]);
-    let open = propose(&chain, A, change).get()?;
+    assert_eq!(in_force(&chain), vec![A, B, D]);
     vote(&chain, B, open, YES).get()?;
     assert_eq!(ended(&chain, open), Some((APPLIED, 2, 0)));
     assert_eq!(code_of(&chain, verify), Some(deployed(&verify2)));
