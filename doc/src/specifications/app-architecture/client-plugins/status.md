@@ -31,9 +31,9 @@ Each row links to the page with the details.
 
 PsiDE asks Accounts, Files and optionally App Store to approve the release in their own views before it opens a shared transaction. Accounts fronts setcode, Files checks the staged folder and activates it, and App Store can append a strict listing. PsiDE submits once. The broker checks who can append actions. PsiDE is responsible for including the complete sequence.
 
-- The broker tests in \`rust/psibase_broker/tests/atomic_publication.rs\` cover handle ownership, participant permissions and submission. The Supervisor consent suite checks the signing policy.
+- The broker tests in `rust/psibase_broker/tests/atomic_publication.rs` cover handle ownership, participant permissions and submission. The Supervisor consent suite checks the signing policy.
 - In the pinned PsiDE checkout, [the publication tests](https://github.com/gofractally/pside/blob/d826afb24f538d63d5bceb1883cdbee63da0d756/docs/publication.md) run the four Wasm plugins through the broker using simulated host services. They also test the live sandbox and build its debugger variant.
-- The App Store service tests named \`a_failed_listing_rolls_back\` use signed transactions in an isolated chain. When testing changes to both Files and App Store, load both freshly built package indexes ahead of the default kit. Building two packages alone leaves each test runner with its own local index and the installed peer.
+- The App Store service tests named `a_failed_listing_rolls_back` use signed transactions in an isolated chain. When testing changes to both Files and App Store, load both freshly built package indexes ahead of the default kit. On a POSIX host, pass the paths to `appstore-index.json` and `ipfs-index.json` separated by a colon in `CARGO_PSIBASE_PACKAGE_PATH` when running the Wasm tests with `psitest-rs`. Building two packages alone leaves each test runner with its own local index and the installed peer.
 
 ## Live queries
 
