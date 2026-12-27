@@ -988,18 +988,25 @@ class TestSites(unittest.TestCase):
                 self.assertNotIn('Set-Cookie', reply.headers, path)
 
     # A NAME NO ACCOUNT HOLDS (gofractally/psibase#3443). The chain's copy
-    # of the doors answers /common/ at any well-formed name under the
-    # network's, whether or not an account of that name exists. A person
-    # signed in on the network could so be given a session at
-    # <name>.<network> before anybody held the name, and whoever made an
-    # account of it later found browsers already entered there as other
-    # people's accounts. Two things of the node's:
+    # of the doors answers /common/ at a well-formed name under the
+    # network's that is not too long for an account's number, whether or
+    # not an account of that name exists. A person signed in on the
+    # network could so be given a session at <name>.<network> before
+    # anybody held the name, and whoever made an account of it later found
+    # browsers already entered there as other people's accounts. Two
+    # things of the node's:
     #
     #  - GET /common/account-exists?name=<name> says whether an account's
     #    name, as it is written, is that text: the bare JSON true or false.
-    #    A page asks it at its own host before it offers anything;
-    #  - the three doors set no session at a host whose label no account
-    #    holds, by that same rule.
+    #    It is there for a page to ask at its own host before it offers
+    #    anything. No page asks it yet: the pages' half of the same issue
+    #    follows in its own commits;
+    #  - the three doors set no session at a host that reaches them and
+    #    whose label no account holds, by that same rule: 404, "No account
+    #    holds this host's name". (403 is what the third door answers for a
+    #    token that is no session, and the sign-in code of a browser reads
+    #    that status so: it drops the token it kept and signs a log-in
+    #    anew. This refusal says nothing about the token.)
     #
     # Two names too long for an account's number, which are kept as a hash:
     # such a name is compared as it is written, never by its number.
@@ -1019,7 +1026,7 @@ class TestSites(unittest.TestCase):
         # nothing was there), answers it differently at one host than at
         # another, takes a text for an account's name that is not one as it
         # is written, lets a cache keep the answer, or names any page as a
-        # reader of it (each page asks at its own host).
+        # reader of it (a page is to ask at its own host).
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TestUsers'])
         a.wait(new_block())
@@ -1066,10 +1073,11 @@ class TestSites(unittest.TestCase):
             expect('true', '?name=alice', host='alice', headers={'Origin': origin})
             expect('false', '?name=nobodyhere1', host='alice', headers={'Origin': origin})
         self.assertEqual(wrong, [])
-        # No name, or an empty one, is no question
+        # No name, or an empty one, is no question: words, which no cache
+        # keeps either
         for query in ['', '?', '?name=', '?name=&other=alice', '?other=alice', '?Name=alice']:
-            status, _, _, cors, text = asked(query)
-            self.assertEqual(status, 400, (query, text))
+            status, content_type, cache, cors, text = asked(query)
+            self.assertEqual((status, content_type, cache), (400, 'text/plain', 'no-store'), (query, text))
             self.assertNotIn(text.strip(), ('true', 'false'), query)
             self.assertEqual(cors, [], query)
         # The answer is the chain's as it is now: a name is free until an
@@ -1085,9 +1093,14 @@ class TestSites(unittest.TestCase):
         # "no such account" of any name: a page that read false there would
         # take every name for free.
         #
-        # Fails if such a node answers the question at all (200), at a host
-        # of its own services, an app's host or its bare name. (Not shown
-        # failing before the mend: nothing answered the address then.)
+        # Fails if such a node answers the question at all (200) at a host
+        # of its own services: x-admin's and x-http's, the two hosts here
+        # at which the node's copy of this code is asked. The other two, an
+        # app's host and the bare name, are answered by x-http before any
+        # service is asked (302, to x-admin's host) whatever this code does:
+        # they say what such a node gives there, and show nothing of the
+        # mend. (Not shown failing before the mend: nothing answered the
+        # address then.)
         a = cluster.complete(*testutil.generate_names(1))[0]
         for host in ['x-admin', 'x-http', 'alice', None]:
             with a.get('/common/account-exists?name=alice', host, allow_redirects=False) as reply:
@@ -1096,14 +1109,10 @@ class TestSites(unittest.TestCase):
 
     @testutil.psinode_test
     def test_no_session_at_a_name_no_account_holds(self, cluster):
-        # Fails if a door sets the session at a host whose label no account
-        # holds: each of the three did, and the door that switches accounts
-        # in place did. The words tell this refusal from the doors' others.
-        #
-        # What is asked first is to stay as it is, and fails if the refusal
-        # reaches too far: the host of an account with a service, of an
-        # account with nothing published, of the sign-in page itself, and of
-        # an account whose name is kept as a hash.
+        # One chain, four steps. Each step is reported under its own name,
+        # and a step that fails does not stop the next (subTest). The node's
+        # log is printed for a failure that leaves the test, which a step's
+        # does not: what a step found is in its own message.
         t = self.session_doors(cluster)
         a, doors = t.a, (t.enter, t.accept, t.set_cookie)
         self.make_long_name(a)
@@ -1113,78 +1122,100 @@ class TestSites(unittest.TestCase):
                 status, cookies, text = door(host)
                 self.assertEqual(status, 200, (host, door.__name__, text))
                 self.assertIn('__Host-SESSION=' + t.token, cookies, (host, door.__name__))
-        for host in ['explorer', 'alice', 'supervisor', self.LONG_HELD]:
-            entered(host)
-        # (what a door did there, without the token it was given: its
-        # status, the names of the cookies it set, where it sent the
-        # visitor, its words)
-        set_there = []
-        def refused_at(host, name, status, headers, text):
+        # (what a door did if it did not refuse so, without the token it
+        # was given: its status, the names of the cookies it set, where it
+        # sent the visitor, its words)
+        def not_refused(host, name, status, headers, text):
             cookies = sorted(set(re.findall('(__(?:Host|Secure)-[A-Za-z0-9-]+)=', headers.get('Set-Cookie', ''))))
             did = (status, cookies, headers.get('Location'), text[:80])
-            if did != (403, [], None, refused):
-                set_there.append((host, name) + did)
-        for host in ['nobodyhere1', 'carolina1']:
+            return [] if did == (404, [], None, refused) else [(host, name) + did]
+        def set_at(host):
+            found = []
             for door in doors:
                 status, cookies, text = door(host)
-                refused_at(host, door.__name__, status, {'Set-Cookie': cookies}, text)
-        # Switching in place, for a browser that holds a session at such a
-        # host from before: the host is not entered as another account, and
-        # the visitor is sent nowhere
+                found += not_refused(host, door.__name__, status, {'Set-Cookie': cookies}, text)
+            return found
         switch = {'token': t.token, 'path': '/', 'maxAge': '600', 'mode': 'switch'}
         held = dict(t.supervisor, Cookie='__Host-SESSION=' + t.token)
-        with a.post('/common/enter', 'nobodyhere1', data=switch, headers=held, allow_redirects=False) as reply:
-            refused_at('nobodyhere1', 'switch', reply.status_code, reply.headers, reply.text)
-        self.assertEqual(set_there, [])
-        # A long name nobody holds is not reached at all: the chain's HTTP
-        # service finds no account of that spelling behind the number and
-        # sends the form on to the front page's host, as it did before
-        for path, sent in [('/common/enter', {'data': switch}), ('/common/accept-session', {'data': switch}),
-                           ('/common/set-host-cookie', {'json': {'name': 'SESSION', 'value': t.token, 'maxAge': 600, 'httpOnly': True}})]:
-            with a.post(path, self.LONG_FREE, headers=t.supervisor, allow_redirects=False, **sent) as reply:
-                self.assertEqual(reply.status_code, 307, (path, reply.text))
-                self.assertNotIn('Set-Cookie', reply.headers, path)
-        # The rule is the chain's as it is now: once an account holds the
-        # name its host is an account's host, and the others stay refused
-        Accounts(a).new_account('carolina1')
-        a.wait(new_block())
-        entered('carolina1')
-        for door in doors:
-            status, cookies, text = door('nobodyhere1')
-            refused_at('nobodyhere1', door.__name__, status, {'Set-Cookie': cookies}, text)
-        self.assertEqual(set_there, [])
 
-    @testutil.psinode_test
-    def test_session_taken_away_at_a_name_no_account_holds(self, cluster):
-        # What stays answered at every host, and so at a host whose label no
-        # account holds: taking a session's cookie away (a browser may hold
-        # one there from before), by the older route with a max age of 0, by
-        # signing out and by either form with a max age of 0; and the
-        # identity that usage is counted under, which is the network's and
-        # not this host's (`visitorOnly`).
+        # Fails if a door sets the session at a host whose label no account
+        # holds: each of the three did, and the door that switches accounts
+        # in place did. The status (404, not the 403 of a token that is no
+        # session) and the words tell this refusal from the doors' others.
         #
-        # Fails if a door refuses at such a host without looking at what it
-        # is asked for, or if signing out is refused there.
-        t = self.session_doors(cluster)
-        host = 'nobodyhere1'
-        status, cookies, text = t.set_cookie(host, 0)
-        self.assertEqual(status, 200, text)
-        self.assertIn('__Host-SESSION=;', cookies)
-        self.assertIn('Max-Age=0', cookies)
-        held = dict(t.supervisor, Cookie='__Host-SESSION=' + t.token)
-        with t.a.post('/common/end-session', host, headers=held) as reply:
-            self.assertEqual(reply.status_code, 200, reply.text)
-            self.assertIn('__Host-SESSION=;', reply.headers['Set-Cookie'])
-            self.assertIn('__Secure-VISITOR=;', reply.headers['Set-Cookie'])
-        for door in (t.enter, t.accept):
-            status, cookies, text = door(host, maxAge='0')
-            self.assertEqual(status, 200, (door.__name__, text))
-            self.assertIn('__Host-SESSION=' + t.token, cookies, door.__name__)
-            self.assertEqual(cookies.count('Max-Age=0'), 2, (door.__name__, cookies))
-            status, cookies, text = door(host, visitorOnly='1')
-            self.assertEqual(status, 200, (door.__name__, text))
-            self.assertIn('__Secure-VISITOR=' + t.token, cookies, door.__name__)
-            self.assertNotIn('__Host-SESSION', cookies, door.__name__)
+        # What is asked first is to stay as it is, and fails if the refusal
+        # reaches too far: the host of an account with a service, of an
+        # account with nothing published, of the sign-in page itself, and of
+        # an account whose name is kept as a hash.
+        with self.subTest('no session is set'):
+            for host in ['explorer', 'alice', 'supervisor', self.LONG_HELD]:
+                entered(host)
+            set_there = set_at('nobodyhere1') + set_at('carolina1')
+            # Switching in place, for a browser that holds a session at such
+            # a host from before: the host is not entered as another
+            # account, and the visitor is sent nowhere
+            with a.post('/common/enter', 'nobodyhere1', data=switch, headers=held, allow_redirects=False) as reply:
+                set_there += not_refused('nobodyhere1', 'switch', reply.status_code, reply.headers, reply.text)
+            self.assertEqual(set_there, [])
+
+        # A long name nobody holds does not reach the doors at all: the
+        # chain's HTTP service finds no account of that spelling behind the
+        # number and sends the form on to the front page's host, with no
+        # cookie.
+        #
+        # THIS STEP IS NOT A TEST OF THE MEND. The answer is the HTTP
+        # service's and is the same whatever the doors do: the step passed
+        # before the mend as it does after. It pins what stands under the
+        # mend and under what the documents say of such a host (the doors
+        # are not asked there). Fails if the HTTP service comes to answer
+        # such a host in any other way.
+        with self.subTest('a long name nobody holds does not reach the doors'):
+            for path, sent in [('/common/enter', {'data': switch}), ('/common/accept-session', {'data': switch}),
+                               ('/common/set-host-cookie', {'json': {'name': 'SESSION', 'value': t.token, 'maxAge': 600, 'httpOnly': True}})]:
+                with a.post(path, self.LONG_FREE, headers=t.supervisor, allow_redirects=False, **sent) as reply:
+                    self.assertEqual(reply.status_code, 307, (path, reply.text))
+                    self.assertNotIn('Set-Cookie', reply.headers, path)
+
+        # The rule is the chain's as it is now: once an account holds the
+        # name its host is an account's host, and the others stay refused.
+        #
+        # Fails if a host stays refused after an account is made of its
+        # name, or if making one account opens another name's host.
+        with self.subTest('once an account holds the name'):
+            Accounts(a).new_account('carolina1')
+            a.wait(new_block())
+            entered('carolina1')
+            self.assertEqual(set_at('nobodyhere1'), [])
+
+        # What stays answered at a host whose label no account holds, as at
+        # every host that reaches the doors: taking a session's cookie away
+        # (a browser may hold one there from before), by the older route
+        # with a max age of 0, by signing out and by either form with a max
+        # age of 0; and the identity that usage is counted under, which is
+        # the network's and not this host's (`visitorOnly`).
+        #
+        # A guard: it passed before the mend. Fails if a door refuses at
+        # such a host without looking at what it is asked for, or if signing
+        # out is refused there. ('nobodyhere1' is nobody's to the end.)
+        with self.subTest('a session is taken away'):
+            host = 'nobodyhere1'
+            status, cookies, text = t.set_cookie(host, 0)
+            self.assertEqual(status, 200, text)
+            self.assertIn('__Host-SESSION=;', cookies)
+            self.assertIn('Max-Age=0', cookies)
+            with a.post('/common/end-session', host, headers=held) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                self.assertIn('__Host-SESSION=;', reply.headers['Set-Cookie'])
+                self.assertIn('__Secure-VISITOR=;', reply.headers['Set-Cookie'])
+            for door in (t.enter, t.accept):
+                status, cookies, text = door(host, maxAge='0')
+                self.assertEqual(status, 200, (door.__name__, text))
+                self.assertIn('__Host-SESSION=' + t.token, cookies, door.__name__)
+                self.assertEqual(cookies.count('Max-Age=0'), 2, (door.__name__, cookies))
+                status, cookies, text = door(host, visitorOnly='1')
+                self.assertEqual(status, 200, (door.__name__, text))
+                self.assertIn('__Secure-VISITOR=' + t.token, cookies, door.__name__)
+                self.assertNotIn('__Host-SESSION', cookies, door.__name__)
 
     # What a site's configuration row does to a file as served: single-page
     # routing, the site-wide policy, the caching switch and the proxy, alone
