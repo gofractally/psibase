@@ -211,11 +211,13 @@ Each with the alternative that was not taken.
     coloured letter otherwise.** An app's page in the dock tells the dock the
     icon it has in itself (`<link rel="icon" href="data:image/…">`, an SVG or a
     PNG of modest size); the dock shows it as an image and keeps it for the
-    next visit. The dock asks no host for an icon file: an app without one
-    would answer 404. So an app's icon appears after the app was first opened
-    in this browser. Alternative: a fixed set of icons drawn by the dock for
-    the apps it knows; then the dock, not the app, says what an app looks
-    like.
+    next visit. The dock asks no app's host for an icon file: an app without
+    one would answer 404. So an app's icon appears after the app was first
+    opened in this browser. AN APP THAT HAS A PICTURE IN ITS STORE LISTING is
+    shown by that picture first, from the start (decision 36: asked through
+    the dock's own host; `desk.ts markPicture` says which of the two stands).
+    Alternative: a fixed set of icons drawn by the dock for the apps it
+    knows; then the dock, not the app, says what an app looks like.
 15. **No page in the dock names the app its channel speaks for.** The app is
     the dock's own word for the frame it made, for every frame: what a page
     says of a view is not passed on, and the dock sends no mark of a page's
@@ -425,7 +427,10 @@ Each with the alternative that was not taken.
     apps, and every app this network has with its icon, its name, its one
     line and Open. The list is the dock's own (`apps.txt`, held to what is
     installed, decision 3), and the one line is that list's: an app whose
-    entry has none shows none; nothing else is said of an app. The search
+    entry has none shows none; nothing else is said of an app. (`apps.txt`
+    names the apps of this tree and no other. An app a network adds is named
+    by its listing in the app store, not by that file; and since decision 36
+    the store, not the file, says which apps a dock has.) The search
     looks at the name, the line and the account. This replaced the grid of
     tiles headed "Your apps". The approved drawing grouped the apps under
     "Start here" and "More apps"; the dock has nothing that says which apps
@@ -882,7 +887,9 @@ Each with the alternative that was not taken.
     so a gated network needs no exception. A picture that fails is the
     app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
     whose site is still in Sites) is in the dock by its account, named
-    from the network's `apps.txt`. WITH THE STORE ON A NETWORK THE STORE
+    from the network's `apps.txt` where that file has a row for it; with
+    neither a listing nor a row it is not in the dock (`dockOf` in
+    `ui/src/store.ts`). WITH THE STORE ON A NETWORK THE STORE
     ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
     dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
     package has an empty dock and a line saying the store is waited for.
@@ -1722,7 +1729,7 @@ it, each with what it needs.
 | In Firefox, Favor shows its own "Connect your psibase account" in the dock | Favor's page uses the older supervisor, which answers no page in the dock where the browser does not list a frame's ancestors ("The dock's session serves every app", part 3) | Favor's page moving to `clientPlugin()` |
 | In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
 | In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |
-| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
+| An app with no picture in its store listing shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows a listing's picture where the store has one (asked through the dock's own host); otherwise the icon an app's page carries in itself, and it asks no app's host for one. Wallet, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
 | On a network that has a terminal in a page, that page runs no other app's text screen, at its own address or in the dock | No page but the dock's names the app a channel speaks for: the name `cli` has no standing (decision 15) | Standing for a network's own page given by its producers' authority (not designed) |
 | A window of another network opens as a separate browser window, after the dock's own question each time | That page must be signed in on its own network, which a frame cannot be; the dock asks so that nothing opens unasked | Nothing planned. Remembering a yes per app and host is possible |
 | In Firefox, that window could send the dock's tab to another address | Measured: Firefox lets a window navigate the top of the page that opened it, also when a frame opened it | Accepted (DOCK-APPS.md section 7); nothing planned |

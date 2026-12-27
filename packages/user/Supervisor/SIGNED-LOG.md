@@ -352,7 +352,7 @@ No page of an app and no plugin can reach that object.
   under "What is not handled".
 - A page that shows what is proven: Activity still says every answer is the network's word.
 - THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
-  transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
+  transactions by itself, from its own origin (the invite service's own page, its `accept.ts`): the
   one that makes the account, signed with the invite's key, and the account's first, which
   takes the invite's gift and which the vault signed with the account's own key. Neither
   passes this origin, so neither has a row. The second is the person's own and belongs in the

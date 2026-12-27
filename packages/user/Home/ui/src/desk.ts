@@ -670,7 +670,8 @@ export const tabAddress = (href: unknown, where: { protocol: string; host: strin
 export const dockAddress = (place: Place, where: { protocol: string; host: string }): string => `${where.protocol}//${where.host}${address(place.app, place.path)}`;
 
 /**
- * The app of THIS network an address names, and the place in it: `https://forum.<network>/c/x` is Forum at `/c/x`.
+ * The app of THIS network an address names, and the place in it: `https://forum.<network>/c/x` is the app at the
+ * account `forum`, at `/c/x`.
  * Undefined for anything else (another site, another scheme or port, a host below an app's, the network's own host).
  * For a link a framed page hands to the dock: one that names an app the dock shows is shown IN THE DOCK, whatever
  * window the link asked for (main.ts, "open-link").

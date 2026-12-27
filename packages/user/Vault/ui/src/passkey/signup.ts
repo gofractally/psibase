@@ -24,7 +24,8 @@ export type FinaliseCode =
     | "other-browser"
     | "unreachable"
     // (The list of the code that checks a key could not be had, the invite's page says: this network cannot check the
-    // key at all, or the network did not answer as it should. Invite ui create.ts `NETWORK_CANNOT`, `NO_ANSWER`.)
+    // key at all, or the network did not answer as it should. The invite service's own page, its create.ts:
+    // `NETWORK_CANNOT`, `NO_ANSWER`.)
     | "network-cannot"
     | "no-answer"
     | "refused";
