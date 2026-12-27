@@ -98,7 +98,7 @@ const LOGIN_SYS = methodToNumber("loginSys");
  *
  * THE CLAIM'S CHECKER (gofractally/psibase#3275). The active key of an
  * account that does not exist yet is a key no auth service has stored: its
- * claim names the id of the code that the default checker account of its
+ * claim names the hash of the code that the default checker account of its
  * type holds NOW, which this page's host answers (`checkers`: signing.ts),
  * read with the head, for this sign-in and no other. A host whose list has
  * no entry for it: this chain cannot check that type of key, and nothing

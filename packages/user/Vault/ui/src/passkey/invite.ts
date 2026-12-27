@@ -150,15 +150,15 @@ const METHOD: { [method: string]: bigint } = { accept: methodToNumber("accept"),
  * hand-over cannot outlast it, as the ten seconds of the other mode could.
  *
  * THE CLAIM'S CHECKER (gofractally/psibase#3275). The new account's key
- * is proven here for the first time: its claim names the id of the code
+ * is proven here for the first time: its claim names the hash of the code
  * that the default checker account of the key's type holds NOW, which this
  * page's host answers (`checkers`: signing.ts), read with the head, for
  * this signing and no other. A host whose list has no entry for it: this
  * chain cannot check that type of key, and nothing is signed.
  *
  * BY THE TABLE THIS KEY IS A STORED ONE by now (the account exists, and
- * its auth service stored the key with the id of the code that checked it
- * when the account was made). The list's id and the stored one differ
+ * its auth service stored the key with the hash of the code that checked it
+ * when the account was made). The list's hash and the stored one differ
  * only if the checker's code was replaced between the account's making
  * and this claim; then the node refuses the claim, nothing is signed
  * again here, and the gift goes on waiting for the account. This reading

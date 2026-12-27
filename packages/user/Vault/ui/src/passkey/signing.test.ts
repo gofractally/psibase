@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "./account-keys";
-import { FILE_HEADS, HOST_CHECKERS, fromHex, headOfCase, idOfCode, packCheckers, toHex } from "./new-form.testkit";
+import { FILE_HEADS, HOST_CHECKERS, fromHex, hashOfCode, headOfCase, packCheckers, toHex } from "./new-form.testkit";
 import { askCheckers, askHead, cannotSignHere, claimChecker, noNewPasskey } from "./signing";
 
 // THE SIGNING HEAD AS THE PAGE ASKS FOR IT (doc/consensus/claims.md, section 8): `GET /common/tapos/head` answers
@@ -59,7 +59,7 @@ describe("which code checks a key now, asked by the page", () => {
     it("reads the host's list, entry by entry in its order, from the bytes it answers; asked of this page's own host, once, as bytes, and never a cache", async () => {
         const asked: unknown[][] = [];
         host(packCheckers(HOST_CHECKERS), 200, asked);
-        expect((await askCheckers()).map((c) => [c.account, toHex(c.codeId)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeId)]));
+        expect((await askCheckers()).map((c) => [c.account, toHex(c.codeHash)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeHash)]));
         expect(asked).toEqual([["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }]]);
     });
 
@@ -76,22 +76,22 @@ describe("which code checks a key now, asked by the page", () => {
     });
 });
 
-describe("the 8 bytes by which a claim names the checker of a key no auth service has stored", () => {
-    it("are the id, in the host's list, of the DEFAULT CHECKER ACCOUNT of the key's type: verify-k1 for secp256k1, verify-r1 for P-256", () => {
-        expect(toHex(claimChecker(HOST_CHECKERS, "secp256k1"))).toBe(toHex(idOfCode("the code verify-k1 holds")));
-        expect(toHex(claimChecker(HOST_CHECKERS, "secp256r1"))).toBe(toHex(idOfCode("the code verify-r1 holds")));
+describe("the 32 bytes by which a claim names the checker of a key no auth service has stored", () => {
+    it("are the hash, whole, that the host's list has for the DEFAULT CHECKER ACCOUNT of the key's type: verify-k1 for secp256k1, verify-r1 for P-256", () => {
+        expect(toHex(claimChecker(HOST_CHECKERS, "secp256k1"))).toBe(toHex(hashOfCode("the code verify-k1 holds")));
+        expect(toHex(claimChecker(HOST_CHECKERS, "secp256r1"))).toBe(toHex(hashOfCode("the code verify-r1 holds")));
     });
 
-    it("where the list has no entry for that account nothing stands in for it: neither another entry's id nor the account's number", () => {
+    it("where the list has no entry for that account nothing stands in for it: neither another entry's hash nor the account's number", () => {
         // (A chain whose list names verify-k1 and verify-r1 and no checker of P-384 keys; and a chain with no key checker.)
         expect(() => claimChecker(HOST_CHECKERS, "secp384r1")).toThrow(/^this chain cannot check that type of key$/);
         expect(() => claimChecker([], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
-        expect(() => claimChecker([{ account: accountNumber("verify-k1") + 1n, codeId: idOfCode("another's") }], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
+        expect(() => claimChecker([{ account: accountNumber("verify-k1") + 1n, codeHash: hashOfCode("another's") }], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
     });
 });
 
 // THE EARLY CHECK (gofractally/psibase#3275): before a passkey is made for a new account, the page asks whether this
-// network can check the account's key AT ALL. A check only: its answer is a code or nothing, never an id, and each
+// network can check the account's key AT ALL. A check only: its answer is a code or nothing, never a hash, and each
 // signing reads the list again by itself (signup.test.ts, invite.test.ts).
 describe("before a passkey is made: can this network check an account's key at all (`cannotSignHere`)", () => {
     /** A host that answers `bytes` with `status`, as bytes; `asked`: how often it was asked. */

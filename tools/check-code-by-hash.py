@@ -741,14 +741,6 @@ LISTED = together(
         packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
         packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
         packages/user/Supervisor/ui/src/sign-in/device.ts
-        packages/user/Vault/ui/src/passkey/checker-label.test.ts
-        packages/user/Vault/ui/src/passkey/invite.test.ts
-        packages/user/Vault/ui/src/passkey/invite.ts
-        packages/user/Vault/ui/src/passkey/new-form.testkit.ts
-        packages/user/Vault/ui/src/passkey/signing.test.ts
-        packages/user/Vault/ui/src/passkey/signing.ts
-        packages/user/Vault/ui/src/passkey/signup.test.ts
-        packages/user/Vault/ui/src/passkey/signup.ts
         rust/clpsi/src/checker.rs
         rust/clpsi/src/checkers.rs
         rust/clpsi/src/driver.rs
@@ -781,7 +773,6 @@ LISTED = together(
     listed(BROWSER, 'Hc', TEXT, '''
         packages/user/Host/plugin/types/wit/world.wit
         packages/user/Supervisor/ui/src/queries/record.graphql
-        packages/user/Vault/ui/src/passkey/account-keys.ts
         rust/clpsi/README.md
     '''),
     listed(BROWSER, 'none', STAYS, '''
