@@ -241,10 +241,16 @@ chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdC
 
 Two database handles open from the start (gofractally/psibase#3406). Rust side: the node,
 the library. The C++ side lacks: the two entries in an instance's table and the refusal to
-close them (`BucketSet`, the two places an instance is made); rules 16 to 18 in `Table.cpp`.
-Meanwhile it gives a service's first handle the number 0 and cannot follow a chain whose
-services use handle 0 or 1. Tests marked there: the cases of the conformance test that name a
-handle number; the index event and block vector tests.
+close them (`BucketSet`, the two places an instance is made); the library's use of the two
+for a service's own tables (`libraries/psibase/service/src/Table.cpp`). Meanwhile it gives a
+service's first handle the number 0, answers a service's 63rd and 64th own handle where the
+Rust node program refuses them, does not refuse `kvClose` of 0 or 1 in the rule's words, and
+cannot follow a chain whose services use handle 0 or 1. Tests that end otherwise in the node
+program written in C++, red there until its twin: the cases of the conformance test that
+name a handle number, the seven named `starting handles: ...` among them; the index event
+and block vector tests. THEY ARE NOT MARKED YET: no list of that program's tests names them.
+The marks are made from the first run of these tests on the Linux build machine, compiled
+there.
 
 **The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
 `81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
