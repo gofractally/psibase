@@ -1135,6 +1135,183 @@ async function stage2(context, narrow, tag) {
     await done(w, `${tag} stage2`);
 }
 
+// ------------------- what the exchange sends by itself while the person's switch is off; a stop of another device
+//
+// THE ONE QUESTION'S BUTTON ("Send without asking") stands where the page says that something asks because the
+// person's switch is off: in the stop form, beside a limit order's time, and over the open orders. After a no it
+// stays, and under it stands where the switch is changed. A STOP THAT WAITS ON ANOTHER DEVICE has its Cancel drawn
+// off, and under it where it is cancelled. Each walk reaches one of these as a person does, LOOKS AT HOW IT IS DRAWN
+// (`lookAt`), and leaves a picture of the window as it stands then.
+const SEND = "Send without asking", CHANGE = "Change in Settings › Apps", CANCEL_THERE = "Cancel it on the device that placed it"; // prettier-ignore
+/**
+ * HOW EACH OF `parts` IS DRAWN NOW (null: not on the page): what it says; its box; THE BOX OF ITS WORDS (a button is 44 px high with
+ * its words in the middle of it: what stands under a button stands under its words, and begins where they begin);
+ * `lines`: over how many lines its words run; `cut`: its box is too small for its words, and hides what does not fit;
+ * `seen`: it is whole inside the window and nothing lies over the middle of its words; the colour of its words and
+ * the pointer over it.
+ */
+const lookAt = (page, parts) =>
+    page.evaluate((list) => Object.fromEntries(Object.entries(list).map(([name, selector]) => {
+        const e = document.querySelector(selector);
+        if (!e) return [name, null];
+        const range = document.createRange();
+        range.selectNodeContents(e);
+        const b = e.getBoundingClientRect(), t = range.getBoundingClientRect(), style = getComputedStyle(e), at = document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2); // prettier-ignore
+        return [name, {
+            text: e.textContent, left: b.left, top: b.top, right: b.right, bottom: b.bottom, words: { left: t.left, top: t.top, right: t.right, bottom: t.bottom }, // prettier-ignore
+            lines: new Set([...range.getClientRects()].map((q) => Math.round(q.top))).size,
+            cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1,
+            seen: b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5 && !!at && (e === at || e.contains(at)),
+            colour: style.color, pointer: style.cursor, // prettier-ignore
+        }];
+    })), parts); // prettier-ignore
+/** What a look found wrong, each fact in its own words (those of `facts` whose first is false); nothing: "". */
+const wrongOf = (facts) => facts.filter(([right]) => !right).map(([, says]) => says).join("; "); // prettier-ignore
+const px1 = (v) => Math.round(v * 10) / 10;
+
+/**
+ * IN THE STOP FORM, AND THE QUESTION ANSWERED NO (`background=no`). The form says the stop asks at its price, and
+ * under that stands the button. It is pressed as a person can (in the window, on top, 44 px on a phone); the played
+ * person says no. The button stays, to press again, and under it stands where the switch is changed.
+ * THE LOOK: that line's words are UNDER the button's words; the stop's sentence, the button's words and the line
+ * begin at one edge; the line's box does not cut its words; the line is seen (on a touch screen a button is laid
+ * over what is no control, and its ground would cover the line's upper half); the form's next line begins under it.
+ */
+async function askedInTheStopForm(context, narrow, scheme, tag) {
+    const w = await open(context, `tick=off&scheme=${scheme}&flags=network&stops=on&background=no`, narrow);
+    const { page } = w;
+    await w.section("order");
+    await w.press(".types button:nth-child(3)");
+    await w.press(".sides .s");
+    await w.type("#price", "60000");
+    await w.type("#amount", "0.02");
+    await page.waitForSelector("#stop-does");
+    await w.press("#stop-allow [data-allow]");
+    await w.until(`in the stop form, after a no, "${SEND}" stays, to press, and under it stands "${CHANGE}"`, async () => (await w.count("#stop-allow [data-allow]:not(:disabled)")) === 1 && (await w.text("#stop-allow [data-allow]")) === SEND && (await w.count("#stop-allow [data-allow-where]")) === 1 && (await w.text("#stop-allow [data-allow-where]")) === CHANGE);
+    await page.locator("#stop-allow [data-allow-where]").scrollIntoViewIfNeeded();
+    const at = await lookAt(page, { says: "#stop-does", button: "#stop-allow [data-allow]", where: "#stop-allow [data-allow-where]", next: "#r-avail" });
+    const wrong = wrongOf([
+        [at.where.words.top >= at.button.words.bottom - 0.5, `the line's words (from ${px1(at.where.words.top)} px down) are not under the button's (to ${px1(at.button.words.bottom)})`],
+        [Math.abs(at.where.words.left - at.button.words.left) <= 1 && Math.abs(at.button.words.left - at.says.words.left) <= 1, `the stop's sentence, the button's words and the line under it do not begin at one edge (${px1(at.says.words.left)}, ${px1(at.button.words.left)}, ${px1(at.where.words.left)} px)`],
+        [!at.where.cut, "the line's box cuts its words"],
+        [at.where.seen, "the line is not whole in the window, or something lies over its words"],
+        [at.next.top >= at.where.words.bottom - 0.5, `the form's next line (from ${px1(at.next.top)} px down) lies on the line under the button (to ${px1(at.where.words.bottom)})`],
+    ]);
+    ok(wrong === "", `the stop form after "${SEND}" was answered no: ${wrong}`);
+    await shot(w, `${tag} the stop form asked and answered no`);
+    await done(w, `${tag} asked in the stop form`);
+}
+
+/**
+ * OVER THE OPEN ORDERS, AND THE QUESTION ANSWERED NO (`background=no`): the person's stop asks, so the button stands
+ * over the list. Pressed as a person can; the played person says no; it stays, with where the switch is changed
+ * under it. THE LOOK: the line's words are under the button's words, and begin where they begin; the button stands at
+ * the LEFT end of the bar over the list; "Cancel all" (where the person has orders for it) begins to the right of
+ * the button and of its line, on neither; the line's box does not cut its words; the line is seen; and the list
+ * begins under the line.
+ */
+async function askedOverTheOrders(context, narrow, scheme, tag) {
+    const w = await open(context, `tick=off&scheme=${scheme}&flags=network&stops=on&background=no`, narrow);
+    const { page } = w;
+    await w.atab("orders");
+    await w.press("#acct .toolbar [data-allow]");
+    await w.until(`over the open orders, after a no, "${SEND}" stays, to press, and under it stands "${CHANGE}"`, async () => (await w.count("#acct .toolbar [data-allow]:not(:disabled)")) === 1 && (await w.text("#acct .toolbar [data-allow]")) === SEND && (await w.count("#acct .toolbar [data-allow-where]")) === 1 && (await w.text("#acct .toolbar [data-allow-where]")) === CHANGE);
+    await page.locator("#acct .toolbar [data-allow-where]").scrollIntoViewIfNeeded();
+    const at = await lookAt(page, { bar: "#acct .toolbar", button: "#acct .toolbar [data-allow]", where: "#acct .toolbar [data-allow-where]", all: "#cancelall", list: "#acct table" });
+    const wrong = wrongOf([
+        [at.where.words.top >= at.button.words.bottom - 0.5, `the line's words (from ${px1(at.where.words.top)} px down) are not under the button's (to ${px1(at.button.words.bottom)})`],
+        [Math.abs(at.where.words.left - at.button.words.left) <= 1, `the line's words (${px1(at.where.words.left)} px) do not begin where the button's begin (${px1(at.button.words.left)})`],
+        [at.button.left - at.bar.left <= 6, `the button stands ${px1(at.button.left - at.bar.left)} px from the bar's left end, not at it`],
+        [!at.all || at.all.left >= Math.max(at.button.right, at.where.words.right) - 0.5, `"Cancel all" (from ${px1(at.all?.left ?? 0)} px across) lies on the button or on its line (which end at ${px1(at.button.right)} and ${px1(at.where.words.right)})`],
+        [!at.where.cut, "the line's box cuts its words"],
+        [at.where.seen, "the line is not whole in the window, or something lies over its words"],
+        [at.list.top >= at.where.words.bottom - 0.5, `the list (from ${px1(at.list.top)} px down) begins on the line under the button (to ${px1(at.where.words.bottom)})`],
+    ]);
+    ok(wrong === "", `the bar over the open orders after "${SEND}" was answered no: ${wrong}`);
+    await shot(w, `${tag} the open orders asked and answered no`);
+    await done(w, `${tag} asked over the open orders`);
+}
+
+/**
+ * BESIDE A LIMIT ORDER'S TIME (`background=off`): with a time chosen in the Spot form, the form says the order asks at
+ * that time, and under that stands the button, with no line under it (nothing was answered). THE LOOK: it is one a
+ * person can press (in the window, on top, 44 px on a phone); its words are under the sentence's, and begin where
+ * the sentence begins; the sentence's box does not cut its words; and the form's next line begins under the
+ * button's words.
+ */
+async function askedBesideATime(context, narrow, scheme, tag) {
+    const w = await open(context, `tick=off&scheme=${scheme}&flags=network&stops=on&background=off`, narrow);
+    const { page } = w;
+    await w.section("order");
+    await w.press("#adv");
+    await w.choose("#expires", "86400");
+    await w.until(`with a time chosen the form says the order asks then, and under that stands "${SEND}" alone`, async () => (await w.count("#exp-does")) === 1 && /^asks at \D*\d/.test(await w.text("#exp-does")) && (await w.count("#exp-allow [data-allow]:not(:disabled)")) === 1 && (await w.text("#exp-allow [data-allow]")) === SEND && (await w.count("[data-allow-where]")) === 0);
+    await w.see("#exp-allow [data-allow]");
+    const at = await lookAt(page, { says: "#exp-does", button: "#exp-allow [data-allow]", next: "#r-avail" });
+    const wrong = wrongOf([
+        [at.button.words.top >= at.says.words.bottom - 0.5, `the button's words (from ${px1(at.button.words.top)} px down) are not under the sentence's (to ${px1(at.says.words.bottom)})`],
+        [Math.abs(at.button.words.left - at.says.words.left) <= 1, `the button's words (${px1(at.button.words.left)} px) do not begin where the sentence begins (${px1(at.says.words.left)})`],
+        [!at.says.cut, "the sentence's box cuts its words"],
+        [at.next.top >= at.button.words.bottom - 0.5, `the form's next line (from ${px1(at.next.top)} px down) lies on the button's words (to ${px1(at.button.words.bottom)})`],
+    ]);
+    ok(wrong === "", `the Spot form with a time chosen while the switch is off: ${wrong}`);
+    await shot(w, `${tag} a time chosen and the one question beside it`);
+    await done(w, `${tag} asked beside a time`);
+}
+
+/**
+ * A STOP THAT WAITS ON ANOTHER DEVICE OF THE PERSON'S (`elsewhere=on`; the mock-up's s312, beside this device's own
+ * s311): its Cancel is drawn off, and where it is cancelled stands on a line of its own under the row; this device's
+ * own stop's Cancel is to press, with no such line. THE LOOK: the sentence is under the off Cancel's words; it ends
+ * where they end; it is ONE line (in the row's last cell it broke at every word, or made the list wider than its
+ * pane: that a pane is never wider than its box is the walk's rule at every step); the off Cancel is DRAWN AS
+ * OFF: the pointer over it says it cannot be pressed, and its words are not in the colour of the Cancel that can;
+ * and THE MARKET'S TWO NAMES ARE DRAWN WHOLE in that stop's row and in this device's own stop's (the state "On another
+ * device" on one line took the market's room on the wide page, and the market read "B…/U…": the state gives way).
+ */
+async function onAnotherDevice(context, narrow, scheme, tag) {
+    const w = await open(context, `tick=off&scheme=${scheme}&flags=network&stops=on&elsewhere=on`, narrow);
+    const { page } = w;
+    await w.atab("orders");
+    await w.until(`the stop of another device: its Cancel is off, with "${CANCEL_THERE}" under it; this device's own stop's Cancel is to press, with nothing under it`, async () => (await w.count('#acct [data-cstop="s312"]:disabled')) === 1 && (await w.count('#acct [data-cstop-where="s312"]')) === 1 && (await w.text('#acct [data-cstop-where="s312"]')) === CANCEL_THERE && (await w.count('#acct [data-cstop="s311"]:not(:disabled)')) === 1 && (await w.count('#acct [data-cstop-where="s311"]')) === 0);
+    await page.locator('#acct [data-cstop-where="s312"]').scrollIntoViewIfNeeded();
+    const cell = (id) => `#acct tr[data-stop="${id}"] td.tk`, name = (id, which) => `${cell(id)} .pair .tok:${which}-child .nm`; // prettier-ignore
+    const at = await lookAt(page, {
+        off: '#acct [data-cstop="s312"]', where: '#acct [data-cstop-where="s312"]', own: '#acct [data-cstop="s311"]',
+        farCell: cell("s312"), farBase: name("s312", "first"), farQuote: name("s312", "last"), ownCell: cell("s311"), ownBase: name("s311", "first"), ownQuote: name("s311", "last"), // prettier-ignore
+    });
+    /** Those of a row's two names that are not drawn whole: cut by their own box, or by the row's cell. */
+    const cutIn = (row, names, whose) => names.filter((n) => !n || n.cut || n.words.right > n.right + 0.5 || n.right > row.right + 0.5).map((n) => `${n ? `"${n.text}"` : "a name that is not there"} of ${whose}`);
+    const cut = [...cutIn(at.farCell, [at.farBase, at.farQuote], "the other device's stop"), ...cutIn(at.ownCell, [at.ownBase, at.ownQuote], "this device's stop")]; // prettier-ignore
+    const wrong = wrongOf([
+        [at.where.words.top >= at.off.words.bottom - 0.5, `the sentence (from ${px1(at.where.words.top)} px down) is not under the off Cancel's words (to ${px1(at.off.words.bottom)})`],
+        [Math.abs(at.where.words.right - at.off.words.right) <= 1.5, `the sentence ends ${px1(at.where.words.right)} px across, not where the off Cancel's words end (${px1(at.off.words.right)})`],
+        [at.where.lines === 1, `the sentence is broken over ${at.where.lines} lines`],
+        [at.off.pointer === "not-allowed", `the pointer over the Cancel that is off is that of one to press (${at.off.pointer})`],
+        [at.off.colour !== at.own.colour, `the words of the Cancel that is off are in the colour of the one to press (${at.off.colour})`],
+        [cut.length === 0, `the market's names are not drawn whole: ${cut.join(", ")}`],
+    ]);
+    ok(wrong === "", `the row of a stop that waits on another device: ${wrong}`);
+    await shot(w, `${tag} a stop that waits on another device`);
+    await done(w, `${tag} a stop on another device`);
+}
+
+/**
+ * A MARKET WHOSE TWO SHORT NAMES HAVE NO ROOM, AMONG THE OPEN ORDERS (`tight=on`: one order more, in the market of
+ * "BTCS" and "USD27", beside the stop of another device, an order with a time and one with something to collect):
+ * on the wide page the list cannot hold both names whole. THE LIST IS NEVER WIDER THAN ITS PANE FOR A NAME, and no
+ * row's Cancel leaves the pane: the names are cut instead (the walk's own rule of every step, asked here by name).
+ */
+async function noRoomForTheNames(context, narrow, scheme, tag) {
+    const w = await open(context, `tick=off&scheme=${scheme}&flags=network&stops=on&elsewhere=on&tight=on`, narrow);
+    await w.atab("orders");
+    await w.until('the order in the market of "BTCS" and "USD27" is among the open orders', async () => (await w.count('#acct tr[data-mark="9116"]')) === 1);
+    await w.page.locator('#acct tr[data-mark="9116"]').scrollIntoViewIfNeeded();
+    await w.overflow("the open orders with a market whose two short names have no room");
+    await shot(w, `${tag} open orders with no room for a market's names`);
+    await done(w, `${tag} no room for a market's names`);
+}
+
 // ------------------------------------------- tokens as they are: long, unnamed, alike
 const LONG = ["bridge-a-custody-trust.btc-main-settled", "intercontinentalexchange+255.usd-savings-2027-a"];
 /**
@@ -2347,6 +2524,14 @@ try {
             await run("two markets of one pair", "light", (c) => twins(c, narrow, tag));
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
+            for (const scheme of SCHEMES) {
+                const device = scheme === "dark" ? "light" : "dark";
+                await run(`a stop asks: the one question in its form, ${scheme}`, device, (c) => askedInTheStopForm(c, narrow, scheme, `${tag}-${scheme}`));
+                await run(`a stop asks: the one question over the open orders, ${scheme}`, device, (c) => askedOverTheOrders(c, narrow, scheme, `${tag}-${scheme}`));
+                await run(`an order's time asks: the one question beside it, ${scheme}`, device, (c) => askedBesideATime(c, narrow, scheme, `${tag}-${scheme}`));
+                await run(`a stop that waits on another device, ${scheme}`, device, (c) => onAnotherDevice(c, narrow, scheme, `${tag}-${scheme}`));
+                await run(`open orders with no room for a market's names, ${scheme}`, device, (c) => noRoomForTheNames(c, narrow, scheme, `${tag}-${scheme}`));
+            }
             await run("the address says the view", "light", (c) => address(c, narrow, tag));
             await run("the price's label and the margin form's head, by the window", "light", (c) => byWindow(c, narrow, height, tag));
             await run("the margin form's head with nothing owed", "light", (c) => headAlone(c, narrow, [width, height], tag));

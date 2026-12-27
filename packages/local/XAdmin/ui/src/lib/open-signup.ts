@@ -3,18 +3,20 @@
 // network's token (its own act, which the node signs), and is given a
 // balance to hand out. What is the PRODUCER'S ACCOUNT's to do (making the
 // account, paying it) is two transactions sent as that account. For each,
-// the admin's passkey is touched ONCE; then the chain's head is read and
-// the transaction is built here for it (the page's wasm); what a key signs
-// for it is signed by the key of the node's vault that signs for the
-// producer's account (`node.account.producer`), and it is pushed and
-// waited for until it is in a block (src/lib/producer-send.ts: the order).
-// No key is in the page.
+// the admin's passkey is touched ONCE; then the chain's head is read, and
+// which code checks the key now (the node's list of key checkers: the
+// claim names that code by its id), and the transaction is built here for
+// them (the page's wasm); what a key signs for it is signed by the key of
+// the node's vault that signs for the producer's account
+// (`node.account.producer`), and it is pushed and waited for until it is
+// in a block (src/lib/producer-send.ts: the order). No key is in the page,
+// and no id of a checker is kept from one transaction to the next.
 //
 // Nothing here needs the producers' own authority (`root`): an account may
 // make another of eight characters or more.
 //
 // The transactions are SEQUENCED (gofractally/psibase#2512).
-import { siblingUrl } from "@psibase/common-lib";
+import { fetchCheckers, siblingUrl } from "@psibase/common-lib";
 import { transactions } from "wasm-transpiled";
 
 import { adminFetch } from "./admin-fetch";
@@ -70,21 +72,30 @@ export interface AsProducer {
 
 /**
  * TRANSACTIONS AS THE PRODUCER'S ACCOUNT: `send` asks for ONE TOUCH of the
- * admin's passkey, THEN reads the chain's signing head, builds the
- * transaction for it (the page's wasm), has what a key signs for it signed
- * by the vault's key for the producer's account, pushes it and waits until
- * it is in a block (src/lib/producer-send.ts). `producerKey`: that key's
- * public half, which a builder names as the transaction's claim.
+ * admin's passkey, THEN reads the chain's signing head and the node's list
+ * of key checkers, builds the transaction for them (the page's wasm), has
+ * what a key signs for it signed by the vault's key for the producer's
+ * account, pushes it and waits until it is in a block
+ * (src/lib/producer-send.ts). `producerKey`: that key's public half, the
+ * key of the transaction's claim. `build` is handed the head and
+ * `checker`, the id of the code that checks that key AT THIS SENDING (8
+ * bytes), which the claim names: it gives both to the builder as they are.
+ *
+ * The list is asked of the chain's own host, where the head is asked, by
+ * the shared library's one request for it (`fetchCheckers`: never of a
+ * cache). It is answered to anybody, so nothing of the admin goes with it.
  */
 export const asProducer = async (how: AsProducer) => {
     const vault = vaultAdmin();
     const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
-    const send = (what: string, build: (at: BuilderHead) => Uint8Array) =>
+    const send = (what: string, build: (at: BuilderHead, checker: Uint8Array) => Uint8Array) =>
         sendAsProducer({
             what,
             producer: how.producer,
+            key: producerKey,
             ...(how.development ? {} : { touch: () => vault.touch(how.passkeys) }),
             head: () => signingHead((address, init) => adminFetch(address, init), siblingUrl(null, "transact", "/common/tapos/head")),
+            checkers: () => fetchCheckers(siblingUrl(null, "transact")),
             build,
             sign: async (signedHash, touch) => {
                 const body = { label: PRODUCER_ACCOUNT_KEY, value: toBase64Url(signedHash), ...(touch ? { touch } : {}) };
@@ -116,8 +127,8 @@ export const openSignup = async (how: OpenSignup): Promise<void> => {
     if (!info.ready) {
         if (info.exists)
             throw new Error(`The account ${info.account} exists with another key: this node cannot sign as it. Choose another name for the sign-up account.`);
-        await send(`Making the account ${info.account}`, (at) =>
-            transactions.makeSignupAccount(how.producer, producerKey, info.account, info.key, token, fuel, at),
+        await send(`Making the account ${info.account}`, (at, checker) =>
+            transactions.makeSignupAccount(how.producer, producerKey, checker, info.account, info.key, token, fuel, at),
         );
     }
     how.progress(`${info.account} accepts the network's token.`);
@@ -133,8 +144,8 @@ export const openSignup = async (how: OpenSignup): Promise<void> => {
     }
     await new Promise((done) => setTimeout(done, 4000));
     if (balance > 0n)
-        await send(`Paying ${how.balance} to ${info.account}`, (at) =>
-            transactions.pay(how.producer, producerKey, info.account, token, balance, "for the sign-up account to give", at),
+        await send(`Paying ${how.balance} to ${info.account}`, (at, checker) =>
+            transactions.pay(how.producer, producerKey, checker, info.account, token, balance, "for the sign-up account to give", at),
         );
     how.progress("Done.");
 };

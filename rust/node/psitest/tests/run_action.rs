@@ -8,18 +8,20 @@
 //! 4.4). There is a claim's action and no transaction, so no budget and no
 //! pair: what a node's own pre-check of a claim has. The tester counts the
 //! run as the node counts that one (`TransactionContext::count_pre_check`,
-//! 4.5).
+//! 4.5): it is given one more than the larger limit of the two pairs of
+//! the chain's claim gas record. No other run mode is counted.
 //!
-//! The chain is made by the test module from three modules written here as
-//! text: no package is needed.
+//! The chain of each test is made by its test module from modules written
+//! here as text, each test its own set: no package is needed.
 
 #[path = "../../psinode-native/tests/common/index_services.rs"]
 mod index_services;
 
 use index_services::{account, escaped, requesting};
+use psibase::claim_gas::{Pair, Record, DEFAULT_PAIR};
 use psibase::{
-    AccountNumber, Action, CodeByHashRow, CodeRow, GenesisActionData, GenesisService, MethodNumber,
-    RunMode, SignedTransaction, Transaction, TransactionTrace,
+    AccountNumber, Action, ClaimGasRow, CodeByHashRow, CodeRow, GenesisActionData, GenesisService,
+    MethodNumber, RunMode, SignedTransaction, Transaction, TransactionTrace,
 };
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -97,10 +99,46 @@ fn genesis(modules: &[(&str, &[u8])]) -> SignedTransaction {
     }
 }
 
+/// The action that asks the account `name` for the same, as any service
+/// is asked: what the other run modes take.
+fn asks_account(name: &str) -> Action {
+    Action {
+        sender: AccountNumber::default(),
+        service: account(name),
+        method: MethodNumber::from("verifySys"),
+        rawData: Vec::<u8>::new().into(),
+    }
+}
+
+/// One thing a test module does after the boot.
+enum Step {
+    /// Writes the chain's claim gas record between two blocks, as a test
+    /// does (`kvPut` of the row, then `commitState`: it is the head's
+    /// state from here on).
+    Writes(Record),
+    /// `runAction` in this run mode, on the head's state or on the state a
+    /// test reads; its trace is written.
+    Runs(RunMode, bool, Action),
+}
+
+/// A record whose pairs have these limits, in this order: the one in
+/// force, the one before it.
+fn limits(current: u64, previous: u64) -> Step {
+    let pair = |limit| Pair {
+        limit,
+        setup: DEFAULT_PAIR.setup,
+    };
+    Step::Writes(Record {
+        current: pair(current),
+        previous: pair(previous),
+        change_block: 2,
+    })
+}
+
 /// A test module: it makes a chain, boots it with `boot` in a block of
-/// its own, runs each action by `runAction` and writes every trace to its
-/// standard output, a size in four bytes and then as many bytes.
-fn module(boot: &SignedTransaction, runs: &[(RunMode, bool, Action)]) -> String {
+/// its own, takes each step and writes every trace to its standard
+/// output, a size in four bytes and then as many bytes.
+fn module(boot: &SignedTransaction, steps: &[Step]) -> String {
     let mut data = String::new();
     let mut next = DATA;
     let mut place = |bytes: &[u8]| {
@@ -116,13 +154,26 @@ fn module(boot: &SignedTransaction, runs: &[(RunMode, bool, Action)]) -> String 
          (call $trace (call $pushTransaction (local.get $c) (i32.const {at}) (i32.const {len})))\n    \
          (call $finishBlock (local.get $c))\n"
     );
-    for (mode, head, action) in runs {
-        let (at, len) = place(&psio::to_pssz(action));
-        body += &format!(
-            "    (call $trace (call $runAction (local.get $c) (i32.const {}) (i32.const {}) (i32.const {at}) (i32.const {len})))\n",
-            mode.0,
-            u32::from(*head)
-        );
+    let (key, key_len) = place(&psio::to_key(&psibase::claim_gas_key()));
+    for step in steps {
+        match step {
+            Step::Writes(record) => {
+                let (at, len) = place(&psio::to_pssz(&ClaimGasRow::of_record(record)));
+                body += &format!(
+                    "    (call $kvPut (local.get $c) (i32.const {}) (i32.const {key}) (i32.const {key_len}) (i32.const {at}) (i32.const {len}))\n    \
+                     (call $commitState (local.get $c))\n",
+                    ClaimGasRow::DB as u32
+                );
+            }
+            Step::Runs(mode, head, action) => {
+                let (at, len) = place(&psio::to_pssz(action));
+                body += &format!(
+                    "    (call $trace (call $runAction (local.get $c) (i32.const {}) (i32.const {}) (i32.const {at}) (i32.const {len})))\n",
+                    mode.0,
+                    u32::from(*head)
+                );
+            }
+        }
     }
     format!(
         r#"(module
@@ -131,6 +182,8 @@ fn module(boot: &SignedTransaction, runs: &[(RunMode, bool, Action)]) -> String 
   (import "psibase" "finishBlock" (func $finishBlock (param i32)))
   (import "psibase" "pushTransaction" (func $pushTransaction (param i32 i32 i32) (result i32)))
   (import "psibase" "runAction" (func $runAction (param i32 i32 i32 i32 i32) (result i32)))
+  (import "psibase" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32)))
+  (import "psibase" "commitState" (func $commitState (param i32)))
   (import "psibase" "getResult" (func $getResult (param i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
@@ -238,10 +291,10 @@ fn a_check_run_by_itself_is_counted_as_a_nodes_own_pre_check_is() {
         ("never", &never),
     ]);
     let runs = [
-        (RunMode::VERIFY, true, asks(&accepts)),
-        (RunMode::VERIFY, false, asks(&accepts)),
-        (RunMode::VERIFY, true, asks(&nothing)),
-        (RunMode::VERIFY, true, asks(&never)),
+        Step::Runs(RunMode::VERIFY, true, asks(&accepts)),
+        Step::Runs(RunMode::VERIFY, false, asks(&accepts)),
+        Step::Runs(RunMode::VERIFY, true, asks(&nothing)),
+        Step::Runs(RunMode::VERIFY, true, asks(&never)),
     ];
     let traces = traces("verify", &module(&boot, &runs), 1 + runs.len());
     assert_eq!(traces[0].error_text(), None, "the boot");
@@ -257,4 +310,105 @@ fn a_check_run_by_itself_is_counted_as_a_nodes_own_pre_check_is() {
         traces[4].error_text().as_deref(),
         Some("a run is over the budget")
     );
+}
+
+/// NO OTHER RUN MODE IS COUNTED. The chain's record gives a counted run
+/// one unit (both limits 0), which no run has left: asked by its id in
+/// the mode `verify`, a checker that accepts is a run over what it was
+/// given. Asked by its account in each other mode the host function
+/// takes, the same code under the same record runs to its end and is
+/// answered, on the head's state and on the state a test reads.
+///
+/// THE FAULT THIS CATCHES: a tester that counts every run it makes, or
+/// that tells the mode by anything but "code by its id" (each of the six
+/// other runs would end as the first two do). SEEN FAILING BY THAT FAULT,
+/// planted in the host's `runAction` (`let counted = true`): the first
+/// of the six, in mode 1 on the head, was answered "a run is over the
+/// budget", and the test stops there.
+#[test]
+fn a_run_in_any_other_mode_is_not_counted() {
+    let accepts = checker(ACCEPTS);
+    let boot = genesis(&[("accepts", &accepts)]);
+    let others = [RunMode::SPECULATIVE, RunMode::RPC, RunMode::CALLBACK];
+    let mut steps = vec![
+        limits(0, 0),
+        Step::Runs(RunMode::VERIFY, true, asks(&accepts)),
+        Step::Runs(RunMode::VERIFY, false, asks(&accepts)),
+    ];
+    for mode in others {
+        for head in [true, false] {
+            steps.push(Step::Runs(mode, head, asks_account("accepts")));
+        }
+    }
+    let traces = traces("modes", &module(&boot, &steps), 1 + 2 + 2 * others.len());
+    assert_eq!(traces[0].error_text(), None, "the boot");
+    for trace in &traces[1..3] {
+        assert_eq!(
+            trace.error_text().as_deref(),
+            Some("a run is over the budget")
+        );
+    }
+    for (at, trace) in traces[3..].iter().enumerate() {
+        let place = format!("mode {}, run {}", others[at / 2].0, at % 2);
+        assert_eq!(trace.error_text(), None, "{place}");
+        assert_eq!(trace.action_traces[0].raw_retval, [1], "{place}");
+    }
+}
+
+/// A COUNTED RUN IS GIVEN ONE MORE THAN THE LARGER LIMIT OF THE RECORD'S
+/// TWO PAIRS (`TransactionContext::count_pre_check`): whichever of the
+/// two is the pair in force, and to the unit.
+///
+/// To the unit, with the smallest run there is: a checker whose `called`
+/// is empty counts 1 (a function entered; nothing else is executed, and
+/// the node draws nothing for a code or a page here). Given 1 it has
+/// nothing left, which is a run over what it was given; given 2 it has 1
+/// left, and is refused for what it is: it answered nothing. So the
+/// larger limit 0 refuses it as over, and the larger limit 1 does not,
+/// whether 1 is the current pair's or the previous pair's.
+///
+/// And with a run that accepts, between two limits far apart (10 units
+/// and 1,048,576; it counts some 500, mostly its one call of the node):
+/// it is answered under either order, and is over where both are 10.
+///
+/// THE FAULT THIS CATCHES: the limit taken from the current pair alone,
+/// or the previous one alone, or the smaller (one order, or both, ends
+/// over); nothing added to the limit (the run that counts 1 is over under
+/// a limit of 1); two added (it is not over under a limit of 0).
+#[test]
+fn a_counted_run_is_given_one_more_than_the_larger_limit_of_the_two_pairs() {
+    const OVER: Option<&str> = Some("a run is over the budget");
+    const NO_ANSWER: Option<&str> = Some("the claim's code did not accept the proof");
+    const FAR: u64 = 1 << 20;
+    let (accepts, nothing) = (checker(ACCEPTS), checker(ANSWERS_NOTHING));
+    let boot = genesis(&[("accepts", &accepts), ("nothing", &nothing)]);
+    let cases = [
+        (0, 0, &nothing, OVER),
+        (1, 0, &nothing, NO_ANSWER),
+        (0, 1, &nothing, NO_ANSWER),
+        (1, 1, &nothing, NO_ANSWER),
+        (10, 10, &accepts, OVER),
+        (FAR, 10, &accepts, None),
+        (10, FAR, &accepts, None),
+    ];
+    let steps: Vec<Step> = cases
+        .iter()
+        .flat_map(|(current, previous, code, _)| {
+            [
+                limits(*current, *previous),
+                Step::Runs(RunMode::VERIFY, true, asks(code)),
+            ]
+        })
+        .collect();
+    let traces = traces("limits", &module(&boot, &steps), 1 + cases.len());
+    assert_eq!(traces[0].error_text(), None, "the boot");
+    for ((current, previous, _, outcome), trace) in cases.iter().zip(&traces[1..]) {
+        assert_eq!(
+            trace.error_text().as_deref(),
+            *outcome,
+            "limits {current} (in force) and {previous} (before it)"
+        );
+    }
+    assert_eq!(traces[6].action_traces[0].raw_retval, [1]);
+    assert_eq!(traces[7].action_traces[0].raw_retval, [1]);
 }

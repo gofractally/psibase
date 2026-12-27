@@ -100,6 +100,12 @@ export type DummyOptions = {
      */
     elsewhere?: boolean;
     /**
+     * ONE OPEN ORDER MORE, IN THE MARKET WHOSE TWO SHORT NAMES ARE OF FOUR AND FIVE LETTERS (market 5, "BTCS" and
+     * "USD27"): beside an order with a time and one with something to collect, the wide page's list of open orders
+     * has no room for both of those names whole.
+     */
+    tight?: boolean;
+    /**
      * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin`, its level and
      * the most of an order at a press, nothing of stage 2), whatever else is asked for here. The page is then drawn as a network draws it, over the
      * mock-up's figures: with `margin`, the first market's margin is open and no other's.
@@ -616,6 +622,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(orders[0], { expires: NOW + 3, autoOn: false });
         }
         if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
+        // (`tight`: one more, in the market of the names "BTCS" and "USD27")
+        if (options.tight) orders.push(makeOrder(9116n, 5, "BUY", 3, 0.02, 0, false, null));
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
         if (stopsOn) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null, collected: null, unread: false, unknown: false }];
         // (`elsewhere`: one more, that waits on another device of the person's)

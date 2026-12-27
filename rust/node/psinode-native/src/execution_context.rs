@@ -294,6 +294,11 @@ impl ExecutionContext {
             // before it is loaded. A run that cannot pay is over its
             // budget, and nothing is loaded for it.
             tc.claim_called.set(tc.claim_called.get() + 1);
+            // (which code it is, and the hash its id names here: a node's
+            // own pre-check remembers the run by them, 4.5)
+            tc.claim_called_codes
+                .borrow_mut()
+                .push((code_id_of_number(service), code.codeHash));
             tc.draw(u128::from(draws.setup))?;
         }
         let compiled = match cache.get(&key) {

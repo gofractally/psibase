@@ -1,4 +1,5 @@
 use crate::fuel;
+use crate::math_utils::{add_or_fail, mul_or_fail, narrow_or_fail};
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use psibase::*;
@@ -45,13 +46,26 @@ const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
 
 const LARGE_TX_MULTIPLIER: u8 = 10;
 
+/// What the figures below are refused as when a price is so high that
+/// they do not fit 64 bits (`buffer capacity overflow`): none of them
+/// wraps.
+const WHAT: &str = "buffer capacity";
+
 fn simple_action_cost() -> u64 {
     let disk = CapacityPricing::get_assert(ResourceType::Disk)
         .curve_cost(SIMPLE_ACTION_REQ.disk)
         .value;
-    let net = SIMPLE_ACTION_REQ.net * RateLimitPricing::get_assert(ResourceType::Net).price();
-    let cpu = SIMPLE_ACTION_REQ.cpu * RateLimitPricing::get_assert(ResourceType::Cpu).price();
-    disk + net + cpu
+    let net = mul_or_fail(
+        SIMPLE_ACTION_REQ.net,
+        RateLimitPricing::get_assert(ResourceType::Net).price(),
+        WHAT,
+    );
+    let cpu = mul_or_fail(
+        SIMPLE_ACTION_REQ.cpu,
+        RateLimitPricing::get_assert(ResourceType::Cpu).price(),
+        WHAT,
+    );
+    add_or_fail(add_or_fail(disk, net, WHAT), cpu, WHAT)
 }
 
 impl UserSettings {
@@ -119,19 +133,23 @@ impl UserSettings {
 
     /// What a large transaction costs at the prices of now.
     pub fn get_large_tx_cost() -> u64 {
-        simple_action_cost() * LARGE_TX_MULTIPLIER as u64
+        mul_or_fail(simple_action_cost(), LARGE_TX_MULTIPLIER as u64, WHAT)
     }
 
     pub fn get_min_buffer_capacity() -> u64 {
         // Ensures that the large tx could still be submitted when at the refill threshold
         let large_tx_cost = Self::get_large_tx_cost();
-        large_tx_cost * 100 / (DEFAULT_AUTO_FILL_THRESHOLD_PERCENT as u64)
+        // (The product in 128 bits; the threshold is a constant, not 0.)
+        narrow_or_fail(
+            large_tx_cost as u128 * 100 / (DEFAULT_AUTO_FILL_THRESHOLD_PERCENT as u128),
+            WHAT,
+        )
     }
 
     pub fn get_default_buffer_capacity() -> u64 {
         // This factor is used to set the default buffer capacity to an arbitrary multiple
         // of the minimum buffer capacity
         const FACTOR: u64 = 5;
-        Self::get_min_buffer_capacity() * FACTOR
+        mul_or_fail(Self::get_min_buffer_capacity(), FACTOR, WHAT)
     }
 }

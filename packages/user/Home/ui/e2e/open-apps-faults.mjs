@@ -15,6 +15,8 @@ const STARS = "src/starred.ts";
 const DOCK = "src/dock.css";
 /** The dummy-hooks page's own: what stands around the panel there. */
 const MOCK = "src/launcher-mock.tsx";
+/** What is under an open panel: the one rule both pages call. */
+const UNDER = "src/panel-stage.ts";
 
 const LIST = "return [...recent.filter((app) => deps.books.frames.has(app)), ...framed.filter((app) => !recent.includes(app))];";
 const SEEN = "recent = [front, ...recent.filter((other) => other !== front)];";
@@ -69,6 +71,12 @@ const FAULTS = [
     { name: "the close says which app by its name, not its account", file: PANEL, find: "[NET_CLOSE]: app.app,", put: "[NET_CLOSE]: app.name," },
     { name: "\"Get more apps\" is a press the page does not know", file: PANEL, find: `id: "net-store", "data-do": "net-store"`, put: `id: "net-store", "data-do": "net-shop"` },
     { name: "a close puts the panel away (the dummy-hooks page's own)", file: MOCK, find: "        open.close(closes.getAttribute(NET_CLOSE) ?? \"\");\n", put: "        open.close(closes.getAttribute(NET_CLOSE) ?? \"\");\n        closePanel();\n" },
+
+    // ---- what is under the open panel: no key, and not read aloud; and it answers again when the panel is put away ----
+    { name: "the stage under an open panel is never made inert", file: UNDER, find: `stage.toggleAttribute("inert", open);`, put: `stage.toggleAttribute("inert", false);` },
+    { name: "the stage stays inert when the panel is put away", file: UNDER, find: `stage.toggleAttribute("inert", open);`, put: `if (open) stage.toggleAttribute("inert", true);` },
+    { name: "the stage is not told that the panel is open (the dummy-hooks page's own)", file: MOCK, find: `    stageUnderPanel($("stage"), panelUp);\n`, put: "" },
+    { name: "a press beside the panel leaves it open (the dummy-hooks page's own)", file: MOCK, find: "    if (!inPanel && panelUp) closePanel();\n", put: "" },
 
     // ---- what a close takes away ----
     { name: "close leaves the frame in the document", file: OPEN, find: "            frame.remove();\n", put: "" },

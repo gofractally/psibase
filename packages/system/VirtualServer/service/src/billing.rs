@@ -1,5 +1,6 @@
 use crate::events;
 use crate::fuel;
+use crate::math_utils::add_or_fail;
 use crate::resource_type::ResourceType;
 use crate::tables::disk::{self, Disk};
 use crate::tables::tables::{BillingConfig, CapacityPricing, FeesOwed, FeesOwedTable};
@@ -129,13 +130,16 @@ pub fn settle_storage(storage: &[StorageUsage], system: &StorageUsage) {
     };
 
     let mut disk = Disk::open(pricing, false);
+    // (What the payer is charged for disk, summed over the transaction's
+    // root actions: money, so a checked sum and never one held at the
+    // largest number. `billed cost overflow`.)
     let mut charge: u64 = 0;
     for part in storage {
-        charge = charge.saturating_add(disk.settle_root_action(
-            user,
-            part.objectiveAdded,
-            part.objectiveRemoved,
-        ));
+        charge = add_or_fail(
+            charge,
+            disk.settle_root_action(user, part.objectiveAdded, part.objectiveRemoved),
+            "billed cost",
+        );
     }
     // The system's, which nobody pays, after the payer's: the payer is
     // charged at the price the curve had when the transaction began to
@@ -210,22 +214,30 @@ pub fn reconcile() {
     // 2. Rate-limited resources: entire fee goes to the fee receiver, with
     //    what was charged for records in the history, less what accounts
     //    that are sent no billing event were let off.
-    let mut to_fee_receiver: u64 = rate_accruals.iter().map(|(_, r)| r.fee).sum::<u64>()
-        + settled.history_fees
-        - settled.discounts;
+    //    (All of it is added up in 128 bits, signed: sums of 64-bit
+    //    figures over one transaction's charges and payers, which cannot
+    //    wrap there. It is narrowed once, in step 4.)
+    let mut to_fee_receiver: i128 = rate_accruals.iter().map(|(_, r)| r.fee).sum::<u128>() as i128
+        + settled.history_fees as i128
+        - settled.discounts as i128;
 
     // 3. Disk: the curve's collateral is a figure in its row, moved as
     //    bytes were taken and returned. What the fee receiver gets of disk
     //    is the surge fees and what the curve released beyond what
     //    accounts were paid.
-    to_fee_receiver += disk_fees;
+    to_fee_receiver += disk_fees as i128;
 
     // 3a. Less the commission: what payers with an inviter now owe their
     //     inviters, a figure in each payer's own row (`settle`). It is
     //     never more than the fees it is a part of.
-    to_fee_receiver -= settled.commissions;
+    to_fee_receiver -= settled.commissions as i128;
 
     // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.
+    //    A figure that does not fit the 64 bits it is kept in fails the
+    //    transaction; so would one below zero, which the discount and the
+    //    commission, each a part of the fees, do not make.
+    let to_fee_receiver = u64::try_from(to_fee_receiver)
+        .unwrap_or_else(|_| psibase::abort_message("fees owed overflow"));
     FeesOwed::add(config.fee_receiver, to_fee_receiver);
 
     // 5. Each payer is told. Emitting writes no row.

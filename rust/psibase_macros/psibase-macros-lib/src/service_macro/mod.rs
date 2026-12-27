@@ -718,7 +718,9 @@ fn process_mod(
                     pub unsafe fn called(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) {
                         #begin_protection
                         // Handles the db service grants are kept until the
-                        // outermost dispatch of this instance returns
+                        // outermost dispatch of this instance returns (the
+                        // handles of the service's own range of the service
+                        // database for as long as the instance lives)
                         psibase_service::kv_open_dispatch_enter();
                         let prev = #psibase_mod::get_sender();
                         #psibase_mod::set_sender(#psibase_mod::AccountNumber::new(sender));

@@ -634,6 +634,70 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          return cookies;
       }
 
+      // Whether that form asks for this host's session to be set: the
+      // session and not the billing identity alone, and one that is to
+      // live (a max age of 0 takes a session away). For a form that
+      // `sessionCookies` took: its max age is digits.
+      bool setsSession(std::string_view body)
+      {
+         if (formField(body, "visitorOnly").value_or("") == "1")
+            return false;
+         auto maxAge = formField(body, "maxAge").value_or("0");
+         return std::ranges::any_of(maxAge, [](char c) { return c != '0'; });
+      }
+
+      // NO SESSION AT A HOST OF THE NODE'S OWN SERVICES
+      // (gofractally/psibase#3386). The doors that set a host's session
+      // answer at every host, and so at the hosts of the node's own
+      // services (x-events, x-peers, x-usage, ...). No page there says who
+      // its visitor is by that cookie, and a browser sends a host's cookie
+      // with every request that a page of any app makes of the host. So no
+      // door sets one there. What stays answered at every host: the
+      // network-wide billing identity (`visitorOnly`), and taking a
+      // session away (a max age of 0, /common/end-session).
+      //
+      // x-admin's host is left as it was: an account listed as an
+      // administrator acts by that cookie there.
+      //
+      // HOW A HOST OF THE NODE'S SERVICES IS KNOWN: BY ITS NAME, in both
+      // copies of this code (x-common, with which the node answers the
+      // hosts it has a server for, and common-api, the chain's). The
+      // host's label under the network's name begins with "x-", which is
+      // how the node's services are named, and which the chain's account
+      // service reserves: it lets nobody but itself make an account so
+      // named (Accounts.cpp). Not by whether this node has a service of
+      // the name: where it has none (a service it has not installed; a
+      // name nobody has), x-http hands the request to the chain's HTTP
+      // service, the chain's copy answers /common/ at any well-formed
+      // name, and a session set there would wait for the service to be
+      // installed, or reach another node behind the same name that has
+      // it. And not by which copy runs: nothing here checks who called.
+      //
+      // An app's host that an operator routes through x-proxy is answered
+      // by the node's copy too, and is an app's host all the same: its
+      // label does not begin with "x-". (The label as it is written, not
+      // an account's number turned back into a name: a name too long for
+      // a number is kept as a hash, which spells nothing.)
+      //
+      // THE LETTERS. x-http reads a host as it is written: a label in
+      // other letters (X-Events) is no account's name there, is given to
+      // no service, and never comes here. Should one come all the same,
+      // the prefix is taken in either case, and the one exception is
+      // "x-admin" as written.
+      constexpr std::string_view noSessionWords =
+          "No session is set at a host of the node's own services";
+      bool takesNoSession(const HttpRequest& request)
+      {
+         std::string      root{to<XHttp>().rootHost(request.host)};
+         std::string_view host{request.host};
+         if (root.empty() || host.size() <= root.size() + 1 || !host.ends_with(root) ||
+             host[host.size() - root.size() - 1] != '.')
+            return false;
+         auto label = host.substr(0, host.size() - root.size() - 1);
+         return label.size() >= 2 && (label[0] == 'x' || label[0] == 'X') && label[1] == '-' &&
+                label != "x-admin";
+      }
+
       // How much may be in transit on one host at once, in characters of
       // values: the slots are cookies, sent with every request to the host.
       constexpr std::size_t transitBudget = 4096;
@@ -896,6 +960,8 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             auto cookies = sessionCookies(request, body);
             if (!cookies || !isLocalPath(e.path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
+            if (setsSession(body) && takesNoSession(request))
+               return plain(HttpStatus::forbidden, noSessionWords);
             // Switching in place (gofractally/psibase#2390), `mode=switch`:
             // the visitor pressed another account in the supervisor's
             // frame, and that frame posted this form to the top window.
@@ -1094,6 +1160,8 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // The destination stays on this host.
             if (!cookies || !isLocalPath(path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
+            if (setsSession(body) && takesNoSession(request))
+               return plain(HttpStatus::forbidden, noSessionWords);
 
             // Not a redirect: the cookie is SameSite=Strict, so it is only
             // sent on a navigation this host starts itself. This page is
@@ -1224,6 +1292,14 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // any request's token. Removing it (maxAge 0) needs none.
             if (data.name == "SESSION" && data.maxAge > 0)
             {
+               if (takesNoSession(request))
+               {
+                  headers.push_back({"Cache-Control", "no-store"});
+                  return HttpReply{.status      = HttpStatus::forbidden,
+                                   .contentType = "text/plain",
+                                   .body        = {noSessionWords.begin(), noSessionWords.end()},
+                                   .headers     = headers};
+               }
                auto session = to<SystemService::RTransact>().getSession(
                    HttpRequest{.host    = request.host,
                                .method  = "GET",

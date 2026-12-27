@@ -12,15 +12,6 @@ using namespace SystemService;
 
 namespace
 {
-   bool chainIsBooted()
-   {
-      auto mode   = KvMode::read;
-      auto prefix = std::span<const char>();
-      auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
-      auto row    = native.open<StatusTable>().get({});
-      return row && row->head;
-   }
-
    HttpReply text(HttpStatus status, std::string_view msg)
    {
       return HttpReply{.status = status, .contentType = "text/html", .body{msg.begin(), msg.end()}};
@@ -32,6 +23,65 @@ namespace
    {
       auto packed = psio::to_pssz(UiSubscription{std::move(filters)});
       return socketSubscribe(socket, packed) == 0;
+   }
+
+   // What the node takes `token` for, checked as the same token on a
+   // request to `host` would be. The token is a session, an account's or
+   // a guest's, where the answer is `identified()`.
+   SessionInfo sessionOf(const std::string& host, const std::string& token)
+   {
+      return to<RTransact>().getSession(HttpRequest{
+          .host    = host,
+          .method  = "GET",
+          .target  = "/",
+          .headers = {{"authorization", "Bearer " + token}},
+      });
+   }
+
+   // Closes a socket whose token the node does not take, and says so in
+   // the close frame (XEvents.hpp, tokenNotTakenCode). The caller returns
+   // at once: nothing else is said on the socket.
+   void closeTokenNotTaken(std::int32_t socket)
+   {
+      to<XHttp>().send(socket, closePayload(tokenNotTakenCode, tokenNotTakenReason),
+                       WebSocketFlags::close);
+   }
+
+   // The number of the head block: the block an answer is read at. A call
+   // sees one state, the head's. It is read from the node's own row, and
+   // no query has to be made for it.
+   BlockNum headBlock()
+   {
+      auto mode   = KvMode::read;
+      auto prefix = std::span<const char>();
+      auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
+      if (auto status = native.open<StatusTable>().get({}); status && status->head)
+         return status->head->header.blockNum;
+      return 0;
+   }
+
+   // The answer to a query, on the socket that asked it
+   void answer(std::int32_t socket, QueryResult result)
+   {
+      to<XHttp>().send(socket, psio::to_pssz(EventSocketMessage{std::move(result)}),
+                       WebSocketFlags::binary);
+   }
+
+   // A MESSAGE WHOSE TOKEN THE NODE DOES NOT TAKE IS REFUSED WHOLE
+   // (XEvents.hpp, tokenNotTakenCode). Where it asks a query, the query is
+   // answered `tokenNotTakenStatus` and the socket stays open: one socket
+   // serves every app of a page, each app's own token comes with that
+   // app's query, and one app's ended token is not to close the others'
+   // feed. Where it asks none, the socket is closed and told why. The
+   // caller returns at once, having applied nothing of the message.
+   void refuseTokenNotTaken(std::int32_t socket, const EventSocketRequest& request)
+   {
+      if (!request.query)
+         return closeTokenNotTaken(socket);
+      answer(socket, QueryResult{.sub    = request.query->sub,
+                                 .block  = headBlock(),
+                                 .status = tokenNotTakenStatus,
+                                 .body{tokenNotTakenReason.begin(), tokenNotTakenReason.end()}});
    }
 }  // namespace
 
@@ -50,32 +100,25 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
       result.headers = {{"Upgrade", "websocket"}};
       return result;
    }
-   // A page of another site must not be able to read what the signed-in
-   // account may see: a browser sends the session with any WebSocket.
+   // A page of another site opens no socket here. A page of one of this
+   // network's hosts does, and so does a client that names no origin.
    if (request.getHeader("origin") && allowCorsSubdomains(request).empty())
       return text(HttpStatus::badRequest, "Cross-origin request refused");
 
-   // Who is asking is decided here and nowhere else.
-   AccountNumber user;
-   bool          guest = false;
-   if (chainIsBooted())
-   {
-      auto session = to<RTransact>().getSession(request);
-      if (session.user)
-         user = *session.user;
-      else
-         guest = !session.guest.empty();
-   }
-
+   // NOTHING OF THIS REQUEST SAYS WHO THE SOCKET IS. No session is read
+   // here: not the host's cookie, which a browser sends with a socket that
+   // a page of any host of the network opens (gofractally/psibase#3386),
+   // and not a token in the Authorization header. Every socket opens as
+   // nobody, and the one road to being somebody is a `token` message
+   // (recv). So a socket that reads as somebody holds that somebody's
+   // token, and the token can be looked at again while the socket is open
+   // (gofractally/psibase#2817): somebody taken from this request would
+   // be kept for as long as the socket lives.
    to<XHttp>().accept(*socket, *reply);
    auto table = open<EventSocketTable>();
    PSIBASE_SUBJECTIVE_TX
    {
-      table.put({.socket  = *socket,
-                 .user    = user,
-                 .host    = request.host,
-                 .filters = {},
-                 .guest   = guest});
+      table.put({.socket = *socket, .host = request.host});
       to<XHttp>().setCallback(*socket, MethodNumber{"recv"}, MethodNumber{"close"});
    }
    return {};
@@ -116,6 +159,9 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    }
    // To tell whether this message changed what the socket receives
    const auto before = psio::to_pssz(row->filters);
+   // ... and whether it changed who the socket is
+   const auto wasUser  = row->user;
+   const bool wasGuest = row->guest;
 
    if (request.token && request.token->empty())
    {
@@ -127,26 +173,64 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    else if (request.token)
    {
       // Checked as the same token on a request to this host would be
-      auto session = to<RTransact>().getSession(HttpRequest{
-          .host    = row->host,
-          .method  = "GET",
-          .target  = "/",
-          .headers = {{"authorization", "Bearer " + *request.token}},
-      });
-      if (!session.user && session.guest.empty())
+      auto session = sessionOf(row->host, *request.token);
+      if (!session.identified())
       {
          // Not "nobody instead": the client believes it is reading as an
-         // account, and would wait for events that never come.
-         to<XHttp>().asyncClose(socket);
+         // account, and would wait for events that never come. Told why,
+         // and before anything else of this message is looked at: the
+         // socket keeps whom it was signed in as and what it was
+         // subscribed to, and its row is not written.
+         refuseTokenNotTaken(socket, request);
          return;
       }
       // What follows is read as this account (a guest's token: as nobody,
       // by somebody the node knows). What is already subscribed to keeps
-      // the account it was made under.
+      // the account it was made under, where it is kept (below).
       row->user  = session.user.value_or(AccountNumber{});
       row->guest = !session.user;
       row->token = *request.token;
    }
+   else if ((request.subscribe || request.query) && !row->token.empty())
+   {
+      // A SIGN-IN CAN END WHILE ITS SOCKET IS OPEN (gofractally/psibase#2817):
+      // the account's keys change, the token is given up, or it expires.
+      // So the token the socket holds is looked at again each time the
+      // socket asks for something that is read as its account: a
+      // subscribe, whose filter carries the account, and a query. A
+      // request that carries a token has it looked at every time, and
+      // this is the same. (A message that brings a token itself has just
+      // had it looked at, above.) A token that is no longer a session
+      // closes the socket, as a refused token message without a query
+      // does, before anything else of this message is looked at: an
+      // unsubscribe in it is not done, and no filter is made. The query
+      // is not answered as nobody instead: the client believes it reads
+      // as the account, and could not tell that answer from the
+      // account's own.
+      //
+      // A message that only unsubscribes asks for nothing to be read as
+      // anybody. It gets no look, and is applied below.
+      if (!sessionOf(row->host, row->token).identified())
+      {
+         closeTokenNotTaken(socket);
+         return;
+      }
+   }
+   // A TOKEN THAT COMES ALONE AND MAKES THE SOCKET SOMEBODY ELSE DROPS
+   // WHAT THE SOCKET HAD (XEvents.hpp, 7). A filter reads as the account
+   // it was made under. A client that says a new token, or an empty one,
+   // and nothing else is one whose user changed: what it was sent as the
+   // last user ends here, whatever it asks next. A token that comes with
+   // anything else is the other road (one socket for every app of a
+   // page, each app's messages with that app's own token): with a query
+   // or a subscribe it says whom this message's own filters read as, with
+   // an unsubscribe the message removes what it names, and what the
+   // earlier messages asked for goes on. So ALONE is a message with a
+   // token and no other member, not an unsubscribe either. The node is
+   // told of the empty set below, as of every change.
+   if (request.token && !request.unsubscribe && !request.subscribe && !request.query &&
+       (row->user != wasUser || row->guest != wasGuest))
+      row->filters.clear();
    // On a node that answers only whom it can bill (the identity gate,
    // gofractally/psibase#2285) the socket is held to what a request would
    // be: nobody without a token is refused (false: the socket is closed),
@@ -195,14 +279,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       }
       // The block the answer is read at: this call sees one state, the
       // head's, and the query below reads the same.
-      BlockNum block = 0;
-      {
-         auto mode   = KvMode::read;
-         auto prefix = std::span<const char>();
-         auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
-         if (auto status = native.open<StatusTable>().get({}); status && status->head)
-            block = status->head->header.blockNum;
-      }
+      const BlockNum block = headBlock();
+
       HttpRequest http{
           .host   = q.service.str() + "." + to<XHttp>().rootHost(row->host),
           .method = q.method.value_or(q.body ? "POST" : "GET"),
@@ -225,8 +303,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
          result.body = std::move(reply->body);
       // Before the subscription below is made, so that the answer is on
       // the socket ahead of the events that follow it
-      to<XHttp>().send(socket, psio::to_pssz(EventSocketMessage{std::move(result)}),
-                       WebSocketFlags::binary);
+      answer(socket, std::move(result));
 
       std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
       row->filters.push_back({q.service, mask, row->user, q.sub, block + 1});
@@ -236,7 +313,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    {
       table.put(*row);
    }
-   // A message that only says who is asking changes nothing on the node
+   // A message that leaves the socket's filters as they were changes
+   // nothing on the node
    if (psio::to_pssz(row->filters) == before)
       return;
    // The node takes the whole set each time; it replaces the socket's

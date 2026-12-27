@@ -377,9 +377,11 @@ await step("a site folder, uploaded whole into `site`: one switch", async () => 
     await row("site").locator("button", { hasText: "site" }).click();
     await page.waitForSelector('[data-testid="site-banner"]', { timeout: T });
     const banner = await words('[data-testid="site-banner"]');
-    check(/This folder keeps the files of your website\./.test(banner) && /once it is published/.test(banner), banner);
-    const href = await page.getAttribute('[data-testid="open-site"]', "href");
-    check(href === `https://${A}.${root}/`, `Open site leads to ${href}`);
+    // Nothing is published yet: the banner says so, there is no link to an address that shows no pages, and
+    // Publish is offered. (The press of Publish is not walked here: the question it leads to is the Accounts app's.)
+    check(/This folder keeps the files of your website\./.test(banner) && new RegExp(`Nothing is published: ${A}\\.`).test(banner), banner);
+    check((await page.locator('[data-testid="open-site"]').count()) === 0, "a link to the address is drawn before anything is published");
+    check((await page.locator('[data-testid="publish-site"]').count()) === 1, "Publish is not offered");
     await page.setInputFiles('[data-testid="folder-input"]', `${work}/mysite`);
     await page.waitForSelector('[data-testid="upload-dialog"]', { timeout: T });
     const title = await words('[data-testid="upload-dialog"] h2');

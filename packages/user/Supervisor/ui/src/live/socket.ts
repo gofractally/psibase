@@ -14,9 +14,20 @@
 //     query without one. The node applies `token` before `query`, so no
 //     app's query can be read with another app's or user's token.
 //   - The token goes to the node and is not kept.
+//   - NO CONNECTION IS MADE WITH A TOKEN THE NODE REFUSED ON THIS SOCKET. The
+//     node closes a socket whose token it no longer takes with a code of its
+//     own (token-ended.ts). Made again with that token it would be closed
+//     the same way, round and round: so no timer is set after that close,
+//     `on.refused` is told once, and `open` connects nothing for as long as
+//     `admission` gives the token that was refused. (The admission token
+//     is remembered for this for as long as the socket is held; an app's
+//     token never is.) The close does not say WHICH token ended: the
+//     admission token, or one that came with a query. Either way the
+//     socket rests.
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { fullWaitMs, nodeIsFull } from "../node-full";
+import { tokenEnded } from "../token-ended";
 import {
     BLOCK_EVENT_BIT,
     type Codec,
@@ -54,6 +65,10 @@ export type LiveSocket = ReturnType<typeof createLiveSocket>;
  * `lost` or `full`, everything asked of the node on the socket is gone: it
  * connects again by itself, and what was queried is to be queried again
  * once `open`.
+ *
+ * But one: closed because the node no longer takes the token it said
+ * (token-ended.ts), it tells `lost` and then `on.refused`, once, and does
+ * NOT connect again by itself; see the rules above.
  */
 export const createLiveSocket = (
     codec: Codec,
@@ -62,6 +77,12 @@ export const createLiveSocket = (
     on: {
         state: (state: Connection) => void;
         message: (message: SocketMessage) => void;
+        /**
+         * The node closed the socket for its token; told after `lost`, once
+         * per such close. Nothing connects until `open` is asked while
+         * `admission` gives another token.
+         */
+        refused?: () => void;
     },
     /**
      * A token the node admits the socket with, and under which the block
@@ -77,6 +98,13 @@ export const createLiveSocket = (
     let ready = false;
     let failures = 0;
     let again: ReturnType<typeof setTimeout> | undefined;
+    /** The admission token this connection said ("": it asked as nobody); none: it said nothing yet. */
+    let said: string | undefined;
+    /** The admission token of the connection the node last closed for its token; none: no such close (or it had said none yet). */
+    let refusedToken: string | undefined;
+
+    /** What a connection made now would be admitted with. */
+    const admitted = () => admission() ?? "";
 
     const send = (to: WebSocket, request: SocketRequest) => {
         const packed = codec.pack(request);
@@ -88,14 +116,21 @@ export const createLiveSocket = (
      * The socket closed or cannot be understood. `full`: the node closed
      * it for having no place for it, which is no failure and is not
      * counted as one; it is tried again after the wait for that.
+     * `refused`: the node closed it for its token; NOTHING is tried again
+     * (the rules above).
      */
-    const lost = (which: WebSocket, full = false) => {
+    const lost = (which: WebSocket, full = false, refused = false) => {
         if (which !== socket) return;
         socket = undefined;
         ready = false;
         which.onopen = which.onmessage = which.onclose = which.onerror = null;
         which.close();
         on.state(full ? "full" : "lost");
+        if (refused) {
+            refusedToken = said;
+            on.refused?.();
+            return;
+        }
         if (wanted)
             again = setTimeout(
                 connect,
@@ -105,18 +140,22 @@ export const createLiveSocket = (
 
     const connect = () => {
         if (!wanted || socket) return;
+        // Not with the token the node refused on this socket.
+        if (refusedToken !== undefined && admitted() === refusedToken) return;
         const mine = new WebSocket(
             siblingUrl(null, "x-events", "/subscribe").replace(/^http/, "ws"),
         );
         mine.binaryType = "arraybuffer";
         socket = mine;
+        said = undefined;
         on.state("connecting");
         mine.onopen = () => {
             ready = true;
+            said = admitted();
             // The admission token and, with it, the block event, under
             // number 0. An app's query brings its own token (below).
             send(mine, {
-                token: admission() ?? "",
+                token: said,
                 subscribe: [
                     {
                         service: account(BLOCK_EVENT_SERVICE),
@@ -140,7 +179,8 @@ export const createLiveSocket = (
             failures = 0;
             on.message(message);
         };
-        mine.onclose = (event?: CloseEvent) => lost(mine, nodeIsFull(event));
+        mine.onclose = (event?: CloseEvent) =>
+            lost(mine, nodeIsFull(event), tokenEnded(event));
         mine.onerror = () => lost(mine);
     };
 

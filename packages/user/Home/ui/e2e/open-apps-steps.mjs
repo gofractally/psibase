@@ -8,6 +8,21 @@
 // DRAWN: the rows and cells that have a box, in the order they stand in, and which of them is drawn as the one in
 // front (its ground) and said to be (`aria-current`).
 //
+// WHAT IS UNDER AN OPEN PANEL (src/panel-stage.ts): with the panel open the Tab key goes through the bar and the panel
+// and never into the stage, a screen reader is given the panel and nothing of the stage, and when the panel is put
+// away (the Escape key; a press beside it) the stage takes keys and presses again.
+// WHAT A RUN OF THESE STEPS HOLDS OF THAT, AND WHAT IT DOES NOT:
+//   - on the dummy-hooks page it holds the rule itself (panel-stage.ts) and THAT page's call of it (launcher-mock.tsx
+//     `drawPanel`), and nothing of the call Home's page makes;
+//   - THE ONE CALL IN HOME'S PAGE (main.ts `drawPanels`) IS HELD ONLY BY open-apps.mjs ON A CHAIN whose Home is this
+//     page: until that run is green, nothing here says that Home's page does it;
+//   - the account's menu and the introduction's panel are drawn by the same loop of `drawPanels` and HAVE NO STEP OF
+//     THEIR OWN: these steps open the network's panel and no other;
+//   - what a screen reader is given is asked of the engine's own accessibility tree, which only Chromium's protocol
+//     hands out (`givenToAReader`): in another engine that check is not made, and the Tab key's is;
+//   - an iPhone has no step here. THE SIMULATOR'S LINE: with a panel open, the tree of the installed app, which is
+//     what a reader walks there, holds the panel's rows and no "Your apps" region.
+//
 // WHAT `t` IS (beside the page, the engine, `check`, `errors`, `names` and `picture`, as launcher-steps.mjs has them):
 //   state()        what the page holds of the open apps: { list, front, frames, titles, heights, greeted, slots }
 //                  (`frames`: the apps whose page is in the document)
@@ -124,6 +139,87 @@ const inFront = (t, app) => comes(async () => (await t.state()).front === app);
 const named = (t, apps) => apps.map((app) => t.names[app]);
 const says = (t, apps) => named(t, apps).join(", ");
 
+// ---------------------------------------------------------------------------------------------------------
+// WHAT IS UNDER AN OPEN PANEL: where the keys go, and what a screen reader is given.
+/**
+ * THE TAB KEY, A WHOLE ROUND: pressed two times more than the page has stops outside the stage (the bar's, the open
+ * panel's, and whatever else a page has beside them), so that every one of those is passed and the round begins
+ * again. After each press, where the keys are: "bar", "panel", "stage", "else" (in the page and in none of the
+ * three), "none" (in no control of the page: the browser's own, between the page's last stop and its first).
+ * THE KEY IS THE ONE THAT GOES TO EVERY CONTROL: Tab; in WebKit, Option with it (there Tab alone goes to fields only,
+ * and passes every button and link by).
+ */
+const tabRound = async (t) => {
+    const key = t.engine === "webkit" ? "Alt+Tab" : "Tab";
+    const outside = await t.page.evaluate(
+        () => [...document.querySelectorAll("a[href], button, input, select, textarea, [tabindex]")].filter((node) => !node.closest("#stage") && !node.closest("[inert]") && !node.disabled && node.tabIndex >= 0 && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden").length,
+    );
+    const stops = [];
+    for (let n = 0; n < outside + 2; n++) {
+        await t.page.keyboard.press(key);
+        stops.push(
+            await t.page.evaluate(() => {
+                const at = document.activeElement;
+                return !at || at === document.body || at === document.documentElement ? "none" : at.closest("#stage") ? "stage" : at.closest("#panel-net") ? "panel" : at.closest("#top") ? "bar" : "else";
+            }),
+        );
+    }
+    return stops;
+};
+/** A round as it is said: each place, and how many presses in a row the keys were there. */
+const round = (stops) =>
+    stops
+        .reduce((runs, at) => (runs.at(-1)?.at === at ? (runs.at(-1).times++, runs) : [...runs, { at, times: 1 }]), [])
+        .map((run) => `${run.at} ${run.times}`)
+        .join(", ");
+/**
+ * WHAT A SCREEN READER IS GIVEN: the engine's own accessibility tree, asked of the engine. Of the nodes it does not
+ * leave out, how many are the stage's (`stage`; `names`: what the first few of them are called) and how many the
+ * panel's (`panel`). Null: the engine has no way to be asked here (only Chromium's protocol hands its tree out).
+ */
+const givenToAReader = async (t) => {
+    if (t.engine !== "chromium") return null;
+    const cdp = await t.page.context().newCDPSession(t.page);
+    try {
+        const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+        /** Every node of the document that is `selector`'s or inside it. */
+        const within = async (selector) => {
+            const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector });
+            const { node } = await cdp.send("DOM.describeNode", { nodeId, depth: -1 });
+            const ids = new Set();
+            const take = (one) => {
+                ids.add(one.backendNodeId);
+                for (const kid of one.children ?? []) take(kid);
+            };
+            take(node);
+            return ids;
+        };
+        const stage = await within("#stage");
+        const panel = await within(PANEL);
+        const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+        const given = (ids) => nodes.filter((node) => !node.ignored && ids.has(node.backendDOMNodeId));
+        return { stage: given(stage).length, panel: given(panel).length, names: given(stage).map((node) => String(node.name?.value ?? "").trim()).filter(Boolean).slice(0, 3) };
+    } finally {
+        await cdp.detach().catch(() => {});
+    }
+};
+/** What a reader was given, as it is said. */
+const givenSaid = (given) => `${given.panel} of the panel's, ${given.stage} of the stage's${given.names.length ? `: ${given.names.join(", ")}` : ""}`;
+/**
+ * A PRESS BESIDE THE OPEN PANEL, where the stage's far corner is: what the pointer hits there (`on`: its id, or its
+ * tag), and whether the panel was put away by it (`away`).
+ */
+const pressBeside = async (t) => {
+    const size = t.page.viewportSize();
+    const [x, y] = [size.width - 6, size.height - 70];
+    const on = await t.page.evaluate(([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit ? hit.id || hit.tagName.toLowerCase() : "nothing";
+    }, [x, y]);
+    await t.page.mouse.click(x, y);
+    return { on, away: await until(t.page, () => !document.getElementById("panel-net").classList.contains("open")) };
+};
+
 /**
  * A WIDE WINDOW, with `start` open behind Home (three apps, the one most recently in front first): the list, the
  * marks, the closes; an app brought to the front; an app behind closed, the app in front closed, an app opened again;
@@ -145,6 +241,21 @@ export const wide = async (t, start) => {
     t.check(ink.drawn && Math.abs(ink.light - ground.light) > 0.25, `a close's × stands out from the panel (${ink.light.toFixed(2)} on ${ground.light.toFixed(2)})`);
     t.check(ground.light > 0.7 && lightOf(p.ink).light < 0.35, `in light the panel's ground is light and its words dark (${ground.light.toFixed(2)}, ${lightOf(p.ink).light.toFixed(2)})`);
 
+    // ---- what is under the open panel takes no key and is not read aloud ----
+    let stops = await tabRound(t);
+    t.check(!stops.includes("stage") && stops.includes("panel"), `with the panel open the Tab key goes through the bar and the panel and never into what is under them (${round(stops)})`);
+    let given = await givenToAReader(t);
+    if (given) t.check(given.panel > 0 && given.stage === 0, `with the panel open a screen reader is given the panel and nothing of what is under it (${givenSaid(given)})`);
+    // ---- put away by the Escape key, what was under it answers again ----
+    await t.page.keyboard.press("Escape");
+    const escaped = await until(t.page, () => !document.getElementById("panel-net").classList.contains("open"));
+    stops = await tabRound(t);
+    t.check(escaped && stops.includes("stage"), `the Escape key puts the panel away, and the Tab key goes into what was under it again (${round(stops)})`);
+    given = await givenToAReader(t);
+    if (given) t.check(given.stage > 0, `with the panel put away a screen reader is given what was under it again (${given.stage} of the stage's)`);
+    p = await openPanel(t);
+    if (!p) return;
+
     // ---- an app behind is brought to the front by its row ----
     await pressOn(t, rowOf(second), `${t.names[second]}'s row in the panel`);
     const front = (await until(t.page, () => !document.getElementById("panel-net").classList.contains("open"))) && (await t.state()).front === second;
@@ -158,6 +269,9 @@ export const wide = async (t, start) => {
     t.check(same(p.apps, order), `brought to the front, ${t.names[second]} is the first of the list: ${says(t, order)} (${p.names.join(", ")})`);
     t.check(same(p.marked, [second]) && same(p.current, [second]), `the app in front is the one that is marked, and Home is not (${p.marked.join(", ")}; ${p.current.join(", ")})`);
     await t.picture("panel-app-in-front");
+    // (The app's page is in the stage: a frame of Home's page, a stand-in of the dummy-hooks page.)
+    stops = await tabRound(t);
+    t.check(!stops.includes("stage") && stops.includes("panel"), `with ${t.names[second]} in front and the panel open, the Tab key never goes into ${t.names[second]}'s page (${round(stops)})`);
 
     // ---- an app behind is closed ----
     const before = await t.state();
@@ -180,11 +294,14 @@ export const wide = async (t, start) => {
     t.check((await t.homeShown()) && now.front === null && same(p.apps, [first]) && same(p.marked, ["home"]), `the app in front closed: the home screen is shown, and the panel lists ${says(t, [first])} (${now.front}; ${p.names.join(", ")})`);
     await t.picture("after-closing-the-app-in-front");
 
-    // ---- opened again ----
-    await putAway(t);
+    // ---- the panel put away by a press beside it, and the app opened again ----
+    const beside = await pressBeside(t);
+    t.check(beside.on === "scrim" && beside.away, `a press beside the open panel, on what lies over the page under it, puts the panel away (the press was on ${beside.on})`);
+    // (The walk goes on whatever that press did: by the bar's button where the panel is still there.)
+    if (!beside.away) await putAway(t);
     // (By its icon, on the screen it stands on: that screen's dot first, where another is in front.)
     if (await toScreenOf(t, second)) await pressOn(t, icon(second), `${t.names[second]}'s icon on the home screen`);
-    await inFront(t, second);
+    t.check(await inFront(t, second), `with the panel put away the home screen answers again: a press on ${t.names[second]}'s icon brings ${t.names[second]} to the front`);
     const again = await t.place(second);
     const anew = t.firstPlace(second);
     t.check((await t.state()).front === second && again === anew && moved !== anew, `opened again, ${t.names[second]} is loaded anew at its first page (it was closed at "${moved}": "${again}")`);
@@ -225,6 +342,8 @@ export const phone = async (t, start) => {
     const ground = lightOf(p.ground);
     t.check(ink.drawn && behind.drawn && Math.abs(ink.light - behind.light) > 0.25, `on a phone a close's × stands out from the round ground it is drawn on (${ink.light.toFixed(2)} on ${behind.light.toFixed(2)})`);
     t.check(ground.light < 0.3 && lightOf(p.ink).light > 0.65, `in dark the panel's ground is dark and its words light (${ground.light.toFixed(2)}, ${lightOf(p.ink).light.toFixed(2)})`);
+    const given = await givenToAReader(t);
+    if (given) t.check(given.panel > 0 && given.stage === 0, `on a phone, with the panel open, a screen reader is given the panel and nothing of what is under it (${givenSaid(given)})`);
 
     // ---- a close, of the app in the middle ----
     await pressOn(t, closeOf(second), `the close of ${t.names[second]}`);

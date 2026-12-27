@@ -391,6 +391,11 @@ pub struct TransactionContext {
     pub claim_given: Cell<u64>,
     pub claim_called: Cell<u64>,
     pub claim_pages: Cell<u64>,
+    /// In that run: each code it called, where the check first entered
+    /// it, as its id and the hash the id named there. What a node's own
+    /// pre-check of a claim remembers of a run that made a call, and what
+    /// its token is made over (`claim_memory`; claims-build.md, 4.5).
+    pub claim_called_codes: RefCell<Vec<crate::claim_memory::Called>>,
     /// The proofs of the transaction this context runs ([`ProofsOf`]).
     pub proofs: RefCell<ProofsOf>,
     /// Time this context spent making instances, and running their start
@@ -506,6 +511,7 @@ impl TransactionContext {
             claim_given: Cell::new(0),
             claim_called: Cell::new(0),
             claim_pages: Cell::new(0),
+            claim_called_codes: RefCell::new(Vec::new()),
             proofs: RefCell::new(ProofsOf::Unchecked),
             instantiate_time: Cell::new(Duration::ZERO),
             start_time: Cell::new(Duration::ZERO),
@@ -551,6 +557,7 @@ impl TransactionContext {
         self.claim_given.set(gas);
         self.claim_called.set(0);
         self.claim_pages.set(0);
+        self.claim_called_codes.borrow_mut().clear();
     }
 
     /// A NODE'S OWN PRE-CHECK OF A CLAIM IS COUNTED LIKE ANY RUN OF A
@@ -1419,6 +1426,7 @@ impl TransactionContext {
             claim_given: self.claim_given.take(),
             claim_called: self.claim_called.take(),
             claim_pages: self.claim_pages.take(),
+            claim_called_codes: self.claim_called_codes.take(),
         }
     }
 
@@ -1833,6 +1841,7 @@ struct VerifyCallOpen<'a> {
     claim_given: u64,
     claim_called: u64,
     claim_pages: u64,
+    claim_called_codes: Vec<crate::claim_memory::Called>,
 }
 
 impl Drop for VerifyCallOpen<'_> {
@@ -1869,6 +1878,7 @@ impl Drop for VerifyCallOpen<'_> {
         tc.claim_given.set(self.claim_given);
         tc.claim_called.set(self.claim_called);
         tc.claim_pages.set(self.claim_pages);
+        *tc.claim_called_codes.borrow_mut() = std::mem::take(&mut self.claim_called_codes);
         // What the call was told of aborts is forgotten with it. (The
         // bytes of the abort that ended it, if one did, are in
         // `abort_error` for the caller, which is told of it: `call_impl`.)

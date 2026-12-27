@@ -12,6 +12,14 @@ five vector files beside it:
                               (the tools' choice, no rule of the chain)
 
     claim_vectors.py OUTPUT_DIRECTORY
+    claim_vectors.py --check [DIRECTORY]
+
+The first writes the five files into OUTPUT_DIRECTORY. The second WRITES NOTHING: it makes the
+five in memory and compares each, byte for byte, with the file of that name in DIRECTORY
+(without one: the folder this script is in, where the committed files are), names every file
+that differs or is not there, and ends with status 1 where there is one. It is what holds
+this script to the files beside it: a change to the script that changes a file, or a file
+changed by hand (its line endings too), fails.
 
 It packs the few records it needs by itself (it imports neither node's library), so that the
 files are a third reading of the rules, not a copy of one implementation.
@@ -212,8 +220,11 @@ def smallest(limit, needed):
 
 
 def in_force(record, named):
-    """record: (limit, setup, previousLimit, previousSetup, changeBlock). A transaction that
-    names no block (named is None) is held to the current pair."""
+    """record: (limit, setup, previousLimit, previousSetup, changeBlock). The pair in force at
+    the block a transaction names. With no block named (named is None) the answer is the
+    current pair: what a node holds a service's question to. A sign-in names no block either
+    and is not held through this: the node that checks it goes by the pair of its own signing
+    head (doc/consensus/claims-build.md, 3.5)."""
     limit, setup, p_limit, p_setup, change = record
     if named is None or named >= change:
         return limit, setup
@@ -235,7 +246,7 @@ def changed(record, block, new_limit, new_setup):
 
 
 CLAIM_GAS_TABLE = 32
-# PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE (claims-build.md, 4.1, "The numbers"), as
+# PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS (claims-build.md, 4.1, "The numbers"), as
 # in the Rust library: the pair of a chain that never set one, which a chain changes by
 # writing table 32. The record of a chain with no row in table 32 is this pair as both pairs
 # and the change block 0.
@@ -765,13 +776,13 @@ def claim_gas_file():
                 "byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes "
                 "each) and changeBlock (4), least significant byte first: 36 bytes. A chain "
                 "with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE "
-                "PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON ONE MACHINE; the cases below "
+                "PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON TWO HOSTS; the cases below "
                 "that have no row before are made with it). `puts` is what a service's put is "
                 "held to, with `before` the row there "
                 "(null: none) and `block` the number of the block the put is in, in the order "
                 "form, key, the record. `changedBy` is what a put that CHANGES the pair is held "
-                "to besides, by the transaction that makes it (written, and not built in any "
-                "node): the transaction has a claim, and its own proofs are accepted under the "
+                "to besides, by the transaction that makes it (BUILT in the Rust node): the "
+                "transaction has a claim, and its own proofs are accepted under the "
                 "pair it writes, `written`, as they were under the pair in force, `inForce`. "
                 "For each of its claims `counted` is what the claim's run used but for what "
                 "hangs on the pair, `called` how many codes it called (each drew one setup) "
@@ -805,8 +816,11 @@ def claim_gas_file():
         "rule": ["e = pattern >> 13, m = pattern & 0x1fff; e == 0: value = m; "
                  "e > 0: value = (8192 + m) << (e - 1)",
                  "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
-                 "a transaction that names a block at or after changeBlock, or no block, is held "
-                 "to (limit, setup); one that names an earlier block to the previous pair",
+                 "a transaction that names a block at or after changeBlock is held to (limit, "
+                 "setup); one that names an earlier block to the previous pair; with no block "
+                 "named (`namedBlock` null) the answer is (limit, setup), which is what a node "
+                 "holds a service's question to; a sign-in names no block either and is not held "
+                 "by this rule: the node that checks it goes by the pair of its own signing head",
                  "the pair may change in a block only if the current and the previous pair are "
                  "equal (it never changed) or the last change is at least 1,048,576 blocks back",
                  "a transaction with no claim states the budget 0",
@@ -1527,21 +1541,58 @@ def code_window_file():
     }
 
 
+def files():
+    """The five files, each with its name: the text that is written, and that is compared."""
+    return [(name, json.dumps(make(), indent=1) + "\n")
+            for name, make in (("signed-transaction.json", signed_transaction_file),
+                               ("claim-gas.json", claim_gas_file),
+                               ("code-id.json", code_id_file),
+                               ("stored-code.json", stored_code_file),
+                               ("code-window.json", code_window_file))]
+
+
+def differing(directory):
+    """The names of the files in `directory` that are not what this script writes.
+
+    BYTES are compared, not text: a file read as text has its line endings made one, so a
+    copy with CR before each LF read as the same, and a byte that is no text ended the
+    check with a traceback and no name.
+    """
+    names = []
+    for name, text in files():
+        try:
+            with open(os.path.join(directory, name), "rb") as f:
+                same = f.read() == text.encode()
+        except OSError:
+            same = False
+        if not same:
+            names.append(name)
+    return names
+
+
 def main():
-    out_dir = sys.argv[1]
+    arguments = sys.argv[1:]
+    check = arguments[:1] == ["--check"]
+    if len(arguments) != 1 and not (check and len(arguments) == 2):
+        sys.exit("usage: claim_vectors.py OUTPUT_DIRECTORY | claim_vectors.py --check [DIRECTORY]")
     checked = check_named_block()
     assert value(0xFFFF) == TOP
     assert all(value(p) < value(p + 1) for p in range(0xFFFF)), "strictly increasing"
     assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
-    for name, make in (("signed-transaction.json", signed_transaction_file),
-                       ("claim-gas.json", claim_gas_file),
-                       ("code-id.json", code_id_file),
-                       ("stored-code.json", stored_code_file),
-                       ("code-window.json", code_window_file)):
-        with open(os.path.join(out_dir, name), "w") as f:
-            json.dump(make(), f, indent=1)
-            f.write("\n")
     sys.stderr.write("named-block checks against a walk of the record: %d\n" % checked)
+    if check:
+        beside = arguments[1] if len(arguments) == 2 else os.path.dirname(os.path.abspath(__file__))
+        names = differing(beside)
+        for name in names:
+            sys.stderr.write("%s is not what this script writes\n" % os.path.join(beside, name))
+        if names:
+            sys.exit(1)
+        sys.stderr.write("the five files in %s are what this script writes\n" % beside)
+        return
+    # (written as the bytes the check compares: no platform's line ending is put in)
+    for name, text in files():
+        with open(os.path.join(arguments[0], name), "wb") as f:
+            f.write(text.encode())
 
 
 if __name__ == "__main__":

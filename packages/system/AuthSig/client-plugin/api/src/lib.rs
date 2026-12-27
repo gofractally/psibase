@@ -4,7 +4,16 @@
 //! Its client side reads: an account's record as of the current block
 //! (state, the two keys, the recovery partner, the two waits, a change
 //! that is pending), and what a recovery partner is told about the
-//! accounts it stands for. Every read is of the chain; nothing is kept.
+//! accounts it stands for.
+//!
+//! TWO WAYS TO ASK (gofractally/psibase#2712).
+//! - `live(query)`: a LIVE QUERY (the module [`live`]), answered from what
+//!   the plugin holds of the signed-in account, and again whenever the
+//!   service's event says that something the query selects changed. This
+//!   is the way that stays.
+//! - `status`, `partner_of`, `waiting`: one read of the chain a call,
+//!   nothing kept. Each GOES WHEN THE TERMINAL VIEW READS THE LIVE QUERY;
+//!   until then they are as they were.
 //!
 //! WHO IS ANSWERED: auth-sig's own view (its page, its view in a terminal),
 //! and nobody else. Another app's plugin that asks is told so in words and
@@ -12,10 +21,25 @@
 //! read as the signed-in person, signed in to auth-sig, and a partner's two
 //! lists are answered by the chain to that person alone.
 //!
-//! It changes nothing yet. What only the account's owner key may sign is
-//! done where that key is (the sign-in page's "Account & keys"); what a
-//! recovery partner answers is still sent by the older plugin
-//! (`/plugin.wasm`, interface `partner`).
+//! WHAT A RECOVERY PARTNER ANSWERS IS SENT FROM HERE: `confirm`, `reject`,
+//! `end_pause`, `unfreeze`, `reject_recovery`. Each is ONE action of
+//! auth-sig, in a transaction of the signed-in account's own, about the
+//! account THE CALL names (and the set of new keys the call names): what
+//! the page shows the person is what is sent, and nothing is taken from
+//! what the plugin holds. They are for auth-sig's own view, as the reads
+//! are. The older plugin (`/plugin.wasm`, interface `partner`) took the
+//! same five from another app that the person had given its highest
+//! trust; here no other app is served: a host signs an action of an
+//! `auth-` service for that service's own page only
+//! (doc/src/specifications/app-architecture/client-plugins/signing.md,
+//! "Restricted services"), and the plugin says so before anything is
+//! sent. The older plugin goes on sending them for the web page until
+//! that page asks here.
+//!
+//! What only the account's owner key may sign is not sent from here: it is
+//! done where that key is (the sign-in page's "Account & keys").
+
+pub mod live;
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -84,16 +108,71 @@ pub struct Status {
     pub recovery_requests: Option<u32>,
 }
 
+/// What became of an action of the recovery partner's: it was applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Applied {
+    /// The id of the transaction that carried it, in hex, as the host says
+    /// it.
+    pub transaction: String,
+    /// The block it was applied in; 0: the node did not say. What a live
+    /// query says of the account is as of this block or a later one, once
+    /// it is answered again.
+    pub block: u32,
+}
+
 interface! {
     pub trait Api = "auth-sig" {
         fn login(user: String, service: String, chain: String);
         /// The record of `account`; of the signed-in account when it is empty.
+        /// One read of the chain. It goes when the terminal view reads the
+        /// live query (`status` there).
         fn status(account: String) -> Status;
         /// The accounts the signed-in account is the recovery partner of.
         /// The chain answers it to that account alone.
+        /// One read of the chain. It goes when the terminal view reads the
+        /// live query (`partnerOf` there).
         fn partner_of() -> Vec<String>;
         /// Those of them that wait on it: paused (with what is pending) or frozen (with how
         /// many sets of new keys wait). Answered to that account alone, as `partner_of`.
+        /// One read of the chain. It goes when the terminal view reads the
+        /// live query (`waiting` there).
         fn waiting() -> Vec<Status>;
+
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// request against this plugin's published schema; each item's
+        /// `answer` is the pql answer to it (read with the query's own
+        /// generated reader). The first comes when what the query selects
+        /// has been read; the next whenever it changed. Each item says the
+        /// block it is as of and whether changes made elsewhere arrive by
+        /// themselves (`followed`). For auth-sig's own view only.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+
+        // WHAT A RECOVERY PARTNER ANSWERS. Each of the five below is one
+        // action of auth-sig, sent as the signed-in account, about
+        // `account`: a name, or the text of an account's number as a
+        // list says it (`#...`). An empty `account` is nobody's and is
+        // refused; so is text that is no account. For auth-sig's own
+        // view only; refused with nobody signed in. The chain refuses
+        // who is not the account's recovery partner, and what the
+        // account's state does not allow, in its own words (the
+        // failure's kind is `chain`). Answered when the action was
+        // applied; the open live queries that show the account are then
+        // answered again, as of that block.
+
+        /// The change that is pending for `account` takes effect now, and
+        /// its pause ends (`confirm`).
+        fn confirm(account: String) -> Applied;
+        /// The change that is pending for `account` is dropped, and its
+        /// pause ends (`reject`).
+        fn reject(account: String) -> Applied;
+        /// The pause of `account`, for which no change is pending, ends
+        /// (`endPause`).
+        fn end_pause(account: String) -> Applied;
+        /// `account`, which is frozen, is let back in with the set of new
+        /// keys `request_id`: they become its keys (`unfreeze`).
+        fn unfreeze(account: String, request_id: u32) -> Applied;
+        /// The set of new keys `request_id` of `account` is dropped
+        /// (`rejectRecovery`).
+        fn reject_recovery(account: String, request_id: u32) -> Applied;
     }
 }

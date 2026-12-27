@@ -91,7 +91,6 @@ describe("your own files", () => {
         ]);
         expect(rows()).toEqual(["css", "index.html"]);
         expect(text()).toContain("This folder keeps the files of your website.");
-        expect(document.querySelector<HTMLAnchorElement>('[data-testid="open-site"]')!.href).toContain("//alice.");
         expect(text()).toContain("New folder");
         expect(text()).toContain("Upload files");
         expect(text()).toContain('Drop files or folders here to add them to "site"');
@@ -351,6 +350,227 @@ describe("the apps that keep files for you", () => {
     });
 });
 
+describe("the account's website: what its address shows, and Publish", () => {
+    /** The banner's state: "none", "same" or "differs". None: no banner. */
+    const state = () => document.querySelector<HTMLElement>('[data-testid="site-banner"]')?.dataset.state;
+    const publishButton = () => document.querySelector<HTMLButtonElement>('[data-testid="publish-site"]');
+    const said = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
+
+    it("publishes what is kept at one press of Publish, and then says what the address shows", async () => {
+        const plugin = alice();
+        await show(plugin, "/@alice/site/");
+        expect(state()).toBe("none");
+        expect(text()).toContain("Nothing is published: alice.");
+        expect(document.querySelector('[data-testid="open-site"]')).toBeNull();
+        expect(plugin.made("publish_site")).toEqual([]);
+        const kept = plugin.kept("alice");
+        await press(publishButton());
+        // One call, with the id the banner was drawn from.
+        expect(plugin.made("publish_site")).toEqual([{ folder: kept }]);
+        expect(plugin.published.get("alice")).toBe(kept);
+        // Read again because the plugin said the folder changed: what the address shows is read with the folder.
+        expect(state()).toBe("same");
+        expect(text()).toContain("Published: alice.");
+        expect(publishButton()).toBeNull();
+        expect(document.querySelector<HTMLAnchorElement>('[data-testid="open-site"]')!.href).toContain("//alice.");
+    });
+
+    it("says so when the files are others than the ones published, and publishes them at a press", async () => {
+        const plugin = alice().publishes("alice");
+        const before = plugin.kept("alice");
+        await show(plugin, "/@alice/site/");
+        expect(state()).toBe("same");
+        expect(publishButton()).toBeNull();
+        // A file is added to the site (here or on another device): the plugin reads the folder again and says so.
+        plugin.file("alice", "/site/new.html", 10);
+        await act(async () => plugin.filesChanged());
+        await settle();
+        expect(state()).toBe("differs");
+        expect(text()).toContain("Not published as it is now: alice.");
+        // The address still shows what was published before.
+        expect(plugin.published.get("alice")).toBe(before);
+        expect(plugin.kept("alice")).not.toBe(before);
+        await press(publishButton());
+        expect(plugin.made("publish_site")).toEqual([{ folder: plugin.kept("alice") }]);
+        expect(state()).toBe("same");
+    });
+
+    it("publishes the whole site from a folder inside it", async () => {
+        const plugin = alice();
+        await show(plugin, "/@alice/site/css/");
+        expect(rows()).toEqual(["main.css"]);
+        expect(state()).toBe("none");
+        await press(publishButton());
+        // The id of the folder at site, not of the folder that is open.
+        expect(plugin.made("publish_site")).toEqual([{ folder: plugin.kept("alice") }]);
+        expect(state()).toBe("same");
+    });
+
+    // THE ADDRESS SELECTS WHAT IS SHOWN, NEVER AN ACT: only the press of the button publishes.
+    it("publishes at nothing but a press: no address, query string or message does", async () => {
+        const addresses = [
+            "/@alice/site/?publish=1",
+            "/@alice/site/?action=publish_site&folder=x#publish",
+            "/@alice/site/#publish_site",
+            "/@alice/site/publish_site/",
+        ];
+        for (const [index, address] of addresses.entries()) {
+            const plugin = alice();
+            await show(plugin, address);
+            await act(async () => {
+                const message = new Event("message");
+                Object.defineProperty(message, "data", { value: { method: "publish_site", publish: true, folder: plugin.kept("alice") } });
+                window.dispatchEvent(message);
+                window.dispatchEvent(new Event("popstate"));
+                window.dispatchEvent(new Event("hashchange"));
+            });
+            await settle();
+            expect(plugin.made("publish_site")).toEqual([]);
+            expect(plugin.published.size).toBe(0);
+            if (index < addresses.length - 1) {
+                await act(async () => root.unmount());
+                document.body.innerHTML = "";
+            }
+        }
+        // (The last one is the page at `publish_site` inside the site, which is no folder: nothing to press there.)
+        expect(publishButton()).toBeNull();
+    });
+
+    it("cannot be pressed again while a publish is under way", async () => {
+        const plugin = alice();
+        let answer = () => {};
+        plugin.waits = new Promise<void>((done) => { answer = done; });
+        await show(plugin, "/@alice/site/");
+        // Two presses before the page has drawn again are one publish.
+        await act(async () => {
+            publishButton()!.click();
+            publishButton()!.click();
+        });
+        await settle();
+        expect(plugin.made("publish_site")).toHaveLength(1);
+        // The person is being asked: the call has not ended.
+        expect(publishButton()!.disabled).toBe(true);
+        expect(publishButton()!.textContent).toBe("Publishing…");
+        await press(publishButton());
+        expect(plugin.made("publish_site")).toHaveLength(1);
+        expect(state()).toBe("none");
+        await act(async () => answer());
+        await settle();
+        expect(state()).toBe("same");
+        expect(plugin.made("publish_site")).toHaveLength(1);
+    });
+
+    it("says the plugin's refusal in its own words, and reads the folder again for the next press", async () => {
+        const plugin = alice();
+        await show(plugin, "/@alice/site/");
+        const drawn = plugin.kept("alice");
+        // The files at site became others since the banner was drawn, and the page was not told.
+        plugin.file("alice", "/site/new.html", 10);
+        const reads = plugin.made("open_folder").length;
+        await press(publishButton());
+        expect(plugin.made("publish_site")).toEqual([{ folder: drawn }]);
+        expect(plugin.published.size).toBe(0);
+        expect(said("publish-refused")).toBe(
+            "The folder at /site of your files changed since it was shown here. Look at it again, then publish it.",
+        );
+        expect(state()).toBe("none");
+        // The folder was read again: the next press hands over what is kept now.
+        expect(plugin.made("open_folder")).toHaveLength(reads + 1);
+        expect(rows()).toEqual(["css", "index.html", "new.html"]);
+        await press(publishButton());
+        expect(plugin.made("publish_site")[1]).toEqual({ folder: plugin.kept("alice") });
+        expect(state()).toBe("same");
+        expect(said("publish-refused")).toBeNull();
+    });
+
+    it("says the person's no in the words of the app that asked, and publishes nothing", async () => {
+        const plugin = alice();
+        plugin.failing.set("publish_site", "declined: You did not allow ipfs to publish the pages of alice.");
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        expect(said("publish-refused")).toBe("You did not allow ipfs to publish the pages of alice.");
+        expect(plugin.published.size).toBe(0);
+        expect(state()).toBe("none");
+        // The button is there to be pressed again.
+        expect(publishButton()!.disabled).toBe(false);
+        expect(publishButton()!.textContent).toBe("Publish");
+    });
+
+    // At the page's own address every app is signed in by itself: where the Accounts app, whose plugin added the
+    // entry, is not signed in as the person in this browser, the host signs nothing (the Supervisor's
+    // `host/consent.ts`; its sentence as the plugin passes it on).
+    it("says in plain words that another app is not signed in as the person in this browser, and publishes nothing", async () => {
+        const plugin = alice();
+        plugin.failing.set(
+            "publish_site",
+            "not-signed-in: accounts, whose plugin allowed its action, is not entered as alice in this browser",
+        );
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        // One plain line: what is so, that nothing was sent, what to do. Neither the kind of failure nor the host's own words.
+        expect(said("publish-refused")).toBe(
+            "This browser is not signed in to accounts as alice, so nothing was sent. Sign in to accounts as alice, then try again.",
+        );
+        // No question of another app's, and no button to its page.
+        expect(said("publish-asked")).toBeNull();
+        expect(document.querySelector('[data-testid="publish-continue"]')).toBeNull();
+        expect(plugin.proceeded).toEqual([]);
+        // Nothing is published, and the banner says so as before.
+        expect(plugin.published.size).toBe(0);
+        expect(state()).toBe("none");
+        // The button is there to be pressed again.
+        expect(publishButton()!.disabled).toBe(false);
+        expect(publishButton()!.textContent).toBe("Publish");
+    });
+
+    it("shows another app's question with one button, which hands the library where to go and publishes nothing", async () => {
+        const plugin = alice();
+        plugin.failing.set("publish_site", "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?");
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        // The app's sentence alone: neither the kind nor the request's id.
+        expect(said("publish-asked")).toBe("Allow ipfs to publish the pages of alice?Continue");
+        expect(said("publish-refused")).toBeNull();
+        expect(plugin.proceeded).toEqual([]);
+        await press(document.querySelector('[data-testid="publish-continue"]'));
+        expect(plugin.proceeded).toEqual(["hop:accounts:Zq3_k-81AbCdEfGh"]);
+        // Going there is no publish: the person presses Publish when they are back.
+        expect(plugin.made("publish_site")).toHaveLength(1);
+        expect(plugin.published.size).toBe(0);
+    });
+
+    it("in the dock, where the question was closed without an answer, says so and how to be asked again", async () => {
+        const plugin = alice();
+        plugin.ownHost = false;
+        plugin.failing.set("publish_site", "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?");
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        expect(said("publish-asked")).toBe(
+            "Not published: the question “Allow ipfs to publish the pages of alice?” was not answered. Press Publish to be asked again.",
+        );
+        expect(document.querySelector('[data-testid="publish-continue"]')).toBeNull();
+        await press(publishButton());
+        expect(plugin.made("publish_site")).toHaveLength(2);
+        expect(state()).toBe("same");
+        expect(said("publish-asked")).toBeNull();
+    });
+
+    it("says what somebody else's address shows, with nothing to press", async () => {
+        const plugin = alice().publishes("bob");
+        await show(plugin, "/@bob/site/");
+        expect(state()).toBe("same");
+        expect(text()).toContain("Published: bob.");
+        expect(publishButton()).toBeNull();
+        plugin.file("bob", "/site/new.html", 10);
+        await act(async () => plugin.filesChanged());
+        await settle();
+        expect(state()).toBe("differs");
+        expect(text()).toContain("shows what was published before, not these files as they are now.");
+        expect(publishButton()).toBeNull();
+        expect(plugin.made("publish_site")).toEqual([]);
+    });
+});
+
 describe("somebody else's files", () => {
     it("is the same page with everything that changes files left out", async () => {
         const plugin = alice();
@@ -358,6 +578,7 @@ describe("somebody else's files", () => {
         expect(rows()).toEqual(["img", "index.html"]);
         expect(text()).toContain("bob's files");
         expect(text()).toContain("This folder keeps the files of bob's website.");
+        expect(document.querySelector('[data-testid="publish-site"]')).toBeNull();
         expect(document.querySelector('[data-testid="new-folder"]')).toBeNull();
         expect(document.querySelector('[data-testid="upload-files"]')).toBeNull();
         expect(text()).not.toContain("Drop files or folders here");

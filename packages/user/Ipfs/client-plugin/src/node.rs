@@ -297,6 +297,51 @@ pub async fn ids(places: &[(String, String)]) -> Result<Vec<Option<Cid>>> {
         .collect()
 }
 
+/// An account's website, as the store has it: two content ids in the
+/// form the pql door gives them, each empty where there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Site {
+    /// The folder KEPT at `/site` of the account's files.
+    pub kept: String,
+    /// The folder the account's own address SHOWS: the one its code entry
+    /// names, where the store holds that folder as published.
+    pub shown: String,
+}
+
+/// The text of [`site`]'s question: both fields are the pql door's
+/// (`query-service/src/apps.rs`, where a test holds this text to the
+/// door's schema).
+pub fn site_question(account: &str) -> String {
+    format!(
+        "query {{ ids(places: [{{account: {account}, path: \"/site\"}}]) siteShown(account: {account}) }}",
+        account = quoted(account)
+    )
+}
+
+/// What `account`'s website is kept as and shown as, in ONE question (as
+/// of `at_least` or later, if given). What is shown is read from no path.
+/// An answer that is not the two ids (each a content id, or nothing) is a
+/// fault of the whole answer.
+pub async fn site(account: &str, at_least: Option<u32>) -> Result<Site> {
+    let (data, _) = ask(site_question(account), at_least).await?;
+    let id = |answer: Option<&Value>| match answer {
+        Some(Value::Null) => Some(String::new()),
+        Some(Value::String(id)) if Cid::parse(id).is_some() => Some(id.clone()),
+        _ => None,
+    };
+    let kept = data
+        .get("ids")
+        .and_then(Value::as_array)
+        .filter(|answers| answers.len() == 1)
+        .and_then(|answers| id(answers.first()));
+    match (kept, id(data.get("siteShown"))) {
+        (Some(kept), Some(shown)) => Ok(Site { kept, shown }),
+        _ => Err(Error::new(
+            "the file store's answer does not match the question",
+        )),
+    }
+}
+
 pub struct Price {
     pub billed: bool,
     pub cost: String,

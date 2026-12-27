@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 const HOME: AccountNumber = account!("home");
 const SHOP: AccountNumber = account!("shop");
 
-fn pql(chain: &Chain, query: &str) -> Value {
+/// Asks the store's pql door as a client does (the schema, then the
+/// compiled question): the answer as JSON, a refusal under `errors`.
+pub(super) fn pql(chain: &Chain, query: &str) -> Value {
     let handlers = psibase::schema_handlers();
     let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
         let (method, target, content_type, body) = match post {

@@ -87,6 +87,7 @@ import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnS
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
+import { stageUnderPanel } from "./panel-stage";
 import { seeded, withoutStars } from "./starred";
 import { submitAsked } from "./submit-asked";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -3507,13 +3508,17 @@ const fillPanel = (which: (typeof PANELS)[number]) => {
 /** NOT DRAWN AGAIN UNDER A PRESS THAT IS ON ITS WAY inside the panel: once the press is over (press-hold.ts). */
 const panelHolds = Object.fromEntries(PANELS.map((which) => [which, pressHold($(`panel-${which}`), window, () => fillPanel(which))])) as Record<(typeof PANELS)[number], PressHold>;
 const drawPanels = () => {
+    let anyOpen = false;
     for (const which of PANELS) {
         const section = $(`panel-${which}`);
         const open = panel === which && !!who;
+        if (open) anyOpen = true;
         section.classList.toggle("open", open);
         section.toggleAttribute("inert", !open);
         if (open) panelHolds[which].draw();
     }
+    // (Under an open panel, whichever of the three, the stage takes no key and is not read aloud: panel-stage.ts.)
+    stageUnderPanel($("stage"), anyOpen);
     // (Settings shows the same rows: drawn again whenever the panels are.)
     if (settingsPage.up) settingsUi.draw();
 };

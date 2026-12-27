@@ -51,6 +51,21 @@ Both marks turn a pass into a failure. So when the twin lands, the test goes red
 its mark is taken out, and no mark outlives its reason. Each marked test is named in the
 table above.
 
+A Rust test has neither of those marks. One that waits has the attribute
+`#[should_panic(expected = "...")]`, with the issue's number in the comment above it. It
+means: the test waits for the C++ side (a declaration, or a file that side writes) or for
+a stored capture to be taken again. `expected` is a part of the failure's own words that
+names that cause, so a failure in other words is red, and a pass is red: the mark is
+taken out then. Marked so:
+
+- `rust/node/psinode/tests/delta_join.rs`: `the_fallback_case_both_nodes_run`;
+- `rust/node/psinode-difftest/tests/chain.rs`: `native_rows_decode_as_their_tables`;
+- `rust/node/psinode-native/tests/fixture_state.rs`:
+  `captured_state_reads_back_and_hashes_to_the_signed_checksum`;
+- `rust/node/psinode-prover/tests/node_signatures.rs`: `blocks_signed_with_every_kind_of_key`;
+- `rust/psibase/tests/psio_twins.rs`: `rust_and_cpp_declare_the_same_services` and
+  `rust_views_name_parameters_as_the_implementation_does`.
+
 A commit that changes a consensus path on one side only says so on a line of its message,
 `Consensus-twin: none, <why>`, as `tools/check-consensus-twins.py` asks; "the twin
 follows" with the issue's number is a reason.

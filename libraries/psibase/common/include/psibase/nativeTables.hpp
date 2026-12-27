@@ -201,7 +201,9 @@ namespace psibase
       // of a block, which no setting may be able to stop.
       static constexpr uint32_t servicesPerTransactionCeiling = 64;
       static constexpr uint32_t defaultServicesPerTransaction = 32;
-      // The same transaction opens 11 services; plus 5 to spare.
+      // The same transaction calls 10 names with billing on; plus 6 to
+      // spare (doc/consensus/service-count.md, "The floor, and objective
+      // callbacks").
       static constexpr uint32_t servicesPerTransactionFloor = 16;
       std::optional<uint32_t>   maxServicesPerTransaction;
       uint32_t                  servicesLimit() const

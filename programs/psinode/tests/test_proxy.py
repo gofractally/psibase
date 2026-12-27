@@ -11,7 +11,8 @@ import tempfile
 import time
 import unittest
 import urllib3
-from services import Transact
+from psinode import PrivateKey
+from services import AuthSig, Transact
 
 NAVIGATE = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Sec-Fetch-Mode': 'navigate'}
@@ -193,6 +194,72 @@ class TestProxy(unittest.TestCase):
         with a.post('/logout', 'transact') as reply:
             reply.raise_for_status()
         self.assertEqual(whoami(as_cookie(second)), 'alice')
+
+    @testutil.psinode_test
+    def test_sign_in_ends_when_the_accounts_keys_change(self, cluster):
+        # A sign-in's token is good for 30 days, and is a session only while
+        # the account's keys are the ones it was given under
+        # (gofractally/psibase#2817). alice signs in and keeps the token; her
+        # owner key replaces her active key. The kept token is nobody from
+        # then on: a read anybody may make is answered as it is with no token,
+        # and a read that only alice is answered is refused as it is for
+        # nobody. Before this rule the kept token went on being alice.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
+
+        def whoami(api, service='explorer'):
+            with api.get('/common/whoami', service) as reply:
+                reply.raise_for_status()
+                return reply.json()['account']
+        def as_bearer(token):
+            api = a.new_api()
+            api.session.headers['Authorization'] = 'Bearer ' + token
+            return api
+        def as_cookie(token):
+            api = a.new_api()
+            api.session.headers['Cookie'] = '__Host-SESSION=' + token
+            return api
+        # What the token service answers to alice alone: her own balance's row
+        query = '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { trustee } }'
+        def own(api):
+            with api.post('/graphql', SERVICE, headers={'Content-Type': 'application/graphql'}, data=query) as reply:
+                return reply.status_code, reply.json()
+        def refused(answer):
+            status, body = answer
+            return 'errors' in body and 'permission denied' in body['errors'][0]['message']
+
+        # One key, the owner key and the active key of alice's account
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        kept = Transact(a).login('alice', keys=[first])
+        bob = Transact(a).login('bob')
+        self.assertEqual(whoami(as_bearer(kept)), 'alice')
+        self.assertEqual(whoami(as_cookie(kept)), 'alice')
+        self.assertEqual(own(as_bearer(kept))[1]['data']['address']['trustee'], 'alice')
+        nobody = own(a.new_api())
+        self.assertTrue(refused(nobody), nobody)
+
+        # The owner key gives the account another active key
+        second = PrivateKey()
+        a.push_action('alice', 'auth-sig', 'setActive',
+                      {'active': {'key': second.spki_der(), 'seq': 0, 'verifier': None}}, keys=[first])
+        a.wait(new_block())
+
+        # The kept token: nobody, by the header and by the cookie, and not an error
+        self.assertIsNone(whoami(as_bearer(kept)))
+        self.assertIsNone(whoami(as_cookie(kept)))
+        # ... and what only alice is answered is refused as it is for nobody
+        ended = own(as_bearer(kept))
+        self.assertTrue(refused(ended), ended)
+        self.assertEqual(ended[0], nobody[0])
+        # Another account's sign-in is not touched
+        self.assertEqual(whoami(as_bearer(bob)), 'bob')
+        # A sign-in under the new key is alice
+        again = Transact(a).login('alice', keys=[second])
+        self.assertEqual(whoami(as_bearer(again)), 'alice')
+        self.assertEqual(own(as_bearer(again))[1]['data']['address']['trustee'], 'alice')
 
     @testutil.psinode_test
     def test_proxied_request_is_from_nobody(self, cluster):

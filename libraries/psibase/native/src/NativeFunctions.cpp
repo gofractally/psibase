@@ -12,6 +12,7 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/WebSocket.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
@@ -2612,6 +2613,15 @@ namespace psibase
       check(code.flags & ExecutionContext::isLocal, Cause::refused,
             "Service is not allowed to write to socket");
       check(dbMode.sockets, Cause::refused, "Sockets disabled during speculative execution");
+      // The payload of a WebSocket's close frame (psibase/WebSocket.hpp,
+      // WebSocketFlags::close): its form is checked here, at the call,
+      // before the socket is looked at, before a send is held for its
+      // block (Sockets::holdForBlock) and before anything is queued. The
+      // caller is told whatever the socket is: a refusal that came only
+      // when a held send is let go reaches no service.
+      if (flags == WebSocketFlags::close)
+         if (const auto words = closePayloadRefusal(msg); !words.empty())
+            fail(Cause::argument, words);
       // The reply to an HTTP request says which block it was read at: the
       // head of this run, which is not the run that accepted the request
       // if the reply was deferred (gofractally/psibase#2357).

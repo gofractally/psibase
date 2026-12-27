@@ -1,0 +1,47 @@
+{
+ "about": "gofractally/psibase#2712: the five actions a recovery partner sends auth-sig about an account it stands for, as a transaction carries them: the action's name and its packed arguments. Who builds one of them is held to these bytes, not to its own reading of the service's declaration.",
+ "rule": [
+  "`method` is the action's name in the service; `account` is the account the action is about, as it is spelled; `requestId` is the id of the set of new keys, in the two actions that name one",
+  "`data` is the action's packed arguments, in hex, as the service's own declaration packs them; an action with that name and those bytes was applied by the running service in the test that wrote them",
+  "`data` is written by the service's own test (packages/system/AuthSig/test/src/AuthSig-events-test.cpp, run with PSIO_WRITE_FIXTURES=1), and by nothing else; a case without it has not been run yet",
+  "both builds of the service take these bytes: the Rust node's test applies an action with them to the Rust build (rust/node/psinode-native/tests/system_services.rs)",
+  "who sends the action is no part of it: the sender is the transaction's, and the service refuses a sender that is not the account's recovery partner"
+ ],
+ "cases": [
+  {
+   "name": "the change that is pending takes effect now",
+   "method": "confirm",
+   "account": "keyholder",
+   "requestId": null,
+   "data": "0800001815f409cf65"
+  },
+  {
+   "name": "the change that is pending is dropped",
+   "method": "reject",
+   "account": "keyholder",
+   "requestId": null,
+   "data": "0800001815f409cf65"
+  },
+  {
+   "name": "a pause with no change pending is ended",
+   "method": "endPause",
+   "account": "keyholder",
+   "requestId": null,
+   "data": "0800001815f409cf65"
+  },
+  {
+   "name": "a set of new keys is dropped",
+   "method": "rejectRecovery",
+   "account": "keyholder",
+   "requestId": 1,
+   "data": "0c00001815f409cf6501000000"
+  },
+  {
+   "name": "a frozen account is let back in with a set of new keys",
+   "method": "unfreeze",
+   "account": "keyholder",
+   "requestId": 2,
+   "data": "0c00001815f409cf6502000000"
+  }
+ ]
+}

@@ -73,9 +73,12 @@ Never the folder the store followed last, and never the folder at a path.
   files upload --to site` (`psibase::publish_actions`). An upload to a
   path below it (`--to site/img`) changes the folder kept at `/site` and
   publishes nothing: the tool says so in one line, with the command that
-  publishes. NOT YET: the Files
-  app's own page and its client plugin, which keep a folder at `/site`
-  and publish nothing until gofractally/psibase#3385 is built.
+  publishes. The Files app's own page: its banner's button Publish, which
+  is the client plugin's `publish_site` (one transaction: the Accounts
+  app's plugin adds `setEntry` once the person allowed it, then
+  `followEntry`; the folder is the one kept at `/site`, which the page's
+  uploads put there before and apart). The plugin's `publish` and the
+  page's uploads keep a folder at a path and publish nothing.
 - **Not covered: pages kept by `sites`.** A package without `site-store =
   "files"` keeps its pages as rows of the `sites` service (`data/<account>/`).
   Such an account has no entry, and no block header commits to its pages

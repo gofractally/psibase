@@ -50,8 +50,11 @@
 //! for a key holder with no sign-in is nobody. A node that makes its
 //! visitors sign in answers nobody 401 at `auth-sig`; the reading is then
 //! asked once more as a guest (`get_stored_keys` of this library: one
-//! guest login for a reading, with a key made for it and dropped, and a
-//! token that is the reading's alone). Such a node answers a guest this
+//! guest login for a reading, with a key made for it and dropped). The
+//! guest's token goes with the readings of these records and with
+//! nothing else, and the process holds it for the readings that begin
+//! within a minute of that guest login: in its memory alone, for the
+//! node that gave it, and no longer. Such a node answers a guest this
 //! reading, so the record decides there as anywhere. A guest that is
 //! refused too stops the signing: a key whose record could not be read
 //! takes no id from the node's list.
