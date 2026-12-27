@@ -1748,6 +1748,57 @@ fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(
     Ok(())
 }
 
+/// S23. THE TESTER'S HELPER CHANGES THE SET AS THE PRODUCERS DO.
+/// `Chain::set_producers` is what a test of another service calls to get
+/// the producers it needs: the names that are no candidates register,
+/// the first producer in force proposes the set, the others vote until
+/// it is decided, and blocks are finished until it is in force. Held
+/// here on three sets in a row: one producer deciding alone, three
+/// deciding under BFT (all three are needed), and two under CFT.
+///
+/// Fault it catches (in the helper): the others do not vote. A set that
+/// one producer cannot decide alone is then never in force.
+#[psibase::test_case(packages("Producers"))]
+fn the_testers_helper_sets_the_producers(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    chain.new_account(B)?;
+    chain.new_account(C)?;
+    // (the chain's first block leaves its own set waiting: the helper
+    // lets it take over)
+    chain.set_producers(&[A, B, C], true)?;
+    let now = status(&chain).consensus;
+    assert_eq!(names(&now.current), vec![A, B, C]);
+    assert!(is_bft(&now.current));
+    assert_eq!(now.next, None);
+    // The two that came in registered, with no key.
+    for account in [B, C] {
+        let row = candidate_row(&chain, account).expect("a registration");
+        assert_eq!((row.claim, row.proven), (Claim::default(), false));
+    }
+    assert_eq!(candidate_row(&chain, A), None);
+
+    // Three of three are needed under BFT: A proposes, B and C vote.
+    chain.set_producers(&[C, B], false)?;
+    let now = status(&chain).consensus;
+    assert_eq!(names(&now.current), vec![C, B]);
+    assert!(!is_bft(&now.current));
+    assert_eq!(now.next, None);
+
+    // Two of two under CFT, and the first producer in force is C now.
+    chain.set_producers(&[B], false)?;
+    assert_eq!(in_force(&chain), vec![B]);
+    assert_eq!(pending(&chain), None);
+
+    // A set that cannot be decided is the service's refusal, and the
+    // helper's error.
+    let refused = chain.set_producers(&[], false).unwrap_err();
+    assert!(
+        refused.to_string().contains("at least one producer"),
+        "{refused}"
+    );
+    assert_eq!(in_force(&chain), vec![B]);
+    Ok(())
+}
+
 /// S20. THE CHAIN'S FIRST BLOCK STILL SETS THE PRODUCERS. A tester chain
 /// is booted by `create_boot_transactions`, whose first block ends with
 /// `setProducers` sent by the service's own account: the producer it
