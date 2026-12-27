@@ -693,19 +693,30 @@ budget does not depend on a machine's speed. A run of a checker counts:
   | Operator | Weight |
   |---|---|
   | `else`, `end` (they mark where a block, a loop, an `if` or a function ends) | 0 |
-  | a load of any width and kind: of an integer, a float or a vector, atomic or not | 4 |
+  | a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
+  | a store of any width and kind, the same | 16 |
   | an integer `div` or `rem`, of 32 or 64 bits, signed or not | 4 |
   | an integer `popcnt`, of 32 or 64 bits (the vector operator `i8x16.popcnt` is 1) | 4 |
-  | `call_indirect` (and `return_call_indirect`) | 4 |
-  | `table.init` | 2 |
+  | `call` (and `return_call`) | 64 |
+  | `call_indirect` (and `return_call_indirect`, `call_ref`, `return_call_ref`) | 64 |
+  | `if`, whichever arm runs | 8 |
+  | `br_if`, taken or not | 4 |
+  | `br_table`, wherever it goes | 8 |
+  | `memory.copy` | 32 |
+  | `memory.init` | 8 |
+  | `table.copy` | 4 |
+  | `table.init` | 4 |
   | `elem.drop` | 8 |
   | `table.grow` | 16 |
   | `memory.grow` | 32 |
   | `memory.fill` | 128 |
 
-  `nop`, `drop`, `block`, `loop`, `return` and `unreachable` are operators like any other,
-  at 1; `if` is one whichever arm runs, a branch is one whether or not it is taken, `loop`
-  is one each time it is entered from above and not each turn;
+  `nop`, `drop`, `block`, `loop`, `return`, `unreachable` and `br` are operators like any
+  other, at 1; `loop` is one each time it is entered from above and not each turn. A
+  weight is not what its operator usually costs a node: it is set so that no code found
+  takes more than a nanosecond for a counted unit on either of two reference hosts, and
+  so follows the costliest use of the operator (`claims-build.md`, 4.1, "The weights",
+  which has the measurements and says what the bound rests on);
 - 1 more for each function of its module that begins to run, whether the module called it
   (`call`, `call_indirect`) or the node entered it;
 - 1 more for each byte of a `memory.fill`, `memory.copy` or `memory.init`;
@@ -719,7 +730,7 @@ programs link counts, under a cost table the node sets; it is written here so th
 engine could count the same. THE TABLE ABOVE IS THE RULE, and
 `vectors/claim-gas-costs.json` is the same table entry by entry, for every operator the
 engine knows by its name there: where a reader finds the two apart, that is a fault to
-report, not a choice. (`vectors/claim-gas-unit.json`: 37 small modules, each with its
+report, not a choice. (`vectors/claim-gas-unit.json`: 40 small modules, each with its
 count and how to make it by hand, four that show where the engine looks at the gas left,
 and three that never end.)
 
@@ -757,8 +768,9 @@ may hold can tell the engine's float profiles apart (section 6). A shared memory
 word here: it is in no code at all, a claim's or another's, and nor is a global or a
 memory that a module imports; admission refuses them wherever code is stored or loaded.
 The table is of every operator the engine knows, so it has entries that no counted run
-reaches: the loads of floats, of vectors and the atomic loads at 4, like `i8x16.popcnt`
-at 1, are there for the table to be whole.
+reaches: the loads and the stores of floats and of vectors and the atomic ones at 16,
+the tail calls and the calls through a reference at 64 (code named by its id has neither),
+like `i8x16.popcnt` at 1, are there for the table to be whole.
 
 Of this chain's own checkers, the four whose modules are stored with the node's tests
 (`VerifyK1`, `VerifyR1`, `VerifyBls`, `VerifyP384`) are run under the rule by those
@@ -1018,7 +1030,7 @@ ever carries. Checks of producers' signatures are not metered.
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
-| `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 37 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
+| `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/claim-code.json` | what code named by its id may hold: 50 modules by their bytes, each accepted or refused with the words. Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |

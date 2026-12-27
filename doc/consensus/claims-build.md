@@ -3048,13 +3048,21 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 
 | What runs | Units |
 |---|---|
-| any operator but those below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
+| any operator but those below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `br`; `loop` is one each time it is entered from above, not each turn) | 1 |
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
-| a load of any width and kind: of an integer, a float or a vector, atomic or not | 4 |
+| a load of any width and kind: of an integer, a float or a vector, atomic or not | 16 |
+| a store of any width and kind, the same | 16 |
 | an integer `div` or `rem` (32 or 64 bits, signed or not) | 4 |
 | an integer `popcnt` (32 or 64 bits; the vector operator `i8x16.popcnt` is 1) | 4 |
-| `call_indirect` (and `return_call_indirect`) | 4 |
-| `table.init` | 2 |
+| `call` (and `return_call`) | 64 |
+| `call_indirect` (and `return_call_indirect`, `call_ref`, `return_call_ref`) | 64 |
+| `if`, whichever arm runs | 8 |
+| `br_if`, taken or not | 4 |
+| `br_table`, wherever it goes | 8 |
+| `memory.copy` | 32 |
+| `memory.init` | 8 |
+| `table.copy` | 4 |
+| `table.init` | 4 |
 | `elem.drop` | 8 |
 | `table.grow` | 16 |
 | `memory.grow` | 32 |
@@ -3065,16 +3073,75 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 | `memory.grow`, `table.grow` | nothing more: the operator's own weight, whatever is asked and whatever is granted |
 
 THE WEIGHTS (BUILT: `claim_weights` beside the cost table; `claim-gas-costs.json` lists
-every entry, and the unit vectors hold a case of each weighted class). An operator
-weighs more than 1 where a row of the measuring test showed that at 1 a unit of it buys
-more than a nanosecond of a reference host under the default limits for proofs; its
-weight is the smallest power of two that brings its rows to at most that on both hosts
-(the rows: `measure_what_a_counted_unit_buys` of the engine crate's tests). AN ENTRY OF THE ENGINE'S
-TABLE IS ONE BYTE: no operator can weigh more than 255, and the largest weight is 128.
-The entries for a size (a byte, an element, a page) are one byte each as well.
+every entry, and the unit vectors hold a case of each weighted class). WHAT A UNIT IS
+WORTH: no code we could write takes more than a nanosecond for it on either reference
+host, under the default limits for proofs. An operator weighs more than 1 where a row of
+the measuring test showed that at 1 a unit of it buys more than that; its weight is the
+smallest power of two that brings its rows to at most a nanosecond a unit on both hosts
+(the rows: `measure_what_a_counted_unit_buys` of the engine crate's tests, whose header
+names the two hosts by kind: a laptop of the arm64 kind whose pages are 16 KiB, and an
+x86-64 server whose pages are 4 KiB). AN ENTRY OF THE ENGINE'S TABLE IS ONE BYTE: no
+operator can weigh more than 255, and the largest weight is 128. The entries for a size
+(a byte, an element, a page) are one byte each as well.
 
-So a call to a function of the module costs 2 before the function's own operators: 1 for
-`call`, 1 for the function. An operator that is not executed counts nothing. The count
+EVERY WEIGHT IS CONSENSUS: a node that gives the engine another number for one operator
+counts another total for the same run, and accepts a transaction the others refuse.
+
+THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. The count is not there to say what
+a checker usually takes. With weights `w` and worst times `t`, what a budget of `B`
+units bounds is `B` times the largest `t / w`. Weights that follow the worst row make
+that factor a nanosecond; any flatter table makes it the largest `t` there is (a call
+through a table, 57 ns), and so lets a hostile checker run that much longer against the
+count of the same honest one. So the counts of the honest checkers rising several times
+is no loss: a budget is set from their new counts, and what shrinks is the room a
+hostile checker has over an honest one.
+
+The row that sets each weight, at the highest of the runs that count (what a round of the
+row took and so one operator of it; what a unit of the row then takes at the weight,
+with the plain operators of the row counted in). A run counts for a host only while the
+host does nothing else, which the test's plain rows show.
+
+| Operator | Weight | The row | Host | ns a round | ns an operator | ns a unit |
+|---|---|---|---|---|---|---|
+| a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 986.7 | 15.4 | 0.957 |
+| a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.830 |
+| `call` | 64 | a chain of 19,999 functions, each a call of another in no order | x86-64 | 1,002,489 | 50.1 | 0.771 |
+| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 471,310 | 57.5 | 0.872 |
+| `if` | 8 | 100,000 `if`, each over 2 stores of an `else` that never runs | x86-64 | 615,624 | 6.2 | 0.684 |
+| `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.911 |
+| `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 316,859 | 10.6 | 0.959 |
+| `memory.copy` | 32 | 128 copies of 2 bytes from across the end of a 16 KiB page to across another | arm64 | 3,259.1 | 25.5 | 0.687 |
+| `memory.init` | 8 | 128 of 2 bytes to across the end of a 4 KiB page | x86-64 | 1,236.9 | 9.7 | 0.741 |
+| `table.copy` | 4 | 128 of one element, from one place in every 512 of the table to another | x86-64 | 800.3 | 6.3 | 0.778 |
+| `table.init` | 4 | 128 of one element, to one place in every 512 of the table | x86-64 | 876.7 | 6.8 | 0.852 |
+
+(`div` and `rem` 4, `popcnt` 4, `elem.drop` 8, `table.grow` 16, `memory.grow` 32 and
+`memory.fill` 128 stand as they were, by their rows.) Two things to read the table with:
+
+- THE BOUND IS FOR THE TWO HOSTS MEASURED, BY THESE ROWS, AND IT IS MEASURED AND NOT
+  PROVEN. The two highest rows stand at 0.957 and 0.959 of a nanosecond a unit: another
+  machine of the same kinds may pass 1. The rows are the code thought of, and no proof
+  over all code. Where a weight sat near a step, the highest of the runs stands: the
+  chain of calls measured 949,805 to 1,002,489 ns a round over nine runs on the x86-64
+  server (47.5 to 50.1 ns a function), and the 50.1 is what the 64 is held to; the
+  `memory.init` row gave about 997 ns in six of its runs and 1,154 and 1,237 in two,
+  and is 8 by the two. THE ARM64 HOST: six runs, and the `br_table` rows not yet run
+  there while it did nothing else. A row found later that passes 1 is a failure of
+  that test and an issue: the table is frozen for this set of rows.
+- `if` AT 8 AND `br_if` AT 4 ARE WHAT A JUMP COSTS THAT THE PROCESSOR COULD NOT FORESEE
+  (5 to 6 ns on the x86-64 server), and honest code pays it on every jump, foreseen
+  or not. The same holds of a load, which is 16 for one across the end of a page while
+  an honest checker's are from memory at hand, and of a call. That is the price of a
+  bound: an honest checker's count is several times what its time is.
+
+NO CODE A CLAIM NAMES HAS A TAIL CALL OR A CALL THROUGH A REFERENCE: verify code is stored
+without tail calls, and the node admits no code with `call_ref`. The four entries
+(`return_call`, `return_call_indirect`, `call_ref`, `return_call_ref`) are given the
+weight of the call they stand beside all the same, so that no entry of a call is left
+at 1.
+
+So a call to a function of the module costs 65 before the function's own operators: 64
+for `call`, 1 for the function. An operator that is not executed counts nothing. The count
 does not hang on how the engine is set (the profile, service debugging, a pool of
 instances: every vector is run under each), on the machine, or on the clock.
 
@@ -3087,22 +3154,25 @@ would have to make them alike, which is where they drift. (The engine's own tabl
 the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
 `unreachable`. It is NOT used for claims.)
 
-**The vectors of the unit** are `vectors/claim-gas-unit.json`: 37 modules small enough to
+**The vectors of the unit** are `vectors/claim-gas-unit.json`: 40 modules small enough to
 count by hand, each with the bytes of the module, the argument its export `run` is
 called with, what the call has used when it ends, and the count spelled out. A case is run
 in the order a node enters a claim's code (4.4): the instance is made, then given its gas,
 then the function its start section names runs, then its export `start`, then `run`. Five
-of the 37 are of that order: a start section, an export `start`, both (the count tells
+of the 40 are of that order: a start section, an export `start`, both (the count tells
 which ran first), an active data segment and an active table segment (nothing for either).
-Six are of the weights: loads of every width and the other integer loads (with the
+Nine are of the weights: loads of every width and the other integer loads (with the
 `i32.load8_u` of the active data segment's case, each of the twelve integer loads is
-run), the integer division and remainder of 32 and of 64 bits, `popcnt`, `elem.drop`; a
-fill, a grow of memory and of a table, a `table.init` and a call through a table are in
-the cases that were there, at their weight. (NO CASE RUNS A LOAD OF A FLOAT OR OF A
-VECTOR, OR AN ATOMIC LOAD, and no counted run can: code named by its id holds no float,
-no vector and no atomic operator (`claims.md`, section 7; 4.3, line 18a of the list).
-Those entries of the table are 4 all the same, and what holds them is the table whole,
-below, and no run.)
+run), the seven integer stores, a `br_table` that goes to an entry and one that goes
+past its entries, the integer division and remainder of 32 and of 64 bits, `popcnt`,
+`elem.drop`; a `call`, a call through a table, an `if` by either arm, a `br_if` taken
+and not, a fill, a copy and an init of memory, a copy and an init of a table, a grow of
+memory and of a table are in the cases that were there, at their weight. (NO CASE RUNS A
+LOAD OR A STORE OF A FLOAT OR OF A VECTOR, OR AN ATOMIC ONE, and no counted run can: code
+named by its id holds no float, no vector and no atomic operator (`claims.md`, section 7;
+4.3, line 18a of the list). Nor does a case run a tail call or a call through a
+reference. Those entries of the table are at their weight all the same, and what holds
+them is the table whole, below, and no run.)
 `limits` has four modules with what a call does for each amount of gas around what it uses,
 and `no_end` three that never end, wherever they loop (the start section's function, the
 export `start`, the call): each stops with nothing left, whatever it is given. The Rust
@@ -3114,10 +3184,10 @@ same file.
 engine knows (628 of them), by the engine's name for it, and the 16 costs by size. The
 node does not write the table out to make it: it takes the engine's own and sets the
 entries it has a word on (`nop`, `drop`, `block`, `loop`, `return` and `unreachable` to 1;
-the 55 operators that weigh more, to their weight; the two grows by size to 0), so what
+the 86 operators that weigh more, to their weight; the two grows by size to 0), so what
 an operator costs is the engine's word wherever the node says nothing.
 An engine that moves (an operator it gains, a default it changes) would change a count
-with no vector of the 37 noticing, unless a case happened to use that operator. So the
+with no vector of the 40 noticing, unless a case happened to use that operator. So the
 whole table is written out and compared: the Rust node's engine crate makes the file's
 text from the table it gives the engine and fails where the file differs, byte for byte
 (`the_cost_of_every_operator_is_written_out`, which also holds every entry to the rule
@@ -3162,14 +3232,14 @@ fails. A grow can be refused and the run go on, and under that setting a refused
 one page counted the page where the compiler saw a constant and not where it did not
 (the first two columns measured before the decision, with `memory.grow` at 1 as it then
 was; the last column is the vector file's, with `memory.grow` at 32, which is 31 more in
-every row):
+every row, and in the last row 3 more for the `br_if` that ends the loop, which is 4):
 
 | `memory.grow` of 1 page, refused (the memory's limit is 1 page) | With a unit for each page, the operator at 1 | With nothing for the page, the operator at 1 | Now: nothing for the page, the operator at 32 |
 |---|---|---|---|
 | the number of pages read from a parameter | 3: the function, `local.get`, `memory.grow` | 3 | 34 |
 | the number of pages an `i32.const` | 4: the same 3, and 1 for the page | 3 | 34 |
 | a constant, set to a local and read back, in straight code | 6: 5, and 1 for the page | 5 | 36 |
-| the same inside a loop | 10: nothing for the page | 10 | 41 |
+| the same inside a loop | 10: nothing for the page | 10 | 44 |
 
 What a compiler sees as a constant is no property of a module that a rule could state:
 the same local holding the same constant is seen in straight code and not in a loop. No
@@ -3182,7 +3252,7 @@ has nothing to charge there.
 **The node's calls** (BUILT in the Rust node: `claim_charge` and `charge_copied` of
 `native_functions.rs`; the three numbers are the engine crate's `claim_draws`, written out
 in `vectors/claim-gas-costs.json` as its member `node`;
-`a_claims_code_pays_for_its_calls_to_the_node`). On top of the 1 the engine counts for the
+`a_claims_code_pays_for_its_calls_to_the_node`). On top of the 64 the engine counts for the
 `call` operator that makes it, a call to the node costs 500, taken before the call is
 looked at, and then 1 for each byte the node copies out of or into the caller's memory:
 
@@ -3424,7 +3494,7 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     neither the default of the proofs' table for a missing row nor the ceiling of 512
     yet: that is its catching up, and its tests of the two recorded files fail until
     then.
-  - WHAT A UNIT IS WORTH ON A CHAIN THAT RAISES ITS ROW. A load weighs 4 by the rows of
+  - WHAT A UNIT IS WORTH ON A CHAIN THAT RAISES ITS ROW. A load weighs 16 by the rows of
     8 pages ("The weights", above). What a chain of loads takes for each counted unit
     rises with the size of the memory it walks, so on a chain that allows more than 8
     pages a counted unit of such code buys more of a node's time than the weight was
@@ -5490,7 +5560,7 @@ The four read `vectors/claim-gas-unit.json` and run the bytes it holds, in the o
 4.4 ("The order of calls"); the file is what the tables of the tests make, so a count
 changes in both or the tests fail.
 
-1. `what_each_cost_table_counts`: the 37 modules of `counts`, each using exactly what
+1. `what_each_cost_table_counts`: the 40 modules of `counts`, each using exactly what
    the file says: one operator; `nop`, `drop` and `block`; `return`; a function called
    and one entered through a table; `if` with either arm; operators that are not
    reached; a loop of 100 turns and of none; `memory.fill` (a size read and a constant
@@ -5499,17 +5569,18 @@ changes in both or the tests fail.
    and in a loop; `table.fill`, `table.copy`, `table.init`; `table.grow` granted and
    refused; every grow its operator's weight and no more (32 for memory, 16 for a
    table); the operators that weigh more, each beside plain ones (the twelve integer
-   loads, over three cases; the integer division and remainder of 32 and of 64 bits;
-   `popcnt`; `elem.drop`); a start section, an export `start`, both in their order; an
+   loads, over three cases; the seven integer stores; `br_table` to an entry and past
+   its entries; the integer division and remainder of 32 and of 64 bits; `popcnt`;
+   `elem.drop`); a start section, an export `start`, both in their order; an
    active data segment and an active table segment, each nothing.
    Beside the file: what the engine's own table gives for seven of them, and that the
    count is written down before an `unreachable` traps.
-2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 37 under both
+2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 40 under both
    profiles, with service debugging, and in a pool.
 3. `a_limit_is_exact_when_the_call_is_given_one_more`: the four modules of `limits`
    (the head of a loop's turn, where a function begins, after a bulk operator, and a
-   start section's function whose use is the call's). A run of 908 units ends when it is
-   given 904 to 907: the engine does not look after 903. For every limit the file has,
+   start section's function whose use is the call's). A run of 1,211 units ends when it
+   is given 1,204 to 1,210: the engine does not look after 1,203. For every limit the file has,
    "given one more, failed or nothing left" is exactly "used more than the limit".
 3a. `code_that_never_ends_stops_when_its_gas_is_used`: the three modules of `no_end`
     (a loop in the start section's function, in the export `start`, in the call), each
@@ -6210,10 +6281,34 @@ step, from this text and the vector files:
   them for a reader to see what was found. The file's maker
   (`vectors/claim_code_vectors.py`) is to be entered in the table of
   `tools/check-vector-makers.py` where this work joins the line that has that tool;
-- the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
-  to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does, and to
-  `vectors/claim-gas-costs.json`, the table whole: every entry of the table it gives the
-  engine is the file's, by name;
+- THE ENGINE'S SETTING, AND EVERY WEIGHT OF IT (4.1, "What the engine counts" and "The
+  weights"). The piece: the count of a claim's gas. The Rust side has it: the cost table
+  the Rust node program gives the engine (`every_operator_cost` and `claim_weights` of
+  `rust/node/psizam/src/engine/config.rs`). What the C++ side lacks: all of it. The
+  native node program written in C++ is to give the same engine the same table through
+  the shim, with "give `R + 1`", entry by entry from `vectors/claim-gas-costs.json` (the
+  628 operators by the engine's names, of which 86 weigh more than 1, and the 16 costs
+  by size), and to run `vectors/claim-gas-unit.json` as the Rust node program does (the
+  40 modules of `counts`, the 4 of `limits`, the 3 of `no_end`). EVERY WEIGHT IS
+  CONSENSUS: one entry that differs makes another count of the same run, and with it a
+  transaction one program accepts and the other refuses. The table has moved twice (the
+  first weights; then, by the rows of 26 December, a load and a store at 16, the calls
+  at 64, `if` at 8, `br_if` at 4, `br_table` at 8, `memory.copy` at 32, `memory.init` at
+  8, `table.copy` and `table.init` at 4), so it is taken from the file as it stands and
+  from no earlier copy. Tests that fail there meanwhile: none, that program has no test
+  that reads either file yet. WHAT A SIGNER STATES MOVES WITH THE WEIGHTS: a check counts
+  1.3 to 2.9 times what it did, and what each check needs was measured under the table
+  as it was. EVERY TRANSACTION SIGNED WITH A FIGURE MADE BEFORE THESE WEIGHTS THAT THE
+  CHECK NOW PASSES IS REFUSED (`a run is over the budget`), on every node that counts,
+  until the figure is measured again under them: the Rust library's four (4.1, "The
+  numbers"; two tests of the Rust node program are red until they follow,
+  `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
+  and `what_the_stored_checkers_use`), and the one figure the C++ library's signers
+  state for every check (`signatureCheck`, 50,000,000), which still covers a check by
+  `verify-k1` (13,464,847 with its page) and by `verify-r1` (27,984,226) and, as before,
+  none by `verify-384` (128,192,902 for the module of one page) or `verify-bls`
+  (867,199,969). Whoever builds the count into the other program is to expect those
+  refusals and not read them as a fault of the count;
 - THE ORDER OF CALLS (4.4), for a claim's own code and for each code it calls, the first
   time the check enters it: (1) make the instance, with its segments and its globals,
   running nothing of the module and counting nothing; (2) give it the gas, one unit more

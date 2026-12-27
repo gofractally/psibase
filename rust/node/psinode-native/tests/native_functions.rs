@@ -6611,12 +6611,23 @@ fn one_claim_budget() -> u16 {
 /// at (doc/consensus/claims-build.md, 4.1, "The node's calls"). The
 /// number is the rule: these tests do not read it from the node.
 const NODE_CALL: u64 = 500;
+/// What the engine counts for the operators of these tests that weigh
+/// more than 1 (4.1, "THE WEIGHTS"): `call`, of the node or of a function
+/// of the module alike; `if`; `br_if`; a load. The numbers are the rule:
+/// these tests do not read them from the engine.
+const CALL: u64 = 64;
+const IF: u64 = 8;
+const BR_IF: u64 = 4;
+const LOAD: u64 = 16;
 /// How a checker of these tests accepts: `setRetval` with the one byte
-/// 01. The call, and the byte.
-const ACCEPTS: u64 = NODE_CALL + 1;
+/// 01. Its two constants and its `call`; the node's call, and the byte.
+const ACCEPTS: u64 = 2 + CALL + NODE_CALL + 1;
 /// What `(drop (memory.grow (i32.const n)))` counts, granted or refused:
 /// the constant, `memory.grow` at its weight of 32, and `drop`.
 const A_GROW: u64 = 1 + 32 + 1;
+/// What the operators of [`call_and_drop`] count: eight arguments, `call`,
+/// `drop`.
+const CALLS: u64 = 8 + CALL + 1;
 
 /// ONE RUN OF THE CODE `id` NAMES, AS A CLAIM'S CODE IS RUN (verify mode
 /// by id, a context of its own), handed `args`, given `gas`, the node
@@ -6725,11 +6736,12 @@ fn call_and_drop(callee: &str, method: &str) -> String {
 /// What is done to make the instance (an active data segment: every
 /// module here has one) is in no count.
 ///
-/// The counts are by hand: one for each operator, one for each function
-/// of the module that begins to run. Every `called` here is 6 with two
-/// `nop`: the function, the two, and the three by which it accepts; and
-/// the call by which it accepts costs what a call to the node does
-/// ([`ACCEPTS`]; 4.1, "The node's calls").
+/// The counts are by hand: one for each operator but those that weigh
+/// more ([`CALL`]), one for each function of the module that begins to
+/// run. Every `called` here is 3 with two `nop`, the function and the
+/// two, and then it accepts ([`ACCEPTS`]: two constants, the `call` at
+/// its weight, and what a call to the node costs; 4.1, "The node's
+/// calls").
 #[test]
 fn what_a_claims_code_runs_while_it_starts_is_counted() {
     let mut chain = Chain::new("claim-gas-start");
@@ -6753,23 +6765,38 @@ fn what_a_claims_code_runs_while_it_starts_is_counted() {
     let called_for_ever = stored("", FOR_EVER);
 
     // `called` alone
-    assert_eq!(counted(&chain, plain), 6 + ACCEPTS);
+    assert_eq!(counted(&chain, plain), 3 + ACCEPTS);
     // The export `start` before it: the function, and its three
-    assert_eq!(counted(&chain, with_export), 4 + 6 + ACCEPTS);
+    assert_eq!(counted(&chain, with_export), 4 + 3 + ACCEPTS);
     // The function of the start section before it: the function, its four
-    assert_eq!(counted(&chain, with_section), 5 + 6 + ACCEPTS);
+    assert_eq!(counted(&chain, with_section), 5 + 3 + ACCEPTS);
     // Both, the start section's first
-    assert_eq!(counted(&chain, with_both), 5 + 4 + 6 + ACCEPTS);
+    assert_eq!(counted(&chain, with_both), 5 + 4 + 3 + ACCEPTS);
 
     // A limit is held as for any run (4.4): given one more than the limit,
-    // over is nothing left. What `with_both` uses, 15 and its call, to
+    // over is nothing left. What `with_both` uses, 12 and its accept, to
     // the unit. (Given one under that, it ends, with nothing left: over.)
-    let uses = 15 + ACCEPTS;
+    let uses = 12 + ACCEPTS;
     assert_eq!(counted_run(&chain, with_both, uses + 1), (true, 1));
     assert_eq!(counted_run(&chain, with_both, uses), (true, 0));
-    // (the last three: the gas ends in the call to the node, at its 500
+    // (the last four: the gas ends in the `call` of the accept, the 12 and
+    // the two constants before it; and in the call to the node, at its 500
     // and at its byte)
-    for limit in [0, 4, 5, 8, 9, 10, 13, 14, 15, 15 + NODE_CALL - 1] {
+    let operators = 12 + 2 + CALL;
+    for limit in [
+        0,
+        4,
+        5,
+        8,
+        9,
+        10,
+        13,
+        14,
+        15,
+        operators - 1,
+        operators,
+        operators + NODE_CALL - 1,
+    ] {
         let (ended, left) = counted_run(&chain, with_both, limit + 1);
         assert_eq!((ended, left), (false, 0), "a limit of {limit}");
     }
@@ -6799,8 +6826,9 @@ fn what_a_claims_code_runs_while_it_starts_is_counted() {
 /// with nothing left.
 ///
 /// What a call to the node costs besides its operator (4.1) is in every
-/// count: [`ACCEPTS`] for each code that accepts, and for each `call`
-/// here the 500 and the one byte of its answer.
+/// count: in [`ACCEPTS`] for each code that accepts, and for each `call`
+/// here the 500 and the one byte of its answer. The operator itself is
+/// [`CALL`], as the `call` of any function is.
 #[test]
 fn what_a_callee_runs_is_counted_in_the_callers_run() {
     let mut chain = Chain::new("claim-gas-callee");
@@ -6814,13 +6842,14 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
     // What the node takes for a `call` with no arguments that is answered
     // one byte (the callee's 01)
     const ANSWERED: u64 = NODE_CALL + 1;
-    // A callee by itself: its export `start` (4), `called` (6)
+    // A callee by itself: its export `start` (4), `called` (3), its accept
     let callee = stored_checker(&mut chain, &export, &nops(2));
-    assert_eq!(counted(&chain, callee), 4 + 6 + ACCEPTS);
-    // Called once: the caller's function, the ten operators of the call
-    // and the three by which it accepts; and the callee's ten
+    assert_eq!(counted(&chain, callee), 4 + 3 + ACCEPTS);
+    // Called once: the caller's function, the operators of the call, what
+    // the node takes for it, and its accept; and the callee's seven and
+    // its accept
     let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
-    let once_uses = 14 + ANSWERED + ACCEPTS + 10 + ACCEPTS;
+    let once_uses = 1 + CALLS + ANSWERED + ACCEPTS + 7 + ACCEPTS;
     assert_eq!(counted(&chain, once), once_uses);
     // Called twice: the callee has one instance for the whole check, so
     // its `start` runs once
@@ -6835,25 +6864,26 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
     );
     assert_eq!(
         counted(&chain, twice),
-        24 + 2 * ANSWERED + ACCEPTS + 10 + 6 + 2 * ACCEPTS
+        1 + 2 * (CALLS + ANSWERED) + ACCEPTS + 4 + 2 * (3 + ACCEPTS)
     );
-    // A callee with a start section (5), then `called` (6)
+    // A callee with a start section (5), then `called` (3) and its accept
     let with_section = stored_checker(&mut chain, &section, &nops(2));
     let calls_section =
         stored_checker(&mut chain, "", &call_and_drop(&id_of(with_section), METHOD));
     assert_eq!(
         counted(&chain, calls_section),
-        14 + ANSWERED + ACCEPTS + 11 + ACCEPTS
+        1 + CALLS + ANSWERED + ACCEPTS + 8 + ACCEPTS
     );
-    // Through two codes: each caller's fourteen, and the last callee's ten
+    // Through two codes: each caller's function, call and accept, and the
+    // last callee's seven and its accept
     let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
     assert_eq!(
         counted(&chain, through),
-        2 * (14 + ANSWERED + ACCEPTS) + 10 + ACCEPTS
+        2 * (1 + CALLS + ANSWERED + ACCEPTS) + 7 + ACCEPTS
     );
     // A code that calls its own id: the same instance is entered again.
     // The first entry: the function, four operators that look at the
-    // method, the ten of the call, the three by which it accepts. The
+    // method (three and the `if`), those of the call, its accept. The
     // second: the function, the four, and `nop nop return`: it returns
     // nothing, so its caller's `call` is answered no byte.
     let own = stored_checker(
@@ -6864,23 +6894,29 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
             call_and_drop("(local.get $service)", "(i64.const 1)")
         ),
     );
-    assert_eq!(counted(&chain, own), 18 + NODE_CALL + ACCEPTS + 8);
+    assert_eq!(
+        counted(&chain, own),
+        2 * (1 + 3 + IF) + CALLS + NODE_CALL + ACCEPTS + 3
+    );
 
     // THE LIMIT IS OF THE WHOLE RUN: of what `once` uses the callee uses
-    // its ten and its call, in the middle. Given one more than a limit
+    // its seven and its accept, in the middle. Given one more than a limit
     // under the whole it is over (nothing left), wherever the gas ran out:
     // in the caller, in the call to the node, in the callee, in the
     // callee's call, and after it in the caller again; given one more
-    // than the whole it is not.
+    // than the whole it is not. (`entered`: what the run has used where
+    // the callee begins, the caller's function, its eight arguments, the
+    // `call` and the node's 500.)
     assert_eq!(counted_run(&chain, once, once_uses + 1), (true, 1));
+    let entered = 1 + 8 + CALL + NODE_CALL;
     for limit in [
         9,
         10,
-        11,
-        10 + NODE_CALL - 1,
-        10 + NODE_CALL + 5,
-        10 + NODE_CALL + 10 + 7,
-        10 + NODE_CALL + 10 + ACCEPTS + 1,
+        9 + CALL,
+        entered - 1,
+        entered + 5,
+        entered + 7 + 2 + CALL + 7,
+        entered + 7 + ACCEPTS + 1,
         once_uses - ACCEPTS,
         once_uses - 2,
     ] {
@@ -6953,16 +6989,16 @@ fn a_run_on_the_claim_engines_that_is_given_no_gas_has_none() {
     drop(tc);
     // Given what it uses and ten more, it runs and leaves the ten...
     let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
-    tc.fuel.set(Some(6 + ACCEPTS + 10));
+    tc.fuel.set(Some(3 + ACCEPTS + 10));
     assert_eq!(
         tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
         Ok(())
     );
     assert_eq!(tc.fuel.get(), Some(10));
-    // ...and a second run on the instance it made (the same 6 and its
-    // call: this code has no `start`) leaves what it does not use...
+    // ...and a second run on the instance it made (the same 3 and its
+    // accept: this code has no `start`) leaves what it does not use...
     assert_eq!(
-        tc.exec_again(6 + ACCEPTS + 10, action())
+        tc.exec_again(3 + ACCEPTS + 10, action())
             .map_err(|e| e.what()),
         Ok(())
     );
@@ -7000,56 +7036,58 @@ fn kept(chain: &Chain, id: u64, draws: ClaimDraws) -> psibase::claim_gas::Run {
 /// for each byte the node copies out of or into the caller's memory; 20
 /// for each byte `sha256` hashes; nothing for an abort. A call the node
 /// refuses costs its 500 and no more. The counts are by hand: every
-/// `called` here is the function (1), its body, and the three operators
-/// and the call by which it accepts.
+/// `called` here is the function (1), its body, and its accept
+/// ([`ACCEPTS`]); in a body a `call` is [`CALL`] and any other operator 1.
 #[test]
 fn a_claims_code_pays_for_its_calls_to_the_node() {
     let mut chain = Chain::new("claim-gas-node-calls");
     chain.set_privileged(true);
-    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const FRAME: u64 = 1 + ACCEPTS;
     fn uses(chain: &mut Chain, body: &str) -> u64 {
         let id = stored_checker(chain, "", body);
         counted(chain, id)
     }
     assert_eq!(uses(&mut chain, ""), FRAME);
 
-    // `setRetval`: the bytes given (two constants and the call: 3)
+    // `setRetval`: the bytes given (two constants and the call)
     assert_eq!(
         uses(&mut chain, "(call $setRetval (i32.const 8) (i32.const 0))"),
-        FRAME + 3 + NODE_CALL
+        FRAME + 2 + CALL + NODE_CALL
     );
     assert_eq!(
         uses(
             &mut chain,
             "(call $setRetval (i32.const 8) (i32.const 300))"
         ),
-        FRAME + 3 + NODE_CALL + 300
+        FRAME + 2 + CALL + NODE_CALL + 300
     );
     // `sha256`: 20 for each byte hashed, nothing for the 32 bytes written
+    // (three constants and the call)
     assert_eq!(
         uses(
             &mut chain,
             "(call $sha256 (i32.const 0) (i32.const 0) (i32.const 2000))"
         ),
-        FRAME + 4 + NODE_CALL
+        FRAME + 3 + CALL + NODE_CALL
     );
     assert_eq!(
         uses(
             &mut chain,
             "(call $sha256 (i32.const 0) (i32.const 100) (i32.const 2000))"
         ),
-        FRAME + 4 + NODE_CALL + 20 * 100
+        FRAME + 3 + CALL + NODE_CALL + 20 * 100
     );
     // `importHandles`: the bytes written to the caller, which are the
-    // empty list, packed. `exportHandles`: the bytes of the list given
-    // (here the list the node has just written there).
+    // empty list, packed (two constants, the call, the drop).
+    // `exportHandles`: the bytes of the list given (here the list the node
+    // has just written there; two constants and the call).
     let none = psio::to_pssz(&Vec::<u32>::new()).len() as u64;
     assert_eq!(
         uses(
             &mut chain,
             "(drop (call $importHandles (i32.const 3000) (i32.const 64)))"
         ),
-        FRAME + 4 + NODE_CALL + none
+        FRAME + 3 + CALL + NODE_CALL + none
     );
     assert_eq!(
         uses(
@@ -7059,31 +7097,32 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
                  (call $exportHandles (i32.const 3000) (i32.const {none}))"
             )
         ),
-        FRAME + 4 + 3 + 2 * NODE_CALL + 2 * none
+        FRAME + (3 + CALL) + (2 + CALL) + 2 * NODE_CALL + 2 * none
     );
 
     // `call`: the bytes of the arguments given, then the bytes of the
     // answer written to the caller. This callee returns 300 bytes. It is
     // handed 40 bytes of arguments, for which its `psibase_alloc` runs
     // (the function and its one operator); its own count is that, its
-    // function, three operators, and the call with its 300 bytes.
+    // function, two constants and the `call`, and the node's call with
+    // its 300 bytes.
     let long = stored(
         &mut chain,
         &checker("(call $setRetval (i32.const 8) (i32.const 300))"),
     );
-    let callee_uses = 2 + 1 + 3 + NODE_CALL + 300;
+    let callee_uses = 2 + 1 + (2 + CALL) + NODE_CALL + 300;
     let asks = format!(
         "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
          (i32.const 100) (i32.const 40) (i64.const 0) (i32.const 512) (i32.const 16)))",
         long as i64
     );
-    // (ten operators; of the answer 16 bytes are written: the size of the
-    // destination)
-    let call_uses = 10 + NODE_CALL + 40 + callee_uses + 16;
+    // (ten operators, as those of `call_and_drop`; of the answer 16 bytes
+    // are written: the size of the destination)
+    let call_uses = CALLS + NODE_CALL + 40 + callee_uses + 16;
     assert_eq!(uses(&mut chain, &asks), FRAME + call_uses);
     // `getResult`: the bytes written to the caller (three constants, the
-    // call, the drop: 5). 100 of the 300; and from the 250th on, the 50
-    // that are left.
+    // call, the drop). 100 of the 300; and from the 250th on, the 50 that
+    // are left.
     assert_eq!(
         uses(
             &mut chain,
@@ -7091,7 +7130,7 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
                 "{asks} (drop (call $getResult (i32.const 3000) (i32.const 100) (i32.const 0)))"
             )
         ),
-        FRAME + call_uses + 5 + NODE_CALL + 100
+        FRAME + call_uses + 4 + CALL + NODE_CALL + 100
     );
     assert_eq!(
         uses(
@@ -7100,13 +7139,13 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
                 "{asks} (drop (call $getResult (i32.const 3000) (i32.const 400) (i32.const 250)))"
             )
         ),
-        FRAME + call_uses + 5 + NODE_CALL + 50
+        FRAME + call_uses + 4 + CALL + NODE_CALL + 50
     );
 
     // THE TEXT OF A CALLEE'S ABORT IS AN ANSWER WRITTEN TO THE CALLER LIKE
     // ANY OTHER. This callee aborts with "no" (its function, two constants
-    // and the call: 4; the abort itself costs nothing), and its caller,
-    // told, aborts in its turn (two constants and the call: 3).
+    // and the call; the abort itself costs nothing), and its caller, told
+    // the two bytes, aborts in its turn (two constants and the call).
     let aborts = stored(
         &mut chain,
         &checker("(call $abort (i32.const 2) (i32.const 2))"),
@@ -7125,14 +7164,14 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
     assert_eq!(outcome, Err("no".to_string()));
     assert_eq!(
         run.map(|run| run.counted),
-        Some(1 + 10 + NODE_CALL + 2 + 4 + 3)
+        Some(1 + CALLS + NODE_CALL + 2 + (3 + CALL) + (2 + CALL))
     );
 
     // AN ABORT COSTS NOTHING, not the 500 either
     let (outcome, run, _) = claim_run_of(&chain, aborts, &[], AMPLE_GAS, ClaimDraws::NOTHING);
     assert_eq!(
         (outcome, run.map(|run| run.counted)),
-        (Err("no".to_string()), Some(4))
+        (Err("no".to_string()), Some(3 + CALL))
     );
 
     // A CALL THE NODE REFUSES IS PAID ALL THE SAME, and nothing more is
@@ -7150,7 +7189,7 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
         assert_eq!(outcome, Err("service may not open databases".to_string()));
         assert_eq!(
             run.map(|run| run.counted),
-            Some(1 + 5 + NODE_CALL),
+            Some(1 + 4 + CALL + NODE_CALL),
             "a prefix of {prefix}"
         );
     }
@@ -7158,20 +7197,21 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
     // A CALL THE RUN CANNOT PAY FOR is refused as a run over its budget:
     // before the call is looked at where it is the 500 it cannot pay, and
     // before the bytes are copied where it is they. This code returns 300
-    // bytes and then accepts: 4 for its function and three operators, the
-    // call's 500, its 300, and the accept.
+    // bytes and then accepts: its function, two constants and the `call`
+    // (`first`), the call's 500, its 300, and the accept.
     let returns = stored_checker(
         &mut chain,
         "",
         "(call $setRetval (i32.const 8) (i32.const 300))",
     );
-    let whole = FRAME + 3 + NODE_CALL + 300;
+    let first = 1 + 2 + CALL;
+    let whole = FRAME + 2 + CALL + NODE_CALL + 300;
     assert_eq!(counted_outcome(&chain, returns, whole + 1), (Ok(()), 1));
     for given in [
-        4,
-        4 + NODE_CALL - 1,
-        4 + NODE_CALL,
-        4 + NODE_CALL + 299,
+        first,
+        first + NODE_CALL - 1,
+        first + NODE_CALL,
+        first + NODE_CALL + 299,
         whole - ACCEPTS,
         whole - 1,
     ] {
@@ -7205,7 +7245,10 @@ fn a_claims_code_pays_for_its_calls_to_the_node() {
         )
         .unwrap(),
     );
-    assert_eq!(counted(&debug, says), 1 + 3 + NODE_CALL + 40 + 3 + ACCEPTS);
+    assert_eq!(
+        counted(&debug, says),
+        1 + (2 + CALL) + NODE_CALL + 40 + ACCEPTS
+    );
 }
 
 /// A CODE THE RUN CALLS DRAWS THE CHAIN'S `setup` THE FIRST TIME THE CHECK
@@ -7252,13 +7295,13 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, callee, draws),
         Run {
-            counted: 6 + ACCEPTS,
+            counted: 3 + ACCEPTS,
             called: 0,
             pages: 1
         }
     );
     // One code called: one
-    let once_counted = 14 + ANSWERED + ACCEPTS + 6 + ACCEPTS;
+    let once_counted = 1 + CALLS + ANSWERED + ACCEPTS + 3 + ACCEPTS;
     assert_eq!(
         kept(&chain, once, draws),
         Run {
@@ -7271,7 +7314,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, twice, draws),
         Run {
-            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (6 + ACCEPTS),
+            counted: 1 + 2 * (CALLS + ANSWERED) + ACCEPTS + 2 * (3 + ACCEPTS),
             called: 1,
             pages: 2
         }
@@ -7280,7 +7323,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, through, draws),
         Run {
-            counted: 2 * (14 + ANSWERED + ACCEPTS) + 6 + ACCEPTS,
+            counted: 2 * (1 + CALLS + ANSWERED + ACCEPTS) + 3 + ACCEPTS,
             called: 2,
             pages: 3
         }
@@ -7289,7 +7332,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
     assert_eq!(
         kept(&chain, own, draws),
         Run {
-            counted: 18 + NODE_CALL + ACCEPTS + 8,
+            counted: 2 * (1 + 3 + IF) + CALLS + NODE_CALL + ACCEPTS + 3,
             called: 0,
             pages: 1
         }
@@ -7305,10 +7348,10 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
         (Ok(()), Some(1), 1)
     );
     assert_eq!(claim_run_of(&chain, once, &[], whole, draws).1, None);
-    // WHERE: after the caller's ten operators and the 500 of its call. A
-    // run that has one unit less than the setup there is over, by the
-    // node's refusal.
-    let before = 10 + NODE_CALL;
+    // WHERE: after the caller's function, its eight arguments, the `call`
+    // and the 500 of the node's call. A run that has one unit less than
+    // the setup there is over, by the node's refusal.
+    let before = 1 + 8 + CALL + NODE_CALL;
     assert_eq!(
         claim_run_of(&chain, once, &[], before + draws.setup - 1, draws),
         (Err(OVER.to_string()), None, 0)
@@ -7357,7 +7400,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     const PAGE: u64 = 250_000;
     const SETUP: u64 = 1_000_000;
     assert_eq!((draws.setup, draws.page), (SETUP, PAGE));
-    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const FRAME: u64 = 1 + ACCEPTS;
     const GROW: &str = "(drop (memory.grow (i32.const 2)))";
     const ANSWERED: u64 = NODE_CALL + 1;
     const METHOD: &str = "(local.get $method)";
@@ -7429,7 +7472,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     // grow needs: the run ends at the callee's grow, and the check holds
     // the two pages its instances were made with.
     let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(grows), METHOD));
-    let counted = 14 + ANSWERED + ACCEPTS + FRAME + A_GROW;
+    let counted = 1 + CALLS + ANSWERED + ACCEPTS + FRAME + A_GROW;
     let whole = counted + SETUP + 4 * PAGE;
     let held = |gas: u64| claim_run_held(&chain, calls, &[], gas, draws);
     assert_eq!(
@@ -7462,7 +7505,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
             &format!("{GROW} {}", call_and_drop(&id_of(grows), METHOD)),
         ),
     );
-    let counted = 1 + A_GROW + 10 + 3 + ANSWERED + ACCEPTS + FRAME + A_GROW;
+    let counted = 1 + A_GROW + CALLS + ANSWERED + ACCEPTS + FRAME + A_GROW;
     let whole = counted + SETUP + 6 * PAGE;
     let held = |gas: u64| claim_run_held(&chain, grows_and_calls, &[], gas, draws);
     assert_eq!(
@@ -7509,10 +7552,10 @@ fn with_memory(memory: &str, items: &str, body: &str) -> Vec<u8> {
 /// the check pays for its own; a second entry of an instance pays nothing
 /// for the pages already paid. A run that cannot pay is over its budget.
 ///
-/// The counts are by hand: the function (1), the body, and the three
-/// operators and the call of the accept; a grow is three operators (the
-/// constant, `memory.grow` at its weight of 32, `drop`: [`A_GROW`]) and
-/// costs nothing by its size in the engine's count.
+/// The counts are by hand: the function (1), the body, and the accept
+/// ([`ACCEPTS`]); a grow is three operators (the constant, `memory.grow`
+/// at its weight of 32, `drop`: [`A_GROW`]) and costs nothing by its size
+/// in the engine's count.
 #[test]
 fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     use psibase::claim_gas::Run;
@@ -7522,7 +7565,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
         setup: 400,
         page: 100,
     };
-    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const FRAME: u64 = 1 + ACCEPTS;
     const GROW: &str = "(drop (memory.grow (i32.const 2)))";
 
     // THE PAGES IT IS MADE WITH: one, and three
@@ -7555,9 +7598,9 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
 
     // THEY ARE DRAWN BEFORE ANYTHING OF THE MODULE RUNS. The function the
     // start section of this one names aborts (its function, two constants
-    // and the call: 4). A run that cannot pay the three pages is the
-    // node's refusal, and the abort is never reached; one that can pay
-    // them and the four is refused by the abort.
+    // and the call: 3 and [`CALL`]). A run that cannot pay the three pages
+    // is the node's refusal, and the abort is never reached; one that can
+    // pay them and those is refused by the abort.
     let aborts_first = stored(
         &mut chain,
         &with_memory(
@@ -7570,14 +7613,19 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
         claim_run_of(&chain, aborts_first, &[], 3 * draws.page - 1, draws),
         (Err(OVER.to_string()), None, 0)
     );
-    let (outcome, run, left) =
-        claim_run_of(&chain, aborts_first, &[], 3 * draws.page + 4 + 1, draws);
+    let (outcome, run, left) = claim_run_of(
+        &chain,
+        aborts_first,
+        &[],
+        3 * draws.page + 3 + CALL + 1,
+        draws,
+    );
     assert_eq!(
         (outcome, run, left),
         (
             Err("no".to_string()),
             Some(Run {
-                counted: 4,
+                counted: 3 + CALL,
                 called: 0,
                 pages: 3
             }),
@@ -7656,13 +7704,13 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, calls_three, draws),
         Run {
-            counted: 14 + ANSWERED + ACCEPTS + FRAME,
+            counted: 1 + CALLS + ANSWERED + ACCEPTS + FRAME,
             called: 1,
             pages: 4
         }
     );
     // (what it draws: its count, the callee's setup, and the four pages)
-    let whole = 14 + ANSWERED + ACCEPTS + FRAME + draws.setup + 4 * draws.page;
+    let whole = 1 + CALLS + ANSWERED + ACCEPTS + FRAME + draws.setup + 4 * draws.page;
     let (outcome, _, left) = claim_run_of(&chain, calls_three, &[], whole + 1, draws);
     assert_eq!((outcome, left), (Ok(()), 1));
     assert_eq!(claim_run_of(&chain, calls_three, &[], whole, draws).1, None);
@@ -7687,16 +7735,17 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, calls_twice, draws),
         Run {
-            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (FRAME + A_GROW),
+            counted: 1 + 2 * (CALLS + ANSWERED) + ACCEPTS + 2 * (FRAME + A_GROW),
             called: 1,
             pages: 4
         }
     );
     // An instance entered again while its first entry waits (a code that
     // calls its own id) pays for what that entry grew by: the first entry
-    // is the function, four operators that look at the method, the ten of
-    // the call and the accept; the second the function, the four, the
-    // three operators of the grow (34) and `return`.
+    // is the function, four operators that look at the method (three and
+    // the `if`), those of the call and the accept; the second the
+    // function, the four, the three operators of the grow (34) and
+    // `return`.
     let grows_inside = stored(
         &mut chain,
         &with_memory(
@@ -7712,7 +7761,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, grows_inside, draws),
         Run {
-            counted: 18 + NODE_CALL + ACCEPTS + 6 + A_GROW,
+            counted: 2 * (1 + 3 + IF) + CALLS + NODE_CALL + ACCEPTS + A_GROW + 1,
             called: 0,
             pages: 2
         }
@@ -7742,23 +7791,24 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
 
 /// What [`burner`] uses besides what its proof asks for, where it is
 /// handed arguments and accepts: its `psibase_alloc` (2), its function
-/// (1), reading the number (6 operators at 1 and the load at 4), `block`
-/// and `loop` (2), the test that ends the loop (4), the last fill's
-/// operators (4 at 1 and the fill at 128), and the accept (3 and its
-/// call).
-const BURNER_FIXED: u64 = 2 + 1 + (6 + 4) + 1 + 1 + 4 + (4 + 128) + 3 + ACCEPTS;
-/// The same for one that aborts in place of accepting (an abort costs
-/// nothing).
-const BURNER_ABORTS: u64 = BURNER_FIXED - ACCEPTS;
+/// (1), reading the number (6 operators at 1 and the load), `block` and
+/// `loop` (2), the test that ends the loop (3 operators at 1 and the
+/// `br_if`), the last fill's operators (4 at 1 and the fill at 128), and
+/// the accept.
+const BURNER_FIXED: u64 = 2 + 1 + (6 + LOAD) + 1 + 1 + (3 + BR_IF) + (4 + 128) + ACCEPTS;
+/// The same for one that aborts in place of accepting: its two constants
+/// and its `call` are counted as those of the accept are, and the abort
+/// costs nothing at the node, neither the 500 nor the byte.
+const BURNER_ABORTS: u64 = BURNER_FIXED - (NODE_CALL + 1);
 
 /// A CHECKER THAT USES WHAT ITS PROOF SAYS: the last 8 bytes of its
 /// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
 /// a number `n`, and its run counts [`BURNER_FIXED`] and exactly `n` more
 /// before it accepts (or aborts with "no": `accepts` false). A whole turn
-/// of its loop is 32,768 units: 12 operators at 1, a fill at 128 and its
-/// 32,628 bytes; what is left under a turn is one fill of that many
-/// bytes. `grows`: it first grows its memory, made with one page, by so
-/// many ([`A_GROW`] more).
+/// of its loop is 32,768 units: 11 operators at 1, the `br_if` at 4, a
+/// fill at 128 and its 32,625 bytes; what is left under a turn is one
+/// fill of that many bytes. `grows`: it first grows its memory, made with
+/// one page, by so many ([`A_GROW`] more).
 fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
     let grow = if grows == 0 {
         String::new()
@@ -7786,7 +7836,7 @@ fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
     (block $done
       (loop $more
         (br_if $done (i64.lt_u (local.get $n) (i64.const 32768)))
-        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32628))
+        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32625))
         (local.set $n (i64.sub (local.get $n) (i64.const 32768)))
         (br $more)))
     (memory.fill (i32.const 4096) (i32.const 0) (i32.wrap_i64 (local.get $n)))
@@ -7901,7 +7951,7 @@ fn the_checker_of_the_budget_tests_counts_what_its_proof_says() {
             "{more}"
         );
     }
-    assert_eq!(BURNER_FIXED, 655);
+    assert_eq!(BURNER_FIXED, 733);
 }
 
 /// A chain whose conformance service has the privilege, which holds the
@@ -8053,7 +8103,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     let least = BURNER_FIXED + PAGE;
 
     // B0 before all: a slot of the record that holds no block
-    let unheld = claims_trx(100, one, &[burns(id, 700)], None);
+    let unheld = claims_trx(100, one, &[burns(id, 800)], None);
     assert_eq!(
         chain.check_proofs(&unheld).err().as_deref(),
         Some(NAMES_NO_BLOCK)
@@ -8087,7 +8137,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     );
     // B0a before the budget: a claim with no proof, and a proof with no
     // claim, under a budget that is refused too
-    let mut no_proof = claims_trx(slot, 0, &[burns(id, 700)], None);
+    let mut no_proof = claims_trx(slot, 0, &[burns(id, 800)], None);
     no_proof.proofs.clear();
     assert_eq!(chain.check_proofs(&no_proof).err().as_deref(), Some(SIZES));
     let mut no_claim = claims_trx(slot, one, &[], None);
@@ -8102,9 +8152,9 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // B2: under a setup for each claim, before any claim is looked at (a
     // claim that names no code is not refused as that)
     let under = claim_gas::smallest(DEFAULT_PAIR.limit, DEFAULT_PAIR.setup).unwrap() - 1;
-    assert_eq!(refused(0, &[burns(id, 700)]).as_deref(), Some(UNDER_SETUP));
+    assert_eq!(refused(0, &[burns(id, 800)]).as_deref(), Some(UNDER_SETUP));
     assert_eq!(
-        refused(under, &[burns(id, 700)]).as_deref(),
+        refused(under, &[burns(id, 800)]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -8112,7 +8162,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
         Some(UNDER_SETUP)
     );
     assert_eq!(
-        refused(one, &[burns(id, 700), burns(id, 700)]).as_deref(),
+        refused(one, &[burns(id, 800), burns(id, 800)]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -8171,7 +8221,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // (the same count fits the budget by far where the code does not grow)
     assert!(check(wide, &[burns(id, most - 3 * PAGE + 1)]).is_ok());
     // (under the budget of one page its count alone would fit: over)
-    assert_eq!(refused(one, &[grown(700)]).as_deref(), Some(OVER));
+    assert_eq!(refused(one, &[grown(800)]).as_deref(), Some(OVER));
     // NOTHING LEFT IS OVER, WHATEVER ELSE THE RUN DID. This code aborts
     // when it has used what its proof says: within the budget the claim
     // is refused by its abort; where the run has used the budget and one
@@ -8280,13 +8330,13 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // A CLAIM ITS CODE REFUSES is refused as that, within its budget; the
     // claims after it are not run (one trace: the first claim's)
     assert_eq!(
-        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 700)]).as_deref(),
+        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 800)]).as_deref(),
         Some(NOT_ACCEPTED)
     );
     let trx = claims_trx(
         slot,
         two,
-        &[(refusing, b"a proof".to_vec()), burns(id, 700)],
+        &[(refusing, b"a proof".to_vec()), burns(id, 800)],
         None,
     );
     let (traces, _) =
@@ -8295,7 +8345,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
             .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
     assert_eq!(traces.len(), 1);
     // (accepted: a trace for each claim that was run)
-    let trx = claims_trx(slot, two, &[burns(id, 700), burns(id, 800)], None);
+    let trx = claims_trx(slot, two, &[burns(id, 800), burns(id, 900)], None);
     let (traces, checked) =
         chain
             .proofs_block()
@@ -8828,7 +8878,7 @@ fn a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction() {
     );
     // TWO CLAIMS, EACH RUN WITHIN THE PAIR WRITTEN AND THE TWO TOGETHER
     // OVER. The budget (635) states 1,270 under a limit of 2,097,024; two
-    // setups of 4 leave 1,262, a page is 1, and each run used 656.
+    // setups of 4 leave 1,262, a page is 1, and each run used 734.
     let to = Pair {
         limit: 2 * 1_048_512,
         setup: 4,
@@ -11249,10 +11299,10 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
     // A code it calls draws its setup and its page from the same budget:
     // answered here, and refused under a pair that leaves less than the
     // two cost. (The asked code is handed arguments: its `psibase_alloc`
-    // is 2; then its 14 and the callee's 6, the call's 501 and the two
-    // accepts.)
+    // is 2; then its function and the operators of its call, the callee's
+    // 3, the call's 501 and the two accepts.)
     assert_eq!(ask(&mut chain, calling, b"a proof"), accepted);
-    let counted = 2 + 14 + (NODE_CALL + 1) + ACCEPTS + 6 + ACCEPTS;
+    let counted = 2 + 1 + CALLS + (NODE_CALL + 1) + ACCEPTS + 3 + ACCEPTS;
     let fits = |pair: Pair| pair.limit - pair.setup >= counted + pair.setup + 2 * (pair.setup / 4);
     assert!(fits(pair));
     for (limit, expected) in [
