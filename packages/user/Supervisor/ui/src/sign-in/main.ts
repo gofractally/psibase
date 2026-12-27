@@ -1380,9 +1380,9 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // An app is entered as the account chosen for it. A visitor who has not
     // chosen for this app is asked, so an app never learns of an account
     // the visitor uses elsewhere; one with no account yet goes on to make
-    // one. The exception is the network's own wallet, which while it has
-    // no account of its own is entered as whoever this browser is signed
-    // in as (device.ts accountFor).
+    // one. The exception is the dock, which while it has no account of
+    // its own is entered as whoever this browser is signed in as
+    // (device.ts accountFor).
     const account = accountFor(destination.app) || undefined;
     if (!account) {
         // Sent here by the app itself ("quiet", below): no question.
