@@ -1,0 +1,324 @@
+--- a/host/actions.mjs
++++ b/host/actions.mjs
+@@ -210,7 +210,7 @@
+     throw Error("Review the local package replacement in Run in Home.");
+   const { account, zip, release, report, source, bundle, verified } = await build(config, data);
+   signal.throwIfAborted();
+-  const result = await deploy({ chain, prefix, release, zip, report, approval: data.networkUpgrade, onLog: update });
++  const result = await deploy({ chain, prefix, release, zip, report, list: data.list ?? false, approval: data.networkUpgrade, onLog: update });
+   if (result.account !== account) throw Error("The installed account differs from the selected project.");
+   return {
+     account,
+--- a/lib/PsiDE/desk.mjs
++++ b/lib/PsiDE/desk.mjs
+@@ -539,7 +539,7 @@
+     modePicker.value = mode ?? "";
+     modePicker.dataset.profile = mode ?? "invalid";
+     $("export").textContent = mode === "debug" ? "Debug ZIP ↓" : "Release ZIP ↓";
+-    $("deploy").title = mode === "debug" ? "Select Release to deploy" : "Build and review for the App Store";
++    $("deploy").title = mode === "debug" ? "Select Release to deploy" : "Build and review deployment";
+     $("deploy").disabled = pending || mode !== "release" || !files.has("pside.json") || isNetworkPackage();
+ }
+ function invalidate(profileOnly = false) {
+@@ -2044,4 +2044,6 @@
+ if(desktop && window.ipc) (await import("./native-mac.mjs")).attachMac({files:()=>files,save,importGitHub});
+
+ libraryReady = true;
+-attachDeveloper({ network: () => bridge.network, open: addWorkspace });
++attachDeveloper({ network: () => desktop ? "https://pside.test" : bridge.network, open: addWorkspace });
++
++document.getElementById("open-source-link").onclick = () => $("explore").click();
+--- a/lib/PsiDE/desk.css
++++ b/lib/PsiDE/desk.css
+@@ -1709,7 +1709,7 @@
+   margin-top: 12px;
+ }
+
+-/* App Store deployment */
++/* Deployment and optional listing */
+ #review {
+   width: min(896px, 94%);
+   padding: 0;
+@@ -1720,6 +1720,32 @@
+   justify-content: space-between;
+   align-items: center;
+   gap: 12px;
++}
++#review:has(#listing-preview[hidden]) {
++  width: min(475px, 94%);
++}
++.release-body:has(#listing-preview[hidden]) {
++  grid-template-columns: 1fr;
++}
++.listing-choice {
++  cursor: pointer;
++  display: flex;
++  gap: 9px;
++  align-items: center;
++  margin-top: 17px;
++  font-weight: 600;
++}
++#deploy-list {
++  width: 16px;
++  height: 16px;
++  flex: none;
++  accent-color: var(--accent);
++  margin: 0;
++  cursor: pointer;
++}
++#listing-hint {
++  margin: 6px 0 0 25px;
++  font-size: 12px;
+ }
+ #review > .release-heading {
+   position: sticky;
+@@ -2674,6 +2700,11 @@
+ #dev-text.dev-prose dd p { font-size: 14px; margin-bottom: 0; }
+ #dev-git { background: var(--deep); border-radius: 8px; padding: 12px 20px; }
+ #dev-git code { color: var(--accent); display: block; margin-bottom: 12px; }
++#fork-source { white-space: pre-line; }
++#fork-review { margin-bottom: 16px; }
++#fork-review summary { cursor: pointer; color: var(--accent); }
++#fork-path { width: 100%; margin-top: 8px; }
++#fork-preview { background: var(--deep); padding: 12px; max-height: 14rem; overflow: auto; font-size: 13px; }
+ #fork-error { color: #ffbb9b; }
+ #fork-form .dev-line { justify-content: flex-end; }
+ @media(max-width:900px) {
+--- a/lib/PsiDE/index.html
++++ b/lib/PsiDE/index.html
+@@ -1,7 +1,6 @@
+ <!doctype html>
+ <html lang="en">
+-  <head><meta name="pside-offline-version" content="5d76fdd942663ddacab0616962bea4ed168f5e630bac176dae007e732352c993">
+-<meta name="pside-host" content="psibase"><meta name="psibase-plugins" content="host-only">
++  <head>
+     <meta charset="utf-8" />
+     <meta name="viewport" content="width=device-width,initial-scale=1" />
+     <title>PsiDE · Psi Development Environment</title>
+@@ -74,7 +73,7 @@
+           <svg viewBox="0 0 24 24"><path d="M6 4v16l13-8Z" /></svg>Build
+         </button>
+       </div>
+-      <button id="deploy" title="Build and review for the App Store" disabled>
++      <button id="deploy" title="Build and review deployment" disabled>
+         <svg viewBox="0 0 24 24">
+           <path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6" /></svg
+         >Deploy
+@@ -275,7 +274,7 @@
+           <path d="M6 8v8m12-7c0 5-12 1-12 7" /></svg
+         ><span id="branch">Git</span></button
+       ><button class="plain" id="github-view" title="Browse GitHub branches and revision history">GitHub</button
+-      ><button class="plain" id="explore" aria-haspopup="dialog" aria-controls="developer" title="Explore an App Store release">Explore</button
++      ><button class="plain" id="explore" aria-haspopup="dialog" aria-controls="developer" title="Explore an App Store release or fork a source link">Explore</button
+       ><button class="plain" id="verify" title="Rebuild a release from source">Verify</button><span class="spacer"></span><span id="cursor"></span
+       ><span id="target"></span>
+     </footer>
+@@ -322,16 +321,16 @@
+     </dialog>
+     <dialog id="developer" aria-labelledby="developer-title">
+       <div class="dev-line">
+-        <h2 id="developer-title">Explore the App Store</h2>
++        <h2 id="developer-title">Explore apps and source</h2>
+         <span class="dev-tag">Read only</span>
+         <button class="icon" id="dev-close" aria-label="Close explorer">×</button>
+       </div>
+       <form class="dev-line" id="dev-form">
+-        <input id="dev-account" aria-label="App account" placeholder="@account" maxlength="25" required autocapitalize="off" spellcheck="false" />
++        <input id="dev-account" aria-label="App account or PsiDE source link" placeholder="@account or PsiDE source link" maxlength="2048" autocomplete="off" required autocapitalize="off" spellcheck="false" />
+         <button id="dev-read">Explore</button>
+         <select id="dev-history" aria-label="Release history" hidden></select>
+       </form>
+-      <p role="status" id="dev-status">Enter an app account to inspect its current release.</p>
++      <p role="status" id="dev-status">Enter an app account to inspect its release or paste a PsiDE source link from this network.</p>
+       <section id="dev-content" hidden>
+         <div class="dev-line">
+           <code id="dev-cid"></code>
+@@ -363,11 +362,16 @@
+     <dialog id="dev-import" aria-labelledby="fork-title">
+       <h2 id="fork-title">Fork locally</h2>
+       <p id="fork-source"></p>
++      <details id="fork-review" hidden>
++        <summary>Inspect source files</summary>
++        <select id="fork-path" aria-label="Source file"></select>
++        <pre id="fork-preview" tabindex="0"></pre>
++      </details>
+       <form id="fork-form">
+         <label for="fork-account">New app account</label>
+         <input id="fork-account" required maxlength="24" autocapitalize="off" spellcheck="false" placeholder="myapp" />
+-        <p>The fork gets its own local Git repository, starting with the released snapshot. Earlier upstream commits are not included. Review account references in service code before building.</p>
+-        <p>No account will be registered and nothing will be published.</p>
++        <p>The local Git history starts with this snapshot. Review service code and account references before building.</p>
++        <p>Creating a fork won’t build, register or publish anything.</p>
+         <p id="fork-error" role="alert"></p>
+         <div class="dev-line">
+           <button type="button" id="fork-cancel">Cancel</button>
+@@ -383,6 +387,7 @@
+         <span class="spacer"></span>
+         <button id="start-tests" aria-haspopup="dialog" aria-controls="test-center">Tests</button>
+         <button id="start-audit" aria-haspopup="dialog" aria-controls="audit-center">Audit</button>
++        <button id="open-source-link" class="plain" title="Inspect source from the local chain and create a new project">Fork from Files</button>
+         <button class="plain" data-start="verify">Verify release</button>
+       </div>
+       <div class="start-content">
+@@ -950,11 +955,11 @@
+     </dialog>
+     <dialog id="review" aria-labelledby="review-title">
+       <div class="release-heading">
+-        <h2 id="review-title">Deploy to the App Store</h2>
++        <h2 id="review-title">Deploy to account</h2>
+         <button id="close" class="icon" aria-label="Close deployment">×</button>
+       </div>
+       <div class="release-body">
+-        <section class="store-card" aria-label="App Store listing preview">
++        <section id="listing-preview" class="store-card" aria-label="App Store listing preview" hidden>
+           <div class="release-heading">
+             <h3>Listing preview</h3>
+             <button id="edit-listing" class="plain">Edit listing</button>
+@@ -979,6 +984,11 @@
+             <summary id="build-summary"></summary>
+             <div id="summary"></div>
+           </details>
++          <label class="listing-choice">
++            <input id="deploy-list" type="checkbox" autocomplete="off" aria-controls="listing-preview" aria-describedby="listing-hint">
++            List this release in the App Store
++          </label>
++          <p id="listing-hint">Anyone can open the deployed app by account name. Existing listings stay unchanged.</p>
+           <p id="instruction"></p>
+           <button id="switch-account" class="primary" hidden>Switch account</button>
+           <button id="rebind" class="primary" hidden>Change account and rebuild</button>
+@@ -993,7 +1003,6 @@
+       </div>
+     </dialog>
+     <script src="sdk/jszip.js"></script>
+-    <script type="module" src="offline-panel.mjs"></script>
+     <script type="module" src="desk.mjs"></script>
+   </body>
+ </html>
+--- a/lib/PsiDE/host.mjs
++++ b/lib/PsiDE/host.mjs
+@@ -85,7 +85,7 @@
+   jpg: "image/jpeg",
+ };
+ const publicFiles =
+-  /^(?:index\.html|desk\.css|dependencies\.css|pass\.css|(?:project-storage|project-library|project-start|github-start|start-art|example-catalog|examples|native-mac|peer-preview|peer-codec|peer-media|desktop-github|desktop-tests|performance-panel|performance|build-profiles|wasm-size|efficiency|developer|developer-view|developer-reader|release-git|self-preview|self-host|self-assets|app-rust|app-live|appstore-rust|appstore-web|build-jobs|rustc-job|client-schema|publish|deploy-panel|cpp-service|interface-project|interface-compat|interface-bindings|project-libraries|ai-client|ai-tools|intellisense|intellisense-worker|typed-interfaces|appstore-types|typecheck|cargo|compiler-cache|compiler-store|cargo-driver|cargo-opt|cargo-schema|macro-host|pass-broker|verify|verify-panel|store-read|archive|home-shell|playground|live|multi-user|user-scenario|user-frame|background-lab|peer-dock|peer-intro|peer-home|chain-runtime|native-profile|ai-chain|preview-build|example-upgrade|debug|debug-session|debug-compile|debug-panel|debug-probes|desk|schema-docs|annotations|account-api|api-docs|doc-markdown|doc-reference|dependencies|service-api|app-view|layout|vim|chain|chain-panel|worker|engine|files|cpp|rust|project|prompt|ai-panel|ai-audit|audit-project|audit-worker|audit-panel|github|github-vault|github-panel|github-open|github-graph|github-view|github-full|git-sync|git-panel|git-exchange|git-store|git-app|git-integrate|git-diff|ai-workspace|ai-git|pinned|test-funding|test-worker|test-runner|test-panel|test-compiler|ai-core|ai-practice|ai-check|ai-capture|ai-preview|ai-checkout|provenance|git|schema)\.mjs|mark\.svg|network\/(?:[a-z0-9-]+\.mjs|sdk\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.(?:js|mjs|json|lock))|sdk\/.+|templates\/.+|examples\/.+)$/;
++  /^(?:index\.html|desk\.css|dependencies\.css|pass\.css|(?:project-storage|project-library|project-start|github-start|start-art|example-catalog|examples|native-mac|peer-preview|peer-codec|peer-media|desktop-github|desktop-tests|performance-panel|performance|build-profiles|wasm-size|efficiency|developer|developer-view|source-fork|developer-reader|release-git|self-preview|self-host|self-assets|app-rust|app-live|appstore-rust|appstore-web|build-jobs|rustc-job|client-schema|publish|deploy-panel|cpp-service|interface-project|interface-compat|interface-bindings|project-libraries|ai-client|ai-tools|intellisense|intellisense-worker|typed-interfaces|appstore-types|typecheck|cargo|compiler-cache|compiler-store|cargo-driver|cargo-opt|cargo-schema|macro-host|pass-broker|verify|verify-panel|store-read|archive|home-shell|playground|live|multi-user|user-scenario|user-frame|background-lab|peer-dock|peer-intro|peer-home|chain-runtime|native-profile|ai-chain|preview-build|example-upgrade|debug|debug-session|debug-compile|debug-panel|debug-probes|desk|schema-docs|annotations|account-api|api-docs|doc-markdown|doc-reference|dependencies|service-api|app-view|layout|vim|chain|chain-panel|worker|engine|files|cpp|rust|project|prompt|ai-panel|ai-audit|audit-project|audit-worker|audit-panel|github|github-vault|github-panel|github-open|github-graph|github-view|github-full|git-sync|git-panel|git-exchange|git-store|git-app|git-integrate|git-diff|ai-workspace|ai-git|pinned|test-funding|test-worker|test-runner|test-panel|test-compiler|ai-core|ai-practice|ai-check|ai-capture|ai-preview|ai-checkout|provenance|git|schema)\.mjs|mark\.svg|network\/(?:[a-z0-9-]+\.mjs|sdk\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.(?:js|mjs|json|lock))|sdk\/.+|templates\/.+|examples\/.+)$/;
+ export async function serve(opts) {
+   const base = await realpath(home);
+   let origin,
+@@ -142,6 +142,12 @@
+         u.pathname !== "/"
+       )
+         return reject();
++      if (u.pathname.startsWith("/local-source/")) {
++        if (!disk || !opts.readSource || req.method !== "GET" ||
++            req.headers["x-pside-workspace"] !== workspaceToken)
++          return reject();
++        return await opts.readSource(u, res);
++      }
+       if (u.pathname === "/workspace" || u.pathname === "/desktop") {
+         if (!disk || u.search || req.method !== "POST" ||
+             req.headers.origin !== origin ||
+@@ -169,7 +175,7 @@
+       if (u.pathname === "/target.json" && req.method === "GET")
+         return send(
+           200,
+-          active ? { account: opts.account, node: opts.node, token } : null,
++          active ? { account: opts.account, node: opts.node, token, optionalListing: true } : null,
+         );
+       if (u.pathname === "/publish" && req.method === "POST") {
+         if (
+@@ -190,12 +196,13 @@
+               throw Error("Release exceeds the local bridge limit.");
+             chunks.push(chunk);
+           }
+-          const { hash, entries, account, confirm } = JSON.parse(
++          const { hash, entries, account, confirm, list } = JSON.parse(
+             Buffer.concat(chunks).toString(),
+           );
+           if (
+             account !== opts.account ||
+             confirm !== account ||
++            typeof list !== "boolean" ||
+             !Array.isArray(entries) ||
+             entries.length > 4096
+           )
+@@ -214,7 +221,9 @@
+               .account !== account
+           )
+             return reject();
+-          const result = await publish(files, { ...opts, dryRun: false, list: true }, hash);
++          const { deploymentPlan } = await import("./publish.mjs");
++          deploymentPlan(files, account, list);
++          const result = await publish(files, { ...opts, dryRun: false, list }, hash);
+           return send(200, result);
+         } finally {
+           busy = false;
+--- a/lib/PsiDE/native-mac.mjs
++++ b/lib/PsiDE/native-mac.mjs
+@@ -74,6 +74,7 @@
+  <div id="dev-summary"><span>Network</span><code id="dev-id">Preparing…</code><span>Producer</span><code id="dev-producer">—</code>
+  <span>Home</span><code id="dev-user">Test account · @deskdev</code></div>
+  <p id="dev-help"></p>
++ <label id="dev-list-choice" hidden><input id="dev-list-request" type="checkbox"> List this app in the local App Store</label>
+  <label id="dev-confirm" hidden><input type="checkbox" id="dev-upgrade"> Install or update this package and its required services on my local development chain</label><div id="dev-step" role="status"></div>
+  <details id="dev-details" hidden><summary>Build log</summary><pre id="dev-output"></pre></details>
+  <div id="dev-wait" hidden><span id="dev-request"></span><button id="dev-cancel">Cancel</button></div>
+@@ -188,6 +189,16 @@
+     $("dev-help").title = "";
+     $("dev-play").disabled = building || !ready;
+     $("dev-run").hidden = !current;
++    const choice = $("dev-list-request");
++    if (choice.dataset.account !== current?.account || installed?.listed) {
++      choice.checked = !!installed?.listed;
++      choice.dataset.account = current?.account ?? "";
++    }
++    choice.disabled = !!installed?.listed || building || !!queued;
++    $("dev-list-choice").hidden = !current || building;
++    $("dev-list-choice").title = installed?.listed ?
++      "Withdraw the existing listing in App Store before deploying unlisted." :
++      "Anyone with the account name can open an unlisted app in Home.";
+     const confirm = !!current?.network;
+     if ($("dev-confirm").dataset.account !== current?.account || !confirm) $("dev-upgrade").checked = false;
+     $("dev-confirm").dataset.account = current?.account ?? "";
+@@ -301,7 +312,7 @@
+   $("dev-home").onclick = () => openTarget("home");
+   $("dev-play").onclick = () => openTarget("app");
+   $("dev-upgrade").onchange = render;
+-  panel.addEventListener("close",()=>{ $("dev-upgrade").checked=false; });
++  panel.addEventListener("close",()=>{ if (!queued) delete $("dev-list-request").dataset.account; $("dev-upgrade").checked=false; });
+   $("dev-run").onclick = () => {
+     if (state.ready) return build();
+     queuedProject = files();
+@@ -309,6 +320,7 @@
+     render();
+   };
+   async function build() {
++    const list = $("dev-list-request").checked && $("dev-list-request").dataset.account === project()?.account;
+     submitError = "";
+     sending = true;
+     render();
+@@ -319,7 +331,7 @@
+       if (p?.network && (!$("dev-upgrade").checked || $("dev-confirm").dataset.account !== p.account))
+         throw Error("Review this local installation first.");
+       $("dev-upgrade").checked = false;
+-      await call("run", { networkUpgrade:p?.network?p.account:undefined, files: [...files()].map(([key, bytes]) => [key, base64(bytes)]) });
++      await call("run", { list, networkUpgrade:p?.network?p.account:undefined, files: [...files()].map(([key, bytes]) => [key, base64(bytes)]) });
+       state = await call("status");
+       autoOpen = selected;
+     } catch (err) {
+--- a/lib/PsiDE/store-read.mjs
++++ b/lib/PsiDE/store-read.mjs
+@@ -87,7 +87,12 @@
+         if (token)
+           headers.Authorization =
+             "Bearer " + token.trim().replace(/^bearer +/i, "");
+-        response = await fetch(base(app) + path, {
++        const nativeRead = network === "https://pside.test" &&
++          app === "ipfs" && body == null && !token &&
++          globalThis.location?.hostname === "127.0.0.1" &&
++          globalThis.document?.querySelector('meta[name="pside-workspace"][content="desktop"]');
++        if (nativeRead) headers["x-pside-workspace"] = sessionStorage.getItem("pside-workspace");
++        response = await fetch((nativeRead ? "/local-source" : base(app)) + path, {
+           method: body == null ? "GET" : "POST",
+           headers,
+           ...(body == null ? {} : { body }),

@@ -216,7 +216,7 @@ export function reflectedServices(files, source, account, code) {
 // never authorize a change to an unrelated account. Sibling primary accounts
 // need a matching service component and, like +N accounts, must be new or
 // owned by a previous installation of this very app.
-async function plan(files, prefix, platform) {
+async function plan(files, prefix, platform, list) {
   const { deployedCodeHash } = await kit(prefix, "code-hash");
   const { extractSchemas } = await kit(prefix, "schema");
   const { accountName } = await kit(prefix, "interface-compat");
@@ -247,9 +247,9 @@ async function plan(files, prefix, platform) {
   const web = { ...manifest };
   delete web.code;
   site.set("psibase.json", wire(web));
-  const card = listing(reflected
+  const card = list ? listing(reflected
     ? new Map([...site].filter(([name]) => !name.startsWith("server/")))
-    : site, account);
+    : site, account) : {title:name};
   const parts = (source.components || []).filter(
     (p) =>
       ["service", "query", "verify"].includes(p.role) &&
@@ -357,7 +357,7 @@ async function plan(files, prefix, platform) {
   return { account, site, modules, server, card };
 }
 
-function installation({ account, modules, server, card }, folder, cid, create) {
+function installation({ account, modules, server, card }, folder, cid, create, list) {
   const actions = [];
   const add = (service, method, data, sender = account) => actions.push({ sender, service, method, data });
   for (const { service: name, sub } of modules) {
@@ -387,7 +387,7 @@ function installation({ account, modules, server, card }, folder, cid, create) {
     add("packages", "setSchema", { schema }, service);
   }
   add("appstore", "release", { folder, expected: cid });
-  add("appstore", "list", { folder: "/site", name: card.title, line: card.summary, category: card.category });
+  if (list) add("appstore", "list", { folder: "/site", name: card.title, line: card.summary, category: card.category });
   return actions;
 }
 
@@ -442,7 +442,8 @@ async function verifyRelease({ prefix, zip, release, report }) {
 }
 
 // The editor entry point still requires the full original ZIP and verification.
-export async function deploy({ chain, release, prefix, onLog = () => {}, zip, report, approval }) {
+export async function deploy({ chain, release, prefix, onLog = () => {}, zip, report, approval, list = false }) {
+  expect(typeof list === "boolean", "Choose whether to list this app.");
   const local = await context({ chain, prefix });
   const checked = await verifyRelease({ prefix, release, zip, report });
   // Only an explicitly approved editor deployment may replace a network app.
@@ -451,7 +452,7 @@ export async function deploy({ chain, release, prefix, onLog = () => {}, zip, re
     const { installNetwork } = await import("./network.mjs");
     return installNetwork({ prefix, chain, api: local, ...checked, approval, onLog });
   }
-  return installRelease(local, chain, prefix, checked, onLog);
+  return installRelease(local, chain, prefix, checked, onLog, undefined, list);
 }
 
 // Called only by the native host at boot. No caller-provided account, bundle,
@@ -543,13 +544,13 @@ export async function confirmUpload({account, folder, stage, count, bytes, platf
   return staged;
 }
 
-async function installRelease(local, chain, prefix, { files, bundle }, onLog, platform) {
+async function installRelease(local, chain, prefix, { files, bundle }, onLog, platform, list = Boolean(platform)) {
   const { root, gql, cli, request, provision } = local;
   const { createTree } = await kit(prefix, "host");
   const { fingerprint, byteCount } = await kit(prefix, "files");
   const { accountName } = await kit(prefix, "interface-compat");
   const { checkReleaseDependencies } = await kit(prefix, "interface-project");
-  const releasePlan = await plan(files, prefix, platform);
+  const releasePlan = await plan(files, prefix, platform, list);
   const { site, modules, account, card, server } = releasePlan;
   const chainId = chain.chainId.toLowerCase();
   const resolve = async (who, file) =>
@@ -620,7 +621,7 @@ async function installRelease(local, chain, prefix, { files, bundle }, onLog, pl
     "Refusing to take over @" + account + ". Choose an unused account.",
   );
   expect(
-    current === catalog && (current ? previous && active : !saved?.cid || saved.previous === null),
+    (catalog === null || current === catalog) && (current ? previous && active : !saved?.cid || saved.previous === null),
     "Existing site does not match the local installation record",
   );
   expect(
@@ -656,8 +657,9 @@ async function installRelease(local, chain, prefix, { files, bundle }, onLog, pl
         );
       await checkFlags(service, role);
     }
+  expect(!catalog || list, "This app is listed. Keep its listing selected or withdraw it in App Store before deploying unlisted.");
   const unchanged =
-    !!previous &&
+    !!previous && Boolean(catalog) === list &&
     previous.site === siteId &&
     isDeepStrictEqual(installed, services) &&
     isDeepStrictEqual(previous.code, desired) &&
@@ -667,6 +669,7 @@ async function installRelease(local, chain, prefix, { files, bundle }, onLog, pl
     chainId,
     account,
     name: card.title,
+    listed: list,
     bundle,
     site: siteId,
     services,
@@ -707,17 +710,17 @@ async function installRelease(local, chain, prefix, { files, bundle }, onLog, pl
       onLog(
         "Installing " +
           (modules.length ? modules.length + (modules.length === 1 ? " service, " : " services, ") : "") +
-          "site and App Store listing for @" +
+          (list ? "site and App Store listing for @" : "unlisted site for @") +
           account,
       );
-      await cli(["push", "-"], wire(installation(releasePlan, folder, cid, create)));
+      await cli(["push", "-"], wire(installation(releasePlan, folder, cid, create, list)));
     } finally {
       await fs.rm(temp, { recursive: true, force: true });
     }
   }
   const updated = await code();
   expect(
-    (await listed()) === record.cid &&
+    (await listed()) === (list ? record.cid : null) &&
       (await resolve(account, "/site")) === record.cid &&
       modules.every((m) => updated[m.service] === m.digest),
     "Deployment verification failed",

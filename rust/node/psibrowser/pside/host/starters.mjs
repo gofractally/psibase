@@ -33,7 +33,7 @@ export async function installStarters({ chain, prefix, enroll, signal, update, o
       update(app);
       const files = await unpack(new Uint8Array(await readFile(zip)));
       await createTree(release, files);
-      const result = await deploy({ chain, prefix, release, zip, report: receipt, onLog });
+      const result = await deploy({ list: true, chain, prefix, release, zip, report: receipt, onLog });
       if (result.account !== app) throw Error("Starter account mismatch");
       await enroll(app);
       await writeFile(done, JSON.stringify({ bundle:result.bundle, chainId:chain.chainId })+"\n",

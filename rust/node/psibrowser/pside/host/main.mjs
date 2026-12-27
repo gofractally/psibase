@@ -1,3 +1,4 @@
+import { readSource } from "./source.mjs";
 import { createWriteStream } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -188,7 +189,7 @@ async function nativeRequest(req, reply) {
         await enroll(result.account);
         state.apps = await installedApps(chain, onLog);
         const installed = state.apps.find((app) => app.account === result.account);
-        if (!installed) throw Error("The app is missing from the local App Store.");
+        if (!installed) throw Error("The local site does not match the deployment record in Files.");
         job.result = result;
         job.ok = true;
         update("Installed on this Mac · @" + result.account);
@@ -207,7 +208,8 @@ async function nativeRequest(req, reply) {
   }
 }
 try {
-  server = await serve({ port: 0, workspace: join(dir, "Workspace"), nativeRequest });
+  server = await serve({ port: 0, workspace: join(dir, "Workspace"), nativeRequest,
+    readSource: (url,res) => readSource(state.ready ? chain : null,url,res) });
   send({ event: "editor", address: server.workspaceURL });
 } catch (e) {
   send({ event: "failed", message: e.message });
