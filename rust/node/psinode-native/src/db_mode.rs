@@ -18,11 +18,12 @@ pub struct DbMode {
     pub is_sync: bool,
     pub sockets: bool,
     pub verify_only: bool,
-    /// In verify mode, who the checker is. False: the code a transaction's
-    /// claim names by its id (doc/consensus/claims-build.md, 3.2), which
-    /// has no account and no flag. True: a verify service of the
-    /// consensus, named by its account, which checks a producer's claim
-    /// (until step 5 of the same notes).
+    /// In verify mode, whose claim is checked. False: a transaction's
+    /// (doc/consensus/claims-build.md, 3.2), or a service's question, on
+    /// the engines that count a claim's gas. True: a producer's, whose
+    /// code is asked of the list the check was handed before the state
+    /// is (5.3). In both the code is named by its hash (H.5), and has no
+    /// account and no flag.
     pub verify_listed: bool,
     /// The index thread the code runs on for an index request
     /// (`index_threads.rs`); `None` everywhere else. On thread `n` the
@@ -65,16 +66,19 @@ impl DbMode {
             index: None,
         }
     }
-    /// Verify mode for a producer's claim: the checker is a verify service
-    /// of the consensus, named by its account.
+    /// Verify mode for a producer's claim: the checker is listed code of
+    /// the consensus, named by its hash. A context is made in it together
+    /// with its list (`TransactionContext::listed`).
     pub const fn verify_listed() -> DbMode {
         DbMode {
             verify_listed: true,
             ..DbMode::verify()
         }
     }
-    /// Verify mode in which the checker is code named by its id.
-    pub const fn verify_by_id(&self) -> bool {
+    /// Verify mode in which the checker is the code a transaction's claim
+    /// names by its hash, or the code a service asks by its hash: found
+    /// in the chain's state, and counted.
+    pub const fn verify_by_hash(&self) -> bool {
         self.verify_only && !self.verify_listed
     }
     pub const fn callback() -> DbMode {

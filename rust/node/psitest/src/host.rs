@@ -212,7 +212,7 @@ fn run_action(
     };
     let exec = |bc: &Rc<BlockContext>, trace: &mut TransactionTrace| {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), db_mode);
-        let counted = db_mode.verify_by_id();
+        let counted = db_mode.verify_by_hash();
         let result = (|| -> psinode_native::error::Result<()> {
             if counted {
                 tc.count_pre_check()?;

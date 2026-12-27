@@ -477,13 +477,16 @@ pub fn run_action(
     let token_of = |failed: bool, made_call: bool, calls: Option<&Calls>| -> Result<Checksum256> {
         let _session = bc.db.start_write(writer.clone())?;
         let context = if row.mode == RunMode::VERIFY {
-            // (code the chain does not hold: the run failed, and no check
-            // expects the token of a failure)
-            match calls {
-                Some(calls) => {
-                    bc.claim_calling_context(action.service, calls.depth_limit, &calls.called)?
+            // (the hash is taken out of the row's action by the library's
+            // one function. An action that is none, and code the chain
+            // does not hold: the run failed, in the root's words or in
+            // the claim's, and no check expects the token of a failure)
+            match (psibase::code_named(&action), calls) {
+                (Err(_), _) => None,
+                (Ok((named, _)), Some(calls)) => {
+                    bc.claim_calling_context(&named, calls.depth_limit, &calls.called)?
                 }
-                None => bc.claim_run_context(action.service, made_call)?,
+                (Ok((named, _)), None) => bc.claim_run_context(&named, made_call)?,
             }
             .unwrap_or([0u8; 32])
         } else {
@@ -600,7 +603,7 @@ pub fn run_action(
             None
         };
         // WHETHER THE RUN MADE A CALL is asked of the run, and not of how
-        // many codes it called: code that calls its own id enters no
+        // many codes it called: code that calls its own hash enters no
         // other code and draws the `setup` of none, and its outcome hangs
         // on the limit of open calls all the same (3.2).
         let made_call = tc.verify_made_call.get();
@@ -622,7 +625,7 @@ pub fn run_action(
 
 /// Of a pre-check that made a call and accepted: the chain's limit of
 /// calls open one inside another that the run was held to, and each code
-/// it called, as its id and the hash the id named.
+/// it called, by its hash.
 struct Calls {
     depth_limit: u32,
     called: Vec<crate::claim_memory::Called>,

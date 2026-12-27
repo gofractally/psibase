@@ -147,7 +147,7 @@ pub fn verify_block_confirm(
                 .auth_state
                 .borrow()
                 .as_ref()
-                .map(|auth| auth.revision.clone())
+                .map(|auth| auth.listed())
                 .ok_or_else(|| Error::msg("Auth services not loaded"))?;
             crate::bft::verify_msig(chain, false, revision, state.block_id(), next_commits, next)
         }
@@ -252,7 +252,7 @@ pub fn verify_block_data(
         set.auth_state
             .borrow()
             .as_ref()
-            .map(|auth| auth.revision.clone())
+            .map(|auth| auth.listed())
             .ok_or_else(|| Error::msg("Auth services not loaded"))
     };
     let id = id_of(commits.blockNum)?;
@@ -320,7 +320,7 @@ pub fn light_verify(
             .auth_state
             .borrow()
             .as_ref()
-            .map(|auth| auth.revision.clone())
+            .map(|auth| auth.listed())
             .ok_or_else(|| Error::msg("Auth services not loaded"))
     };
     match state.producers.algorithm {
@@ -365,7 +365,7 @@ pub fn light_verify(
                 .auth_state
                 .borrow()
                 .as_ref()
-                .map(|auth| auth.revision.clone())
+                .map(|auth| auth.listed())
                 .ok_or_else(|| Error::msg("Auth services not loaded"))?;
             crate::bft::verify_msig(
                 chain,

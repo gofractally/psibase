@@ -737,10 +737,13 @@ fn speculative_run(
     bc.start(None, Default::default(), 0, 0)
         .map_err(|e| e.to_string())?;
     // A posted run names its mode. The two a node posts for a transaction:
-    // the proof of a claim (`verifySys`, mode `verify`) and the transaction
-    // itself (`transact::execTrx`, mode `speculative`, which `callRun` runs
-    // as `transaction`).
-    let verify = action.method == psibase::MethodNumber::from("verifySys")
+    // the check of a claim (mode `verify`) and the transaction itself
+    // (`transact::execTrx`, mode `speculative`, which `callRun` runs as
+    // `transaction`). A claim's run is known by THE FORM of its action,
+    // which names code by its hash: `service` 0 and `sender` 0
+    // (doc/consensus/claims-build.md, H.5). Not by a method's name: a run
+    // of `verifyPop` is one too.
+    let verify = action.service == psibase::AccountNumber::default()
         && action.sender == psibase::AccountNumber::default();
     let tc = TransactionContext::new(
         &bc,

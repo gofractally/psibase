@@ -13,8 +13,8 @@
 //! prover-tool sign-digest KEYFILE HEXDIGEST  hex signature of the digest
 //! prover-tool verify HEXSPKI HEXDATA HEXSIG  "valid" | the reason
 //! prover-tool verify-digest HEXSPKI HEXDIGEST HEXSIG
-//! prover-tool key-option VALUE               the claim of a --key value, or the error
-//! prover-tool der HEXKEY SERVICE             the claim of a DER private key, or the error
+//! prover-tool key-option VALUE               the key of a --key value, or the error
+//! prover-tool der HEXKEY SERVICE             the key of a DER private key, or the error
 //! prover-tool fingerprint HEXSPKI
 //! prover-tool secrets-get FILE PASSPHRASE HEXKEY
 //! prover-tool secrets-put FILE PASSPHRASE HEXKEY HEXVALUE
@@ -56,8 +56,19 @@ fn service(name: &str) -> Res<AccountNumber> {
     Ok(AccountNumber::from_exact(name).map_err(|_| format!("not an account name: {name}"))?)
 }
 
-fn claim_json(claim: &psibase::Claim) -> String {
-    psio::json::encode::<psio::json::IJson, _>(claim)
+/// A claim for this public key. The tool has no chain, so the code it
+/// names is no chain's: a prover signs for its key under any code.
+fn claim_of(public_key: Vec<u8>) -> psibase::Claim {
+    psibase::Claim {
+        verifier: psibase::sha256(b"prover-tool: no chain, any code"),
+        rawData: public_key,
+    }
+}
+
+/// A key as a prover lists it: `{"service":..,"rawData":".."}` with the
+/// public key. A key and no claim.
+fn key_json(key: &psinode_prover::HeldKey) -> String {
+    psio::json::encode::<psio::json::IJson, _>(key)
 }
 
 fn run(args: &[String]) -> Res<String> {
@@ -102,7 +113,7 @@ fn run(args: &[String]) -> Res<String> {
         }
         "sign" => {
             let prover = SoftwareProver::with_key(service(arg(1)?)?, load_key(arg(2)?)?)?;
-            let signature = prover.prove(&unhex(arg(3)?)?, &prover.claim())?;
+            let signature = prover.prove(&unhex(arg(3)?)?, &claim_of(prover.key().rawData))?;
             hex(&signature)
         }
         "sign-digest" => {
@@ -128,11 +139,11 @@ fn run(args: &[String]) -> Res<String> {
         }
         "key-option" => {
             let prover = psinode_prover::prover_from_key_option(arg(1)?)?;
-            claim_json(&prover.claim())
+            key_json(&prover.key())
         }
         "der" => {
             let prover = SoftwareProver::from_der(service(arg(2)?)?, &unhex(arg(1)?)?)?;
-            claim_json(&prover.claim())
+            key_json(&prover.key())
         }
         "fingerprint" => hex(&psinode_prover::fingerprint(&unhex(arg(1)?)?)),
         "secrets-get" => {
@@ -170,8 +181,8 @@ fn run(args: &[String]) -> Res<String> {
 
 /// ```text
 /// prover-tool pkcs11 MODULE tokens                      one line per initialized token: its URI
-/// prover-tool pkcs11 MODULE keys URI PIN                the claims of the node's keys on the token
-/// prover-tool pkcs11 MODULE generate URI PIN SERVICE    a new key on the token; its claim
+/// prover-tool pkcs11 MODULE keys URI PIN                the node's keys on the token
+/// prover-tool pkcs11 MODULE generate URI PIN SERVICE    a new key on the token
 /// prover-tool pkcs11 MODULE import URI PIN SERVICE KEYFILE
 /// prover-tool pkcs11 MODULE sign URI PIN HEXSPKI HEXDATA   hex signature by the token's key with this public key
 /// ```
@@ -204,28 +215,23 @@ fn pkcs11(args: &[String]) -> Res<String> {
         "keys" => {
             let provers = CompoundProver::new();
             let warnings = load_pkcs11_keys(&session, &provers)?;
-            let mut claims = Vec::new();
-            provers.get_claims(&mut claims);
-            let mut lines: Vec<String> = claims.iter().map(claim_json).collect();
+            let mut keys = Vec::new();
+            provers.get_keys(&mut keys);
+            let mut lines: Vec<String> = keys.iter().map(key_json).collect();
             lines.extend(warnings);
             lines.join("\n")
         }
-        "generate" => claim_json(&PKCS11Prover::generate(session, service(arg(4)?)?)?.claim()),
+        "generate" => key_json(&PKCS11Prover::generate(session, service(arg(4)?)?)?.key()),
         "import" => {
             let key = load_key(arg(5)?)?;
-            claim_json(
-                &PKCS11Prover::import(session, service(arg(4)?)?, &key.to_pkcs8_der())?.claim(),
-            )
+            key_json(&PKCS11Prover::import(session, service(arg(4)?)?, &key.to_pkcs8_der())?.key())
         }
         "sign" => {
             let provers = Arc::new(CompoundProver::new());
             load_pkcs11_keys(&session, &provers)?;
             let spki = unhex(arg(4)?)?;
-            let claim = psibase::Claim {
-                service: psibase::verifier_for(&spki).ok_or("unsupported public key")?,
-                rawData: spki,
-            };
-            let signature = provers.prove(&unhex(arg(5)?)?, &claim)?;
+            psibase::verifier_for(&spki).ok_or("unsupported public key")?;
+            let signature = provers.prove(&unhex(arg(5)?)?, &claim_of(spki))?;
             if signature.is_empty() {
                 return Err("the token has no such key".into());
             }

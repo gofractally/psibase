@@ -42,6 +42,29 @@ impl ActionContext {
         }
     }
 
+    /// CODE NAMED BY ITS HASH: THE TRACE RECORDS THE ACTION AS IT IS
+    /// ENTERED, AND THE CODE IS HANDED ANOTHER
+    /// (doc/consensus/claims-build.md, H.5). `entered` has `service` 0 and
+    /// the 32 bytes of the code's hash before its arguments, so a trace
+    /// names the code that ran. `handed` is what the code reads as its
+    /// current action and is entered with: the same without the 32 bytes.
+    pub fn entered_by_hash(
+        db: &Database,
+        entered: Action,
+        handed: Action,
+        tracing: bool,
+    ) -> ActionContext {
+        let mut action_trace = empty_action_trace();
+        if tracing {
+            action_trace.action = entered;
+        }
+        ActionContext {
+            action: handed,
+            action_trace,
+            subjective_depth: db.save_subjective(),
+        }
+    }
+
     /// C++ `~ActionContext`, returning the trace.
     pub fn finish(self, db: &Database) -> ActionTrace {
         // Closes what the action left open. A destructor in C++: it cannot

@@ -20,8 +20,9 @@ use psibase::{
 /// A change of consensus that changes both sides (header-v2.md, L5).
 pub const CHANGES_BOTH: &str =
     "a change of consensus changes the producers or the verify services, not both";
-/// A claim under a service that is not one of the verify services
-/// (header-v2.md, L5).
+/// A claim that names code the record's own list lacks (header-v2.md, L5,
+/// read by hash: doc/consensus/claims-build.md, 5.2). The words are L5's
+/// and say "verify service" of what is listed code.
 pub const CLAIM_WITHOUT_SERVICE: &str =
     "a producer's claim names a verify service the chain does not have yet";
 /// A header announces a change while one is pending (header-v2.md, L6).
@@ -70,25 +71,46 @@ fn producers_of(data: &ConsensusData) -> &[Producer] {
     }
 }
 
-/// The verify services that the claims of `consensus` name: of each
-/// producer's key, of its key for finality, and the service of aggregate
-/// finality. A claim with no service names none.
-pub fn claimed_services(consensus: &Consensus) -> Vec<AccountNumber> {
-    let none = AccountNumber::default();
-    let mut result: Vec<AccountNumber> = Vec::new();
-    for producer in producers_of(&consensus.data) {
-        result.push(producer.auth.service);
-        if let Some(finality) = &producer.finality {
-            result.push(finality.service);
+/// THE CLAIMS RULE, WITH THE NODE'S WORDS FOR IT. The rule is the
+/// library's and is here in no form (`Consensus::claims_are_listed`:
+/// every claim of the record names code of the record's own list, or
+/// none). Asked of a header's record as it arrives, of the record a block
+/// announces at its end, and of the record a service writes.
+pub fn check_claims_are_listed(consensus: &Consensus) -> Result<()> {
+    check(consensus.claims_are_listed(), CLAIM_WITHOUT_SERVICE)
+}
+
+/// THE CODE UNDER A PRODUCER'S CLAIM IS HELD (claims-build.md, 5.2): every
+/// hash that a claim of `consensus` names is held by an entry of that
+/// record's own list. An entry holds a hash where it has that hash; the
+/// code row of the entry's account, as `db` has it now, carries the flag
+/// `isVerify`, that hash and `vmType` 0; and a row of stored code of that
+/// hash is there (H.3). Which claims a record has is the library's to say
+/// (`Consensus::claimed_code`).
+///
+/// The node asks it of each record of the status row after a write that
+/// can make it false, and of the record a service writes
+/// (`native_functions.rs`): a write that leaves it false is refused.
+pub fn claims_are_held(db: &Database, consensus: &Consensus) -> Result<bool> {
+    for hash in consensus.claimed_code() {
+        let mut held = false;
+        for entry in &consensus.services {
+            if entry.vmType != 0 || entry.codeHash != hash {
+                continue;
+            }
+            let row = db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(entry.codeNum))?;
+            if row.is_some_and(|row| {
+                row.flags & CodeRow::IS_VERIFY != 0 && row.codeHash == hash && row.vmType == 0
+            }) {
+                held = true;
+                break;
+            }
+        }
+        if !held || crate::execution_context::code_of_hash(db, &hash)?.is_none() {
+            return Ok(false);
         }
     }
-    if let Some(service) = consensus.aggregateFinality {
-        result.push(service);
-    }
-    result.retain(|service| *service != none);
-    result.sort();
-    result.dedup();
-    result
+    Ok(true)
 }
 
 /// Whether the two differ on the side of the producers: their names,
@@ -103,21 +125,10 @@ pub fn services_differ(a: &Consensus, b: &Consensus) -> bool {
     a.services != b.services || a.wasmConfig != b.wasmConfig
 }
 
-/// Every claim of `consensus` is under one of its verify services.
-pub fn check_claims(consensus: &Consensus) -> Result<()> {
-    for service in claimed_services(consensus) {
-        check(
-            consensus.services.iter().any(|s| s.codeNum == service),
-            CLAIM_WITHOUT_SERVICE,
-        )?;
-    }
-    Ok(())
-}
-
 /// header-v2.md, L5: what a header's `newConsensus` may be, against
 /// the consensus `current` it changes from. It changes the producers or
-/// the verify services, not both, and every claim is under a verify
-/// service it lists. The first change of a chain, from the consensus
+/// the verify services, not both, and every claim names code it lists
+/// (the claims rule, which is the library's). The first change of a chain, from the consensus
 /// with no producers that a chain starts with, is not held to it.
 pub fn check_consensus_change(current: &Consensus, announced: &Consensus) -> Result<()> {
     if producers_of(&current.data).is_empty() {
@@ -127,7 +138,7 @@ pub fn check_consensus_change(current: &Consensus, announced: &Consensus) -> Res
         !(producers_differ(current, announced) && services_differ(current, announced)),
         CHANGES_BOTH,
     )?;
-    check_claims(announced)
+    check_claims_are_listed(announced)
 }
 
 type CodeKey = (
@@ -476,12 +487,22 @@ mod consensus_change_tests {
             vmVersion: 0,
         }
     }
+    /// The hash of the code the cases list under a verify service's
+    /// name: `verify-x` holds the code `service(.., 1)` has, `verify-y`
+    /// that of `service(.., 2)`.
+    fn code_under(name: &str) -> Checksum256 {
+        match name {
+            "verify-x" => psibase::sha256(&[1]),
+            "verify-y" => psibase::sha256(&[2]),
+            other => panic!("the cases list no code under {other}"),
+        }
+    }
     fn producer(name: &str, under: Option<&str>) -> Producer {
         Producer {
             name: name.parse().unwrap(),
             auth: match under {
                 Some(service) => Claim {
-                    service: service.parse().unwrap(),
+                    verifier: code_under(service),
                     rawData: name.as_bytes().to_vec().into(),
                 },
                 None => Claim::default(),
@@ -524,11 +545,11 @@ mod consensus_change_tests {
             change(&mut consensus);
             consensus
         };
-        let y: AccountNumber = "verify-y".parse().unwrap();
+        let y = code_under("verify-y");
         let finality_under_y = |c: &mut Consensus| {
             if let ConsensusData::CftConsensus(cft) = &mut c.data {
                 cft.producers[1].finality = Some(Claim {
-                    service: y,
+                    verifier: y,
                     rawData: Vec::new().into(),
                 });
             }
@@ -584,7 +605,7 @@ mod consensus_change_tests {
                 "the producers alone: aggregate finality under a verify service that is there",
                 current.clone(),
                 with(
-                    &|c| c.aggregateFinality = Some("verify-x".parse().unwrap()),
+                    &|c| c.aggregateFinality = Some(code_under("verify-x")),
                     &current,
                 ),
                 "",
@@ -642,6 +663,12 @@ mod consensus_change_tests {
                 "the verify services: less one that a claim names",
                 keyed.clone(),
                 with(&|c| c.services.clear(), &keyed),
+                CLAIM_WITHOUT_SERVICE,
+            ),
+            (
+                "the verify services: other code under the account that held a claim's",
+                keyed.clone(),
+                with(&|c| c.services = vec![service("verify-x", 3)], &keyed),
                 CLAIM_WITHOUT_SERVICE,
             ),
             (

@@ -35,8 +35,9 @@ pub struct ExecutionContext {
     key: CodeKey,
     compiled: Compiled,
     /// The cache the code was compiled by and its instance is made by: the
-    /// thread's, or for verify code named by its id the cache of the
-    /// engines that count a claim's gas (`WasmCache::claims`).
+    /// thread's, or for the code of a transaction's claim and of a
+    /// service's question the cache of the engines that count a claim's
+    /// gas (`WasmCache::claims`).
     cache: crate::vm_engine::WasmCache,
     /// In a counted run of verify code: how many 64 KiB pages of this
     /// code's instance the run has paid for. The pages its memory is made
@@ -56,58 +57,69 @@ pub struct ExecutionContext {
     this: Weak<ExecutionContext>,
 }
 
-/// The texts of doc/consensus/claims-build.md, 3.2: a transaction's claim
-/// names its checker by the id of its code.
+/// The texts of doc/consensus/claims-build.md, H.3: a transaction's claim
+/// names its checker by the hash of its code.
 pub const CLAIM_NAMES_NO_CODE: &str = "a transaction's claim names no code";
 pub const CLAIM_CODE_NOT_HELD: &str = "the claim names code this chain does not hold";
 pub const CLAIM_NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
 pub const VERIFY_CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+/// The texts of 5.3 and 5.4 of the same notes, for a producer's claim: the
+/// hash it names is not in the list the check was handed (P1), and listed
+/// code calls a hash that is not (C1). Each is asked of the list before
+/// the store is.
+pub const CLAIM_CODE_NOT_LISTED: &str = "a producer's claim names code the consensus does not list";
+pub const LISTED_CALLS_NOT_LISTED: &str = "listed verify code calls code that is not listed";
+/// P2, and the same for a callee: the list has the hash and the state the
+/// check was handed has no code of it. The node's own failure, which says
+/// nothing of a signature: an auth state is made from headers that carried
+/// the code.
+pub const LISTED_CODE_NOT_IN_STATE: &str =
+    "the state a producer's claim is checked on holds no code of a hash its list has";
 /// The text of doc/consensus/tail-calls.md, section 1: code that is named
-/// by its id (the code a claim names, code that such code calls, the code
-/// a service asks to check a claim) has a tail-call instruction in it.
-pub const CODE_BY_ID_HAS_TAIL_CALL: &str = "code named by its id has a tail call: \
+/// by its hash (the code a claim names, code that such code calls, the
+/// code a service asks to check a claim) has a tail-call instruction in it.
+pub const CODE_BY_HASH_HAS_TAIL_CALL: &str = "code named by its hash has a tail call: \
     it is run by the rules of code version 0, which have none";
 
-/// The id of code as the 8 bytes it is, where a claim or a call gives it
-/// as a number: the bytes in order are the number's, lowest first.
-pub fn code_id_of_number(number: AccountNumber) -> psibase::CodeId {
-    number.value.to_le_bytes()
+/// WHAT NAMES THE CODE A RUN ENTERS (claims-build.md, H.5, "The key of a
+/// run's instances"): an account's number for code named by an account,
+/// the 32-byte hash for code named by its hash. A run keeps one instance
+/// for each, and whatever else it keeps for each code it entered, under
+/// this. The two kinds never share a key: code named by its hash has no
+/// account, and it shares no instance with an account that holds code of
+/// that very hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Named {
+    Account(AccountNumber),
+    Hash(psibase::Checksum256),
 }
 
-/// THE CODE AN ID NAMES (claims-build.md, 3.2, checks V2 and V3): the
-/// hash the id is bound to (native table 31), and the version of the
-/// first row of stored code of that hash which the chain runs (table 3,
-/// `vmType` 0), in the order of the keys. `None`: the id is not bound (the
-/// zero id never is), or the chain holds no such row now. It is read from
-/// the chain's state every time, so that a node which has the module
-/// compiled and one which has not agree. No value is copied.
-pub fn code_of_id(
-    database: &Database,
-    id: psibase::CodeId,
-) -> Result<Option<(psibase::Checksum256, u8)>> {
-    let bound = database.kv_get::<nt::CodeIdRow, _>(nt::CodeIdRow::DB, &nt::code_id_key(id))?;
-    let Some(bound) = bound else {
-        return Ok(None);
-    };
+/// THE CODE A HASH NAMES (claims-build.md, H.3): the first row of stored
+/// code, in the order of the keys, whose key is table 3, the hash and
+/// `vmType` 0. What is given is the version that row is stored under, the
+/// key's last byte, which decides nothing but where the bytes are read.
+/// `None`: the state holds no code of that hash. It is read from the
+/// state every time, so that a node which has the module compiled and one
+/// which has not agree. No value is copied.
+pub fn code_of_hash(database: &Database, hash: &psibase::Checksum256) -> Result<Option<u8>> {
     // table 3, the hash, vmType 0: every version of this code that the
     // chain runs, the lowest first
-    let mut versions = psio::to_key(&nt::code_by_hash_key(&bound.codeHash, 0, 0));
+    let mut versions = psio::to_key(&nt::code_by_hash_key(hash, 0, 0));
     versions.pop();
     let found = database.kv_greater_equal_key(DbId::Native, &versions, versions.len())?;
     // (a key of this table is the matched bytes and the version's one)
     Ok(found
         .filter(|key| key.len() == versions.len() + 1)
-        .map(|key| (bound.codeHash, key[versions.len()])))
+        .map(|key| key[versions.len()]))
 }
 
-/// V1 to V3 for the code a transaction's claim names, with the claim's
+/// V1 and V3 for the code a transaction's claim names, with the claim's
 /// texts: made before the code is run and also where nothing is run (a
 /// node-local pre-check stood for the run).
-pub fn check_claimed_code(database: &Database, named: AccountNumber) -> Result<()> {
-    let id = code_id_of_number(named);
-    check_as(id != [0u8; 8], Cause::Code, CLAIM_NAMES_NO_CODE)?;
+pub fn check_claimed_code(database: &Database, named: &psibase::Checksum256) -> Result<()> {
+    check_as(*named != [0u8; 32], Cause::Code, CLAIM_NAMES_NO_CODE)?;
     check_as(
-        code_of_id(database, id)?.is_some(),
+        code_of_hash(database, named)?.is_some(),
         Cause::Code,
         CLAIM_CODE_NOT_HELD,
     )
@@ -117,31 +129,63 @@ pub fn check_claimed_code(database: &Database, named: AccountNumber) -> Result<(
 /// the database its record is in; then the version its stored row is
 /// under, which for an account is the row's own.
 ///
-/// In verify mode by id (claims-build.md, 3.2) `service` is no account
-/// but the id of code, as a number: the code is what the id names, it has
-/// no flag, and it runs under the strict profile (`vmVersion` 0) whatever
-/// version its row was stored under. It is judged by the rules of that
-/// version too, where it is loaded ([`ExecutionContext::new`]): bytes
-/// with a tail call in them are refused, though a row of version 2 holds
-/// them (doc/consensus/tail-calls.md, section 1).
-fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId, u8)> {
+/// CODE NAMED BY ITS HASH (claims-build.md, H.3, H.5) has no account and
+/// no flag: the row it runs by is made up here, with no number, and with
+/// `vmVersion` 0, the strict profile, whatever version its row was stored
+/// under. It is judged by the rules of that version too, where it is
+/// loaded ([`ExecutionContext::new`]): bytes with a tail call in them are
+/// refused, though a row of version 2 holds them
+/// (doc/consensus/tail-calls.md, section 1).
+///
+/// IN THE LISTED MODE THE LIST IS ASKED BEFORE THE STORE (5.3, P1; 5.4,
+/// C1), for the code of a producer's claim and for every code it calls,
+/// whatever state the check was handed: where the list lacks the hash the
+/// signature is refused, in the words of each. The list has it and the
+/// state has no code of it: the node's own failure (P2).
+fn get_code(tc: &TransactionContext, named: Named, called: bool) -> Result<(CodeRow, DbId, u8)> {
     let database = &tc.block_context.db;
-    if tc.db_mode.get().verify_by_id() {
-        let Some((code_hash, stored_version)) = code_of_id(database, code_id_of_number(service))?
-        else {
-            // (the code a claim names was looked for before this, with
-            // the claim's text: what is not held here is code it calls)
-            return Err(Error::caused(Cause::Code, VERIFY_CALLS_NOT_HELD));
-        };
-        let code = CodeRow {
-            codeNum: service,
-            flags: 0,
-            codeHash: code_hash,
-            vmType: 0,
-            vmVersion: 0,
-        };
-        return Ok((code, DbId::Native, stored_version));
-    }
+    let service = match named {
+        Named::Account(service) => {
+            // (no entry of a verify run names an account: each takes the
+            // hash out of its action, by the library's one function. This
+            // is the lock behind them.)
+            check_as(
+                !tc.db_mode.get().verify_only,
+                Cause::Node,
+                psibase::BY_HASH_HAS_SERVICE_0,
+            )?;
+            service
+        }
+        Named::Hash(code_hash) => {
+            let stored_version = if tc.db_mode.get().verify_listed {
+                check_as(
+                    tc.lists(&code_hash),
+                    Cause::Refused,
+                    if called {
+                        LISTED_CALLS_NOT_LISTED
+                    } else {
+                        CLAIM_CODE_NOT_LISTED
+                    },
+                )?;
+                code_of_hash(database, &code_hash)?
+                    .ok_or_else(|| Error::Engine(LISTED_CODE_NOT_IN_STATE.to_string()))?
+            } else {
+                // (the code a claim names was looked for before this,
+                // with the claim's text: what is not held here is code it
+                // calls)
+                code_of_hash(database, &code_hash)?
+                    .ok_or_else(|| Error::caused(Cause::Code, VERIFY_CALLS_NOT_HELD))?
+            };
+            let code = CodeRow {
+                codeNum: AccountNumber::default(),
+                flags: 0,
+                codeHash: code_hash,
+                vmType: 0,
+                vmVersion: 0,
+            };
+            return Ok((code, DbId::Native, stored_version));
+        }
+    };
     if tc.db_mode.get().is_subjective {
         // Check subjective first, then objective
         let ca = database.kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
@@ -198,9 +242,9 @@ pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
 }
 
 /// WHAT THE FIRST STAGE OF ADMISSION SAYS OF A SET OF LIMITS, FOR CODE
-/// NAMED BY ITS ID: the stage that reads the limits and no byte of any
+/// NAMED BY ITS HASH: the stage that reads the limits and no byte of any
 /// module (`psizam::admission::check_configuration`), by the rules of
-/// code version 0, which every code named by its id is judged by. (It is
+/// code version 0, which every code named by its hash is judged by. (It is
 /// not all that limits can refuse a code for: the later stages hold a
 /// module's declarations to the limits, and read the module.) It
 /// says that `max_pages` is at most the 65,536 pages a memory of 32-bit
@@ -215,7 +259,7 @@ pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
 /// the code is loaded, in these words. Of the limits for proofs it is
 /// asked once for a transaction with claims before any code of a claim is
 /// looked for (`BlockContext::before_runs`, B2c), by every kind of node.
-pub fn check_limits_admit_code_by_id(options: &VMOptions) -> Result<()> {
+pub fn check_limits_admit_code_by_hash(options: &VMOptions) -> Result<()> {
     psizam::admission::check_configuration(&vm_options(options), 0)
         .map(|_| ())
         .map_err(|refusal| Error::caused(Cause::Code, refusal.to_string()))
@@ -225,16 +269,17 @@ impl ExecutionContext {
     /// C++ `ExecutionContextImpl`'s constructor: finds the code and its
     /// compiled module. Nothing runs.
     ///
-    /// `called`: in verify mode by id, the code is one the code that was
-    /// named called (it draws its `setup` from the run, below).
+    /// `called`: in a verify run, the code is one the code that was named
+    /// called (for a transaction's claim it draws its `setup` from the
+    /// run, below).
     pub fn new(
         tc: &Rc<TransactionContext>,
         options: &VMOptions,
-        service: AccountNumber,
+        named: Named,
         called: bool,
     ) -> Result<Rc<ExecutionContext>> {
         let database = &tc.block_context.db;
-        let (mut code, db, stored_version) = get_code(tc, service)?;
+        let (code, db, stored_version) = get_code(tc, named, called)?;
         // The code itself is read only to compile it. The record must
         // still exist, so that a node with the module cached and one
         // without agree.
@@ -252,55 +297,33 @@ impl ExecutionContext {
             Cause::Code,
             "vmVersion is not supported",
         )?;
-        if tc.db_mode.get().verify_listed {
-            check_as(
-                code.flags & CodeRow::IS_VERIFY != 0,
-                Cause::Refused,
-                &format!("service account {service} cannot be used in verify mode"),
-            )?;
-            // The code that checks a claim has no tail calls, whatever
-            // version a chain stores code under by default
-            // (doc/consensus/tail-calls.md, section 1). The node refuses
-            // such a row wherever it writes or takes one
-            // (`check_verify_code_version`), so no block, header or delta
-            // leads here: this is the last lock, for a row that came into
-            // a database another way.
-            check_as(
-                !psizam::admission::admits_tail_calls(code.vmVersion),
-                Cause::Refused,
-                &format!(
-                    "service account {service} cannot be used in verify mode: \
-                     its code version admits tail calls"
-                ),
-            )?;
-            // Ignore all other flags
-            code.flags &= CodeRow::IS_VERIFY;
-        }
         check_stack_setting(options)?;
 
         let vm_options = vm_options(options);
-        let by_id = tc.db_mode.get().verify_by_id();
+        let by_hash = matches!(named, Named::Hash(_));
+        // The code of a transaction's claim and of a service's question;
+        // not listed code, which runs on the thread's engines until the
+        // step that counts it (5.3, "Which profile").
+        let counted = tc.db_mode.get().verify_by_hash();
         let key = CodeKey::new(code.codeHash, &vm_options, code.vmVersion);
-        // VERIFY CODE NAMED BY ITS ID RUNS COUNTED, WHOEVER ASKED
+        // THE CODE OF A TRANSACTION'S CLAIM RUNS COUNTED, WHOEVER ASKED
         // (doc/consensus/claims-build.md, 4.4): on the engines that count a
         // claim's gas, where a run has the gas it was given and no other.
-        let cache = &if by_id {
+        let cache = &if counted {
             tc.block_context.system_context.wasm_cache.claims()?
         } else {
             tc.block_context.system_context.wasm_cache.clone()
         };
-        let draws = tc.claim_draws.get().filter(|_| by_id);
+        let draws = tc.claim_draws.get().filter(|_| counted);
         if let (Some(draws), true) = (draws, called) {
             // A CODE THE RUN CALLS DRAWS `setup` the first time the check
             // enters it (4.1): here, after the code was found (V2, V3) and
             // before it is loaded. A run that cannot pay is over its
             // budget, and nothing is loaded for it.
             tc.claim_called.set(tc.claim_called.get() + 1);
-            // (which code it is, and the hash its id names here: a node's
-            // own pre-check remembers the run by them, 4.5)
-            tc.claim_called_codes
-                .borrow_mut()
-                .push((code_id_of_number(service), code.codeHash));
+            // (which code it is, by its hash: a node's own pre-check
+            // remembers the run by them, 4.5)
+            tc.claim_called_codes.borrow_mut().push(code.codeHash);
             tc.draw(u128::from(draws.setup))?;
         }
         let compiled = match cache.get(&key) {
@@ -347,7 +370,7 @@ impl ExecutionContext {
                     })
                     .map_err(|e| match e {
                         ObtainError::Code(error) => error,
-                        // Code named by its id is judged by the rules of
+                        // Code named by its hash is judged by the rules of
                         // version 0: that is the version of `key`, whatever
                         // version the row is stored under. The judging is
                         // admission's, made before a compiler is given the
@@ -355,8 +378,10 @@ impl ExecutionContext {
                         // the rule's own words (doc/consensus/tail-calls.md,
                         // section 1). A module compiled for version 2 is
                         // under another key and is never what is found here.
-                        ObtainError::Refused(refusal) if by_id && refusal.is_for_a_tail_call() => {
-                            Error::caused(Cause::Code, CODE_BY_ID_HAS_TAIL_CALL)
+                        ObtainError::Refused(refusal)
+                            if by_hash && refusal.is_for_a_tail_call() =>
+                        {
+                            Error::caused(Cause::Code, CODE_BY_HASH_HAS_TAIL_CALL)
                         }
                         other => Error::caused(Cause::Code, other.to_string()),
                     })?;

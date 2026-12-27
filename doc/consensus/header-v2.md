@@ -480,11 +480,18 @@ A `Consensus` has two sides:
    differs from the current consensus on both sides is refused: "a change
    of consensus changes the producers or the verify services, not both".
 2. Every claim of `newConsensus` (each producer's `auth`, each
-   `finality` that is present, and `aggregateFinality`) names one of the
-   accounts in its `services`, or names no service (L4). Otherwise the
-   header is refused: "a producer's claim names a verify service the
-   chain does not have yet". This holds for a change of either side, so
-   a change of the services does not take away one that a claim names.
+   `finality` that is present, and `aggregateFinality`) names LISTED
+   CODE of its `services`, or names no code (L4). Listed code is an
+   entry of `vmType` 0 whose `codeHash` is the 32 bytes the claim has as
+   `verifier`: all 32 are compared, and nothing of the entry's account.
+   Otherwise the header is refused: "a producer's claim names a verify
+   service the chain does not have yet". (The words are from when a
+   claim named an account; they are kept, and say "verify service" of
+   listed code.) This holds for a change of either side, so a change of
+   the services does not take away code that a claim names. The rule is
+   in one place, the library's `Consensus::claims_are_listed`, and
+   which claims a record has is said in one place too
+   (`Consensus::claimed_code`).
 3. The first change of a chain is not held to 1 and 2: the change from
    the consensus with no producers that a chain starts with, which the
    chain's first block (block 2) announces. It sets both sides.
@@ -504,8 +511,8 @@ What a producer does so that it never makes such a block:
 | What is asked of a block | What the block does |
 |---|---|
 | A service writes the status row with a pending consensus whose services side is not the current one | the write fails with the text of 1 (the services side is the node's to announce, from the state) |
-| ... whose claims name an account that is not one of the current verify services, or that the state no longer has as a verify service | the write fails with the text of 2 |
-| A service takes the verify flag from an account, or removes its code row, while a claim of the current consensus or of the pending one names it | the write fails: "a producer's claim names this verify service" |
+| ... whose claims name code that its own list does not have, or that no entry of the list HOLDS in the state as it is now: an entry holds a hash where it has that hash, the code row of its account has the verify flag, that hash and `vmType` 0, and a row of stored code of that hash is there | the write fails with the text of 2 |
+| A service writes or removes a code row or a row of stored code (a flag taken off, the code replaced, the `vmType` changed, the row removed), and after the write a hash that a claim of the current consensus or of the pending one names is held by no entry of that record's list | the write fails: "a producer's claim names this verify service". The rule is stated by its result and asked after every such write; an account may lose its flag or its code while another listed account holds the same code |
 | The verify services of the state change (code set, flag set or cleared, the proof wasm configuration) in a block where a change is pending, or that is asked for a change of the producers | the block announces nothing of it. The first block after the pending change has ended compares the verify services of the whole state with the consensus and announces the difference, as a change of the services alone |
 | A change of the producers is asked of that first block, when it has a difference to announce | the write fails with the text of 1; asked again in a later block it is taken when the change of the services has ended |
 

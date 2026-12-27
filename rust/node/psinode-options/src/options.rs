@@ -1710,11 +1710,12 @@ pub fn parse(argv: &[String], env: &Environment) -> Outcome {
 }
 
 impl Options {
-    /// The claims of the keys the node holds
-    pub fn key_claims(&self) -> Vec<psibase::Claim> {
-        let mut claims = Vec::new();
-        self.keys.get_claims(&mut claims);
-        claims
+    /// The keys the node holds, as a prover lists them: the type's name
+    /// and the public half. Keys and no claims.
+    pub fn held_keys(&self) -> Vec<psinode_prover::HeldKey> {
+        let mut keys = Vec::new();
+        self.keys.get_keys(&mut keys);
+        keys
     }
 }
 

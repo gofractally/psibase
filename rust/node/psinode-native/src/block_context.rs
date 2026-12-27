@@ -1142,8 +1142,8 @@ impl BlockContext {
     /// WHAT A TOKEN OF A CLAIM'S RUN STANDS FOR besides the action that was
     /// run (doc/consensus/claims-build.md, 3.2, "A node's own shortcut"):
     /// everything of the chain's state that the outcome of the run hangs
-    /// on, as a hash. That is the code the claim's id names (the hash the
-    /// id is bound to, where the chain holds a row of it that it runs) and
+    /// on, as a hash. That is the code the claim names (its hash, where
+    /// the chain holds a row of it that it runs) and
     /// the chain's limits for proofs, FOR A RUN THAT MADE NO CALL
     /// (`called` false): the bytes such a token has always been.
     ///
@@ -1153,10 +1153,10 @@ impl BlockContext {
     /// true is the value of a run that made a call and did NOT accept,
     /// which no check of a claim ever expects.
     ///
-    /// `None`: the chain does not hold the code (V1 to V3).
+    /// `None`: the chain does not hold the code (V1, V3).
     pub fn claim_run_context(
         &self,
-        named: AccountNumber,
+        named: &Checksum256,
         called: bool,
     ) -> Result<Option<Checksum256>> {
         Ok(self
@@ -1165,20 +1165,20 @@ impl BlockContext {
     }
 
     /// WHAT THE TOKEN OF A RUN THAT MADE A CALL AND ACCEPTED STANDS FOR
-    /// besides its action (3.2, 4.5): the code the claim's id names and
-    /// the limits for proofs, as for any run, and the two things more
-    /// that such a run's outcome hangs on. `depth_limit`: the chain's
-    /// limit of calls open one inside another. `called`: each code the
-    /// run called, as its id and the hash the id names where a copy of
-    /// the code is held (`claim_memory::calling_context` has the form).
+    /// besides its action (3.2, 4.5): the code the claim names and the
+    /// limits for proofs, as for any run, and the two things more that
+    /// such a run's outcome hangs on. `depth_limit`: the chain's limit
+    /// of calls open one inside another. `called`: each code the run
+    /// called, by its hash (`claim_memory::calling_context` has the
+    /// form).
     ///
     /// A pre-check makes it from what its run read; a check makes it from
     /// what the state it checks on gives (`remembered_run`).
     ///
-    /// `None`: the chain does not hold the claim's code (V1 to V3).
+    /// `None`: the chain does not hold the claim's code (V1, V3).
     pub fn claim_calling_context(
         &self,
-        named: AccountNumber,
+        named: &Checksum256,
         depth_limit: u32,
         called: &[crate::claim_memory::Called],
     ) -> Result<Option<Checksum256>> {
@@ -1187,23 +1187,26 @@ impl BlockContext {
         }))
     }
 
-    /// What every token of a claim's run is made over: the hash the
-    /// claim's id is bound to, where the chain holds a row of that code
-    /// which it runs, and the hash of the chain's limits for proofs as
-    /// they are stored. `None`: the chain does not hold the code.
+    /// What every token of a claim's run is made over: the hash the claim
+    /// names, where the chain holds a row of that code which it runs, and
+    /// the hash of the chain's limits for proofs as they are stored.
+    /// `None`: the chain does not hold the code (the lookup of H.3:
+    /// `execution_context::code_of_hash`), or the hash names none.
     fn claim_code_and_limits(
         &self,
-        named: AccountNumber,
+        named: &Checksum256,
     ) -> Result<Option<(Checksum256, Checksum256)>> {
         check(
             self.current.borrow().transactions.is_empty(),
             "Internal error: a block context used to verify signatures should not have any \
              transactions applied.",
         )?;
-        let id = crate::execution_context::code_id_of_number(named);
-        let Some((code_hash, _)) = crate::execution_context::code_of_id(&self.db, id)? else {
+        let code_hash = *named;
+        if code_hash == [0u8; 32]
+            || crate::execution_context::code_of_hash(&self.db, &code_hash)?.is_none()
+        {
             return Ok(None);
-        };
+        }
         let limits = match self.proof_limits_id.get() {
             Some(limits) => limits,
             None => {
@@ -2031,7 +2034,7 @@ impl BlockContext {
         // loaded, before it reads a byte of the module
         // (`psizam::admission::check_configuration`). The same row and
         // constants of the engine: asked here for the same reason.
-        crate::execution_context::check_limits_admit_code_by_id(&limits.vmOptions)?;
+        crate::execution_context::check_limits_admit_code_by_hash(&limits.vmOptions)?;
         // B2d: the stack the entry of a claim's code costs at the least,
         // which is what the run of every claim comes to where its entry
         // is entered, whatever the code (the check is in the code the
@@ -2095,7 +2098,7 @@ impl BlockContext {
         // (read by `before_runs` a moment ago, by the same reader)
         let body = read_transaction(transaction)?;
         for claim in &body.claims {
-            crate::execution_context::check_claimed_code(&self.db, claim.service)?;
+            crate::execution_context::check_claimed_code(&self.db, &claim.verifier)?;
         }
         Ok(())
     }
@@ -2321,34 +2324,32 @@ impl BlockContext {
     /// may stand for and which codes that run called, and every hash the
     /// token is then held to is read from this state.
     ///
-    /// V1 to V3 are made whatever the token is, with the claim's texts.
-    /// Then, in this order:
+    /// V1 and V3 are made whatever the token is, with the claim's texts
+    /// (the hash is taken out of the action by the library's one
+    /// function; an action that is none stands for no run, and the run's
+    /// root refuses it in its own words). Then, in this order:
     ///
     /// 1. The process remembers no run under the token (it was started
     ///    again, the memory started over, the pre-check did not accept,
     ///    the token is another node's or nobody's): `None`.
     /// 2. The remembered run made a call: each code it called is looked
     ///    for on this state by the lookup a run makes for a code it enters
-    ///    (the id is bound AND a copy of that code is held:
-    ///    `claim_memory::held_copy`). One that is not held here, or is
-    ///    other code under the id here: `None`. (A binding is for good and
-    ///    says nothing of whether the code is still there.)
+    ///    (a copy of that code is held: `claim_memory::held_copy`). One
+    ///    that is not held here: `None`.
     /// 3. What the token must equal is made from this state: the hash the
-    ///    claim's id is bound to here and this state's limits for proofs;
-    ///    and for a run that made a call this state's limit of calls open
-    ///    one inside another and the hashes step 2 read. Not the token
+    ///    claim names, held here, and this state's limits for proofs; and
+    ///    for a run that made a call this state's limit of calls open one
+    ///    inside another and the hashes step 2 asked for. Not the token
     ///    that was handed: `None`.
     /// 4. The run, which is then priced as a run made here is, under the
     ///    pair the transaction is held to (`verify_proofs_asking`).
     ///
     /// THE LOOKUP OF STEP 2 IS WHAT THE VERDICT HANGS ON. It may not be
-    /// left out, nor answered by the binding of the id alone, nor by the
-    /// hash the memory holds: a called code whose last copy is gone keeps
-    /// its binding, and the token made from the binding or from the
-    /// remembered hash is the token handed, so the run would be taken and
-    /// a claim accepted that a node which runs it refuses. Only the
-    /// COMPARISON in step 2 decides nothing, since step 3 would find a
-    /// differing hash.
+    /// left out, nor answered by the hash the memory holds: of a called
+    /// code whose last copy is gone the memory still has the hash, and
+    /// the token made from the remembered hash is the token handed, so
+    /// the run would be taken and a claim accepted that a node which
+    /// runs it refuses.
     fn remembered_run(
         &self,
         act: &Action,
@@ -2357,11 +2358,14 @@ impl BlockContext {
         if *token == [0u8; 32] {
             return Ok(None);
         }
-        crate::execution_context::check_claimed_code(&self.db, act.service)?;
-        let Some((code, limits)) = self.claim_code_and_limits(act.service)? else {
+        let Ok((named, _arguments)) = psibase::code_named(act) else {
             return Ok(None);
         };
-        let held = |id| crate::claim_memory::held_copy(&self.db, id);
+        crate::execution_context::check_claimed_code(&self.db, &named)?;
+        let Some((code, limits)) = self.claim_code_and_limits(&named)? else {
+            return Ok(None);
+        };
+        let held = |hash: &Checksum256| crate::claim_memory::held_copy(&self.db, hash);
         let Some(remembered) = crate::claim_memory::recall(token, held)? else {
             return Ok(None);
         };
@@ -2395,7 +2399,7 @@ impl BlockContext {
 
     /// One claim's code run under the budget: given `left`, what the runs
     /// before it left of the budget, and one more, in a context of its
-    /// own in verify mode by id. Its trace, and what the run left or the
+    /// own in the mode of a transaction's claim. Its trace, and what the run left or the
     /// claim's refusal: `over` where it could not end in `left`.
     fn run_claim(
         &self,

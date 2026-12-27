@@ -41,11 +41,11 @@ use crate::blocknet::ProducerState;
 use crate::cft::producers_text;
 use crate::node::{other, producer_set_eq, same_ptr, Node};
 use psibase::{AccountNumber, Checksum256, Claim, TermNum};
-use psinode_native::db::ConstRevisionPtr;
 use psinode_native::fork_db::{
     get_block_num, order_to_xid, BlockHeaderState, BlockOrder, ConsensusAlgorithm, ForkDb,
     ForkError, ForkResult, ProducerSet,
 };
+use psinode_native::verify_prover::ListedState;
 use psinode_native::Error;
 use psinode_net::{
     BlockConfirm, CommitMessage, Message, PeerId, PrepareMessage, ProducerConfirm,
@@ -493,11 +493,12 @@ impl Node {
     }
 
     /// C++ `verifyMsig<M>`: a threshold of `confirms`, each the signature
-    /// of the message `M{id, producer, claim}` rebuilt here.
+    /// of the message `M{id, producer, claim}` rebuilt here. `revision`:
+    /// the auth state of the producers who signed, with its list.
     fn verify_msig(
         &self,
         prepare: bool,
-        revision: ConstRevisionPtr,
+        revision: ListedState,
         id: &Checksum256,
         confirms: &[ProducerConfirm],
         prods: &ProducerSet,
@@ -511,7 +512,7 @@ impl Node {
 pub(crate) fn verify_msig(
     chain: &ForkDb,
     prepare: bool,
-    revision: ConstRevisionPtr,
+    revision: ListedState,
     id: &Checksum256,
     confirms: &[ProducerConfirm],
     prods: &ProducerSet,
@@ -570,12 +571,12 @@ pub(crate) fn verify_msig(
 }
 
 impl Node {
-    fn next_auth_revision(state: &BlockHeaderState) -> Result<ConstRevisionPtr, Error> {
+    fn next_auth_revision(state: &BlockHeaderState) -> Result<ListedState, Error> {
         state
             .next_producers
             .as_ref()
             .and_then(|next| next.auth_state.borrow().clone())
-            .map(|auth| auth.revision.clone())
+            .map(|auth| auth.listed())
             .ok_or_else(|| Error::msg("Auth services not loaded"))
     }
 

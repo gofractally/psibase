@@ -277,7 +277,7 @@ fn verify_status_change(
     old_value: Option<&[u8]>,
 ) -> Result<()> {
     use crate::header_validation::{
-        check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
+        check_claims_are_listed, claims_are_held, producers_differ, services_differ, CHANGES_BOTH,
         CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
@@ -325,24 +325,45 @@ fn verify_status_change(
         Cause::Argument,
         CHANGES_BOTH,
     )?;
-    check_claims(&next.consensus)?;
-    for service in claimed_services(&next.consensus) {
-        let row = bc
-            .db
-            .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?;
-        check_as(
-            row.is_some_and(|row| row.flags & CodeRow::IS_VERIFY != 0),
-            Cause::Argument,
-            CLAIM_WITHOUT_SERVICE,
-        )?;
-    }
-    Ok(())
+    // The claims rule, of the record that is written: every claim names
+    // code of the record's own list. And the rule of 5.2 of
+    // doc/consensus/claims-build.md: each such hash is held by an entry
+    // of that list, as the state's rows are now (an entry whose account
+    // lost its flag earlier in this block holds nothing).
+    check_claims_are_listed(&next.consensus)?;
+    check_as(
+        claims_are_held(&bc.db, &next.consensus)?,
+        Cause::Argument,
+        CLAIM_WITHOUT_SERVICE,
+    )
 }
 
-/// A verify service that a producer's claim names, of the consensus or of
-/// the change that is pending, stays one (header-v2.md, L5).
-fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
-    use crate::header_validation::{claimed_services, SERVICE_OF_A_CLAIM};
+/// THE CODE UNDER A PRODUCER'S CLAIM STAYS (doc/consensus/claims-build.md,
+/// 5.2; header-v2.md, L5, read by hash). ONE RULE, STATED BY ITS RESULT:
+/// after every write a service makes, every hash that a claim names, of
+/// the record in office and of the pending one where a change is pending,
+/// is held by an entry of that record's own list
+/// (`header_validation::claims_are_held`). A write that leaves it false is
+/// refused.
+///
+/// It is asked AFTER the row is written or removed, of the state as the
+/// write leaves it: the put of a code row (its flag taken off, its code
+/// replaced, its `vmType` changed), the removal of one, and the removal of
+/// a row of stored code. No list of the ways a write can break the
+/// sentence is kept: whatever was done to a row of the two tables, the
+/// sentence is asked. What is refused here fails the transaction, whose
+/// writes are undone with it.
+///
+/// The first block is not held to it: it writes both sides.
+fn check_claimed_code_stays(tc: &TransactionContext, key: &[u8]) -> Result<()> {
+    use crate::header_validation::{claims_are_held, SERVICE_OF_A_CLAIM};
+    if key.len() < 2 {
+        return Ok(());
+    }
+    let table = native_table_of(key);
+    if table != nt::CODE_TABLE && table != nt::CODE_BY_HASH_TABLE {
+        return Ok(());
+    }
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
@@ -353,17 +374,12 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
     else {
         return Ok(());
     };
-    let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
-    check_as(
-        !named(&status.consensus.current)
-            && !status
-                .consensus
-                .next
-                .as_ref()
-                .is_some_and(|next| named(&next.consensus)),
-        Cause::Argument,
-        SERVICE_OF_A_CLAIM,
-    )
+    let held = claims_are_held(&bc.db, &status.consensus.current)?
+        && match &status.consensus.next {
+            Some(next) => claims_are_held(&bc.db, &next.consensus)?,
+            None => true,
+        };
+    check_as(held, Cause::Argument, SERVICE_OF_A_CLAIM)
 }
 
 /// What an account's code row is refused with where it is flagged for
@@ -445,9 +461,8 @@ fn verify_code_row(
         }
     }
     let is_auth = code.flags & CodeRow::IS_VERIFY != 0;
-    if old_is_auth && !is_auth {
-        check_no_claim_names(tc, code.codeNum)?;
-    }
+    // (whether the row may change under a producer's claim is asked once
+    // it is written: `check_claimed_code_stays`)
     if old_is_auth || is_auth {
         tc.block_context
             .modified_auth_accounts
@@ -465,7 +480,6 @@ fn verify_code_row(
 fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
     if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(value) {
         if code.flags & CodeRow::IS_VERIFY != 0 {
-            check_no_claim_names(tc, code.codeNum)?;
             tc.block_context
                 .modified_auth_accounts
                 .borrow_mut()
@@ -1740,7 +1754,7 @@ fn call_impl(
 ) -> Result<bool> {
     // (An index service does not come here: its `call` is refused before
     // it is looked at, whatever it names: `enter`, by `index_gas::RULES`.)
-    if db_mode_of(tc).verify_by_id() {
+    if db_mode_of(tc).verify_by_hash() {
         // Said before the node looks at the call (what ends the run
         // before this line leaves no run to remember). The token of a
         // run that made a call is of another form than that of a run
@@ -1986,6 +2000,9 @@ fn kv_put_impl(
     };
     if write {
         database.kv_put_raw(bucket_db, &full_key, &value)?;
+        if bucket_db == DbId::Native {
+            check_claimed_code_stays(tc, &full_key)?;
+        }
     }
     Ok(())
 }
@@ -2054,6 +2071,9 @@ fn kv_remove_key(
         crate::usage_meter::note_run_removed(&tc.block_context, full_key);
     }
     database.kv_remove_raw(bucket_db, full_key)?;
+    if bucket_db == DbId::Native {
+        check_claimed_code_stays(tc, full_key)?;
+    }
     Ok(())
 }
 

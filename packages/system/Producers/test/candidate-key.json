@@ -1,8 +1,9 @@
 {
   "definition": "The proof that a node holds a block key, for the account that registers the key as a candidate: POST /native/admin/keys/prove of the Rust node.",
   "note": [
-    "digest = SHA-256(tag ‖ account ‖ claimPacked): `tag` is ASCII with no terminator, `account` is the account's number as 8 bytes, least significant first (`accountBytes`), `claimPacked` is the PSSZ of the claim {service, rawData}.",
-    "`proof` is the signature of `digest` by the key of the claim, in the form the claim's verify service takes: its verify action accepts (digest, claim, proof).",
+    "digest = SHA-256(tag ‖ account ‖ claimPacked): `tag` is ASCII with no terminator, `account` is the account's number as a u64, least significant byte first (`accountBytes`), `claimPacked` is the PSSZ of the claim {verifier, rawData}: `verifier` is the 32 bytes of the hash of the code that checks the claim.",
+    "`proof` is the signature of `digest` by the key of the claim, in the form the claim's code takes: its verify action accepts (digest, claim, proof).",
+    "The claim's `verifier` is the hash checkers.json gives the account `verify-k1`. The key signs the digest, and the digest holds the claim whole: the same key under other code has another digest and another proof.",
     "`secretKey` is a test key (secp256k1, the 32 bytes of the scalar); its public key, compressed, as a DER SubjectPublicKeyInfo, is the claim's rawData. The signature is deterministic (RFC 6979), so `proof` is the proof of this key for this digest.",
     "All bytes are hex."
   ],
@@ -10,12 +11,12 @@
   "account": "alice",
   "accountBytes": "00000000008f1709",
   "claim": {
-    "service": "verify-k1",
+    "verifier": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
     "rawData": "3036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82"
   },
-  "claimPacked": "0c0000000000fa8f55e487710c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
-  "preimage": "707369626173653a63616e6469646174652d6b65793a763100000000008f17090c0000000000fa8f55e487710c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
-  "digest": "07f2938489ab55a077efa7ef14c294e26b8f81fbfd127d3608646f218b9459af",
+  "claimPacked": "2400000093a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476240000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+  "preimage": "707369626173653a63616e6469646174652d6b65793a763100000000008f17092400000093a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476240000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+  "digest": "cc55e875438e620261d0769474a5fbdfe3bbfb4e999d95a0e55045fc375b961a",
   "secretKey": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
-  "proof": "5b67555d7bc57193dc7dd461a98fc8778e7e701afbb5c11820ffae719195813914186c19676d20131fe995ff38a306c176e4a30dc0a596db422e273ed1d634a2"
+  "proof": "62555b55be901baaf33d389d04b83909a5432ce57accdf0119fcf0fbb04e023105a003d00bf9ac9b505a424d57c16df9c67346dfa55da055842ff79a560aa1d9"
 }

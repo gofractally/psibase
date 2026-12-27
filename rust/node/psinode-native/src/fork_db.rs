@@ -14,7 +14,7 @@ use crate::error::{check, Error, Result};
 use crate::header_validation::{check_announced_limits, copy_services, update_services};
 use crate::prover::{CheckedProver, FixedProver, Prover};
 use crate::system_context::SystemContext;
-use crate::verify_prover::VerifyProver;
+use crate::verify_prover::{ListedState, VerifyProver};
 use psibase as nt;
 use psibase::{
     AccountNumber, Block, BlockHeader, BlockHeaderAuthAccount, BlockHeaderWasmConfig, BlockInfo,
@@ -263,6 +263,12 @@ pub struct BlockAuthState {
 }
 
 impl BlockAuthState {
+    /// What a check of a producer's claim is handed: the state, and the
+    /// list it was made from (doc/consensus/claims-build.md, 5.3).
+    pub fn listed(&self) -> ListedState {
+        ListedState::new(self.revision.clone(), &self.services)
+    }
+
     /// Reads the next or current state out of a chain state (`db` has a
     /// session).
     pub fn read(system_context: &SystemContext, writer: &WriterPtr, db: &Database) -> Result<Self> {
@@ -684,9 +690,11 @@ impl BlockHeaderState {
         None
     }
 
-    pub fn get_prods_auth_revision(&self) -> Result<ConstRevisionPtr> {
+    /// The auth state of the producers in office, with its list: what a
+    /// check of one of their claims is handed.
+    pub fn get_prods_auth_revision(&self) -> Result<ListedState> {
         match self.producers.auth_state() {
-            Some(auth_state) => Ok(auth_state.revision.clone()),
+            Some(auth_state) => Ok(auth_state.listed()),
             None => Err(Error::msg(
                 "Auth services not loaded (this should only be possible for blocks that are \
                  already committed, which we shouldn't need signatures for...)",
@@ -694,23 +702,23 @@ impl BlockHeaderState {
         }
     }
 
-    pub fn get_next_auth_revision(&self) -> Result<ConstRevisionPtr> {
+    /// The auth state the block after this one is signed under, with its
+    /// list.
+    pub fn get_next_auth_revision(&self) -> Result<ListedState> {
         if self.ends_joint_consensus() {
             self.next_producers
                 .as_ref()
                 .and_then(|next| next.auth_state())
-                .map(|auth_state| auth_state.revision.clone())
+                .map(|auth_state| auth_state.listed())
                 .ok_or_else(|| Error::msg("Auth services not loaded"))
         } else {
             self.get_prods_auth_revision()
         }
     }
 
-    pub fn get_auth_revision(
-        &self,
-        producer: AccountNumber,
-        claim: &Claim,
-    ) -> Result<ConstRevisionPtr> {
+    /// The auth state, with its list, of the producer set in which
+    /// `producer` has `claim`.
+    pub fn get_auth_revision(&self, producer: AccountNumber, claim: &Claim) -> Result<ListedState> {
         if self
             .producers
             .get_index_with_claim(producer, claim)
@@ -725,7 +733,7 @@ impl BlockHeaderState {
             {
                 return next_producers
                     .auth_state()
-                    .map(|auth_state| auth_state.revision.clone())
+                    .map(|auth_state| auth_state.listed())
                     .ok_or_else(|| Error::msg("Auth services not loaded"));
             }
         }
@@ -763,9 +771,9 @@ impl BlockHeaderState {
 }
 
 /// C++ `ForkDb::validateBlockSignature`: the signature of a block is
-/// verified by the verify service of its producer's claim, as the block
-/// before it defines both, in the auth revision of that block. Returns the
-/// claim.
+/// verified by the listed code its producer's claim names, as the block
+/// before it defines both, in the auth revision of that block and under
+/// that revision's list. Returns the claim.
 // TODO (C++): somehow prevent poisoning the cache if a malicious peer
 // sends a correct block with the wrong signature.
 pub fn validate_block_signature(
@@ -774,19 +782,22 @@ pub fn validate_block_signature(
     info: &BlockInfo,
     signature: &[u8],
 ) -> Result<Claim> {
-    let verify_bc = BlockContext::new_read_only(system_context, prev.get_next_auth_revision()?)?;
-    let prover = VerifyProver::new(verify_bc, signature.to_vec());
+    let prover = VerifyProver::new(
+        system_context,
+        &prev.get_next_auth_revision()?,
+        signature.to_vec(),
+    )?;
     let Some(claim) = prev.get_next_producer_claim(info.header.producer) else {
         return Err(Error::msg("Invalid producer for block"));
     };
     prover.prove(&BlockSignatureInfo::new(&info.blockId).data, &claim)?;
     log::debug!(
         target: "block",
-        "{}: the producer's signature verifies: {} bytes, held to the claim of {} (service {:?}, {} bytes)",
+        "{}: the producer's signature verifies: {} bytes, held to the claim of {} (code {}, {} bytes)",
         block_text(&info.header, &info.blockId),
         signature.len(),
         info.header.producer,
-        claim.service.to_string(),
+        psio::hex::to_hex(claim.verifier),
         claim.rawData.len()
     );
     Ok(claim)
@@ -810,8 +821,8 @@ pub fn delta_commit_claim(prev: &BlockHeaderState, producer: AccountNumber) -> O
         .cloned()
 }
 
-/// C1: the signature of a commit to a delta set, by the verify service
-/// of the producer's claim, in the auth revision of the block before.
+/// C1: the signature of a commit to a delta set, by the listed code the
+/// producer's claim names, in the auth revision of the block before.
 pub fn validate_delta_commit_signature(
     system_context: &Rc<SystemContext>,
     prev: &BlockHeaderState,
@@ -823,8 +834,11 @@ pub fn validate_delta_commit_signature(
             commit.producer
         )));
     };
-    let verify_bc = BlockContext::new_read_only(system_context, prev.get_next_auth_revision()?)?;
-    let prover = VerifyProver::new(verify_bc, commit.proof.clone());
+    let prover = VerifyProver::new(
+        system_context,
+        &prev.get_next_auth_revision()?,
+        commit.proof.clone(),
+    )?;
     prover
         .prove(
             &psibase::delta_commit_signed(commit.producer, commit.through, &commit.commit),
@@ -1303,7 +1317,7 @@ fn execute_checked_block_state(
         let (new_revision, id) = ctx.write_revision(
             &FixedProver::new(block.signature.clone()),
             &claim,
-            Some(&state.get_prods_auth_revision()?),
+            Some(&state.get_prods_auth_revision()?.revision),
         )?;
         phase(4, &mut since);
         // TODO (C++): diff header fields
@@ -4613,18 +4627,31 @@ impl ForkDb {
             ))
             .into());
         }
-        let mut auth_revision = Some(revision.clone());
-        if status.consensus.next.is_some() {
+        // A STATE SIGNATURE IS CHECKED ON THE AUTH SERVICES THE BLOCK'S
+        // STATE KEEPS, AND NEVER ON THE WHOLE STATE
+        // (doc/consensus/claims-build.md, 5.3): those of the producers in
+        // office, whom the signer was held to above. Where a change is
+        // pending they are the outgoing producers'; where none is, those
+        // of the newest consensus of the block. The whole state holds
+        // every code the chain stores and the chain's own limits, which
+        // are not what a producer's check runs under. The list handed
+        // with them is that of the record in office in the block's
+        // status row.
+        let auth_revision = {
             let db = Database::new(self.system_context.shared_database.clone(), revision);
             let _session = db.start_read()?;
-            auth_revision = db.get_prev_auth_services()?;
-        }
+            if status.consensus.next.is_some() {
+                db.get_prev_auth_services()?
+            } else {
+                db.get_base_auth_services()?
+            }
+        };
         let Some(auth_revision) = auth_revision else {
-            // (C++: a null revision reaches the verify context.)
+            // (the node's own: closed, and not open)
             return Err(Error::msg("Missing auth services for state signature").into());
         };
         self.verify_revision(
-            auth_revision,
+            ListedState::new(auth_revision, &status.consensus.current.services),
             psibase::snapshot::StateSignatureInfo::new(checksum).as_ref(),
             &sig.claim,
             &sig.rawData,
@@ -4753,15 +4780,17 @@ impl ForkDb {
         )
     }
 
+    /// The one place a producer's signature is checked at: on the state
+    /// and the list it stands for, handed as one value
+    /// (doc/consensus/claims-build.md, 5.3).
     pub fn verify_revision(
         &self,
-        revision: ConstRevisionPtr,
+        on: ListedState,
         data: &[u8],
         claim: &Claim,
         signature: &[u8],
     ) -> Result<()> {
-        let verify_bc = BlockContext::new_read_only(&self.system_context, revision)?;
-        let prover = VerifyProver::new(verify_bc, signature.to_vec());
+        let prover = VerifyProver::new(&self.system_context, &on, signature.to_vec())?;
         prover.prove(data, claim)?;
         Ok(())
     }
@@ -5358,8 +5387,11 @@ impl ForkDb {
             // The block's entry is stored with the head's move, in one
             // publication of the fork database (`SharedDatabase::set_head`).
             bc.store_revision.set(false);
-            let (revision, id) =
-                bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
+            let (revision, id) = bc.write_revision(
+                &self.prover,
+                &claim,
+                Some(&head.get_next_auth_revision()?.revision),
+            )?;
             // State deltas: the delta thread may still be at this block,
             // and closing a block waits for nothing. The state the block
             // was produced on stays beside the head until the head moves

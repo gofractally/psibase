@@ -459,10 +459,8 @@ MODULE_OF = ('the name is the verify service a signer module is for, the type of
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
-        doc/consensus/vectors/candidate-key.json
         doc/consensus/vectors/claim_code_vectors.py
         doc/consensus/vectors/code-id.json
-        doc/consensus/vectors/consensus-change.json
         doc/consensus/vectors/delta-attest-rules.json
         doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
@@ -499,7 +497,6 @@ LISTED = together(
         packages/system/MultiAuth/service/src/tests.rs
         packages/system/MultiAuth/service/src/tests/queries.rs
         packages/system/Producers/service-rs/src/lib.rs
-        packages/system/Producers/test/candidate-key.json
         packages/system/Transact/plugin/admin/src/helpers.rs
         packages/system/Transact/plugin/query-auth/src/sign_in.rs
         packages/system/Transact/plugin/shared/packed_claim.rs
@@ -526,12 +523,7 @@ LISTED = together(
         rust/node/psinode-config/capture/log_capture.py
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
-        rust/node/psinode-native/src/block_context.rs
-        rust/node/psinode-native/src/claim_memory.rs
-        rust/node/psinode-native/src/db_mode.rs
-        rust/node/psinode-native/src/execution_context.rs
         rust/node/psinode-native/src/native_functions.rs
-        rust/node/psinode-native/src/transaction_context.rs
         rust/node/psinode-native/tests/data/index-block-vectors.txt
         rust/node/psinode-native/tests/index_threads.rs
         rust/node/psinode-native/tests/native_functions.rs
@@ -595,7 +587,6 @@ LISTED = together(
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psinode-native/src/vm_engine.rs
-        rust/node/psinode-prover/src/prover.rs
         rust/node/psizam/src/admission/mod.rs
         rust/node/psizam/tests/claim_code.rs
         rust/node/psizam/tests/sections_the_engine_reads.rs
