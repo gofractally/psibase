@@ -459,7 +459,6 @@ MODULE_OF = ('the name is the verify service a signer module is for, the type of
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
-        doc/consensus/vectors/block-sections.json
         doc/consensus/vectors/candidate-key.json
         doc/consensus/vectors/claim-without-service.json
         doc/consensus/vectors/claim_code_vectors.py
@@ -469,7 +468,6 @@ LISTED = together(
         doc/consensus/vectors/delta-attest-rules.json
         doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
-        doc/consensus/vectors/leaving.json
         doc/consensus/vectors/peer-messages.json
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/local/XAdmin/ui/src/lib/vault-key.ts
