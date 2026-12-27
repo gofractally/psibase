@@ -677,15 +677,22 @@ export const recheckDevice = async (net: Network) => {
  *
  * NOTHING where the record has not the account (this is no road onto the list), where its key was brought in from a
  * key file (`numbersSpeakFor`: the numbers say nothing of such a key), where the network did not say, or where the
- * record says so already. What else the entry says stays as it is: what opened the account here, the mark of a
- * sign-out. A terminal's note stays while the key it was handed is the account's (`rememberOnDevice`).
+ * record says so already.
+ *
+ * THE TWO NUMBERS AND `held`, AND NOTHING ELSE. THE ENTRY IS NOT BUILT ANEW (`rememberOnDevice` builds one, for a
+ * log-in by the account's own key, and that drops what the entry said before). Above all THE MARK OF A SIGN-OUT IS
+ * KEPT AS IT IS FOUND (`signedOut`): an account the dock signed out is not logged in to again by this write, and
+ * who may make this login for such an account is not decided here. What opened the account here, a terminal's note
+ * (which names its own key's number, and is read against the network's where it is said) and the entry's place in
+ * the list stay too.
  */
 export const rememberPresentKey = (account: string, now: KeysNow | undefined): void => {
-    const before = loadDevice().accounts.find((a) => a.name === account);
+    const device = loadDevice();
+    const before = device.accounts.find((a) => a.name === account);
     if (!before || !now || !numbersSpeakFor(before)) return;
     if (before.held !== false && !keysReplaced(before, now)) return;
-    const { terminal: _note, ...rest } = before;
-    rememberOnDevice({ ...rest, ownerSeq: String(now.owner.seq), activeSeq: String(now.active.seq) }, false);
+    const told = { ...before, ownerSeq: String(now.owner.seq), activeSeq: String(now.active.seq), held: true };
+    saveDevice({ ...device, accounts: device.accounts.map((entry) => (entry === before ? told : entry)) });
 };
 
 /** What `loginProvingKey` is handed of the page. */

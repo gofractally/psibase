@@ -107,13 +107,20 @@ describe("what the record is told of a key that proved to be the account's prese
         expect([device.accounts.length, device.current, device.apps, device.displayName]).toEqual([2, "bob", { home: "alice", tokens: "bob" }, "A"]);
     });
 
-    it("A TERMINAL'S NOTE stays only while the key the terminal was handed is the account's", () => {
-        put([{ ...behind, terminal: { at: 5, activeSeq: "0" } }]);
+    it("AN ACCOUNT THE DOCK SIGNED OUT STAYS MARKED AS SIGNED OUT: the write changes the two numbers and `held`, and the mark is kept as it is found", () => {
+        put([{ ...behind, signedOut: true }, bob]);
+        rememberPresentKey("alice", now);
+        expect(entry("alice")).toEqual({ ...upToDate, signedOut: true });
+        // (And one that is not marked is not marked by it.)
+        put([behind, bob]);
         rememberPresentKey("alice", now);
         expect(entry("alice")).toEqual(upToDate);
-        put([{ ...upToDate, held: false, terminal: { at: 5, activeSeq: "2" } }]);
+    });
+
+    it("THE ENTRY IS NOT BUILT ANEW: it stays where it is in the list, and a terminal's note in it is left as it was noted", () => {
+        put([{ ...behind, terminal: { at: 5, activeSeq: "0" } }, bob]);
         rememberPresentKey("alice", now);
-        expect(entry("alice")).toEqual({ ...upToDate, terminal: { at: 5, activeSeq: "2" } });
+        expect(loadDevice().accounts).toEqual([{ ...upToDate, terminal: { at: 5, activeSeq: "0" } }, bob]);
     });
 });
 
@@ -142,6 +149,12 @@ describe("the login that was owed, made with the key the vault's own page handed
         expect(did).toEqual(["reads alice", "logs in, the record at 0"]);
         expect(entry("alice")).toEqual(upToDate);
         expect(entry("bob")).toEqual(bob);
+    });
+
+    it("AN ACCOUNT THE DOCK SIGNED OUT, where this login is made for it all the same: the record names the network's numbers and the account STAYS MARKED AS SIGNED OUT", async () => {
+        put([{ ...behind, signedOut: true }, bob]);
+        await played().run;
+        expect(loadDevice().accounts).toEqual([{ ...upToDate, signedOut: true }, bob]);
     });
 
     it("THE LOGIN FAILS: its failure is the caller's, and the record stands as it was", async () => {
