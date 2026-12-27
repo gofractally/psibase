@@ -195,11 +195,15 @@ describe("the dock's wiring of the ask (main.ts, by its text)", () => {
     // FOUND ON A NODE: the page that asked is in front when the dock goes on as the account. Its frame goes with
     // every frame, and it came up again only if NO app was noted as in front: it still was, so the stage stayed
     // empty under the app's title (after "Switch to it", and after the menu's row with any app up).
+    // (WHAT COMES UP AGAIN is the one rule of role-front.ts, held there by what it does: role-front.test.ts. Here only
+    // that this step notes the app in front before the frames go, and shows what the note says, once.)
     it("loads the page that was in front afresh as the account, though it is still the app noted as in front", () => {
         const changed = main.slice(main.indexOf("const roleChanged = "), main.indexOf("/** One role deeper"));
-        expect(changed.indexOf("const front = active;")).toBeLessThan(changed.indexOf("    unloadAll();\n"));
+        const noted = changed.indexOf("const front = fronts.note();");
+        expect(noted).toBeGreaterThan(0);
+        expect(noted).toBeLessThan(changed.indexOf("    unloadAll();\n"));
         const after = changed.slice(changed.indexOf("void sayRole().then("));
-        expect(after).toContain("if (front && (!active || (active === front && !frames.has(front)))) show(front, at, false);");
+        expect(after).toContain("const back = front.back();\n        if (back) show(back.app, back.at, false);");
         // (Nothing else shows it: the one line above is the only `show` of the step.)
         expect(changed.split("show(").length).toBe(2);
     });
