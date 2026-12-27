@@ -190,6 +190,10 @@ mod service {
     /// `<name>.<network>` ends at `home.<network>`, and the address bar
     /// says so. If a previous network name was set, that name's subdomain
     /// is redirected to the new one.
+    ///
+    /// A network that chose another front page (`setFrontPage`) still has
+    /// its name's host led to `home`: the http service has no call that
+    /// answers the choice.
     #[action]
     #[allow(non_snake_case)]
     fn setNetworkName(name: String) {
