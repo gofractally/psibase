@@ -5179,8 +5179,12 @@ fn a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_bef
 // TRANSACT IS TOLD WHICH SERVICE BILLS. Its row names the billing
 // service's account, and no row means that nothing bills: no call is made
 // and nothing is stored for it. One action writes the row,
-// `setBillingService(service)`, with an account or with none, and only the
-// account `transact` sends it. One action reads it, `getBillingService`.
+// `setBillingService(service)`, with an account, or with THE NULL ACCOUNT,
+// WHICH SAYS NONE and takes the row away; only the account `transact`
+// sends it. One action reads it, `getBillingService`, which answers the
+// account, and the null account where none is named. There is one form of
+// "none", going in and coming out: no optional account that could also
+// hold the null one.
 // The calls Transact makes of a billing service go to the account the row
 // names, and the one action it takes from a billing service
 // (`systemWrite`) it takes from that account alone.
@@ -5234,17 +5238,27 @@ fn methods(names: &[&str]) -> Vec<MethodNumber> {
     names.iter().map(|name| MethodNumber::from(*name)).collect()
 }
 
-/// The arguments of `setBillingService`: this account, or none.
+/// The arguments of `setBillingService`: this account, or the null
+/// account, which says none.
 fn billing_of(service: Option<&str>) -> Vec<u8> {
-    psio::to_pssz(&(service.map(account),))
+    psio::to_pssz(&(service.map(account).unwrap_or_default(),))
 }
 
-/// What `getBillingService` answers, in a block of its own.
-fn billing_service(chain: &mut Chain) -> Option<AccountNumber> {
-    let answer = chain
+/// What `getBillingService` answers, in a block of its own, as it is sent:
+/// the 8 bytes of an account.
+fn billing_answer(chain: &mut Chain) -> Vec<u8> {
+    chain
         .call_started("alice", "transact", "getBillingService", Vec::new())
-        .expect("getBillingService answers");
-    psio::from_pssz(&answer).unwrap()
+        .expect("getBillingService answers")
+}
+
+/// The null account, as `getBillingService` answers it: nobody bills.
+const NOBODY_BILLS: [u8; 8] = [0; 8];
+
+/// [`billing_answer`] as an account, and `None` for the null account.
+fn billing_service(chain: &mut Chain) -> Option<AccountNumber> {
+    let named: AccountNumber = psio::from_pssz(&billing_answer(chain)).unwrap();
+    (named.value != 0).then_some(named)
 }
 
 /// What stands at the place of Transact's row that names the billing
@@ -5326,7 +5340,16 @@ fn a_block_and_a_transaction(
 
 // NO ROW, NO CALL: a chain that set no billing service calls none, though
 // a service stands at `vserver` and another at `biller`, and its
-// transactions run. The clock is not read either, and no limit is asked
+// transactions run: not at a block's start and not in a transaction. What
+// Transact answers whoever asks is the null account. (The owner's
+// sentence, which this test and the next hold: "a default psibase chain
+// requires no billing service, transact should see a null account for
+// billing and just skip the call util producers set it.") The queue
+// service, which asks a billing service whether a transaction may be
+// offered, has a C++ build only and is on none of these chains: the case
+// "With no billing service named, nothing is called for billing" of
+// packages/system/Transact/test/Transact-test.cpp holds it.
+// The clock is not read either, and no limit is asked
 // for (`cpu-limit`): the default run limit of a transaction is armed by
 // `transact` itself, with the host call, and is in no trace
 // (gofractally/psibase#3471; the tests of it are further down).
@@ -5338,7 +5361,8 @@ fn a_block_and_a_transaction(
 #[test]
 fn a_chain_that_set_no_billing_service_calls_none() {
     let mut chain = chain_with_two_billers("billing-none-set", None);
-    assert_eq!(billing_service(&mut chain), None);
+    assert_eq!(billing_answer(&mut chain), NOBODY_BILLS);
+    assert_eq!(billing_row(&chain), None);
     let (start, trace) = a_block_and_a_transaction(&mut chain);
     for service in ["vserver", "biller", "cpu-limit"] {
         assert_eq!(
@@ -5353,12 +5377,18 @@ fn a_chain_that_set_no_billing_service_calls_none() {
 // ONLY THE ACCOUNT `transact` SETS THE BILLING SERVICE: every other sender
 // is refused, the service that would be set and the account `vserver`
 // among them, and what was set stays as it was. Set by `transact`, the
-// reading action tells the account; set to none, it tells none again.
+// reading action tells the account; set to the null account, it tells the
+// null account again, no row is left, and NOTHING IS CALLED FOR BILLING
+// ANY MORE: not at a block's start, not in a transaction, and no limit and
+// no clock is asked of `cpu-limit`. (While it was named all three were:
+// shown first, so that what is looked for is seen where it is.)
 // And the door of before is closed: `resMonitoring`, which the service
 // took from the account `vserver`, turns nothing on.
 // FAULTS this fails from: the action taken from the service that is to
 // bill, or from the name `vserver`; `resMonitoring` still taken; the row
-// kept, with a mark for "off", where none was set.
+// kept, with a mark for "off" or with the null account in it, where none
+// was set; the service that billed still told of a block's start, or the
+// clock still read for it, after its name was taken away.
 #[test]
 fn only_the_account_transact_sets_the_billing_service() {
     let mut chain = chain_with_two_billers("billing-who-sets", None);
@@ -5398,6 +5428,19 @@ fn only_the_account_transact_sets_the_billing_service() {
         Ok(Vec::new())
     );
     assert_eq!(billing_service(&mut chain), Some(account("biller")));
+    assert_eq!(
+        billing_answer(&mut chain),
+        account("biller").value.to_le_bytes()
+    );
+    // (named, it is told of a block's start and of a transaction, and the
+    // clock is read for it)
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(
+        calls_of(&start, "biller"),
+        methods(&["notifyBlock", "finishTx"])
+    );
+    assert_eq!(calls_of(&trace, "biller").len(), 5);
+    assert_eq!(calls_of(&trace, "cpu-limit"), methods(&["getCpuTime"]));
     // THE ROW'S FORM, which both builds of the service write and the
     // queue service reads: a record of one member, the account (one byte
     // that says 8, then the 8 bytes of the account's number).
@@ -5422,11 +5465,20 @@ fn only_the_account_transact_sets_the_billing_service() {
         ),
         Ok(Vec::new())
     );
-    assert_eq!(billing_service(&mut chain), None);
+    // WAS NAMED, AND IS SET BACK TO THE NULL ACCOUNT: nothing is called
+    // for billing, as on a chain that never named one.
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    for service in ["vserver", "biller", "cpu-limit"] {
+        assert_eq!(
+            calls_of(&start, service),
+            Vec::new(),
+            "{service}, at the start"
+        );
+        assert_eq!(calls_of(&trace, service), Vec::new(), "{service}");
+    }
+    assert_eq!(billing_answer(&mut chain), NOBODY_BILLS);
     // No row is left: none means that the place of the row is empty.
     assert_eq!(billing_row(&chain), None);
-    let (_, trace) = a_block_and_a_transaction(&mut chain);
-    assert_eq!(calls_of(&trace, "biller"), Vec::new());
 }
 
 // THE CALLS GO TO THE ACCOUNT THE ROW NAMES, which is not `vserver` here:
@@ -5574,7 +5626,7 @@ fn starts_billing(starts: bool) -> Vec<u8> {
       (then (return)))
     (if (i64.ne (local.get $sender) (i64.const {transact}))
       (then (call $abort (i32.const 64) (i32.const {not_transact_size}))))
-    ;; (the answer: the 8 bytes of an account, or nothing where none is set)
+    ;; (the answer: the 8 bytes of an account, the null account where none is set)
     (if (i64.ne
           (call $call (local.get $service) (i64.const {transact})
             (i64.const {get_billing_service}) (i32.const 0) (i32.const 1) (i64.const 0)
