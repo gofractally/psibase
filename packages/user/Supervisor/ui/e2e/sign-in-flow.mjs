@@ -960,7 +960,8 @@ await step(c, `a well-formed password that is not ${C}'s opens nothing, and the 
 // windows is marked before the key can be on its page (signin-lib.mjs `secretOn`: the first before "Export signing
 // key" is pressed, the second before the key is typed), and the mark comes off only once the walk has read that the
 // page shows the key nowhere, in no frame's text and in no field (`showsSecret`, HELD by `hold`). Of a marked window
-// the library takes no picture and a failed step does not read the text (secret-on-page.mjs, held by its selftest):
+// the library takes no picture, a failed step does not read the text, and it prints the end of the window's log only
+// once the walk has said the key, which those lines then do not hold (secret-on-page.mjs, held by its selftest):
 // a step that fails in between never takes the mark off. What types the key fails in words of the walk's own (the
 // browser library's say what was to be typed), and the sign-in page's notice is told at a failure of the import only
 // where it does not hold the key.

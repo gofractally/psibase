@@ -8,11 +8,13 @@
 //
 // NOT HELD HERE (it needs a browser and a chain, and sign-in-flow.mjs walks it): that the walk marks the window
 // before the key is on its page, reads that the page holds it no more before it takes the mark off, and says the key
-// as soon as it has read it. Nor that the runtime hands an error nobody caught to the process's own listener and
-// prints nothing of it then: that is the runtime's, and was looked at once by hand.
+// as soon as it has read it. Nor that the library's failed step prints the end of a window's log by `log`, with marks
+// that are told of the keys the walk has said (signin-lib.mjs, one line each: that file starts a browser as it is
+// loaded). Nor that the runtime hands an error nobody caught to the process's own listener and prints nothing of it
+// then: that is the runtime's, and was looked at once by hand.
 //
 //       node e2e/secret-on-page.selftest.mjs
-import { NO_KEY, NO_PICTURE, NO_TEXT, PIECE, holdsKey, secretLines, secretPages, someHoldsKey } from "./secret-on-page.mjs";
+import { NO_KEY, NO_LOG, NO_PICTURE, NO_TEXT, PIECE, holdsKey, secretLines, secretPages, someHoldsKey } from "./secret-on-page.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -26,7 +28,7 @@ const hold = (name, found, wanted) => {
         console.log(`FAIL ${name} — found ${JSON.stringify(found)}, where ${JSON.stringify(wanted)} is held`);
     }
 };
-/** What is recorded of `window` by `pages`: what each of the two gave, and whether its stand-in was called. */
+/** What is recorded of `window` by `pages`: what each of the three gave (the picture, the text, the end of the log), and whether its stand-in was called. */
 const recorded = async (pages, window) => {
     const called = [];
     const picture = await pages.picture(window, async () => {
@@ -37,18 +39,24 @@ const recorded = async (pages, window) => {
         called.push("text");
         return "what the page shows";
     });
-    return { picture, text, called };
+    const log = pages.log(window, () => {
+        called.push("log");
+        return ["the end of the window's log"];
+    });
+    return { picture, text, log, called };
 };
-const AS_EVER = { picture: "a-file.png", text: "what the page shows", called: ["picture", "text"] };
-const NOTHING_OF_IT = { picture: NO_PICTURE, text: NO_TEXT, called: [] };
+const AS_EVER = { picture: "a-file.png", text: "what the page shows", log: ["the end of the window's log"], called: ["picture", "text", "log"] };
+const NOTHING_OF_IT = { picture: NO_PICTURE, text: NO_TEXT, log: [NO_LOG], called: [] };
 
+// (A list of marks that is told nothing of the keys a walk has said: for it NO KEY WAS SAID. What a key said changes is further down.)
 const [first, second] = [{ label: "K" }, { label: "L" }];
 const pages = secretPages();
-// (Red with every window taken for one a secret is on.)
-hold("a window nothing was said of: its picture is taken and its text read, and both are given", await recorded(pages, first), AS_EVER);
+// (Red with every window taken for one a secret is on. Red at the log's part with the end of a log printed only once a key was said, marked or not.)
+hold("a window nothing was said of: its picture is taken, its text read and the end of its log read, and each is given", await recorded(pages, first), AS_EVER);
 pages.on(first);
-// (Red with `picture` taking the picture whatever is marked, and with `text` reading whatever is marked: each at its own part.)
-hold("A WINDOW A SECRET IS ON: the picture is NOT TAKEN and the text is NOT READ; fixed words stand for each", await recorded(pages, first), NOTHING_OF_IT);
+// (Red with `picture` taking the picture whatever is marked, with `text` reading whatever is marked, and with `log` reading whatever is marked: each
+// at its own part. Red at the log's part too with a list that is told nothing of keys taken for one of a walk that has said a key.)
+hold("A WINDOW A SECRET IS ON: the picture is NOT TAKEN, the text is NOT READ and the end of the log is NOT READ; fixed words stand for each", await recorded(pages, first), NOTHING_OF_IT);
 // (Red with one mark for every window in place of the windows marked.)
 hold("ANOTHER WINDOW meanwhile is recorded as ever", await recorded(pages, second), AS_EVER);
 // (Red with a mark that comes off once the text was refused: the second asking found the window unmarked.)
@@ -205,6 +213,57 @@ hold(
     lines.guard(proc);
     // (Red with the errors taken only where a key is said after the guard.)
     hold("a key said BEFORE the process was guarded: its uncaught errors are taken as it is guarded", asked.map((one) => one.name), ["uncaughtException"]);
+}
+
+// ------------------------------------------------------------------ the end of a marked window's log
+//
+// A page can write a key to its console BEFORE THE WALK HAS READ IT (the key is shown, the walk reads it a moment
+// later): a failed step that printed the end of that window's log then would print a key nothing can keep out, since
+// the one place knows only the keys that were said. So of a marked window the end of the log is read only once the
+// walk has said a key; until then fixed words stand in its place. The list of marks is told by the walk's own keys
+// (`secretLines().said`).
+{
+    const lines = secretLines();
+    const marks = secretPages(lines.said);
+    /** What `marks` gives for the end of `window`'s log, where the log ends in `ends`; and how often what reads the log was called. */
+    const endOf = (window, ends) => {
+        let called = 0;
+        const log = marks.log(window, () => {
+            called += 1;
+            return ends;
+        });
+        return { log, called };
+    };
+    const ENDS = ["[console.log] an ordinary line", `[console.log] the key is ${KEY}`];
+    // (Another walk has said a key, the same one: nothing of this walk's.)
+    secretLines().say(KEY);
+    marks.on(first);
+    // (Red with a marked window's log read whatever was said. Red with every walk taken for one that has said a key. Red with the keys kept by all
+    // walks together.)
+    hold(
+        "A WINDOW A SECRET IS ON, AND THE WALK HAS SAID NO KEY (another walk's key is not this walk's): the end of its log is NOT READ, and fixed words stand for it",
+        endOf(first, ENDS),
+        { log: [NO_LOG], called: 0 },
+    );
+    // (Red with the end of a log printed only once a key was said, marked or not.)
+    hold("ANOTHER WINDOW meanwhile, not marked, the walk having said no key: the end of its log is read and given as it is", endOf(second, ENDS), { log: ENDS, called: 1 });
+    lines.say(KEY);
+    const once = endOf(first, ENDS);
+    // (Red with a marked window's log refused whatever was said. Red with no walk ever taken for one that has said a key.)
+    hold(
+        "THE SAME WINDOW ONCE THE WALK HAS SAID A KEY: the end of its log is read, and written through the one place its lines hold no key",
+        { called: once.called, wrote: once.log.map((line) => written(lines, line)) },
+        { called: 1, wrote: ["[console.log] an ordinary line", `[console.log] the key is ${NO_KEY}`] },
+    );
+    // (Red with a key said taken for a reason to take the picture or read the text of a marked window.)
+    hold(
+        "AND A KEY SAID TAKES NO MARK OFF: of that window still no picture is taken and its text is not read",
+        await recorded(marks, first),
+        { picture: NO_PICTURE, text: NO_TEXT, log: ["the end of the window's log"], called: ["log"] },
+    );
+    marks.off(first);
+    // (Red with `off` doing nothing. Red at the log's part with the end of a log refused where a key was said and the window is NOT marked.)
+    hold("THE MARK TAKEN OFF, A KEY SAID: the window is recorded as ever, the end of its log too", await recorded(marks, first), AS_EVER);
 }
 
 console.log(failed ? `\n${failed} RED, ${passed} ok` : `\nall ok (${passed} lines)`);

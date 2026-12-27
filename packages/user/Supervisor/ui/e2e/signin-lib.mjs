@@ -350,7 +350,10 @@ export const results = [];
 // READ ITS TEXT (`step`): a step that fails in between never takes the mark off, so its failure records the window's
 // address, its frames and the end of its log, and nothing of what the page shows. (And those lines, as every line of
 // this process, hold no key the walk has said it read: `secretRead`, at the top of this file.)
-const secrets = secretPages();
+// THE END OF ITS LOG ONLY ONCE THE WALK HAS SAID A KEY. Between the mark and the key's reading the page may have
+// written to its console a key the walk has not read yet, and nothing could keep that out of a line: until a key was
+// said, fixed words stand where the end of a marked window's log would be. The marks are told of the keys said.
+const secrets = secretPages(lines.said);
 /** A secret can be on `p`'s page from here. */
 export const secretOn = (p) => secrets.on(p);
 /** It is there no more: the walk has read that it is not. */
@@ -401,7 +404,8 @@ export const step = async (p, label, fn) => {
         // (Not read where a secret is on that window's page, as no picture of it was taken: `secretOn`, above.)
         const text = await secrets.text(w, () => w.page.locator("body").innerText().catch(() => ""));
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        for (const l of w.log.slice(-25)) console.log("     " + l);
+        // (Of a window a secret is on, only once the walk has said a key, which the lines then do not hold: `secrets`, above.)
+        for (const l of secrets.log(w, () => w.log.slice(-25))) console.log("     " + l);
         console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);

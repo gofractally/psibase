@@ -10,7 +10,11 @@
 //   - of a marked window `picture` does not call what takes the picture, and `text` does not call what reads the text:
 //     each gives fixed words that say why, and those stand where the file's name or the text would;
 //   - a step that fails in between never reaches `off`, so what the failure records of that window is its address,
-//     its frames' addresses and the end of its log, and nothing of what the page shows.
+//     its frames' addresses and the end of its log, and nothing of what the page shows;
+//   - AND THE END OF ITS LOG ONLY ONCE THE WALK HAS SAID A KEY (`log`). Between the mark and the key's reading the
+//     page may have written to its console a key the walk has not read yet, and the one place below knows only the
+//     keys that were said: until one was, `log` does not call what reads the log, and fixed words stand in its place.
+//     ONE PLACE DECIDES IT, here beside the marks, told by the walk's own keys (`secretLines().said`).
 //
 // AND WHAT THE WALK'S PROCESS WRITES HOLDS NO KEY THE WALK HAS READ (`secretLines`).
 //
@@ -29,7 +33,9 @@
 //   - WITH NO KEY SAID NOTHING IS CHANGED: every write is handed on exactly as it came, and nothing is asked of the
 //     process. A walk that reads no key runs as it did.
 //
-// THE LIMITS. A key that two writes put out in two pieces is found only where a piece has PIECE characters or more.
+// THE LIMITS. ONCE ANY KEY WAS SAID the end of a marked window's log is printed, and the keys said so far are kept
+// out of it: a second key on that page, which the walk has not read yet, is not known here. (The one walk that says a key, sign-in-flow.mjs, reads one key.)
+// A key that two writes put out in two pieces is found only where a piece has PIECE characters or more.
 // The key in another form than the text that was read (its bytes, a key file made of it) is not known here. What the
 // browser, or any other process, writes for itself does not pass the walk's streams.
 //
@@ -40,9 +46,15 @@
 export const NO_PICTURE = "no picture: a key may be on this window's page";
 /** What stands where the page's text would be. */
 export const NO_TEXT = "not read: a key may be on this window's page";
+/** What stands where the end of the window's log would be. */
+export const NO_LOG = "the end of this window's log is not printed: a key may be on its page, and the walk has read none yet";
 
-/** The windows of one walk that have a secret on their page, and what is recorded of a window. */
-export const secretPages = () => {
+/**
+ * The windows of one walk that have a secret on their page, and what is recorded of a window. `keySaid`: whether the
+ * walk has said a key it read (`secretLines().said`); a list that is told nothing of it is one of a walk that has
+ * said none.
+ */
+export const secretPages = (keySaid = () => false) => {
     const marked = new Set();
     return {
         /** A secret can be on `window`'s page from here. */
@@ -53,6 +65,12 @@ export const secretPages = () => {
         picture: async (window, take) => (marked.has(window) ? NO_PICTURE : await take()),
         /** What `read` gives (the page's text), or NO_TEXT where a secret is on `window`'s page: `read` is then NOT CALLED. */
         text: async (window, read) => (marked.has(window) ? NO_TEXT : await read()),
+        /**
+         * What `read` gives (the end of the window's log, its lines), or NO_LOG alone where a secret is on `window`'s
+         * page AND THE WALK HAS SAID NO KEY: `read` is then NOT CALLED. Once a key was said the lines are read: they
+         * are written through the one place, which keeps the keys that were said out of them (`secretLines`).
+         */
+        log: (window, read) => (marked.has(window) && !keySaid() ? [NO_LOG] : read()),
     };
 };
 
@@ -127,6 +145,8 @@ export const secretLines = () => {
             if (!read.includes(secret)) read.push(secret);
             takeUncaught();
         },
+        /** Whether the walk has said a key: from the first one on, what passes `through` holds none of those said. */
+        said: () => read.length > 0,
         clean,
         through,
         /** `proc` (the walk's process): both of its streams write `through`, and its uncaught errors too once a key was said. */
