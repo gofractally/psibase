@@ -1,0 +1,26 @@
+# The verify-br1 app, described for the build (gofractally/psibase#3422).
+# The tree's own build does not read this file yet.
+account = "verify-br1"
+
+[service]
+source = "src"
+uses = ["bearssl"]
+stack-size = 32768
+
+# BearSSL's P-256, at one commit of the project's own copy. sha256 is of the
+# archive of that commit (<git>/archive/<commit>.tar.gz). Its headers are in
+# inc/ and are asked for as <bearssl/...>; its sources are every .c file
+# under src/.
+[lib.bearssl]
+git = "https://github.com/gofractally/BearSSL"
+commit = "7bea48e5e850ab4cafbe68d3765cdaba13a86d6f"
+sha256 = "8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd"
+include = "inc"
+include-as = "bearssl"
+defines = [
+    "BR_64=1",
+    "BR_INT128=1",
+    "BR_USE_URANDOM=0",
+    "BR_USE_GETENTROPY=0",
+    "BR_USE_UNIX_TIME=0",
+]

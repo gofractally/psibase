@@ -1,0 +1,9 @@
+# The verify-k1 app, described for the build (gofractally/psibase#3422).
+# The tree's own build does not read this file yet.
+account = "verify-k1"
+
+# The crate in service-rs/. Its outside crate (k256) and its stack are in
+# its Cargo.toml and are not repeated here. (The folder also holds this
+# service in C++, src/, which is to be a project of its own.)
+[service]
+source = "service-rs"
