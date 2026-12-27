@@ -124,22 +124,39 @@ export const encodeTable = (rows: Entry[]): Uint8Array => {
     return Table.encodeChecked(sorted.map(([key, value]) => ({ key, value })));
 };
 
-export const decodeTable = (packed: Uint8Array): Entry[] | undefined => {
+// Borrow from this round's private plaintext. Even a one-key read checks the
+// entire table so that a malformed later row cannot turn a bad read into a hit.
+const viewTable = (packed: Uint8Array, sought?: Uint8Array): Entry[] | undefined => {
     try {
-        const rows = Table.decode(packed, { rejectUnknown: true });
-        if (rows.some(({ key }, i) => i > 0 && compareBytes(rows[i - 1].key, key) >= 0)) return undefined;
-        return rows.map(({ key, value }) => [key, value]);
+        const rows: Entry[] = [];
+        let previous: Uint8Array | undefined;
+        for (const row of Table.view(packed)) {
+            if (row.hasUnknown) return undefined;
+            const key = row.get("key"), value = row.get("value");
+            if (previous && compareBytes(previous, key) >= 0) return undefined;
+            previous = key;
+            if (!sought || equalBytes(sought, key)) rows.push([key, value]);
+        }
+        return rows;
     } catch {
         return undefined;
     }
 };
 
+export const decodeTable = (packed: Uint8Array): Entry[] | undefined =>
+    viewTable(packed)?.map(([key, value]) => [new Uint8Array(key), new Uint8Array(value)]);
+
 const encodeIndex = (names: Set<string>) => Index.encodeChecked([...names].sort());
 const decodeIndex = (packed: Uint8Array): Set<string> | undefined => {
     try {
-        const names = Index.decode(packed, { rejectUnknown: true });
-        if (names.some((name, i) => !name.startsWith("host-table:") || (i > 0 && names[i - 1] >= name))) return undefined;
-        return new Set(names);
+        const names = new Set<string>();
+        let previous = "";
+        for (const name of Index.view(packed)) {
+            if (!name.startsWith("host-table:") || previous >= name) return undefined;
+            names.add(name);
+            previous = name;
+        }
+        return names;
     } catch {
         return undefined;
     }
@@ -218,19 +235,22 @@ export const hostRecords = (rows: RowStore, sealer: Sealer) => {
     };
 
     /** A table's rows from what was read of it; throws if it is held and does not read. Absent: empty. */
-    const tableOf = (row: Held): Entry[] => {
+    const tableOf = (row: Held, sought?: Uint8Array): Entry[] => {
         if (row.plain === null) return [];
-        const decoded = row.plain && decodeTable(row.plain);
+        const decoded = row.plain && viewTable(row.plain, sought);
         if (!decoded) throw new Error(failure("unavailable", "a table on this device does not read"));
         return decoded;
     };
 
     const tables = (user: string): TableStore => {
-        const read = async (app: string, table: string) => tableOf((await readAll([tableSuffix(user, app, table)])).get(tableSuffix(user, app, table))!);
+        const read = async (app: string, table: string, sought?: Uint8Array) => {
+            const suffix = tableSuffix(user, app, table);
+            return tableOf((await readAll([suffix])).get(suffix)!, sought);
+        };
         return {
             get: async (app, table, key) => {
-                const sought = new Uint8Array(key);
-                return (await read(app, table)).find(([k]) => equalBytes(k, sought))?.[1] ?? null;
+                const [row] = await read(app, table, new Uint8Array(key));
+                return row ? new Uint8Array(row[1]) : null;
             },
             range: async (app: string, table: string, page: Page): Promise<Connection> => {
                 const bounds = { ...page, before: page.before && new Uint8Array(page.before), after: page.after && new Uint8Array(page.after) };

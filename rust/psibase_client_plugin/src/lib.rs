@@ -56,7 +56,7 @@ pub mod store;
 pub mod table;
 pub mod term;
 
-pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
+pub use call::{Call, Notify, ReadBuffer, Remote, Signal, Stream, Streaming, Watcher};
 pub use envelope::Envelope;
 pub use names::AccountNumber;
 
@@ -97,9 +97,9 @@ pub const CONTRACT: u32 = 1;
 /// A client carries a stream only from a module of this contract and only
 /// to one; a module of [`CONTRACT`] is run as before.
 pub const CONTRACT_STREAMS: u32 = 2;
-pub use page::{Connection, Edge, Page, PageInfo};
+pub use page::{Connection, Edge, Page, PageInfo, ScanPage};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
-pub use table::{Batch, Row, Table};
+pub use table::{Batch, PageBuffer, Row, RowBuffer, Table};
 
 #[doc(hidden)]
 pub use paste;

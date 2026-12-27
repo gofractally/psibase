@@ -1,7 +1,7 @@
 import { boundedList, fixedBytes, optional, record, u8, u32 } from "../../../../../../external/psio/js/src/types";
 
 import { isSharedTable, maxInlineValue, maxSharedValue } from "./device-policy";
-import { createSharedStore, nameType, pageSize, Row, type Changes, type SharedRow, type SharedTableOptions } from "./shared-store";
+import { createSharedStore, nameType, pageSize, Row, sharedRow, type Changes, type SharedRow, type SharedTableOptions } from "./shared-store";
 import { BytesMap, equalBytes } from "./tables";
 
 export type { SharedTableOptions };
@@ -164,9 +164,8 @@ export function createSharedTables(options: SharedTableOptions) {
         async function receive(data: Uint8Array) {
             if (closed) return;
             if (!hello) {
-                if (!header.validate(data).ok) throw new Error("invalid sync hello");
-                const first = header.decode(data);
-                if (first.version !== protocolVersion || first.chain !== options.chain || first.user !== options.user)
+                const first = header.view(data);
+                if (first.get("version") !== protocolVersion || first.get("chain") !== options.chain || first.get("user") !== options.user)
                     throw new Error("wrong sync identity");
                 hello = true;
                 await prepared;
@@ -176,19 +175,24 @@ export function createSharedTables(options: SharedTableOptions) {
                 return;
             }
             if (!compared) {
-                if (!summary.validate(data).ok) throw new Error("invalid sync summary");
-                const other = summary.decode(data).digest;
+                const other = summary.view(data).get("digest");
+                if (other === null && !summary.validate(data).ok) throw new Error("invalid sync summary");
                 compared = true;
                 void catchUp(!!digest && !!other && digest.every((b, i) => b === other[i])).catch(fail);
                 return;
             }
-            if (!SharedFrame.validate(data).ok) throw new Error("invalid sync frame");
-            const { kind, id, app, table, rows, want, part } = SharedFrame.decode(data);
+            const frame = SharedFrame.view(data);
+            const kind = frame.get("kind"), id = frame.get("id"), app = frame.get("app"), table = frame.get("table");
+            const entries = frame.get("rows"), want = frame.get("want"), part = frame.get("part");
+            // A view alone cannot distinguish pruned trailing optionals from noncanonical
+            // absent fields. A fragment requires both optionals (part and row value)
+            // and reads every field below, so it can skip a second pass over the payload.
+            if (part === null && !SharedFrame.validate(data).ok) throw new Error("invalid sync frame");
             if (kind === ACK || kind === READY) {
-                if (app || table || rows.length || part) throw new Error("invalid sync response");
+                if (app || table || entries.length || part) throw new Error("invalid sync response");
                 if (kind === ACK) {
                     if (!reply || id !== sent) throw new Error("unexpected sync response");
-                    reply(want);
+                    reply(Array.from(want));
                     reply = undefined;
                 } else {
                     if (incoming || remoteReady || id || want.length) throw new Error("unexpected sync ready");
@@ -199,10 +203,9 @@ export function createSharedTables(options: SharedTableOptions) {
             }
             if ((kind !== OFFER && kind !== DELTA) || (kind === OFFER && remoteReady) || id !== received + 1 || want.length)
                 throw new Error("unexpected sync request");
-            applying = true;
-            update();
+            const rows = Array.from(entries, sharedRow);
             if (part) {
-                const { total, offset } = part;
+                const total = part.get("total"), offset = part.get("offset");
                 const row = rows[0];
                 if (kind !== DELTA || !isSharedTable(app, table) || rows.length !== 1 || !row.value ||
                     total <= maxInlineValue || total > maxSharedValue || offset >= total ||
@@ -219,11 +222,16 @@ export function createSharedTables(options: SharedTableOptions) {
                     throw new Error("inconsistent sync fragment");
                 incoming.data.set(row.value, offset);
                 incoming.next += row.value.length;
-                if (incoming.next < total) return;
-                rows[0] = { ...first, value: incoming.data };
-                incoming = undefined;
             } else if (incoming) {
                 throw new Error("incomplete sync row");
+            }
+            applying = true;
+            update();
+            if (closed) return;
+            if (incoming) {
+                if (incoming.next < incoming.data.length) return;
+                rows[0] = { ...incoming.row, value: incoming.data };
+                incoming = undefined;
             }
             ++received;
             const missing = await store.accept(app, table, rows, kind === OFFER, peer, () => !closed);
@@ -241,7 +249,9 @@ export function createSharedTables(options: SharedTableOptions) {
                     fail();
                     return Promise.reject(new Error("invalid sync frame size"));
                 }
-                const bytes = data.slice();
+                // WebRTC can recycle the transport buffer while an earlier frame is in flight.
+                // Borrow all row bytes from this private snapshot until the commit finishes.
+                const bytes = new Uint8Array(data);
                 const result = inbound.then(() => receive(bytes));
                 inbound = result.catch(fail);
                 return result;

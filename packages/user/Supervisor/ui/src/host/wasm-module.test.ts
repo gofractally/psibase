@@ -88,7 +88,11 @@ describe("a record grows by adding", () => {
         });
         const sent = (type: string, value: object) => {
             const packed = Later.encodeChecked({ type, value } as never) as Uint8Array;
-            return socketCodec.unpack(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength) as ArrayBuffer);
+            const frame = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength) as ArrayBuffer;
+            const message = socketCodec.unpack(frame);
+            if (message.type === "result") expect(message.body.buffer).toBe(frame);
+            if (message.type === "events") for (const body of message.bodies) expect(body.buffer).toBe(frame);
+            return message;
         };
         expect(sent("EventsSubscribed", { block: 7, added: 1 })).toEqual({ type: "subscribed", block: 7 });
         expect(sent("EventsReset", { block: 8, added: 1n })).toEqual({ type: "reset", block: 8 });

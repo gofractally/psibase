@@ -13,8 +13,9 @@
 
 use crate::broker::{valid_app, Broker, Outside};
 use psibase_client_plugin::envelope::{view_address, ERROR, NEXT};
-use psibase_client_plugin::live::{Live, METHOD};
+use psibase_client_plugin::live::{Live, LivePsszAccessors, METHOD};
 use psibase_client_plugin::CONTRACT_STREAMS;
+use psio::PsszView;
 use std::collections::HashMap;
 
 /// The most a live query's prepared bytes may be, from a page.
@@ -26,6 +27,12 @@ pub enum LiveOut {
     /// One answer: the query stays open.
     Item(Live),
     /// The query is over: why, in words; none: its plugin ended it.
+    End(Option<String>),
+}
+
+/// The browser can retain the packed message until it hands the answer to its page.
+pub(crate) enum LiveViewOut<'a> {
+    Item(PsszView<'a, Live>),
     End(Option<String>),
 }
 
@@ -56,12 +63,7 @@ impl LiveCalls {
                 "{app}'s client plugin answers no live query: it is of contract {contract}, and only a module of contract {CONTRACT_STREAMS} answers more than once"
             ));
         }
-        let request = broker.request_as(
-            &view_address(app),
-            app,
-            METHOD,
-            psio::to_pssz(&(query.to_vec(),)),
-        );
+        let request = broker.request_as(&view_address(app), app, METHOD, psio::to_pssz(&(query,)));
         self.0.insert(request, app.to_string());
         Ok(request)
     }
@@ -88,14 +90,30 @@ impl LiveCalls {
     /// that serves it is told that nobody waits (the caller carries on:
     /// `Broker::pump`).
     pub fn out(&mut self, broker: &mut Broker, message: &Outside) -> Option<LiveOut> {
+        Some(match self.out_view(broker, message)? {
+            LiveViewOut::Item(item) => LiveOut::Item(Live {
+                block: item.block().get(),
+                pending: item.pending().get(),
+                followed: item.followed().get(),
+                answer: item.answer().bytes().to_vec(),
+            }),
+            LiveViewOut::End(why) => LiveOut::End(why),
+        })
+    }
+
+    pub(crate) fn out_view<'a>(
+        &mut self,
+        broker: &mut Broker,
+        message: &'a Outside,
+    ) -> Option<LiveViewOut<'a>> {
         let request = message.in_reply_to.filter(|id| self.0.contains_key(id))?;
         if message.method == NEXT {
-            return Some(match psio::from_pssz::<Live>(&message.body) {
-                Ok(live) => LiveOut::Item(live),
+            return Some(match PsszView::<Live>::new(&message.body) {
+                Ok(live) => LiveViewOut::Item(live),
                 Err(_) => {
                     self.0.remove(&request);
                     broker.cancel_as(&message.to, request);
-                    LiveOut::End(Some(format!(
+                    LiveViewOut::End(Some(format!(
                         "{} answered a live query with what is not an answer of one",
                         message.from
                     )))
@@ -103,8 +121,44 @@ impl LiveCalls {
             });
         }
         self.0.remove(&request);
-        Some(LiveOut::End((message.method == ERROR).then(|| {
+        Some(LiveViewOut::End((message.method == ERROR).then(|| {
             psio::from_pssz::<String>(&message.body).unwrap_or_else(|_| "failed".to_string())
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browser_can_borrow_an_answer_directly_from_the_validated_message() {
+        let mut broker = Broker::new("alice", "test");
+        let mut calls = LiveCalls::default();
+        calls.0.insert(42, "mail".into());
+        let answer = Live {
+            block: 19,
+            pending: true,
+            followed: false,
+            answer: vec![0xab; 512 * 1024],
+        };
+        let message = Outside {
+            from: "mail".into(),
+            to: view_address("mail"),
+            in_reply_to: Some(42),
+            method: NEXT.into(),
+            body: psio::to_pssz(&answer),
+        };
+        let Some(LiveViewOut::Item(view)) = calls.out_view(&mut broker, &message) else {
+            panic!("expected an answer");
+        };
+        let bytes = view.answer().bytes();
+        assert!(message.body.as_ptr_range().contains(&bytes.as_ptr()));
+        assert_eq!(bytes, answer.answer);
+        assert_eq!(
+            calls.out(&mut broker, &message),
+            Some(LiveOut::Item(answer))
+        );
+        assert!(calls.has(42));
     }
 }

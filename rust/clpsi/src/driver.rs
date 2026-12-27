@@ -3889,9 +3889,14 @@ impl Driver {
                 });
             }
             "table_get" => {
-                let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
-                let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
-                self.broker.host_reply(id, OK, psio::to_pssz(&row));
+                let a = psio::PsszView::<(String, Vec<u8>)>::new(&call.body).map_err(bad)?;
+                let table = a.field::<0>().view().map_err(bad)?;
+                let row = self
+                    .tables_of(&call.app)
+                    .store
+                    .get_ref(table, a.field::<1>().bytes());
+                let reply = psio::to_pssz(&row);
+                self.broker.host_reply(id, OK, reply);
             }
             "table_range" => {
                 let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
@@ -3901,6 +3906,15 @@ impl Driver {
                     .range(&a.table, &a.page)
                     .map_err(|e| anyhow!("{e}"))?;
                 self.broker.host_reply(id, OK, psio::to_pssz(&page));
+            }
+            "table_scan" => {
+                let a: args::table_scan = psio::from_pssz(&call.body).map_err(bad)?;
+                let page = self
+                    .tables_of(&call.app)
+                    .store
+                    .scan_packed(&a.table, &a.page)
+                    .map_err(|e| anyhow!("{e}"))?;
+                self.broker.host_reply(id, OK, page);
             }
             "table_apply" => {
                 let a: args::table_apply = psio::from_pssz(&call.body).map_err(bad)?;
@@ -11803,6 +11817,69 @@ pub(crate) mod tests {
         assert!(driver.broker.add_plugin(app, Box::new(plugin.clone())));
         driver.settle();
         plugin
+    }
+
+    #[test]
+    fn binary_table_reads_preserve_cursors_and_isolate_apps() {
+        use psibase_client_plugin::{
+            page::ScanConnection, store::Write, Connection, Page, ScanPage,
+        };
+        let (mut driver, shop, _home) = a_driver("binary-table", false);
+        let second = plugin_of(&mut driver, "other");
+        let writes = (1..=3u8)
+            .map(|id| Write {
+                table: "items".into(),
+                key: vec![0, 255, id],
+                value: Some(vec![id; 1024]),
+                ..Default::default()
+            })
+            .collect();
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            None,
+            1,
+            "table_apply",
+            &args::table_apply { writes },
+        );
+        assert!(answer_of::<bool>(&shop, 1));
+        let get = args::table_get {
+            table: "items".into(),
+            key: vec![0, 255, 2],
+        };
+        asks_host(&mut driver, &shop, "shop", None, 2, "table_get", &get);
+        assert_eq!(answer_of::<Option<Vec<u8>>>(&shop, 2), Some(vec![2; 1024]));
+        let scan = args::table_scan {
+            table: "items".into(),
+            page: ScanPage {
+                after: Some(vec![0, 255, 1]),
+                ..ScanPage::first(1)
+            },
+        };
+        asks_host(&mut driver, &shop, "shop", None, 3, "table_scan", &scan);
+        let page: ScanConnection = answer_of(&shop, 3);
+        assert_eq!(page.edges.len(), 1);
+        assert_eq!(page.edges[0].node, vec![2; 1024]);
+        assert_eq!(page.edges[0].cursor, get.key);
+        assert_eq!(page.page_info.start_cursor, get.key);
+        assert!(page.page_info.has_next_page && page.page_info.has_previous_page);
+        let range = args::table_range {
+            table: "items".into(),
+            page: Page::after(1, "00ff01"),
+        };
+        asks_host(&mut driver, &shop, "shop", None, 4, "table_range", &range);
+        let legacy: Connection<Vec<u8>> = answer_of(&shop, 4);
+        assert_eq!(legacy.edges[0].node, page.edges[0].node);
+        assert_eq!(legacy.edges[0].cursor, "00ff02");
+
+        asks_host(&mut driver, &second, "other", None, 1, "table_get", &get);
+        assert_eq!(answer_of::<Option<Vec<u8>>>(&second, 1), None);
+        asks_host(&mut driver, &second, "other", None, 2, "table_scan", &scan);
+        assert_eq!(
+            answer_of::<ScanConnection>(&second, 2),
+            ScanConnection::default()
+        );
     }
 
     /// The node answers every request for names that waits, from `rows`

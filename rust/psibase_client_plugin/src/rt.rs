@@ -7,7 +7,7 @@
 //! thread-local outbox and clock ([`testing`]), so a plugin's logic is tested
 //! without a host.
 
-use crate::envelope::{Envelope, ERROR, LOGIN, NEXT, OK};
+use crate::envelope::{span_of, Envelope, EnvelopePsszAccessors, Payload, ERROR, LOGIN, NEXT, OK};
 use crate::{Error, Result};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -51,8 +51,8 @@ struct Task {
 
 /// A reply as it waits to be taken by the task that asked.
 pub(crate) struct Reply {
-    pub method: String,
-    pub body: Vec<u8>,
+    last: bool,
+    result: Result<Payload>,
 }
 
 struct Wait {
@@ -467,37 +467,46 @@ fn expire() {
 /// for the next change of the contract, as [`crate::NO_TERMINAL`] says.
 pub const LOGIN_IS_THE_HOSTS: &str = "not-the-caller: login is for the host alone";
 
+fn deliver_reply(request: u64, method: &str, body: Payload) {
+    let waker = RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        match rt.waits.get_mut(&request) {
+            // The user is deciding: this wait is not timed any more.
+            // Not a reply: whoever waits is not woken.
+            Some(wait) if method == crate::envelope::HELD => {
+                wait.deadline = 0;
+                None
+            }
+            Some(wait) => {
+                let result = match method {
+                    OK | NEXT => Ok(body),
+                    _ => Err(Error::from(
+                        psio::from_pssz::<String>(&body).unwrap_or_else(|_| "failed".to_string()),
+                    )),
+                };
+                wait.replies.push_back(Reply {
+                    last: method != NEXT,
+                    result,
+                });
+                wait.waker.take()
+            }
+            None => {
+                rt.stale_dropped += 1;
+                None
+            }
+        }
+    });
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+    run();
+}
+
 /// One envelope in. Runs tasks until all wait.
 pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
     expire();
     if let Some(request) = envelope.in_reply_to {
-        let waker = RT.with(|rt| {
-            let mut rt = rt.borrow_mut();
-            match rt.waits.get_mut(&request) {
-                // The user is deciding: this wait is not timed any more.
-                // Not a reply: whoever waits is not woken.
-                Some(wait) if envelope.method == crate::envelope::HELD => {
-                    wait.deadline = 0;
-                    None
-                }
-                Some(wait) => {
-                    wait.replies.push_back(Reply {
-                        method: envelope.method,
-                        body: envelope.body,
-                    });
-                    wait.waker.take()
-                }
-                None => {
-                    rt.stale_dropped += 1;
-                    None
-                }
-            }
-        });
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-        run();
-        return;
+        return deliver_reply(request, &envelope.method, Payload::whole(envelope.body));
     }
     if envelope.method == LOGIN {
         if envelope.from != crate::envelope::HOST {
@@ -575,17 +584,8 @@ pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
 }
 
 /// A reply's meaning.
-pub(crate) fn outcome(reply: Reply) -> (bool, Result<Vec<u8>>) {
-    match reply.method.as_str() {
-        OK => (true, Ok(reply.body)),
-        NEXT => (false, Ok(reply.body)),
-        _ => (
-            true,
-            Err(Error::from(
-                psio::from_pssz::<String>(&reply.body).unwrap_or_else(|_| "failed".to_string()),
-            )),
-        ),
-    }
+pub(crate) fn outcome(reply: Reply) -> (bool, Result<Payload>) {
+    (reply.last, reply.result)
 }
 
 // ---------------------------------------------------------------------
@@ -602,10 +602,25 @@ pub fn alloc(len: usize) -> *mut u8 {
 /// `ptr` came from [`alloc`] with at least `len`, and `len` bytes were written.
 pub unsafe fn deliver_raw(ptr: *mut u8, len: usize, dispatcher: Dispatcher) {
     let bytes = Vec::from_raw_parts(ptr, len, len.max(1));
-    match psio::from_pssz::<Envelope>(&bytes) {
-        Ok(envelope) => deliver(envelope, dispatcher),
-        Err(error) => log(&format!("not an envelope: {error}")),
+    if let Err(error) = deliver_packed(bytes, dispatcher) {
+        log(&format!("not an envelope: {error}"));
     }
+}
+
+fn deliver_packed(bytes: Vec<u8>, dispatcher: Dispatcher) -> psio::pssz::PsszResult<()> {
+    let view = psio::PsszView::<Envelope>::new(&bytes)?;
+    if let Some(request) = view.in_reply_to().get() {
+        let request = request.get();
+        let method = view.method().view()?.to_owned();
+        let span = span_of(&bytes, view.body().bytes());
+        expire();
+        deliver_reply(request, &method, Payload::whole(bytes).retain(span));
+    } else {
+        let (mut envelope, span) = Envelope::header(view)?;
+        envelope.body = Payload::whole(bytes).retain(span).into_vec();
+        deliver(envelope, dispatcher);
+    }
+    Ok(())
 }
 
 /// # Safety
@@ -628,6 +643,10 @@ pub unsafe fn schema_raw(out: *mut u8, schema: &[u8]) -> usize {
 /// answer of.
 #[inline]
 pub fn next(body: Vec<u8>) -> Result<()> {
+    next_retained(body).map(drop)
+}
+
+pub(crate) fn next_retained(body: Vec<u8>) -> Result<Vec<u8>> {
     if body.len() > crate::live::MAX_ITEM_BYTES {
         return Err(Error::new(format!(
             "an item of {} bytes is more than a stream carries ({} bytes)",
@@ -639,15 +658,16 @@ pub fn next(body: Vec<u8>) -> Result<()> {
     if serving.request == 0 {
         return Err(Error::new("no request is being served: nobody to answer"));
     }
-    send(&Envelope {
+    let frame = Envelope {
         instance: instance(),
         in_reply_to: Some(serving.request),
         to: serving.sender,
         method: NEXT.to_string(),
         body,
         ..Envelope::default()
-    });
-    Ok(())
+    };
+    send(&frame);
+    Ok(frame.body)
 }
 
 /// The request `request`, which this module was serving, is withdrawn: the

@@ -12,7 +12,18 @@ pub const MAX_PAGE: u32 = 100;
 /// Which page: `first` rows after the cursor `after`, or `last` rows before
 /// the cursor `before`. A size is always given. Cursors are opaque: only
 /// what an earlier answer handed out.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 pub struct Page {
     /// How many rows to return from the front of the list, or from after
     /// the cursor `after`; at most 100. Not given together with `last`.
@@ -58,20 +69,154 @@ impl Page {
     /// The size and direction asked for: `(n, true)` from the front,
     /// `(n, false)` from the back. Refuses a page with no size or with both.
     pub fn size(&self) -> Result<(usize, bool)> {
-        match (self.first, self.last) {
-            (Some(n), None) => Ok((n.min(MAX_PAGE) as usize, true)),
-            (None, Some(n)) => Ok((n.min(MAX_PAGE) as usize, false)),
-            (None, None) => Err(Error::new("a page needs a size: `first` or `last`")),
-            _ => Err(Error::new(
-                "a page is `first` (+ `after`) or `last` (+ `before`), not both",
-            )),
+        page_size(self.first, self.last)
+    }
+}
+
+fn page_size(first: Option<u32>, last: Option<u32>) -> Result<(usize, bool)> {
+    match (first, last) {
+        (Some(n), None) => Ok((n.min(MAX_PAGE) as usize, true)),
+        (None, Some(n)) => Ok((n.min(MAX_PAGE) as usize, false)),
+        (None, None) => Err(Error::new("a page needs a size: `first` or `last`")),
+        _ => Err(Error::new(
+            "a page is `first` (+ `after`) or `last` (+ `before`), not both",
+        )),
+    }
+}
+
+/// A bounded table scan. Both bounds are exclusive. A present empty
+/// byte string is a real key, distinct from a missing bound.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
+pub struct ScanPage {
+    pub first: Option<u32>,
+    pub after: Option<Vec<u8>>,
+    pub last: Option<u32>,
+    pub before: Option<Vec<u8>>,
+}
+
+impl ScanPage {
+    pub fn first(n: u32) -> Self {
+        Self {
+            first: Some(n),
+            ..Self::default()
         }
     }
+
+    pub fn last(n: u32) -> Self {
+        Self {
+            last: Some(n),
+            ..Self::default()
+        }
+    }
+
+    pub fn size(&self) -> Result<(usize, bool)> {
+        page_size(self.first, self.last)
+    }
+}
+
+impl TryFrom<&Page> for ScanPage {
+    type Error = Error;
+    fn try_from(page: &Page) -> Result<Self> {
+        page.size()?;
+        let cursor = |text: &Option<String>| {
+            text.as_deref()
+                .filter(|c| !c.is_empty())
+                .map(key_of)
+                .transpose()
+        };
+        Ok(Self {
+            first: page.first,
+            after: cursor(&page.after)?,
+            last: page.last,
+            before: cursor(&page.before)?,
+        })
+    }
+}
+
+/// A table row and its binary key.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
+pub struct ScanEdge {
+    pub node: Vec<u8>,
+    pub cursor: Vec<u8>,
+}
+
+/// Pagination flags and the binary keys at each end of the result.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
+#[psio(rename_all = "camelCase")]
+pub struct ScanPageInfo {
+    pub has_next_page: bool,
+    pub has_previous_page: bool,
+    pub start_cursor: Vec<u8>,
+    pub end_cursor: Vec<u8>,
+}
+
+/// The packed response of a binary table scan.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
+#[psio(rename_all = "camelCase")]
+pub struct ScanConnection {
+    pub edges: Vec<ScanEdge>,
+    pub page_info: ScanPageInfo,
+    pub block: u32,
 }
 
 /// Where a page stands in its list: whether there are rows after it and
 /// before it, and the cursors of its first and last rows.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 #[psio(rename_all = "camelCase")]
 pub struct PageInfo {
     /// Whether the list has rows after the last row of this page.
@@ -87,7 +232,18 @@ pub struct PageInfo {
 }
 
 /// One row of a page, with the cursor that names its place in the list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 pub struct Edge<T> {
     /// The row itself.
     pub node: T,
@@ -98,7 +254,9 @@ pub struct Edge<T> {
 
 /// A page of a list. `block` is the block it was read at where it comes
 /// from the chain, and 0 where it does not.
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, psio::PsszView, ToPsszSchema, JsonText,
+)]
 #[psio(rename_all = "camelCase")]
 pub struct Connection<T> {
     /// The rows of the page, in the list's order, each with its cursor.
@@ -191,27 +349,50 @@ pub fn page_of<V, T>(
     page: &Page,
     mut node: impl FnMut(&[u8], &V) -> T,
 ) -> Result<Connection<T>> {
+    let window = window(map, &ScanPage::try_from(page)?)?;
+    let edges: Vec<_> = window
+        .rows
+        .into_iter()
+        .map(|(k, v)| Edge {
+            node: node(k, v),
+            cursor: cursor_of(k),
+        })
+        .collect();
+    Ok(Connection {
+        page_info: PageInfo {
+            has_next_page: window.has_next_page,
+            has_previous_page: window.has_previous_page,
+            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
+            end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+        },
+        edges,
+        block: 0,
+    })
+}
+
+pub(crate) struct Window<'a, V> {
+    pub rows: Vec<(&'a Vec<u8>, &'a V)>,
+    pub has_next_page: bool,
+    pub has_previous_page: bool,
+}
+
+pub(crate) fn window<'a, V>(
+    map: &'a BTreeMap<Vec<u8>, V>,
+    page: &ScanPage,
+) -> Result<Window<'a, V>> {
     let (size, forward) = page.size()?;
-    let after = page
-        .after
-        .as_deref()
-        .filter(|c| !c.is_empty())
-        .map(key_of)
-        .transpose()?;
-    let before = page
-        .before
-        .as_deref()
-        .filter(|c| !c.is_empty())
-        .map(key_of)
-        .transpose()?;
-    let low = after.clone().map_or(Bound::Unbounded, Bound::Excluded);
-    let high = before.clone().map_or(Bound::Unbounded, Bound::Excluded);
-    if let (Bound::Excluded(a), Bound::Excluded(b)) = (&low, &high) {
-        if a >= b {
-            return Ok(Connection::default());
-        }
+    let after = page.after.as_deref();
+    let before = page.before.as_deref();
+    if matches!((after, before), (Some(a), Some(b)) if a >= b) {
+        return Ok(Window {
+            rows: Vec::new(),
+            has_next_page: false,
+            has_previous_page: false,
+        });
     }
-    let range = map.range::<Vec<u8>, _>((low, high));
+    let low = after.map_or(Bound::Unbounded, Bound::Excluded);
+    let high = before.map_or(Bound::Unbounded, Bound::Excluded);
+    let range = map.range::<[u8], _>((low, high));
     let mut rows: Vec<(&Vec<u8>, &V)>;
     let more;
     if forward {
@@ -224,25 +405,21 @@ pub fn page_of<V, T>(
         rows.truncate(size);
         rows.reverse();
     }
-    // Rows outside the window the cursors cut.
-    let below = after.map_or(false, |a| map.range::<Vec<u8>, _>(..=a).next().is_some());
-    let above = before.map_or(false, |b| map.range::<Vec<u8>, _>(b..).next().is_some());
-    let edges: Vec<Edge<T>> = rows
-        .iter()
-        .map(|(k, v)| Edge {
-            node: node(k, v),
-            cursor: cursor_of(k),
-        })
-        .collect();
-    Ok(Connection {
-        page_info: PageInfo {
-            has_next_page: if forward { more } else { above },
-            has_previous_page: if forward { below } else { more },
-            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
-            end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+    Ok(Window {
+        rows,
+        has_next_page: if forward {
+            more
+        } else {
+            before.is_some_and(|b| map.last_key_value().is_some_and(|(k, _)| k.as_slice() >= b))
         },
-        edges,
-        block: 0,
+        has_previous_page: if forward {
+            after.is_some_and(|a| {
+                map.first_key_value()
+                    .is_some_and(|(k, _)| k.as_slice() <= a)
+            })
+        } else {
+            more
+        },
     })
 }
 

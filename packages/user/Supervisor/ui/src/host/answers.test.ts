@@ -128,6 +128,22 @@ describe("the entries the submitting plugin is handed (`ownAnswers`): those at t
         expect(ownAnswers([A, B, C], [0, 2], 3, 3)).toEqual([A, C]);
     });
 
+    it("borrows the packed transaction internally and exposes only the selected action's bytes", () => {
+        const all = answersOfPushReply(applied([root(returned(A, B, C))]), 3)!;
+        expect(all[0].buffer).toBe(all[2].buffer);
+        const [mine] = ownAnswers(all, [1], 3, 3)!;
+        expect(new Uint8Array(mine.buffer)).toEqual(B);
+        mine.fill(0);
+        expect(all[1]).toEqual(B);
+    });
+
+    it("never turns a missing answer into an empty one", () => {
+        const sparse = [A, B, C];
+        delete sparse[1];
+        expect(ownAnswers(sparse, [1], 3, 3)).toBeUndefined();
+        expect(ownAnswers([A], [1], 2, 1)).toBeUndefined();
+    });
+
     it("in the order the plugin added them, as the broker says it: that need not be the transaction's", () => {
         expect(ownAnswers([A, B, C], [2, 0], 3, 3)).toEqual([C, A]);
     });

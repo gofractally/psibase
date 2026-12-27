@@ -76,10 +76,12 @@ export const packRequest = (request: ProofRequest): Uint8Array =>
 export const readRequest = (packed: unknown): ProofRequest | undefined => {
     try {
         if (!(packed instanceof Uint8Array) || !TxProofQueryRecord.validate(packed).ok) return undefined;
-        const read = TxProofQueryRecord.decode(packed);
-        const request: ProofRequest = { id: bytesToHex(read.id) };
-        if (read.block !== null) request.block = read.block;
-        if (read.have !== null) request.have = bytesToHex(read.have);
+        const read = TxProofQueryRecord.view(packed);
+        const request: ProofRequest = { id: bytesToHex(read.get("id")) };
+        const block = read.get("block");
+        const have = read.get("have");
+        if (block !== null) request.block = block;
+        if (have !== null) request.have = bytesToHex(have);
         return request;
     } catch {
         return undefined;
@@ -96,17 +98,19 @@ export const packAnswer = (answer: ProofAnswer): Uint8Array =>
     });
 
 /**
- * A packed answer, read; undefined: the bytes are not the answer's record. The proof is handed on as its own record,
- * packed again from what was read, for the check. Never throws.
+ * The proof retains its exact bytes for the canonical encoding check. Never throws.
  */
 export const readAnswer = (packed: unknown): ProofAnswer | undefined => {
     try {
         if (!(packed instanceof Uint8Array) || !TxProofAnswerRecord.validate(packed).ok) return undefined;
-        const read = TxProofAnswerRecord.decode(packed);
-        const answer: ProofAnswer = { outcome: read.outcome };
-        if (read.block !== null) answer.block = { number: read.block.number, id: bytesToHex(read.block.id) };
-        if (read.final !== null) answer.final = read.final;
-        if (read.proof !== null) answer.proof = InclusionProofRecord.encodeChecked(read.proof);
+        const read = TxProofAnswerRecord.view(packed);
+        const answer: ProofAnswer = { outcome: read.get("outcome") };
+        const block = read.get("block");
+        const final = read.get("final");
+        const proof = read.get("proof");
+        if (block !== null) answer.block = { number: block.get("number"), id: bytesToHex(block.get("id")) };
+        if (final !== null) answer.final = final;
+        if (proof !== null) answer.proof = proof.bytes;
         return answer;
     } catch {
         return undefined;

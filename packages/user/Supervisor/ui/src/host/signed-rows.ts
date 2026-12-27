@@ -216,24 +216,30 @@ type Read = Pick<SignedRow, "id" | "actions" | "actionCount" | "tapos" | "claims
 /** What the bytes are, read tolerantly. Throws, saying what is wrong, for bytes that are not a signed transaction. */
 export const readSent = (sent: Uint8Array): Read => {
     if (!SignedTransaction.validate(sent).ok) throw new Error("not a packed signed transaction");
-    const signed = SignedTransaction.decode(sent);
-    const inner = signed.transaction as Uint8Array;
+    const signed = SignedTransaction.view(sent);
+    const inner = signed.get("transaction");
     if (!Transaction.validate(inner).ok) throw new Error("not a packed transaction");
-    const tx = Transaction.decode(inner);
-    const actions = tx.actions as { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }[];
-    const tapos = tx.tapos as { expiration: bigint; flags: number; refBlockIndex: number; claimBudget: number };
+    const tx = Transaction.view(inner);
+    const actions = tx.get("actions");
+    const tapos = tx.get("tapos");
     return {
         id: bytesToHex(sha256(inner)),
-        actions: actions.slice(0, MOST_ACTIONS).map((a) => ({
-            sender: accountName(a.sender),
-            service: accountName(a.service),
-            method: psio.numberToMethod(a.method),
-            size: a.rawData.length,
-        })),
+        actions: Array.from({ length: Math.min(MOST_ACTIONS, actions.length) }, (_, index) => {
+            const action = actions.at(index);
+            return {
+                sender: accountName(action.get("sender")),
+                service: accountName(action.get("service")),
+                method: psio.numberToMethod(action.get("method")),
+                size: action.get("rawData").length,
+            };
+        }),
         actionCount: actions.length,
-        tapos: { expiration: Number(tapos.expiration), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget },
-        claims: (tx.claims as unknown[]).length,
-        proofs: (signed.proofs as unknown[]).length,
+        tapos: {
+            expiration: Number(tapos.get("expiration")), flags: tapos.get("flags"),
+            refBlockIndex: tapos.get("refBlockIndex"), claimBudget: tapos.get("claimBudget"),
+        },
+        claims: tx.get("claims").length,
+        proofs: signed.get("proofs").length,
     };
 };
 

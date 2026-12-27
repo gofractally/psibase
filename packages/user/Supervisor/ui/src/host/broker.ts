@@ -163,7 +163,7 @@ export class Broker {
         const made: { exports?: Exports } = {};
         const exportsOf = () => made.exports!;
         const bytes = (ptr: number, len: number) =>
-            new Uint8Array(exportsOf().memory.buffer).slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
+            new Uint8Array(exportsOf().memory.buffer, ptr >>> 0, len >>> 0);
         const instance = await WebAssembly.instantiate(module, {
             host: {
                 // Deliver to the module numbered `member`; each envelope it
@@ -202,25 +202,46 @@ export class Broker {
         const ptr = Number(out >> 32n);
         const len = Number(out & 0xffff_ffffn);
         const memory = new Uint8Array(this.exports.memory.buffer);
-        const decoded = outcomeWire.decode(memory.subarray(ptr, ptr + len));
-        const copy = ({ ptr, len }: { ptr: number; len: number }) => {
+        const result = outcomeWire.view(new Uint8Array(memory.buffer, ptr, len));
+        // Payloads that escape this synchronous call must survive re-entry and memory growth.
+        const copy = (span: { get(field: "ptr" | "len"): number }) => {
+            const ptr = span.get("ptr");
+            const len = span.get("len");
             if (ptr + len > memory.length) throw new RangeError("broker payload outside memory");
             return memory.slice(ptr, ptr + len);
         };
         return {
-            error: decoded.error,
-            request: safeNumber(decoded.request),
-            hostCalls: decoded.hostCalls.map(({ id, root, table, ...call }) => ({
-                ...call, id: safeNumber(id), root: safeNumber(root), table: table ? copy(table) : undefined,
-            })),
-            outside: decoded.outside.map(({ inReplyTo, live, beside, ...message }) => ({
-                ...message,
-                inReplyTo: inReplyTo === null ? null : safeNumber(inReplyTo),
-                live: live && { block: live.block, pending: live.pending, followed: live.followed, answer: copy(live) },
-                beside: beside && { marker: beside.marker, bytes: beside.bytes.map(copy) },
-            })),
-            log: decoded.log,
-            nextDeadline: safeNumber(decoded.nextDeadline),
+            error: result.get("error"),
+            request: safeNumber(result.get("request")),
+            hostCalls: Array.from(result.get("hostCalls"), (call) => {
+                const table = call.get("table");
+                return {
+                    id: safeNumber(call.get("id")), root: safeNumber(call.get("root")),
+                    from: call.get("from"), app: call.get("app"), origin: call.get("origin"),
+                    own: call.get("own"), method: call.get("method"), json: call.get("json"),
+                    table: table ? copy(table) : undefined,
+                    notification: call.get("notification"), confirm: call.get("confirm"), under: call.get("under"),
+                    joined: Array.from(call.get("joined"), (j) => ({ service: j.get("service"), how: j.get("how") })),
+                    fuel: call.get("fuel"), permission: call.get("permission"),
+                };
+            }),
+            outside: Array.from(result.get("outside"), (message) => {
+                const reply = message.get("inReplyTo");
+                const live = message.get("live");
+                const beside = message.get("beside");
+                return {
+                    to: message.get("to"), from: message.get("from"),
+                    method: message.get("method"), json: message.get("json"),
+                    inReplyTo: reply === null ? null : safeNumber(reply),
+                    live: live && {
+                        block: live.get("block"), pending: live.get("pending"),
+                        followed: live.get("followed"), answer: copy(live),
+                    },
+                    beside: beside && { marker: beside.get("marker"), bytes: Array.from(beside.get("bytes"), copy) },
+                };
+            }),
+            log: Array.from(result.get("log")),
+            nextDeadline: safeNumber(result.get("nextDeadline")),
         };
     }
 

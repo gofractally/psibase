@@ -34,6 +34,7 @@ describe("a packed transaction", () => {
         const packed = packTransaction([action]);
         const signed = packSignedTransaction(packed, [Uint8Array.of(0xcc, 0xdd)]);
         const [read] = actionsOf(transactionOfSigned(signed));
+        expect(read.data.buffer).toBe(signed.buffer);
         expect(read.sender).toBe(0xec95e34669983b00n);
         expect(read.method).toBe(0x826c8b9bc5af4750n);
         expect(packTransaction([read])).toEqual(packed);

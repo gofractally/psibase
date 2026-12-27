@@ -6,16 +6,56 @@
 //! unpacked result), [`Streaming`] (a request answered more than once) and
 //! [`Notify`] (an event; nothing comes back).
 
+use crate::envelope::Payload;
 use crate::rt::{self, Taken};
 use crate::{Error, Result};
 use psio::interface::{Caller, Method};
-use psio::pssz::PsszResult;
+use psio::pssz::{PsszPack, PsszResult, PsszValidate};
+use psio::{Pssz, PsszView};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
+
+/// An immutable checked reply. Its views borrow the incoming allocation
+/// and stay valid until the buffer is dropped, including across awaits.
+#[derive(Debug)]
+pub struct ReadBuffer<T> {
+    payload: Payload,
+    ty: std::marker::PhantomData<T>,
+}
+
+impl<T: PsszPack<Pssz> + PsszValidate<Pssz>> ReadBuffer<T> {
+    pub(crate) fn checked(payload: Payload) -> PsszResult<Self> {
+        PsszView::<T>::new(&payload)?;
+        Ok(Self {
+            payload,
+            ty: std::marker::PhantomData,
+        })
+    }
+
+    /// Validate and keep these bytes for in-place reads.
+    pub fn from_bytes(bytes: Vec<u8>) -> PsszResult<Self> {
+        Self::checked(Payload::whole(bytes))
+    }
+}
+
+impl<T> ReadBuffer<T> {
+    /// Read fields directly from the already checked reply.
+    pub fn view(&self) -> PsszView<'_, T> {
+        PsszView::trusted(self.bytes())
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.payload.into_vec()
+    }
+}
 
 /// Calls to one address, each a request that is awaited.
 #[derive(Debug, Clone)]
@@ -46,16 +86,24 @@ impl Remote {
     pub fn call_raw(&self, method: &str, body: Vec<u8>) -> Call<Vec<u8>> {
         Call {
             request: rt::send_request(&self.to, method, body, self.timeout_ms),
-            decode: raw,
+            decode: |body| Ok(body.into_vec()),
             done: false,
         }
     }
+    /// Call a typed method and borrow its result fields from one checked buffer.
+    pub fn call_view<M: Method>(&self, args: M) -> Call<ReadBuffer<M::Result>>
+    where
+        M::Result: PsszPack<Pssz> + PsszValidate<Pssz>,
+    {
+        self.call_as(args, ReadBuffer::checked)
+    }
+
     /// A method's call whose packed result is read by `decode`: for a
     /// function of this crate that gives a method's result as another type.
     pub(crate) fn call_as<M: Method, R>(
         &self,
         args: M,
-        decode: fn(&[u8]) -> PsszResult<R>,
+        decode: fn(Payload) -> PsszResult<R>,
     ) -> Call<R> {
         Call {
             request: rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms),
@@ -65,17 +113,13 @@ impl Remote {
     }
 }
 
-fn raw(bytes: &[u8]) -> PsszResult<Vec<u8>> {
-    Ok(bytes.to_vec())
-}
-
 impl Caller for Remote {
     type Output<R> = Call<R>;
     fn call<M: Method>(&self, args: M) -> Call<M::Result> {
         let request = rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms);
         Call {
             request,
-            decode: M::result_from_pssz,
+            decode: |body| M::result_from_pssz(&body),
             done: false,
         }
     }
@@ -88,7 +132,7 @@ impl Caller for Remote {
 #[must_use = "a call does nothing useful unless awaited"]
 pub struct Call<R> {
     request: u64,
-    decode: fn(&[u8]) -> PsszResult<R>,
+    decode: fn(Payload) -> PsszResult<R>,
     done: bool,
 }
 
@@ -113,7 +157,7 @@ impl<R> Future for Call<R> {
                 self.done = true;
                 rt::forget(self.request);
                 let (_, result) = rt::outcome(reply);
-                Poll::Ready(result.and_then(|body| (self.decode)(&body).map_err(Error::from)))
+                Poll::Ready(result.and_then(|body| (self.decode)(body).map_err(Error::from)))
             }
         }
     }
@@ -142,17 +186,22 @@ impl Streaming {
             timeout_ms: rt::DEFAULT_TIMEOUT_MS,
         }
     }
+
+    /// Subscribe to a typed method. Each item retains its own checked frame.
+    pub fn call_view<M: Method>(&self, args: M) -> Stream<ReadBuffer<M::Result>>
+    where
+        M::Result: PsszPack<Pssz> + PsszValidate<Pssz>,
+    {
+        let request = rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms);
+        Stream::of(request, ReadBuffer::checked)
+    }
 }
 
 impl Caller for Streaming {
     type Output<R> = Stream<R>;
     fn call<M: Method>(&self, args: M) -> Stream<M::Result> {
         let request = rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms);
-        Stream {
-            request,
-            decode: M::result_from_pssz,
-            ended: false,
-        }
+        Stream::of(request, |body| M::result_from_pssz(&body))
     }
 }
 
@@ -160,14 +209,14 @@ impl Caller for Streaming {
 /// The time limit is on the first item only.
 pub struct Stream<R> {
     request: u64,
-    decode: fn(&[u8]) -> PsszResult<R>,
+    decode: fn(Payload) -> PsszResult<R>,
     ended: bool,
 }
 
 impl<R> Stream<R> {
     /// The items of the request `request`, already sent.
     #[inline]
-    pub(crate) fn of(request: u64, decode: fn(&[u8]) -> PsszResult<R>) -> Stream<R> {
+    pub(crate) fn of(request: u64, decode: fn(Payload) -> PsszResult<R>) -> Stream<R> {
         Stream {
             request,
             decode,
@@ -213,7 +262,7 @@ impl<R> Future for Next<'_, R> {
                 }
                 rt::clear_deadline(stream.request);
                 Poll::Ready(Some(
-                    result.and_then(|body| (stream.decode)(&body).map_err(Error::from)),
+                    result.and_then(|body| (stream.decode)(body).map_err(Error::from)),
                 ))
             }
         }

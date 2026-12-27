@@ -49,6 +49,39 @@ function link(a: Device, b: Device) {
 }
 
 describe("shared plugin tables", () => {
+    it("borrows rows from one private queued frame and releases only the changed keys", async () => {
+        const changed = vi.fn(), observed: Uint8Array[] = [];
+        const a = device(), b = device({
+            changed,
+            validate(_app, _table, key, value) {
+                if (value) observed.push(key, value);
+                return true;
+            },
+        });
+        let left: SharedLink, synced = false;
+        const right = b.connect((frame) => left.receive(frame), (state) => synced = state === "synced");
+        left = a.connect((frame) => {
+            const pending = right.receive(frame);
+            // The transport can reuse its storage as soon as receive returns.
+            frame.fill(0);
+            return pending;
+        });
+        try {
+            await wait(() => synced);
+            await save(a, bytes(8), bytes(10, 20, 30));
+            await wait(() => changed.mock.calls.length === 1);
+            expect(observed).toHaveLength(2);
+            expect(observed[0].buffer).toBe(observed[1].buffer);
+            expect(await get(b, bytes(8))).toEqual(bytes(10, 20, 30));
+            const [key] = changed.mock.calls[0][2].get("Contact");
+            expect(key).toEqual(bytes(8));
+            expect(key.buffer.byteLength).toBe(1);
+        } finally {
+            left.close();
+            right.close();
+        }
+    });
+
     it("snapshots slices before awaiting stamps and emits one key for equal bytes", async () => {
         const backend = memoryBackend(), changed = vi.fn();
         const a = device({ backend }), b = device({ changed });
@@ -91,6 +124,16 @@ describe("shared plugin tables", () => {
             expect(changed).toHaveBeenCalledTimes(2);
         } finally {
             store.close();
+        }
+    });
+
+    it("rejects truncated or padded stamps even when reading only the counter", async () => {
+        const backend = memoryBackend(), d = device({ backend });
+        const key = bytes(19), stamps = backend("contacts", meta("Contact"));
+        for (const length of [8, 23, 25]) {
+            await stamps.put([[key, new Uint8Array(length)]]);
+            await expect(save(d, key, bytes(2))).rejects.toThrow();
+            expect(await get(d, key)).toBeNull();
         }
     });
 
@@ -207,6 +250,23 @@ describe("shared plugin tables", () => {
             await expect(test.right.receive(bytes)).rejects.toThrow();
             expect(test.state[1]).toBe("error");
         }
+    });
+
+    it("rejects a frame with a trailing absent optional that a field view alone would accept", async () => {
+        const b = device(), pair = link(device(), b);
+        await pair.synced();
+        const key = bytes(13);
+        const frame = SharedFrame.encodeChecked({
+            kind: 2, id: 1, app: "contacts", table: "Contact", want: [],
+            rows: [{ key, stamp: { clock: 1n, writer: new Uint8Array(16) }, value: bytes(14) }],
+            part: { total: 8, offset: 0 },
+        });
+        // Leave the part slot in place but remove the fixed-size fragment it named.
+        const malformed = frame.subarray(0, frame.length - 8);
+        expect(SharedFrame.view(malformed).get("part")).toBeNull();
+        expect(SharedFrame.validate(malformed).ok).toBe(false);
+        await expect(pair.right.receive(malformed)).rejects.toThrow("invalid sync frame");
+        expect(await get(b, key)).toBeNull();
     });
 
     it("keeps malformed legacy rows for repair without blocking other records", async () => {

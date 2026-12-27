@@ -25,8 +25,9 @@ function contact(key: Uint8Array, value: Uint8Array | null): boolean {
     const name = utf8.decodeKey(key);
     if (!accountNumberFromString(name)) return false;
     if (value === null) return true;
-    if (!Kept.validate(value).ok) return false;
-    const { account, nickname, note } = Kept.decode(value);
+    const kept = Kept.view(value);
+    const account = kept.get("account"), nickname = kept.get("nickname"), note = kept.get("note");
+    kept.get("added_at"); // Validate the remaining field before accepting the row.
     return account === name && trimmed(nickname) && trimmed(note) &&
         [...nickname].length <= 40 && !/\p{Cc}/u.test(nickname) &&
         nickname.toLowerCase() !== account && [...note].length <= 280;

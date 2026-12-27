@@ -76,6 +76,10 @@ impl Host {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         psio::to_pssz(&self.store.get(&a.table, &a.key))
                     }
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
+                        self.store.scan_packed(&a.table, &a.page).unwrap()
+                    }
                     "table_range" => {
                         let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
                         psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())

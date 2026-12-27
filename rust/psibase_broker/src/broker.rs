@@ -1014,10 +1014,10 @@ impl Broker {
             from: HOST.to_string(),
             to: address.clone(),
             method: LOGIN.to_string(),
-            body: psio::to_pssz(&(self.user.clone(), app.to_string(), self.chain.clone())),
+            body: psio::to_pssz(&(self.user.as_str(), app, self.chain.as_str())),
             ..Envelope::default()
         };
-        self.hand(&address, login);
+        self.hand(&address, &login);
     }
 
     /// What ends with an instance: the requests it made are forgotten (their
@@ -1073,7 +1073,7 @@ impl Broker {
             body: psio::to_pssz(&id),
             ..Envelope::default()
         };
-        self.hand(callee, envelope);
+        self.hand(callee, &envelope);
     }
 
     /// Why the item the callee of the open request `id` sent (`len` bytes)
@@ -1151,14 +1151,14 @@ impl Broker {
     }
 
     /// Delivers to a member and queues what it sends in turn.
-    fn hand(&mut self, address: &str, envelope: Envelope) {
+    fn hand(&mut self, address: &str, envelope: &Envelope) {
         let Some(member) = self.members.get_mut(address) else {
             return;
         };
         if member.dead || member.instance != envelope.instance {
             return;
         }
-        match member.module.deliver(&envelope) {
+        match member.module.deliver(envelope) {
             Ok(sent) => {
                 for out in sent {
                     self.queue.push_back((address.to_string(), out));
@@ -1189,7 +1189,7 @@ impl Broker {
             body,
             ..Envelope::default()
         };
-        self.hand(address, envelope);
+        self.hand(address, &envelope);
     }
 
     /// A request made from outside any module, as `from` (`clpsi call` asks
@@ -1221,7 +1221,7 @@ impl Broker {
     }
 
     pub fn host_fail(&mut self, id: u64, why: &str) {
-        self.reply(HOST, id, ERROR, psio::to_pssz(&why.to_string()));
+        self.reply(HOST, id, ERROR, psio::to_pssz(&why));
     }
 
     /// Whether a host call is still wanted (its asker has not ended).
@@ -1233,7 +1233,7 @@ impl Broker {
         let Some(callee) = self.pending.get(&id).map(|p| p.callee.clone()) else {
             return;
         };
-        self.reply(&callee, id, ERROR, psio::to_pssz(&why.to_string()));
+        self.reply(&callee, id, ERROR, psio::to_pssz(&why));
     }
 
     /// A reply from `from` to the open request `id`.
@@ -1320,7 +1320,7 @@ impl Broker {
                     body,
                     ..Envelope::default()
                 };
-                self.hand(&pending.requester, envelope);
+                self.hand(&pending.requester, &envelope);
             }
             None => self.outside.push(Outside {
                 to: pending.requester,
@@ -1367,7 +1367,7 @@ impl Broker {
                 ..Envelope::default()
             };
             // (An outside requester has no clock of the broker's kind.)
-            self.hand(&requester, envelope);
+            self.hand(&requester, &envelope);
         }
     }
 
@@ -1385,7 +1385,7 @@ impl Broker {
             from: HOST.to_string(),
             in_reply_to: Some(envelope.request),
             method: ERROR.to_string(),
-            body: psio::to_pssz(&why.to_string()),
+            body: psio::to_pssz(&why),
         };
         if self.members.contains_key(sender) {
             let envelope = Envelope {
@@ -1397,7 +1397,7 @@ impl Broker {
                 body: reply.body,
                 ..Envelope::default()
             };
-            self.hand(sender, envelope);
+            self.hand(sender, &envelope);
         } else {
             self.outside.push(reply);
         }
@@ -1607,10 +1607,10 @@ impl Broker {
                             from: call.from.clone(),
                             to: landing.to_string(),
                             method: psibase_client_plugin::card::CHANGED.to_string(),
-                            body: psio::to_pssz(&(call.app.clone(),)),
+                            body: psio::to_pssz(&(call.app.as_str(),)),
                             ..Envelope::default()
                         };
-                        self.hand(landing, told);
+                        self.hand(landing, &told);
                     }
                 }
                 return;
@@ -1670,7 +1670,7 @@ impl Broker {
                     body: envelope.body,
                     ..Envelope::default()
                 };
-                self.hand(&view, event);
+                self.hand(&view, &event);
             }
             return;
         }
@@ -1759,7 +1759,7 @@ impl Broker {
                     origin: origin.clone(),
                     deadline: self.now + REQUEST_TIMEOUT_MS,
                     parent: serving,
-                    call: Some((envelope.method.clone(), envelope.body.clone())),
+                    call: None,
                     parked: None,
                     refusal: None,
                     held: false,
@@ -1778,7 +1778,14 @@ impl Broker {
             on_behalf_of: None,
             origin: Some(origin),
         };
-        self.hand(&to, delivered);
+        self.hand(&to, &delivered);
+        // Delivery queues the reply. Keep the original bytes for a possible
+        // retry before pump reads that queue. A trapped module already ended it.
+        if id != 0 {
+            if let Some(pending) = self.pending.get_mut(&id) {
+                pending.call = Some((delivered.method, delivered.body));
+            }
+        }
     }
 
     /// `present` and `dismiss`: a plugin has its own app's view brought to
@@ -1890,7 +1897,7 @@ impl Broker {
                 pending.parked = None;
                 pending.redelivered = true;
                 pending.deadline = now + REQUEST_TIMEOUT_MS;
-                if let Some((method, body)) = pending.call.clone() {
+                if let Some((method, body)) = pending.call.take() {
                     again.push(Envelope {
                         instance,
                         request: *id,
@@ -1908,7 +1915,7 @@ impl Broker {
         again.sort_by_key(|e| e.request);
         self.unhold();
         for envelope in again {
-            self.hand(app, envelope);
+            self.hand(app, &envelope);
         }
     }
 
@@ -2323,13 +2330,12 @@ impl Broker {
                     }
                 }
                 // The bounds, over what is attached already and this.
-                let all: Vec<Evidence> = self.txs[&a.handle]
+                let all = self.txs[&a.handle]
                     .evidence
                     .iter()
-                    .map(|(_, piece)| piece.clone())
-                    .chain(a.evidence.iter().cloned())
-                    .collect();
-                if let Some(why) = psibase_client_plugin::host::evidence_out_of_bounds(&all) {
+                    .map(|(_, piece)| piece)
+                    .chain(a.evidence.iter());
+                if let Some(why) = psibase_client_plugin::host::evidence_refs_out_of_bounds(all) {
                     self.counters.refused += 1;
                     return Err(why);
                 }
@@ -2667,7 +2673,7 @@ impl Broker {
             on_behalf_of: None,
             origin: Some(fuel.clone()),
         };
-        self.hand(&fuel, envelope);
+        self.hand(&fuel, &envelope);
         None
     }
 
@@ -3129,7 +3135,7 @@ impl Broker {
                 continue;
             }
             match envelope.in_reply_to {
-                Some(id) => self.reply(&sender, id, &envelope.method.clone(), envelope.body),
+                Some(id) => self.reply(&sender, id, &envelope.method, envelope.body),
                 None => self.route_request(&sender, app, kind, instance, envelope),
             }
         }
@@ -3618,6 +3624,18 @@ mod tests {
     }
 
     #[test]
+    fn a_request_reuses_its_original_body_for_a_possible_retry() {
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        broker.add_plugin("mail", Box::new(plugin.clone()));
+        let body = vec![0xba; 256 * 1024];
+        let allocation = body.as_ptr();
+        broker.request_as("mail/view", "mail", "read", body);
+        let pending = &broker.pending[&plugin.last().request];
+        assert_eq!(pending.call.as_ref().unwrap().1.as_ptr(), allocation);
+    }
+
+    #[test]
     fn a_request_is_stamped_with_its_sender_and_its_reply_finds_the_way_back() {
         let mut broker = Broker::new("alice", "c");
         let (view, plugin) = (Fake::default(), Fake::echo());
@@ -4003,6 +4021,49 @@ mod tests {
     fn poke(broker: &mut Broker, address: &str) -> Vec<HostCall> {
         broker.notify(address, "poke", vec![]);
         broker.pump()
+    }
+
+    #[test]
+    fn a_packed_table_scan_uses_the_calling_app_and_only_the_hosts_first_answer() {
+        use psibase_client_plugin::page::{ScanConnection, ScanPage};
+        let mut broker = Broker::new("alice", "c");
+        let (git, mail) = (Fake::default(), Fake::default());
+        broker.add_plugin("git", Box::new(git.clone()));
+        broker.add_plugin("mail", Box::new(mail.clone()));
+        let mut scan = host_request(
+            "table_scan",
+            9,
+            psio::to_pssz(&("t", ScanPage::first(1))),
+            0,
+        );
+        scan.from = "mail".into();
+        scan.origin = Some("mail".into());
+        let packed = psio::to_pssz(&scan);
+        let allocation = packed.as_ptr();
+        git.send_next(Envelope::from_packed(packed).unwrap());
+        let call = poke(&mut broker, "git").pop().unwrap();
+        assert_eq!(call.from, "git");
+        assert_eq!(call.app, "git");
+        assert_eq!(call.origin, "git");
+        let body = crate::table_wire::request(&call.method, call.body).unwrap();
+        assert_eq!(body.as_ptr(), allocation);
+        assert_eq!(body, scan.body);
+
+        mail.send_next(Envelope {
+            in_reply_to: Some(call.id),
+            from: HOST.into(),
+            method: OK.into(),
+            ..Default::default()
+        });
+        poke(&mut broker, "mail");
+        assert!(broker.is_open(call.id));
+        let rows = psio::to_pssz(&ScanConnection::default());
+        let answer = crate::table_wire::reply(&call.method, rows.clone()).unwrap();
+        broker.host_reply(call.id, OK, answer);
+        broker.host_fail(call.id, "late");
+        assert_eq!(git.last().in_reply_to, Some(9));
+        assert_eq!(git.last().body, rows);
+        assert_eq!(broker.counters.stale_replies, 1);
     }
 
     #[test]
@@ -8849,6 +8910,7 @@ mod tests {
         });
         poke(&mut broker, "profiles");
         // Delivered once more, the plugin says needs-user again: not a loop.
+        assert!(broker.pending[&at_profiles].call.is_none());
         profiles.send_next(Envelope {
             in_reply_to: Some(at_profiles),
             method: "error".into(),

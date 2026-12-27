@@ -1,4 +1,4 @@
-import { boundedBytes, boundedList, boundedUtf8, fixedBytes, optional, record, u64 } from "../../../../../../external/psio/js/src/types";
+import { boundedBytes, boundedList, boundedUtf8, fixedBytes, optional, record, u64, type Infer, type InferView } from "../../../../../../external/psio/js/src/types";
 
 import { isLocalHandler, isSharedTable, maxInlineValue, maxSharedKey as maxKey, sharedPrefix, sharedValueLimit } from "./device-policy";
 import {
@@ -21,7 +21,11 @@ const memoryUsers = new WeakMap<SharedTableOptions["backend"], { chain: string; 
 const keyType = boundedBytes(maxKey);
 const Stamp = record("SharedStamp", { clock: u64, writer: fixedBytes(16) }, { fixed: true });
 export const Row = record("SharedRow", { key: keyType, stamp: Stamp, value: optional(boundedBytes(maxInlineValue)) });
-export type SharedRow = ReturnType<typeof Row.decode>;
+export type SharedRow = Infer<typeof Row>;
+const stampOf = (stamp: InferView<typeof Stamp>) => ({ clock: stamp.get("clock"), writer: stamp.get("writer") });
+export const sharedRow = (row: InferView<typeof Row>): SharedRow => ({
+    key: row.get("key"), stamp: stampOf(row.get("stamp")), value: row.get("value"),
+});
 export type Changes = { app: string; table: string; keys: Uint8Array[] };
 const Invalidate = record("SharedInvalidation", { app: nameType, table: nameType, keys: boundedList(keyType, pageSize) });
 export const meta = (table: string) => "\0stamp:" + table;
@@ -33,9 +37,10 @@ export const dataTable = (app: string, table: string) => {
 };
 const newer = (incoming: SharedRow["stamp"], saved: Uint8Array | null) => {
     if (!saved) return true;
-    const previous = Stamp.decode(saved);
-    return incoming.clock > previous.clock ||
-        (incoming.clock === previous.clock && compareBytes(incoming.writer, previous.writer) > 0);
+    const previous = Stamp.view(saved);
+    const clock = previous.get("clock");
+    return incoming.clock > clock ||
+        (incoming.clock === clock && compareBytes(incoming.writer, previous.get("writer")) > 0);
 };
 const write = (table: string, key: Uint8Array, value: Uint8Array | null, expect?: Uint8Array | null): Write =>
     ({ table, key, value, check: expect !== undefined, expect: expect ?? null });
@@ -77,11 +82,20 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
                 channel.postMessage(Invalidate.encodeChecked({ app, table, keys: keys.slice(i, i + pageSize) }));
         }
         if (!isLocalHandler(app, table)) send(change, source);
-        if (source || fromTab) changed?.(app, [table], new Map([[table, keys]]));
+        // A callback can keep a key or inspect its entire buffer. Give it only the key.
+        if (source || fromTab) changed?.(app, [table], new Map([[table, keys.map((key) => key.slice())]]));
     };
     if (channel) channel.onmessage = ({ data }) => {
-        if (!(data instanceof Uint8Array) || data.length > 48 * 1024 || !Invalidate.validate(data).ok) return;
-        const { app, table, keys } = Invalidate.decode(data);
+        if (!(data instanceof Uint8Array) || data.length > 48 * 1024 || !(data.buffer instanceof ArrayBuffer)) return;
+        let app: string, table: string, keys: Uint8Array[];
+        try {
+            const frame = Invalidate.view(data);
+            app = frame.get("app");
+            table = frame.get("table");
+            keys = Array.from(frame.get("keys"));
+        } catch {
+            return;
+        }
         if (isLocalHandler(app, table)) {
             // A device-local install invalidates only the elected tab. No
             // definition, code or request crosses the WebRTC connection.
@@ -138,7 +152,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
             for (;;) {
                 const old = await snapshot(app, stamps);
                 const versions = stamps.map(({ table, key }, i) => {
-                    const clock = old[i] ? Stamp.decode(old[i]).clock + 1n : 1n;
+                    const clock = old[i] ? Stamp.view(old[i]).get("clock") + 1n : 1n;
                     return write(table, key, Stamp.encodeChecked({ clock, writer }), old[i]);
                 });
                 if (await raw.apply(app, changes.concat(versions))) {
@@ -191,7 +205,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
     };
     async function* inventory(app: string, table: string) {
         for await (const edges of pages(app, meta(table)))
-            yield edges.map(({ cursor, node }) => ({ key: cursor, stamp: Stamp.decode(node), value: null }));
+            yield edges.map(({ cursor, node }) => ({ key: cursor, stamp: stampOf(Stamp.view(node)), value: null }));
     }
     async function read(app: string, table: string, keys: Uint8Array[]): Promise<SharedRow[]> {
         const values = await snapshot(app, keys.flatMap((key) => [{ table: meta(table), key }, { table: dataTable(app, table), key }]));
@@ -199,7 +213,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
             const version = values[i * 2], row = values[i * 2 + 1];
             if (!version) throw new Error("unknown shared row");
             check(app, table, key, row);
-            return { key, stamp: Stamp.decode(version), value: row };
+            return { key, stamp: stampOf(Stamp.view(version)), value: row };
         });
     }
     async function accept(app: string, table: string, rows: SharedRow[], offer: boolean, source: object, active: () => boolean) {

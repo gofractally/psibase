@@ -4,6 +4,7 @@
 // and the user's transaction goes exactly as it was.
 import { describe, expect, it } from "vitest";
 
+import { optional, record, u8, u64, variant } from "../../../../../../external/psio/js/src/types";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { BytesMap } from "./tables";
 import type { HostCall } from "./broker";
@@ -585,6 +586,13 @@ describe("TWO TRANSACTIONS ASKED FOR TOGETHER: a row rides ONE of them", () => {
 
 describe("THE PERSON'S REMOVE HOLDS (the mark the dock's door writes when their press removed the row)", () => {
     const MARK = markKey("shop");
+    it("ignores a local mark with an unknown appended field", async () => {
+        const h = made();
+        h.chain.firstContact = firstOf("this");
+        const future = variant({ same: record("ExtendedKey", { kind: u8, at: u64, extra: optional(u8) }) });
+        h.rows.set(MARK, future.encodeChecked({ type: "same", value: { kind: KEY_PLAIN, at: BigInt(h.world.now), extra: 1 } }));
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+    });
     it("after it the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, however long; 'Publish again' and it rides the next transaction", async () => {
         const h = made();
         await h.publish("shop", KEY_PLAIN);

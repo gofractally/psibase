@@ -82,9 +82,14 @@ export const KIND_HISTORY = 2;
  * bytes are no body.
  */
 export const eventOf = (body: Uint8Array): { service: bigint; kinds: number; event: bigint; data: Uint8Array } | undefined => {
-    if (!(body instanceof Uint8Array) || !UiEventBody.validate(body).ok) return undefined;
-    const { service, type, data } = UiEventBody.decode(body);
-    return { service, kinds: Number(type >> EVENT_KIND_SHIFT), event: type & EVENT_TYPE_BITS, data };
+    if (!(body instanceof Uint8Array)) return undefined;
+    try {
+        const row = UiEventBody.view(body);
+        const type = row.get("type");
+        return { service: row.get("service"), kinds: Number(type >> EVENT_KIND_SHIFT), event: type & EVENT_TYPE_BITS, data: row.get("data") };
+    } catch {
+        return undefined;
+    }
 };
 
 /** What may be sent. The node applies the members in this order. */
@@ -132,18 +137,21 @@ export const socketCodec = {
 
     /** One packed EventSocketMessage. Throws on bytes that are not one. */
     unpack: (data: ArrayBuffer): SocketMessage => {
-        const { type, value } = EventSocketMessage.decode(new Uint8Array(data));
+        const { type, value } = EventSocketMessage.view(new Uint8Array(data));
         switch (type) {
             case "EventsSubscribed":
-                return { type: "subscribed", block: value.block };
+                return { type: "subscribed", block: value.get("block") };
             case "EventsReset":
-                return { type: "reset", block: value.block };
+                return { type: "reset", block: value.get("block") };
             case "EventsGap":
-                return { type: "gap", sub: value.sub, oldest: value.oldest };
+                return { type: "gap", sub: value.get("sub"), oldest: value.get("oldest") };
             case "QueryResult":
-                return { type: "result", sub: value.sub, block: value.block, status: value.status, body: value.body };
+                return { type: "result", sub: value.get("sub"), block: value.get("block"), status: value.get("status"), body: value.get("body") };
             case "EventsOfBlock":
-                return { type: "events", block: value.block, sub: value.sub, time: value.time, bodies: value.events };
+                return {
+                    type: "events", block: value.get("block"), sub: value.get("sub"),
+                    time: value.get("time"), bodies: Array.from(value.get("events")),
+                };
         }
     },
 
@@ -153,12 +161,18 @@ export const socketCodec = {
      * whole seconds since 1970 (the event has microseconds). None otherwise.
      */
     blockEvent: (body: Uint8Array, transact: bigint): { block: number; time: number } | undefined => {
-        if (!UiEventBody.validate(body).ok) return undefined;
-        const { service, type, data } = UiEventBody.decode(body);
-        if (service !== transact || (type & EVENT_TYPE_BITS) !== BLOCK_EVENT_BIT || !BlockEvent.validate(data).ok)
+        const event = eventOf(body);
+        if (event?.service !== transact || event.event !== BLOCK_EVENT_BIT) return undefined;
+        try {
+            const block = BlockEvent.view(event.data);
+            block.get("producer");
+            block.get("commitNum");
+            block.get("blockId");
+            block.get("previous");
+            return { block: block.get("blockNum"), time: Number(block.get("time") / 1000000n) };
+        } catch {
             return undefined;
-        const { blockNum, time } = BlockEvent.decode(data);
-        return { block: blockNum, time: Number(time / 1000000n) };
+        }
     },
 };
 

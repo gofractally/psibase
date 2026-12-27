@@ -111,10 +111,10 @@ pub fn reply_of<M: Messages>(request: &str) -> Option<&'static str> {
 
 /// Whether an envelope may go to a mailbox: a call's half may not.
 pub fn mailable(bytes: &[u8]) -> Result<(), MessageError> {
-    let envelope = crate::message::open_envelope(bytes)?;
+    let envelope = crate::message::view_envelope(bytes)?;
     match envelope.id {
         None => Ok(()),
-        Some(_) => Err(MessageError::NotACall(envelope.r#type)),
+        Some(_) => Err(MessageError::NotACall(envelope.r#type.to_owned())),
     }
 }
 

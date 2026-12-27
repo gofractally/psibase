@@ -177,11 +177,15 @@ export const markBytes = (mark: Mark) => {
 const readMark = (kept: Uint8Array | null): Mark | undefined => {
     if (!kept) return undefined;
     try {
-        const mark = PublicationMark.decode(kept, { rejectUnknown: true });
-        const at = Number(mark.type === "same" ? mark.value.at : mark.value);
-        if (!Number.isSafeInteger(at)) return undefined;
-        if (mark.type === "same") return mark.value.kind <= KEY_EXTENDED ? { what: "same", kind: mark.value.kind, at } : undefined;
-        return { what: mark.type, at };
+        const mark = PublicationMark.view(kept);
+        if (mark.type === "same") {
+            const value = mark.value;
+            if (value.hasUnknown) return undefined;
+            const kind = value.get("kind"), at = Number(value.get("at"));
+            return Number.isSafeInteger(at) && kind <= KEY_EXTENDED ? { what: "same", kind, at } : undefined;
+        }
+        const at = Number(mark.value);
+        return Number.isSafeInteger(at) ? { what: mark.type, at } : undefined;
     } catch {
         return undefined;
     }

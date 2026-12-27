@@ -8,7 +8,7 @@ use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::Connection;
+use psibase_client_plugin::store::Store;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use vserver_client_plugin::__dispatcher as plugin;
@@ -20,7 +20,7 @@ thread_local! {
     static OUT: RefCell<Vec<Envelope>> = RefCell::default();
     static ITEMS: RefCell<BTreeMap<u64, Vec<Live>>> = RefCell::default();
     static ENDED: RefCell<BTreeMap<u64, String>> = RefCell::default();
-    static STORE: RefCell<BTreeMap<(String, Vec<u8>), Vec<u8>>> = RefCell::default();
+    static STORE: RefCell<Store> = RefCell::default();
 }
 
 fn query_text(e: &Envelope) -> String {
@@ -63,34 +63,26 @@ fn file(sent: Vec<Envelope>) {
             match e.method.as_str() {
                 "table_get" => {
                     let get = psio::from_pssz::<args::table_get>(&e.body).unwrap();
-                    let row = STORE.with(|s| s.borrow().get(&(get.table, get.key)).cloned());
+                    let row = STORE.with(|s| s.borrow().get(&get.table, &get.key));
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&row));
                     continue;
                 }
+                "table_scan" => {
+                    let a = psio::from_pssz::<args::table_scan>(&e.body).unwrap();
+                    let page = STORE.with(|s| s.borrow().scan_packed(&a.table, &a.page).unwrap());
+                    broker::reply(plugin, e.request, OK, page);
+                    continue;
+                }
                 "table_range" => {
-                    broker::reply(
-                        plugin,
-                        e.request,
-                        OK,
-                        psio::to_pssz(&Connection::<Vec<u8>>::default()),
-                    );
+                    let a = psio::from_pssz::<args::table_range>(&e.body).unwrap();
+                    let page = STORE.with(|s| s.borrow().range(&a.table, &a.page).unwrap());
+                    broker::reply(plugin, e.request, OK, psio::to_pssz(&page));
                     continue;
                 }
                 "table_apply" => {
-                    for write in psio::from_pssz::<args::table_apply>(&e.body)
-                        .unwrap()
-                        .writes
-                    {
-                        STORE.with(|s| match write.value {
-                            Some(value) => {
-                                s.borrow_mut().insert((write.table, write.key), value);
-                            }
-                            None => {
-                                s.borrow_mut().remove(&(write.table, write.key));
-                            }
-                        });
-                    }
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&true));
+                    let a = psio::from_pssz::<args::table_apply>(&e.body).unwrap();
+                    let applied = STORE.with(|s| s.borrow_mut().apply(&a.writes));
+                    broker::reply(plugin, e.request, OK, psio::to_pssz(&applied));
                     continue;
                 }
                 _ => {}
@@ -128,7 +120,7 @@ pub fn start(user: &str) -> u64 {
     OUT.with(|o| o.borrow_mut().clear());
     ITEMS.with(|i| i.borrow_mut().clear());
     ENDED.with(|x| x.borrow_mut().clear());
-    STORE.with(|s| s.borrow_mut().clear());
+    STORE.with(|s| *s.borrow_mut() = Store::default());
     login(user);
     let mut found = take("subscribe");
     assert_eq!(found.len(), 1, "one subscription");

@@ -47,7 +47,18 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_TYPES: usize = 256;
 
 /// What every carrier carries.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 pub struct MessageEnvelope {
     /// The app whose schema names `type`: its account's name.
     #[psio(max = 32)]
@@ -209,15 +220,50 @@ pub fn entry(name: &str) -> String {
     format!("message.{name}")
 }
 
-/// The header of an envelope: everything but what the body says. The
-/// envelope is refused whole when it is not one.
-pub fn open_envelope(bytes: &[u8]) -> Result<MessageEnvelope, MessageError> {
-    let envelope =
-        psio::from_pssz::<MessageEnvelope>(bytes).map_err(|_| MessageError::BadEnvelope)?;
+/// A carrier can route a message without copying the packed body. The
+/// envelope is validated here, and the receiving app checks the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageView<'a> {
+    pub app: &'a str,
+    pub r#type: &'a str,
+    pub version: u32,
+    pub sealed: bool,
+    pub body: &'a [u8],
+    pub id: Option<u64>,
+}
+
+/// Borrow a checked envelope and its still-packed body.
+pub fn view_envelope(bytes: &[u8]) -> Result<MessageView<'_>, MessageError> {
+    let view =
+        psio::PsszView::<MessageEnvelope>::new(bytes).map_err(|_| MessageError::BadEnvelope)?;
+    let envelope = MessageView {
+        app: view.app().view().map_err(|_| MessageError::BadEnvelope)?,
+        r#type: view
+            .r#type()
+            .view()
+            .map_err(|_| MessageError::BadEnvelope)?,
+        version: view.version().get(),
+        sealed: view.sealed().get(),
+        body: view.body().bytes(),
+        id: view.id().get().map(|id| id.get()),
+    };
     if envelope.app.is_empty() || envelope.r#type.is_empty() || envelope.version == 0 {
         return Err(MessageError::BadEnvelope);
     }
     Ok(envelope)
+}
+
+/// Materialize a checked envelope. Use [`view_envelope`] for routing.
+pub fn open_envelope(bytes: &[u8]) -> Result<MessageEnvelope, MessageError> {
+    let envelope = view_envelope(bytes)?;
+    Ok(MessageEnvelope {
+        app: envelope.app.to_owned(),
+        r#type: envelope.r#type.to_owned(),
+        version: envelope.version,
+        sealed: envelope.sealed,
+        body: envelope.body.to_vec(),
+        id: envelope.id,
+    })
 }
 
 /// The bytes an envelope adds to a body of its type.
@@ -339,12 +385,24 @@ pub trait Messages: Sized {
 
     /// Checks an envelope's header against the declarations: this app's, a
     /// type of the schema, sealed exactly where declared, within its
-    /// maximum. THE ONE PLACE the clear/sealed rule is decided here.
+    /// maximum.
     fn check(envelope: &MessageEnvelope) -> Result<&'static Declared, MessageError> {
+        Self::check_view(MessageView {
+            app: &envelope.app,
+            r#type: &envelope.r#type,
+            version: envelope.version,
+            sealed: envelope.sealed,
+            body: &envelope.body,
+            id: envelope.id,
+        })
+    }
+
+    /// The same checks on a borrowed envelope, before decoding its body.
+    fn check_view(envelope: MessageView<'_>) -> Result<&'static Declared, MessageError> {
         if envelope.app != Self::APP {
             return Err(MessageError::WrongApp);
         }
-        let name = envelope.r#type.as_str();
+        let name = envelope.r#type;
         let declared =
             Self::find(name).ok_or_else(|| MessageError::UnknownType(name.to_string()))?;
         if declared.sealed && !envelope.sealed {
@@ -421,26 +479,26 @@ fn body_json(
 /// A sealed body reads as its container: what is inside is read with
 /// [`describe_inside`], by whoever can open it.
 pub fn describe(schema: &MessageSchema, bytes: &[u8]) -> Result<Described, MessageError> {
-    let envelope = open_envelope(bytes)?;
+    let envelope = view_envelope(bytes)?;
     if envelope.app != schema.app {
         return Err(MessageError::WrongApp);
     }
-    let name = envelope.r#type.clone();
+    let name = envelope.r#type;
     let of = schema
         .messages
         .iter()
         .find(|of| of.inside.is_empty() && of.name == name)
-        .ok_or_else(|| MessageError::UnknownType(name.clone()))?;
+        .ok_or_else(|| MessageError::UnknownType(name.to_owned()))?;
     if of.sealed && !envelope.sealed {
-        return Err(MessageError::SealedSentClear(name));
+        return Err(MessageError::SealedSentClear(name.to_owned()));
     }
     if !of.sealed && envelope.sealed {
-        return Err(MessageError::ClearClaimsSealed(name));
+        return Err(MessageError::ClearClaimsSealed(name.to_owned()));
     }
-    let json = body_json(schema, of, &envelope.body)?;
+    let json = body_json(schema, of, envelope.body)?;
     Ok(Described {
-        app: envelope.app,
-        r#type: envelope.r#type,
+        app: envelope.app.to_owned(),
+        r#type: name.to_owned(),
         version: envelope.version,
         sealed: envelope.sealed,
         id: envelope.id,
@@ -556,6 +614,12 @@ macro_rules! messages {
                 match self {
                     $( Self::$variant(value) => $crate::message::to_body($wire, value), )+
                 }
+            }
+
+            fn open_with_id(bytes: &[u8]) -> ::core::result::Result<(Self, ::core::option::Option<u64>), $crate::message::MessageError> {
+                let envelope = $crate::message::view_envelope(bytes)?;
+                let declared = Self::check_view(envelope)?;
+                ::core::result::Result::Ok((Self::decode(declared.name, envelope.body)?, envelope.id))
             }
 
             fn decode(name: &str, body: &[u8]) -> ::core::result::Result<Self, $crate::message::MessageError> {

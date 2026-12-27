@@ -79,8 +79,23 @@ export const packTransaction = (
 
 /** A packed `Transaction`, read strictly. Throws on bytes that are not exactly one, in its one form, and on flags the chain refuses. */
 const read = (packed: Uint8Array) => {
-    if (!Transaction.validate(packed).ok) throw new Error("not a packed transaction");
-    const tx = Transaction.decode(packed);
+    let tx;
+    try {
+        const view = Transaction.view(packed);
+        const header = view.get("tapos");
+        tx = {
+            tapos: {
+                expiration: header.get("expiration"), flags: header.get("flags"),
+                refBlockIndex: header.get("refBlockIndex"), claimBudget: header.get("claimBudget"),
+            },
+            actions: Array.from(view.get("actions"), a => ({
+                sender: a.get("sender"), service: a.get("service"), method: a.get("method"), rawData: a.get("rawData"),
+            })),
+            claims: Array.from(view.get("claims"), c => ({ service: c.get("service"), rawData: c.get("rawData") })),
+        };
+    } catch {
+        throw new Error("not a packed transaction");
+    }
     // Canonical only: bytes that read as a transaction but are not what packing it gives are refused.
     const again = Transaction.encodeChecked(tx);
     if (again.length !== packed.length || again.some((b: number, i: number) => b !== packed[i])) throw new Error("not a packed transaction in its one form");
@@ -122,11 +137,16 @@ export const claimsOf = (packed: Uint8Array): PackedClaim[] =>
  * The inner `Transaction` is read strictly by `actionsOf` / `claimsOf`.
  */
 const readSigned = (packed: Uint8Array): { transaction: Uint8Array; proofs: Uint8Array[] } => {
-    if (!SignedTransaction.validate(packed).ok) throw new Error("not a packed signed transaction");
-    const signed = SignedTransaction.decode(packed);
-    if (signed.subjectiveData !== null && signed.subjectiveData !== undefined) throw new Error("a signed transaction with subjective data");
-    const transaction = signed.transaction as Uint8Array;
-    const proofs = [...(signed.proofs as Uint8Array[])];
+    let transaction, proofs, subjectiveData;
+    try {
+        const signed = SignedTransaction.view(packed);
+        transaction = signed.get("transaction");
+        proofs = Array.from(signed.get("proofs"));
+        subjectiveData = signed.get("subjectiveData");
+    } catch {
+        throw new Error("not a packed signed transaction");
+    }
+    if (subjectiveData !== null) throw new Error("a signed transaction with subjective data");
     const again = SignedTransaction.encodeChecked({ transaction, proofs, subjectiveData: null });
     if (again.length !== packed.length || again.some((b: number, i: number) => b !== packed[i])) throw new Error("not a packed signed transaction in its one form");
     return { transaction, proofs };
@@ -182,18 +202,18 @@ export type Transfer = {
 /** tokens's `transfer` arguments from their bytes; undefined: not exactly those. */
 export const transferOf = (data: Uint8Array): Transfer | undefined => {
     try {
-        if (!TransferArgs.validate(data).ok) return undefined;
-        const a = TransferArgs.decode(data);
-        // Canonical only: bytes that read as these arguments but are not what packing them gives are refused.
-        const again = TransferArgs.encodeChecked(a);
-        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
-        const address = (x: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint }) => ({
-            trustee: x.trustee,
-            beneficiary: x.beneficiary,
-            kind: x.kind,
-            tag: x.tag,
+        const transfer = TransferArgs.view(data);
+        const address = (x: ReturnType<typeof Address.view>) => ({
+            trustee: x.get("trustee"), beneficiary: x.get("beneficiary"), kind: x.get("kind"), tag: x.get("tag"),
         });
-        return { token: a.token_id, from: address(a.from), to: address(a.to), amount: a.amount.value, memo: a.memo, data: a.data, flags: a.flags, terms: a.terms };
+        const a = {
+            token_id: transfer.get("token_id"), from: address(transfer.get("from")), to: address(transfer.get("to")),
+            amount: { value: transfer.get("amount").get("value") }, memo: transfer.get("memo"), data: transfer.get("data"),
+            flags: transfer.get("flags"), terms: transfer.get("terms"),
+        };
+        const again = TransferArgs.encodeChecked(a);
+        if (again.length !== data.length || again.some((b, i) => b !== data[i])) return undefined;
+        return { token: a.token_id, from: a.from, to: a.to, amount: a.amount.value, memo: a.memo, data: a.data, flags: a.flags, terms: a.terms };
     } catch {
         return undefined;
     }
@@ -214,9 +234,11 @@ export type AutoFillKept = { on: boolean; thresholdPercent: number; topUp: bigin
 /** Read the plugin's packed AutoFill row directly from the table. */
 export const autoFillRowOf = (data: Uint8Array): AutoFillKept | undefined => {
     try {
-        const row = AutoFillRow.decode(data, { rejectUnknown: true });
-        if (row.id !== 0 || row.threshold_percent < 1 || row.threshold_percent > 100) return undefined;
-        return { on: row.on, thresholdPercent: row.threshold_percent, topUp: row.top_up };
+        const row = AutoFillRow.view(data);
+        const thresholdPercent = row.get("threshold_percent");
+        if (row.hasUnknown || row.get("id") !== 0 || thresholdPercent < 1 || thresholdPercent > 100) return undefined;
+        row.get("at");
+        return { on: row.get("on"), thresholdPercent, topUp: row.get("top_up") };
     } catch {
         return undefined;
     }
@@ -247,8 +269,8 @@ export type SetAppPath = { app: bigint; path: string; id: string };
 /** The file store's `setAppPath` arguments from their bytes; undefined: not exactly those. */
 export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
     try {
-        if (!SetAppPathArgs.validate(data).ok) return undefined;
-        const a = SetAppPathArgs.decode(data);
+        const view = SetAppPathArgs.view(data);
+        const a = { app: view.get("app"), path: view.get("path"), id: view.get("id") };
         // Canonical only, as for a transfer.
         const again = SetAppPathArgs.encodeChecked(a);
         if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
@@ -270,8 +292,8 @@ export type SetAppPathIf = SetAppPath & { was: string | null };
 /** The file store's `setAppPathIf` arguments from their bytes; undefined: not exactly those. */
 export const setAppPathIfOf = (data: Uint8Array): SetAppPathIf | undefined => {
     try {
-        if (!SetAppPathIfArgs.validate(data).ok) return undefined;
-        const a = SetAppPathIfArgs.decode(data);
+        const view = SetAppPathIfArgs.view(data);
+        const a = { app: view.get("app"), path: view.get("path"), id: view.get("id"), was: view.get("was") };
         // Canonical only, as for a transfer.
         const again = SetAppPathIfArgs.encodeChecked(a);
         if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;

@@ -45,6 +45,8 @@ describe("device-local Wasm projections", () => {
             await vi.waitFor(async () => expect(await h.read()).toMatchObject({ version: 1n, value: Uint8Array.of(11) }));
             expect(run).toHaveBeenCalledTimes(2);
             expect(run.mock.calls[1][0].current).toEqual(Uint8Array.of(10));
+            expect(run.mock.calls[1][0].current?.buffer.byteLength).toBe(1);
+            expect(run.mock.calls[1][0].code.buffer.byteLength).toBe(1);
             await h.install(2n);
             await vi.waitFor(async () => expect(await h.read()).toMatchObject({ version: 2n }));
             expect(run.mock.calls[2][0].current).toBeNull();

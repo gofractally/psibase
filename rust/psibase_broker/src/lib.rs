@@ -18,6 +18,8 @@
 pub mod broker;
 pub mod live;
 pub mod reflect;
+#[cfg(any(target_arch = "wasm32", test))]
+mod table_wire;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

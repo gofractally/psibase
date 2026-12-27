@@ -19,7 +19,7 @@ export const tableWire = {
 };
 
 export function isTableMethod(method: string) {
-    return method === "table_get" || method === "table_apply" || method === "table_range";
+    return method === "table_get" || method === "table_apply" || method === "table_range" || method === "table_scan";
 }
 
 export async function tableRequest(
@@ -32,16 +32,29 @@ export async function tableRequest(
     if (!body) throw new Error("missing or invalid table request");
     switch (method) {
         case "table_get": {
-            const { table, key } = tableWire.get.decode(body);
-            return row.encode(await tables.get(app, table, key));
+            const args = tableWire.get.view(body);
+            return row.encode(await tables.get(app, args.get("table"), args.get("key")));
         }
         case "table_apply": {
-            const { writes } = tableWire.apply.decode(body);
+            const writes = Array.from(tableWire.apply.view(body).get("writes"), (entry) => ({
+                table: entry.get("table"),
+                key: entry.get("key"),
+                value: entry.get("value"),
+                check: entry.get("check"),
+                expect: entry.get("expect"),
+            }));
             return bool.encode(await kept(tables.apply(app, writes)));
         }
+        case "table_scan":
         case "table_range": {
-            const { table, page } = tableWire.range.decode(body);
-            return tableWire.connection.encode(await tables.range(app, table, page));
+            const args = tableWire.range.view(body);
+            const page = args.get("page");
+            return tableWire.connection.encode(await tables.range(app, args.get("table"), {
+                first: page.get("first"),
+                after: page.get("after"),
+                last: page.get("last"),
+                before: page.get("before"),
+            }));
         }
         default:
             throw new Error("unknown table operation");

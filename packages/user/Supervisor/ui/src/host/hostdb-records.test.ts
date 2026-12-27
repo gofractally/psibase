@@ -5,7 +5,7 @@
 import { webcrypto } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { list, utf8 } from "../../../../../../external/psio/js/src/index";
+import { bytes as byteString, list, optional, record, utf8 } from "../../../../../../external/psio/js/src/index";
 import { fakeHostDb } from "./hostdb-fake";
 import { type RowsAnswer, type RowsAsk, remoteRows, serveRows } from "./hostdb-port";
 import { CAS_ROUNDS, MOST_TABLES_PER_APP, clearEverywhere, decodeTable, encodeTable, hostRecords, sealerOf } from "./hostdb-records";
@@ -85,7 +85,9 @@ describe("a plugin's tables as rows: one row for each table", () => {
         expect(await t.get("tokens", "Watched", bytes(0x01))).toBeNull();
         expect((await t.range("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([]);
         expect(await t.apply("tokens", [put("Watched", bytes(0x02), bytes(0xbb)), put("Watched", bytes(0x01), bytes(0xaa)), put("Asked", bytes(0x09), bytes(0xcc))])).toBe(true);
-        expect(await t.get("tokens", "Watched", bytes(0x01))).toEqual(bytes(0xaa));
+        const one = await t.get("tokens", "Watched", bytes(0x01));
+        expect(one).toEqual(bytes(0xaa));
+        expect(new Uint8Array(one!.buffer)).toEqual(bytes(0xaa));
         expect(await t.get("tokens", "Asked", bytes(0x09))).toEqual(bytes(0xcc));
         expect((await t.range("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([
             { node: bytes(0xaa), cursor: bytes(0x01) },
@@ -182,6 +184,12 @@ describe("a plugin's tables as rows: one row for each table", () => {
         expect([...held().get(name)!]).not.toEqual([...good]);
         node.put(device, name, await sealer.seal(name, Uint8Array.from([9, 9])));
         await allFail("another layout");
+        const extended = list(record("ExtendedEntry", { key: byteString, value: byteString, extra: optional(byteString) }));
+        node.put(device, name, await sealer.seal(name, extended.encodeChecked([
+            { key: bytes(1), value: bytes(0xaa), extra: null },
+            { key: bytes(2), value: bytes(0xbb), extra: bytes(3) },
+        ])));
+        await allFail("unknown field after the requested key");
         node.put(device, name, good);
         expect(await t.get("tokens", "Standing", bytes(0x01))).toEqual(bytes(0xaa));
     });

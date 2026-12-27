@@ -1,6 +1,7 @@
 //! The one message that crosses a module's boundary, in either direction.
 
-use psio::{PsszPack, PsszUnpack};
+use psio::pssz::PsszResult;
+use psio::{PsszPack, PsszUnpack, PsszView};
 
 /// Every message between a client plugin, a view and the broker.
 ///
@@ -16,7 +17,7 @@ use psio::{PsszPack, PsszUnpack};
 ///
 /// The last two members are additions to the seven of the design: optional,
 /// at the end, so an older reader skips them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, psio::PsszView)]
 pub struct Envelope {
     /// Which start of which module this message is for (in) or from (out).
     pub instance: u64,
@@ -32,6 +33,81 @@ pub struct Envelope {
     /// In, written by the broker: the app whose view started the chain of
     /// requests this one belongs to.
     pub origin: Option<String>,
+}
+
+/// A received allocation with a payload inside the validated frame.
+#[derive(Debug)]
+pub(crate) struct Payload {
+    storage: Vec<u8>,
+    start: usize,
+}
+
+impl Payload {
+    pub(crate) fn whole(storage: Vec<u8>) -> Self {
+        Self { storage, start: 0 }
+    }
+
+    pub(crate) fn retain(mut self, span: std::ops::Range<usize>) -> Self {
+        self.storage.truncate(self.start + span.end);
+        self.start += span.start;
+        self
+    }
+
+    pub(crate) fn into_vec(mut self) -> Vec<u8> {
+        if self.start != 0 {
+            self.storage.copy_within(self.start.., 0);
+            self.storage.truncate(self.storage.len() - self.start);
+        }
+        self.storage
+    }
+}
+
+impl std::ops::Deref for Payload {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.storage[self.start..]
+    }
+}
+
+pub(crate) fn span_of(bytes: &[u8], field: &[u8]) -> std::ops::Range<usize> {
+    if field.is_empty() {
+        return 0..0;
+    }
+    let start = field.as_ptr() as usize - bytes.as_ptr() as usize;
+    start..start + field.len()
+}
+
+impl Envelope {
+    /// Validate a packed message and reuse its allocation for the owned body.
+    pub fn from_packed(bytes: Vec<u8>) -> PsszResult<Self> {
+        let view = PsszView::<Self>::new(&bytes)?;
+        let (mut envelope, span) = Self::header(view)?;
+        envelope.body = Payload::whole(bytes).retain(span).into_vec();
+        Ok(envelope)
+    }
+
+    pub(crate) fn header(view: PsszView<'_, Self>) -> PsszResult<(Self, std::ops::Range<usize>)> {
+        let span = span_of(view.bytes(), view.body().bytes());
+        Ok((
+            Self {
+                instance: view.instance().get(),
+                request: view.request().get(),
+                in_reply_to: view.in_reply_to().get().map(|id| id.get()),
+                from: view.from().view()?.to_owned(),
+                to: view.to().view()?.to_owned(),
+                method: view.method().view()?.to_owned(),
+                body: Vec::new(),
+                on_behalf_of: view.on_behalf_of().get().map(|id| id.get()),
+                origin: view
+                    .origin()
+                    .get()
+                    .map(|s| s.view().map(str::to_owned))
+                    .transpose()?,
+            },
+            span,
+        ))
+    }
 }
 
 /// The broker's own services.

@@ -11,15 +11,70 @@
 //! write conditional on what was read) or a [`Batch`] (writes applied
 //! together, or not at all).
 
+use crate::call::{ReadBuffer, Remote};
+use crate::envelope::{span_of, Payload, HOST};
 use crate::host;
-use crate::page::{Connection, Page};
+use crate::page::{
+    Connection, ConnectionPsszAccessors, Edge, EdgePsszAccessors, Page, PageInfo,
+    PageInfoPsszAccessors, ScanConnection, ScanConnectionPsszAccessors, ScanEdgePsszAccessors,
+    ScanPage, ScanPageInfo,
+};
 use crate::store::{Store, Write};
 use crate::{Error, Result};
 use psio::key::KeyPack;
-use psio::pssz::{PsszPack, PsszUnpack};
-use psio::Pssz;
+use psio::pssz::{PsszPack, PsszUnpack, PsszValidate};
+use psio::{Pssz, PsszView};
 use std::cell::RefCell;
 use std::marker::PhantomData;
+
+/// A checked table row. Read its fields through [`RowBuffer::view`].
+pub type RowBuffer<R> = ReadBuffer<R>;
+
+/// A checked table page. Every row and cursor borrows the same reply.
+pub struct PageBuffer<R> {
+    reply: ReadBuffer<ScanConnection>,
+    ty: PhantomData<R>,
+}
+
+impl<R> PageBuffer<R> {
+    pub fn len(&self) -> usize {
+        self.reply.view().edges().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.reply.bytes()
+    }
+
+    pub fn get(&self, index: usize) -> Option<PsszView<'_, R>> {
+        let edges = self.reply.view().edges();
+        (index < edges.len()).then(|| PsszView::trusted(edges.get(index).node().bytes()))
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = PsszView<'_, R>> + '_ {
+        self.reply
+            .view()
+            .edges()
+            .iter()
+            .map(|edge| PsszView::trusted(edge.node().bytes()))
+    }
+
+    pub fn cursor(&self, index: usize) -> Option<&[u8]> {
+        let edges = self.reply.view().edges();
+        (index < edges.len()).then(|| edges.get(index).cursor().bytes())
+    }
+
+    pub fn page_info(&self) -> PsszView<'_, ScanPageInfo> {
+        self.reply.view().page_info()
+    }
+
+    pub fn block(&self) -> u32 {
+        self.reply.view().block().get()
+    }
+}
 
 /// A row type and the table it lives in.
 pub trait Row: PsszPack<Pssz> + PsszUnpack<Pssz> + Sized {
@@ -78,14 +133,46 @@ impl<R: Row> Table<R> {
         Table(PhantomData)
     }
 
-    pub async fn get(&self, key: &R::Key) -> Result<Option<R>> {
+    async fn read_payload(&self, key: &R::Key) -> Result<Option<Payload>> {
         let key = psio::to_key(key);
-        let row = if R::PERSISTENT {
-            host::proxy().table_get(R::NAME.to_string(), key).await?
-        } else {
-            TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))
-        };
-        row.map(|bytes| unpack::<R>(&bytes)).transpose()
+        if !R::PERSISTENT {
+            return Ok(TRANSIENT
+                .with(|s| s.borrow().get(R::NAME, &key))
+                .map(Payload::whole));
+        }
+        Remote::new(HOST)
+            .call_as(
+                host::api::args::table_get {
+                    table: R::NAME.to_string(),
+                    key,
+                },
+                |body| {
+                    let row = PsszView::<Option<Vec<u8>>>::new(&body)?;
+                    let span = row.get().map(|r| span_of(&body, r.bytes()));
+                    Ok(span.map(|span| body.retain(span)))
+                },
+            )
+            .await
+    }
+
+    /// Read a row in place. Retain the buffer while borrowing its fields.
+    pub async fn read(&self, key: &R::Key) -> Result<Option<RowBuffer<R>>>
+    where
+        R: PsszValidate<Pssz>,
+    {
+        self.read_payload(key)
+            .await?
+            .map(ReadBuffer::checked)
+            .transpose()
+            .map_err(Error::from)
+    }
+
+    /// Materialize an owned row for editing. Use [`Self::read`] for reads.
+    pub async fn get(&self, key: &R::Key) -> Result<Option<R>> {
+        self.read_payload(key)
+            .await?
+            .map(|row| unpack::<R>(&row))
+            .transpose()
     }
 
     /// Writes the row under its key, replacing what was there.
@@ -119,14 +206,86 @@ impl<R: Row> Table<R> {
         apply(R::PERSISTENT, vec![write], true).await
     }
 
-    /// A page of the table in the order of its primary key.
-    pub async fn range(&self, page: Page) -> Result<Connection<R>> {
-        let rows = if R::PERSISTENT {
-            host::proxy().table_range(R::NAME.to_string(), page).await?
+    async fn scan_payload(&self, page: ScanPage) -> Result<ReadBuffer<ScanConnection>> {
+        let (size, _) = page.size()?;
+        let reply = if R::PERSISTENT {
+            Remote::new(HOST)
+                .call_view(host::api::args::table_scan {
+                    table: R::NAME.to_string(),
+                    page,
+                })
+                .await?
         } else {
-            TRANSIENT.with(|s| s.borrow().range(R::NAME, &page))?
+            let bytes = TRANSIENT.with(|s| s.borrow().scan_packed(R::NAME, &page))?;
+            ReadBuffer::from_bytes(bytes)?
         };
-        rows.try_map(|bytes| unpack::<R>(&bytes))
+        if reply.view().edges().len() > size {
+            return Err(Error::new("table scan exceeded the requested page size"));
+        }
+        Ok(reply)
+    }
+
+    /// Borrow the checked rows of a page using the public pagination API.
+    pub async fn scan(&self, page: Page) -> Result<PageBuffer<R>>
+    where
+        R: PsszValidate<Pssz>,
+    {
+        self.scan_bytes(ScanPage::try_from(&page)?).await
+    }
+
+    /// Read a page in place with binary, exclusive key bounds.
+    pub async fn scan_bytes(&self, page: ScanPage) -> Result<PageBuffer<R>>
+    where
+        R: PsszValidate<Pssz>,
+    {
+        let reply = self.scan_payload(page).await?;
+        for edge in reply.view().edges().iter() {
+            PsszView::<R>::new(edge.node().bytes())?;
+        }
+        Ok(PageBuffer {
+            reply,
+            ty: PhantomData,
+        })
+    }
+
+    /// Materialize an owned page. Use [`Self::scan`] for reads.
+    pub async fn range(&self, page: Page) -> Result<Connection<R>> {
+        if !R::PERSISTENT {
+            let rows = TRANSIENT.with(|s| s.borrow().range(R::NAME, &page))?;
+            return rows.try_map(|bytes| unpack::<R>(&bytes));
+        }
+        let (size, _) = page.size()?;
+        let reply = Remote::new(HOST)
+            .call_view(host::api::args::table_range {
+                table: R::NAME.to_string(),
+                page,
+            })
+            .await?;
+        let page = reply.view();
+        if page.edges().len() > size {
+            return Err(Error::new("table range exceeded the requested page size"));
+        }
+        let info = page.page_info();
+        let edges = page
+            .edges()
+            .iter()
+            .map(|edge| {
+                Ok(Edge {
+                    node: unpack::<R>(edge.node().bytes())?,
+                    cursor: edge.cursor().view()?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Connection {
+            edges,
+            page_info: PageInfo {
+                has_next_page: info.has_next_page().get(),
+                has_previous_page: info.has_previous_page().get(),
+                start_cursor: info.start_cursor().view()?.to_owned(),
+                end_cursor: info.end_cursor().view()?.to_owned(),
+            },
+            block: page.block().get(),
+        })
     }
 
     /// How many rows a transient table holds. (A persistent table is not

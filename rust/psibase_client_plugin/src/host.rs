@@ -2,10 +2,10 @@
 //! the device, as typed async calls. This is the whole of a client plugin's
 //! reach outside its own memory.
 
-use crate::call::{Call, Remote, Stream, Streaming};
+use crate::call::{Call, ReadBuffer, Remote, Stream, Streaming};
 use crate::envelope::HOST;
 use crate::names::AccountNumber;
-use crate::page::{Connection, Page};
+use crate::page::{Connection, Page, ScanConnection, ScanPage};
 use crate::store::Write;
 use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -133,7 +133,18 @@ pub struct Update {
 /// [`Transaction::add_for`] ([`fronted_method`]); the broker stamps it
 /// with that service only if this plugin's app is its front, and refuses
 /// it otherwise.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 pub struct Action {
     pub method: String,
     pub data: Vec<u8>,
@@ -203,7 +214,18 @@ impl Applied {
 /// The verify service is constrained by the host, not by the plugin: an
 /// app's plugin may name only its own account or an account installed by
 /// the same package as the app, and never one of the chain's key verifiers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 pub struct Evidence {
     /// The account of a verify service.
     pub verify_service: String,
@@ -240,11 +262,19 @@ pub const KEY_VERIFIERS: &[&str] = &["verify-k1", "verify-r1", "verify-br1", "ve
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.
 pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
-    if evidence.len() > MAX_EVIDENCE {
+    evidence_refs_out_of_bounds(evidence.iter())
+}
+
+/// Check evidence held in separate lists without copying claim or proof bytes.
+pub fn evidence_refs_out_of_bounds<'a>(
+    evidence: impl Iterator<Item = &'a Evidence> + Clone,
+) -> Option<String> {
+    if evidence.clone().take(MAX_EVIDENCE + 1).count() > MAX_EVIDENCE {
         return Some(format!(
             "a transaction carries at most {MAX_EVIDENCE} pieces of evidence"
         ));
     }
+    let mut total = 0;
     for piece in evidence {
         if piece.claim.is_empty() || piece.claim.len() > MAX_CLAIM {
             return Some(format!("a claim is 1 to {MAX_CLAIM} bytes"));
@@ -252,13 +282,9 @@ pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
         if piece.proof.len() > MAX_PROOF {
             return Some(format!("a proof is at most {MAX_PROOF} bytes"));
         }
+        total += piece.proof.len();
     }
-    if evidence
-        .iter()
-        .map(|piece| piece.proof.len())
-        .sum::<usize>()
-        > MAX_PROOFS_TOTAL
-    {
+    if total > MAX_PROOFS_TOTAL {
         return Some(format!(
             "the proofs of one transaction are at most {MAX_PROOFS_TOTAL} bytes together"
         ));
@@ -354,6 +380,7 @@ crate::interface! {
         fn dismiss_to(request: String, asker: String, back: String);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
+        fn table_scan(table: String, page: ScanPage) -> ScanConnection;
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----
@@ -1193,7 +1220,7 @@ pub fn account_of(spelling: &str) -> Call<Option<AccountNumber>> {
         api::args::account_of {
             spelling: spelling.to_string(),
         },
-        account_of_result,
+        |body| account_of_result(&body),
     )
 }
 
@@ -1278,9 +1305,29 @@ pub fn read_at(query: impl Into<String>, at_least: u32) -> Call<crate::stamp::St
 
 /// A query in another form (a compiled query, say): the answer's bytes.
 pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {
-    proxy().query(Query {
+    let request = Query {
         content_type: content_type.into(),
         body,
+    };
+    Remote::new(HOST).call_as(api::args::query { request }, |bytes| {
+        psio::PsszView::<Vec<u8>>::new(&bytes)?;
+        Ok(bytes.into_vec())
+    })
+}
+
+/// A prepared query whose answer is a packed `T`. Validate the answer
+/// before reading fields through the buffer's borrowed view.
+pub fn query_view<T>(content_type: impl Into<String>, body: Vec<u8>) -> Call<ReadBuffer<T>>
+where
+    T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszValidate<psio::Pssz>,
+{
+    let request = Query {
+        content_type: content_type.into(),
+        body,
+    };
+    Remote::new(HOST).call_as(api::args::query { request }, |bytes| {
+        psio::PsszView::<Vec<u8>>::new(&bytes)?;
+        ReadBuffer::checked(bytes)
     })
 }
 

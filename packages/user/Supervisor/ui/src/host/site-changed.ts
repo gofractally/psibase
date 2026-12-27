@@ -64,14 +64,20 @@ const SiteFileChanged = record("SiteFileChanged", { site: u64, path: utf8, conte
 export const pluginMayHaveChanged = (body: Uint8Array): string | undefined => {
     const event = eventOf(body);
     if (!event) return undefined;
-    if (event.service === filesService && event.event === FILES_SITE_CHANGED) {
-        if (!SiteChanged.validate(event.data).ok) return undefined;
-        return accountName(SiteChanged.decode(event.data).account) || undefined;
-    }
-    if (event.service === sitesService && event.event === SITES_FILE_CHANGED) {
-        if (!SiteFileChanged.validate(event.data).ok) return undefined;
-        const { site, path } = SiteFileChanged.decode(event.data);
-        return path === "" || path === PLUGIN_PATH ? accountName(site) || undefined : undefined;
+    try {
+        if (event.service === filesService && event.event === FILES_SITE_CHANGED) {
+            const change = SiteChanged.view(event.data);
+            change.get("folder");
+            return accountName(change.get("account")) || undefined;
+        }
+        if (event.service === sitesService && event.event === SITES_FILE_CHANGED) {
+            const change = SiteFileChanged.view(event.data);
+            const path = change.get("path");
+            change.get("contentHash");
+            return path === "" || path === PLUGIN_PATH ? accountName(change.get("site")) || undefined : undefined;
+        }
+    } catch {
+        return undefined;
     }
     return undefined;
 };

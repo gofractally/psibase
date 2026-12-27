@@ -128,15 +128,14 @@
 //! answered "no client plugin"; the host may add it and the caller retry.
 
 use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
-use crate::live::{LiveCalls, LiveOut};
+use crate::live::{LiveCalls, LiveViewOut};
 use crate::reflect::{quoted, Reflect};
+use crate::table_wire;
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
+use psibase_client_plugin::live::LivePsszAccessors;
 use psibase_client_plugin::names::AccountNumber;
 use psio::PsszPack;
-
-#[path = "table_wire.rs"]
-mod table_wire;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -171,8 +170,8 @@ impl ModuleIo for Member {
             anyhow::bail!("the module trapped");
         }
         Ok(sent
-            .iter()
-            .filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok())
+            .into_iter()
+            .filter_map(|bytes| Envelope::from_packed(bytes).ok())
             .collect())
     }
     fn contract(&self) -> u32 {
@@ -385,26 +384,23 @@ impl State {
     }
 
     fn outside(&mut self, message: Outside) -> OutsideOut {
-        if let Some(out) = self.live.out(&mut self.broker, &message) {
+        if let Some(out) = self.live.out_view(&mut self.broker, &message) {
             let (method, json, live) = match out {
-                LiveOut::Item(live) => {
-                    let (ptr, len) = ANSWERS.with(|kept| {
-                        let mut kept = kept.borrow_mut();
-                        kept.push(live.answer);
-                        let bytes = kept.last().unwrap();
-                        (bytes.as_ptr() as u32, bytes.len() as u32)
-                    });
+                LiveViewOut::Item(live) => {
+                    let bytes = live.answer().bytes();
                     let item = LiveItemOut {
-                        block: live.block,
-                        pending: live.pending,
-                        followed: live.followed,
-                        ptr,
-                        len,
+                        block: live.block().get(),
+                        pending: live.pending().get(),
+                        followed: live.followed().get(),
+                        ptr: bytes.as_ptr() as u32,
+                        len: bytes.len() as u32,
                     };
+                    // Moving the Vec keeps the answer's address valid until the next call.
+                    ANSWERS.with(|kept| kept.borrow_mut().push(message.body));
                     (NEXT.to_string(), "null".to_string(), Some(item))
                 }
-                LiveOut::End(None) => ("ok".to_string(), "null".to_string(), None),
-                LiveOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
+                LiveViewOut::End(None) => ("ok".to_string(), "null".to_string(), None),
+                LiveViewOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
             };
             return OutsideOut {
                 to: message.to,
@@ -1007,9 +1003,11 @@ pub unsafe extern "C" fn table_reply(
         {
             state.host_calls.remove(&id);
             if failed != 0 {
-                let why = psio::from_pssz::<String>(&body)
-                    .unwrap_or_else(|_| "invalid table error".into());
-                state.broker.host_fail(id, &why);
+                if psio::validate_pssz::<String>(&body).is_ok() {
+                    state.broker.host_reply(id, ERROR, body);
+                } else {
+                    state.broker.host_fail(id, "invalid table error");
+                }
             } else if let Some(reply) = table_wire::reply(&method, body) {
                 state
                     .broker

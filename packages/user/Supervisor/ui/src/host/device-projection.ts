@@ -10,6 +10,19 @@ const data = boundedBytes(65536);
 export const Handler = record("DeviceHandler", { version: u64, wasm: data });
 export const Projected = record("DeviceProjection", { version: u64, source: fixedBytes(24), value: optional(data) });
 
+function previousProjection(bytes: Uint8Array | null) {
+    if (!bytes) return undefined;
+    try {
+        const row = Projected.view(bytes);
+        const version = row.get("version"), source = row.get("source"), value = row.get("value");
+        // An absent trailing optional must have been pruned.
+        if (value === null && !Projected.validate(bytes).ok) return undefined;
+        return { version, source, value };
+    } catch {
+        return undefined;
+    }
+}
+
 export type Run = (input: Invocation, signal: AbortSignal) => Promise<Uint8Array | null>;
 export const runIsolated: Run = (input, signal) =>
     new Promise((resolve, reject) => {
@@ -55,21 +68,22 @@ export function deviceProjections(user: string, backend: SharedTableOptions["bac
         const stamp = meta(table);
         const definition = await raw.get(app, program, Uint8Array.of(0));
         if (!definition || definition.length > 66000) return;
-        if (!Handler.validate(definition).ok) throw Error("invalid handler");
-        const { version, wasm } = Handler.decode(definition);
+        const handler = Handler.view(definition);
+        const version = handler.get("version"), wasm = handler.get("wasm");
         if (!version || !wasm.length) return;
         const apply = async (key: Uint8Array) => {
             if (signal.aborted) return;
             const [source, old] = await Promise.all([raw.get(app, stamp, key), raw.get(app, view, key)]);
             if (!source || signal.aborted) return;
-            const prev = old && Projected.validate(old).ok ? Projected.decode(old) : undefined;
+            const prev = previousProjection(old);
             if (prev?.version === version && equalBytes(prev.source, source)) return;
             const row = await raw.get(app, dataTable(app, table), key);
             const value = await run(
                 {
-                    code: wasm.slice(),
+                    // Keep the worker's buffers separate from both compare-and-swap records.
+                    code: new Uint8Array(wasm),
                     key,
-                    current: prev?.version === version ? prev.value : null,
+                    current: prev?.version === version && prev.value !== null ? new Uint8Array(prev.value) : null,
                     incoming: row,
                 },
                 signal,

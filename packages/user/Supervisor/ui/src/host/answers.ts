@@ -32,8 +32,6 @@ const ROOT_SERVICE = "transact";
 /** What the root returns: one byte string for each action of the transaction. */
 const Answers = psio.list(psio.bytes);
 
-const HEX = /^(?:[0-9a-fA-F]{2})+$/;
-
 /**
  * What each action of a pushed transaction answered, in the transaction's order, as the node's reply to the push
  * says it; undefined: the reply does not say (see above). `body`: the reply's JSON text, or its bytes. `pushed`:
@@ -56,12 +54,11 @@ export const answersOfPushReply = (body: unknown, pushed: number): Uint8Array[] 
         if (typeof returned !== "string") return undefined;
         // No action returned anything: an empty entry for each.
         if (returned === "") return Array.from({ length: pushed }, () => new Uint8Array(0));
-        if (!HEX.test(returned)) return undefined;
-        const packed = Uint8Array.from(returned.match(/../g)!, (pair) => parseInt(pair, 16));
-        // `decode` checks the bytes whole and throws on what is no packed list.
-        const list = Answers.decode(packed) as Uint8Array[];
+        const list = Answers.view(psio.fromHex(returned));
         if (list.length !== pushed) return undefined;
-        return list.map((entry) => Uint8Array.from(entry));
+        // Visit every offset now. The transaction owns the packed buffer until
+        // ownAnswers selects the entries the caller is allowed to see.
+        return Array.from(list);
     } catch {
         return undefined;
     }
@@ -83,11 +80,13 @@ export const answersOfPushReply = (body: unknown, pushed: number): Uint8Array[] 
  */
 export const ownAnswers = (answers: unknown, own: unknown, handed: number, pushed: number): Uint8Array[] | undefined => {
     if (!Array.isArray(own) || !Array.isArray(answers)) return undefined;
-    if (answers.length !== pushed || !answers.every((entry) => entry instanceof Uint8Array)) return undefined;
+    if (answers.length !== pushed || !Number.isSafeInteger(handed) || handed < 0 || handed > pushed) return undefined;
+    for (const entry of answers) if (!(entry instanceof Uint8Array)) return undefined;
     const named = new Set<number>();
     for (const place of own) {
         if (!Number.isSafeInteger(place) || place < 0 || place >= handed || named.has(place)) return undefined;
         named.add(place);
     }
-    return (own as number[]).map((place) => answers[place] as Uint8Array);
+    // A slice backed by the entire list would expose other actions via .buffer.
+    return (own as number[]).map((place) => new Uint8Array(answers[place] as Uint8Array));
 };
