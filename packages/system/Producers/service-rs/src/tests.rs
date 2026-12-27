@@ -4331,3 +4331,49 @@ fn the_account_to_freeze_is_not_told_before_the_vote_carries(
     assert_ne!(auth_service_of(&chain, X), AUTH_NONE);
     Ok(())
 }
+
+/// S40. A FREEZE THAT FREEZES NOTHING IS NOT RECORDED AS MADE (the
+/// second reading, B1). The accounts service freezes an account once:
+/// asked to freeze one it has a record of, it changes nothing. So the
+/// service holds what it asked for to what is true afterwards: a
+/// `Freeze` whose account somebody can still act as is refused, with
+/// the vote that would have carried it, and no result says it was made.
+///
+/// How the two records and the account come apart here: X has a
+/// sub-account, which a decision freezes; X, which runs any action as
+/// its sub-account unasked, gives it an auth service again. A second
+/// `Freeze` of the sub-account is then asked of an accounts service
+/// that already has its record.
+///
+/// Fault it catches: the freeze not looked at after it was asked for
+/// (the second decision ends as made, the producers read that the
+/// account is frozen, and it acts as before).
+#[psibase::test_case(packages("Producers"))]
+fn a_freeze_that_freezes_nothing_is_not_made(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    let sub = account!("xavier+1");
+    let was = auth_service_of(&chain, X);
+    accounts::Wrapper::push_from(&chain, X)
+        .newAccount(sub, was, NewAccountMode::RequireNew)
+        .get()?;
+    chain.start_block();
+
+    decide(&chain, Change::Freeze(sub))?;
+    assert_eq!(auth_service_of(&chain, sub), AUTH_NONE);
+    assert_eq!(frozen(&chain, sub), Some(was));
+
+    // X gives its sub-account an auth service again.
+    transact::Wrapper::push_from(&chain, X)
+        .runAs(accounts::Wrapper::pack_from(sub).setAuthServ(was), vec![])
+        .get()?;
+    chain.start_block();
+    assert_eq!(auth_service_of(&chain, sub), was);
+    assert_eq!(frozen(&chain, sub), Some(was));
+
+    // The second freeze: asked for, it changes nothing, and is refused.
+    let second = Change::Freeze(sub);
+    propose(&chain, A, second).match_error("xavier+1 was not frozen: somebody still acts as it")?;
+    assert_eq!(auth_service_of(&chain, sub), was);
+    Ok(())
+}
