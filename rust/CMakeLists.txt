@@ -168,10 +168,11 @@ add_test(
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
 # No service takes a request's session as it comes: every read of one
-# (RTransact getSession, getUser, lookupSession) in a service's source is
-# passed through sessionUser or asks sessionSpeaks (or their two twins for a
-# host of the node's own services), is of a token alone, or is a place the
-# script names with its reason (gofractally/psibase#3386). Reads the tracked
+# (RTransact getSession, getUser, lookupSession, getBoundSession) in a
+# service's source is passed through sessionUser or asks sessionSpeaks (or
+# their two twins for a host of the node's own services), is of a token
+# alone, or is a place the script names with its reason
+# (gofractally/psibase#3386). Reads the tracked
 # files, so it needs no build, and it needs git: where the sources are no git
 # checkout it FAILS and says so (nothing is checked there, and a check that
 # was skipped reads as one that passed). -unit is the rules' own cases, and
@@ -1292,9 +1293,68 @@ foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
         COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 600 TestUiEvents.${case}
     )
 endforeach()
+# KNOWN TO FAIL, gofractally/psibase#2423: the Rust node gives a first
+# subscriber the block whole and no EventsReset (above). Take this mark out
+# in the commit that lands it: the case then passes and the mark makes it
+# fail.
 set_tests_properties(rust-node-ui-events-test_first_subscriber_reads_again_once PROPERTIES WILL_FAIL TRUE)
+# A socket's sign-in ends when its token ends (gofractally/psibase#3381):
+# the cases of that file that end a token while its socket is open (given
+# up from elsewhere, the account's key replaced, expired, a renewed token),
+# and the three that hold what a socket whose token has ended is told at
+# its next message. An entry of their own: seven more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-sign-in-ends
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1100
+            TestUiEvents.test_log_out_elsewhere_closes_the_tokens_sockets_and_no_event_follows
+            TestUiEvents.test_replaced_key_closes_the_accounts_sockets_and_no_event_follows
+            TestUiEvents.test_a_close_speaks_of_the_token_the_socket_was_last_given
+            TestUiEvents.test_expired_token_ends_its_socket_at_the_next_delivery
+            TestUiEvents.test_query_on_a_socket_whose_token_has_ended_closes_it
+            TestUiEvents.test_subscribe_on_a_socket_whose_token_has_ended_closes_it
+            TestUiEvents.test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts
+)
+# A filter lives only as long as the socket is the account that made it
+# (gofractally/psibase#3381): what a socket keeps where a message makes it
+# somebody else. The token alone, the token with something, the two forms
+# of one message by which a socket stayed for ever, and the guest's on a
+# node that answers only the identified. Five more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-filters-of-an-account
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 900
+            TestUiEvents.test_token_alone_that_changes_who_the_socket_is_drops_its_filters
+            TestUiEvents.test_token_of_another_account_drops_the_filters_of_the_last_whatever_comes_with_it
+            TestUiEvents.test_a_socket_made_nobody_keeps_no_filter_of_the_account_it_was
+            TestUiEvents.test_a_socket_made_another_account_keeps_no_filter_of_the_account_it_was
+            TestUiEvents.test_a_guest_made_nobody_keeps_no_filter_on_a_node_that_answers_the_identified
+)
+# A socket is held to the rule between two apps' hosts as the page's own
+# request is (gofractally/psibase#3424). A query from a page of one app's
+# host to another app's service is refused, 403, with a token and with
+# none; answered from the service's own page, from the supervisor's, and
+# from a client that names no page. A subscribe from such a page closes the
+# socket, with a token and with none, and a message that is refused is
+# refused whole and leaves no filter, also where it names a service the
+# page may ask beside the one it may not. And the handshake reads the
+# host out of an Origin as the rule does: a text that is another site to
+# the rule opens no socket. Eight more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-between-hosts
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1200
+            TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_answered_403
+            TestUiEvents.test_query_from_the_services_page_or_the_supervisors_is_the_account
+            TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_refused_with_no_token_too
+            TestUiEvents.test_subscribe_from_one_apps_page_to_another_apps_service_closes_the_socket
+            TestUiEvents.test_subscribe_from_one_apps_page_with_no_token_closes_the_socket_too
+            TestUiEvents.test_a_message_refused_between_hosts_is_refused_whole_and_leaves_no_filter
+            TestUiEvents.test_a_message_that_names_an_allowed_service_and_a_refused_one_is_refused_whole
+            TestUiEvents.test_origin_is_one_host_to_the_handshake_and_to_the_rule_between_hosts
+)
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once
+    rust-node-ui-events-sign-in-ends
+    rust-node-ui-events-filters-of-an-account
+    rust-node-ui-events-between-hosts
     PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE

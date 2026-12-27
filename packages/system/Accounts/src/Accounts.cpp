@@ -193,6 +193,18 @@ namespace SystemService
       return true;
    }
 
+   namespace
+   {
+      // Says that the account's `authSequence` moved (AuthSeqMoved): at
+      // every write that moves it, and nowhere else.
+      void authSeqMoved(AccountNumber account)
+      {
+         std::vector<AccountNumber> told{account};
+         auto                       data = psio::to_pssz(AuthSeqMoved{.account = account});
+         emitUiEvent(AuthSeqMoved::eventBit, told, data);
+      }
+   }  // namespace
+
    void Accounts::assignAuth(AccountNumber name, AccountNumber authService)
    {
       auto accountTable = open<AccountTable>();
@@ -204,6 +216,7 @@ namespace SystemService
       account->authService = authService;
       ++account->authSequence;
       accountTable.put(*account);
+      authSeqMoved(name);
    }
 
    void Accounts::setAuthServ(psibase::AccountNumber authService)
@@ -248,6 +261,7 @@ namespace SystemService
       {
          ++accountRow->authSequence;
          accountTable.put(*accountRow);
+         authSeqMoved(name);
       }
    }
 

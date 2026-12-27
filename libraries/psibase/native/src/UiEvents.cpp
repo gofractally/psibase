@@ -1774,11 +1774,21 @@ namespace psibase
    }
 
    void UiEventHub::subscribeNow(const std::shared_ptr<UiEventSink>& sink,
-                                 const UiSubscription&               subscription)
+                                 const UiSubscription&               given)
    {
       // A sink that was refused only answers queries until it closes
       if (sink->uiAnswerOnly())
          return;
+      // THE END FILTER IS NOT A FILTER (gofractally/psibase#3381; UiEvent.hpp,
+      // eventSpareBit): a mask with the spare bit and no kind says when the
+      // socket's sign-in ends. This hub does not hold a socket to it yet
+      // (doc/consensus/cpp-follows.md) and takes it out here: left in, it
+      // would be a subscription of its own under the number that is the
+      // token's expiry, which matches no event and yet can be told a gap.
+      UiSubscription subscription = given;
+      std::erase_if(
+          subscription.filters, [](const UiEventFilter& filter)
+          { return (filter.mask & eventSpareBit) != 0 && (filter.mask & eventRealKindBits) == 0; });
       // The node takes so many subscribers and no more
       const auto most = maxSubscribers ? maxSubscribers
                                        : eventLimits().maxSubscribers.load(std::memory_order_relaxed);
