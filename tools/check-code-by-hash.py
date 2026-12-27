@@ -343,7 +343,6 @@ LISTED = together(
         libraries/psibase/tester/src/tester.cpp
         packages/local/XAdmin/src/Handover.cpp
         packages/local/XAdmin/ui/e2e/production-walk.mjs
-        packages/local/XAdmin/ui/src/lib/producer-send.ts
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
         packages/local/XAdmin/ui/wasm/src/lib.rs
@@ -404,8 +403,6 @@ LISTED = together(
         packages/system/VerifyP384/service/src/tests.rs
         packages/system/VirtualServer/service/src/lib.rs
         packages/user/Bridge/live/two-chains.sh
-        packages/user/CommonApi/common/packages/common-lib/src/checkers.ts
-        packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts
         packages/user/CommonApi/test/CommonApi-test.cpp
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
@@ -499,8 +496,6 @@ LISTED = together(
         packages/system/Transact/plugin/transact/wit/world.wit
         packages/system/Transact/test/VerifyFlagsService.cpp
         packages/system/VirtualServer/service/src/tests/chain.rs
-        packages/user/CommonApi/common/packages/common-lib/src/index.ts
-        packages/user/CommonApi/common/packages/common-lib/src/verifier.ts
         packages/user/Relay/carrier/src/main.rs
         packages/user/Relay/core/src/lib.rs
         packages/user/Relay/testing/src/lib.rs

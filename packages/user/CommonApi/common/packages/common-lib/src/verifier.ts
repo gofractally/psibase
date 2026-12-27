@@ -9,10 +9,10 @@
 //
 // WHAT AN ANSWER OF THIS FILE IS, AND IS NOT (gofractally/psibase#3275). It
 // is the NAME of an account. A claim does not carry it: a claim carries the
-// 8 bytes of the id of the code that checks the key. For a new key that is
-// the id in the `/common/checkers` entry of the type's DEFAULT account here
-// (checkers.ts `checkerOf`), read when the claim is signed; for a key an
-// auth service has stored it is the id stored with the key. The name is
+// 32 bytes of the hash of the code that checks the key. For a new key that
+// is the hash in the `/common/checkers` entry of the type's DEFAULT account
+// here (checkers.ts `checkerOf`), read when the claim is signed; for a key an
+// auth service has stored it is the hash stored with the key. The name is
 // what an entry is looked up by and what a person is shown, never more.
 
 export type VerifiedKeyType = "secp256k1" | "secp256r1" | "secp384r1";
@@ -101,7 +101,7 @@ export function checkerAccounts(): readonly string[] {
 }
 
 /** The default verifier for the key whose DER SubjectPublicKeyInfo is
- * `spki`: the account whose `/common/checkers` entry gives the id a new
+ * `spki`: the account whose `/common/checkers` entry gives the hash a new
  * claim for this key carries. Undefined if no verifier accepts the key. */
 export function verifierFor(spki: Uint8Array): string | undefined {
     const type = verifiedKeyType(spki);
