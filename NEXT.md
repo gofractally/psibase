@@ -300,9 +300,12 @@ service library does use the two for a service's own tables since 27 December, i
 `startingHandle` in `libraries/psibase/common/include/psibase/Table.hpp`, used in
 `libraries/psibase/service/src/Table.cpp`. It was written by reading and has been compiled
 nowhere yet; the stored C++ half of the conformance pair, `sdkconform-cpp.wasm`, is still of
-the library as it was until a build makes it again.) Meanwhile that program gives a service's
-first handle the
-number 0, answers a service's 63rd and 64th own handle where the Rust node program refuses
+the library as it was until a build makes it again. Its open has chain tests, the twins of
+the Rust library's: four cases named "starting handles: ..." in
+`packages/psibase_tests/test/test_modes.cpp` and one in `test.cpp`, on the services
+`TestModes` and `TestServiceEntry`; written by reading too, first compiled and run by the
+next Linux build.) Meanwhile that program gives a service's first handle the number 0,
+answers a service's 63rd and 64th own handle where the Rust node program refuses
 them, does not refuse `kvClose` of 0 or 1 in the rule's words, and cannot follow a chain
 whose services use handle 0 or 1; on an index thread it still answers `db::open` of a
 service's own rows, which the Rust node program refuses like every call there. Tests that
