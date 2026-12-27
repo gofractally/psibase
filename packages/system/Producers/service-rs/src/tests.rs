@@ -310,8 +310,10 @@ fn set_of(bft: bool, producers: &[AccountNumber]) -> Change {
 
 /// Makes the chain's producers `prod` and `others`, in that order, under
 /// BFT or else CFT: the others register, the one producer decides the
-/// set, and blocks are finished until it is in force.
+/// set, and blocks are finished until it is in force. The chain's first
+/// block leaves its own set waiting, so that is let take over first.
 fn network(chain: &Chain, others: &[AccountNumber], bft: bool) -> Result<(), psibase::Error> {
+    settle(chain);
     let mut all = vec![A];
     for account in others {
         candidate(chain, *account)?;
@@ -508,6 +510,8 @@ fn only_a_producer_opens_or_votes(chain: psibase::Chain) -> Result<(), psibase::
 /// reach (n/2 + 2), or a proposal that does not count its own yes.
 #[psibase::test_case(packages("Producers"))]
 fn one_producer_decides_at_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // The first block's own set takes over before anything is decided.
+    settle(&chain);
     candidate(&chain, B)?;
     candidate(&chain, C)?;
     said(&chain);
@@ -1017,6 +1021,7 @@ fn leaving_voids_the_open_admission(chain: psibase::Chain) -> Result<(), psibase
 fn the_old_doors_are_gone(chain: psibase::Chain) -> Result<(), psibase::Error> {
     const GONE: &str = "unknown service action";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
+    settle(&chain);
     candidate(&chain, B)?;
     let seat = |name| Producer {
         name,
@@ -1072,6 +1077,7 @@ fn the_old_doors_are_gone(chain: psibase::Chain) -> Result<(), psibase::Error> {
 fn a_block_key_does_not_vote(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let account_key = key(1);
     let block_key = key(2);
+    settle(&chain);
     chain.new_account(B)?;
     // A producer's claim names its checker by account.
     let claim = Claim {
@@ -1328,7 +1334,9 @@ fn maximum_producers_is_bounded(chain: psibase::Chain) -> Result<(), psibase::Er
 /// S20. THE CHAIN'S FIRST BLOCK STILL SETS THE PRODUCERS. A tester chain
 /// is booted by `create_boot_transactions`, whose first block ends with
 /// `setProducers` sent by the service's own account: the producer it
-/// names is in force, under CFT, and nothing is pending.
+/// names is in force, under CFT. The set that action made is still
+/// waiting when a test begins; a few blocks on it has taken over, the
+/// same one producer is in force and nothing is pending.
 ///
 /// Fault it catches: `setProducers` refused always (no chain can be
 /// started).
@@ -1337,7 +1345,12 @@ fn the_first_block_still_sets_the_producers(chain: psibase::Chain) -> Result<(),
     let consensus = status(&chain).consensus;
     assert_eq!(names(&consensus.current), vec![A]);
     assert!(!is_bft(&consensus.current));
-    assert!(consensus.next.is_none());
+
+    settle(&chain);
+    assert_eq!(pending(&chain), None);
+    let consensus = status(&chain).consensus;
+    assert_eq!(names(&consensus.current), vec![A]);
+    assert!(!is_bft(&consensus.current));
     Ok(())
 }
 
