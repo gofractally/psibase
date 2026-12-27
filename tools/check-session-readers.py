@@ -367,6 +367,9 @@ def cases_on_lines():
          'auto found = to<RTransact>().lookupSession(std::move(credentials));\n'
          'user       = found.session.user;\n'
          'tokenPassedOver = found.bearerPassedOver || found.cookiePassedOver;', [None]),
+        ('the session of a bound token, as it comes (the fourth name)', ANYWHERE,
+         'auto bound = to<RTransact>().getBoundSession(request);\n'
+         'row->user  = bound.session.user.value_or(AccountNumber{});', [None]),
         ('held, but too far below to be about this read', ANYWHERE,
          'auto session = to<RTransact>().getSession(request);\n' + '\n' * HELD_LINES +
          'auto user = http_detail::sessionUser(session.user, session.bearer, request);', [None]),
@@ -469,6 +472,13 @@ def cases_on_lines():
          '    .target  = "/",\n'
          '    .headers = {{"authorization", "Bearer " + *request.token}},\n'
          '});', ['token']),
+        ('a token out of a message, with what an event socket keeps of it', ANYWHERE,
+         'return to<RTransact>().getBoundSession(HttpRequest{\n'
+         '    .host    = host,\n'
+         '    .method  = "GET",\n'
+         '    .target  = "/",\n'
+         '    .headers = {{"authorization", "Bearer " + token}},\n'
+         '});', ['token']),
         ('a token out of a form', ANYWHERE,
          'auto named = to<SystemService::RTransact>().getUser(\n'
          '    HttpRequest{.host    = request.host,\n'
@@ -489,6 +499,7 @@ def cases_on_lines():
          'bool getUserConf(psibase::AccountNumber account, uint8_t index);\n'
          'method(getUser, request),\n'
          'method(lookupSession, request),\n'
+         'method(getBoundSession, request),\n'
          'auto row = forgetSession(socket);', []),
     ]
     # The transaction service's own, and each named place by its own words
@@ -512,7 +523,9 @@ RULES_TAKEN_OUT = [
     ('a name that only ends in one of the reads\' names is no read', 'READ',
      re.compile(r'(?:%s)\s*\(|"(?:%s)"' % (NAMES, NAMES))),
     ('a read by the name lookupSession is a read', 'READ',
-     re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (('getSession|getUser',) * 2))),
+     re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (('getSession|getUser|getBoundSession',) * 2))),
+    ('a read by the name getBoundSession is a read', 'READ',
+     re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (('getSession|getUser|lookupSession',) * 2))),
     ('a read that is held passes', 'HELD', ()),
     ('held means within a few lines of the read', 'HELD_LINES', 1000),
     ('a read of a token alone passes', 'BEARER', re.compile(r'(?!)')),
@@ -604,6 +617,14 @@ def wrong_on_trees(scratch):
               'user       = found.session.user;\n'})))
     if status != 1 or ('%s:1: ' % path) not in said:
         wrong.append('a looked-up session taken as it comes in %s: exit %d, said: %s'
+                     % (path, status, said.strip()))
+    # ... and so is one whose only read is by the fourth, `getBoundSession`
+    path = 'packages/local/XBound/src/XBound.cpp'
+    status, said = checked(tree('raw-bound', dict(good, **{
+        path: 'auto bound = to<RTransact>().getBoundSession(request);\n'
+              'row->user  = bound.session.user.value_or(AccountNumber{});\n'})))
+    if status != 1 or ('%s:1: ' % path) not in said:
+        wrong.append('the session of a bound token taken as it comes in %s: exit %d, said: %s'
                      % (path, status, said.strip()))
     # An entry of the lists that no read matches: told, and exit 1
     for path in list(OWN)[:1] + [NAMED[0][0]]:

@@ -168,10 +168,11 @@ add_test(
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
 # No service takes a request's session as it comes: every read of one
-# (RTransact getSession, getUser, lookupSession) in a service's source is
-# passed through sessionUser or asks sessionSpeaks (or their two twins for a
-# host of the node's own services), is of a token alone, or is a place the
-# script names with its reason (gofractally/psibase#3386). Reads the tracked
+# (RTransact getSession, getUser, lookupSession, getBoundSession) in a
+# service's source is passed through sessionUser or asks sessionSpeaks (or
+# their two twins for a host of the node's own services), is of a token
+# alone, or is a place the script names with its reason
+# (gofractally/psibase#3386). Reads the tracked
 # files, so it needs no build, and it needs git: where the sources are no git
 # checkout it FAILS and says so (nothing is checked there, and a check that
 # was skipped reads as one that passed). -unit is the rules' own cases, and
