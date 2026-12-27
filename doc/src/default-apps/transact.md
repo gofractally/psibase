@@ -234,10 +234,12 @@ account's token. The holder is told in one of three ways, with the same word, `i
   the chain any more, and nothing says that the token has ended: the client connects again, and
   its token is looked at against the chain as it now is.
 - The token a socket keeps is looked at again each time the socket sends a message that brings
-  no token of its own and asks a subscription or a query. One that is no longer a session closes
-  the socket with a close code of its own, `4401`, and the reason `invalid_token`; nothing of
-  the message is applied, and the query is not answered as nobody first. The client signs in
-  again and opens a new socket. A message that only unsubscribes is applied without a look.
+  no token of its own and asks a subscription or a query, unless the message is refused for what
+  its page may ask (below): that refusal comes first, and looks at no token. A token that is no
+  longer a session closes the socket with a close code of its own, `4401`, and the reason
+  `invalid_token`; nothing of the message is applied, and the query is not answered as nobody
+  first. The client signs in again and opens a new socket. A message that only unsubscribes is
+  applied without a look.
 - A message that brings a `token` whose value is no session is refused whole. Nothing of it is
   applied: the socket keeps whom it was signed in as and what it was subscribed to, and no
   subscription is made. Where the message asks a query, the query is answered in the ordinary
@@ -247,6 +249,28 @@ account's token. The holder is told in one of three ways, with the same word, `i
 The second is for a page whose apps share one socket: each app's own token comes with that
 app's query, and one app's ended token is not to close the feed of the others. That app signs
 in again and asks again on the same socket.
+
+**What a page may ask on that socket** is no matter of the token, and is decided before any
+token is looked at (https://github.com/gofractally/psibase/issues/3424). What a message asks of
+a service, by a query or by a subscribe, is asked by the page that opened the socket, which the
+node knows by the `Origin` of the opening request. It is held to the rule that page's own
+request to the service's host is held to: a page of one app's host may not ask another app's
+service. A message that names such a service is refused whole, and nothing of it is applied:
+
+- where it carries a query, the query is answered in the ordinary answer frame, under its own
+  number, with status `403` and the words of that rule as the body, and the socket stays open;
+- where it carries none, the socket is closed with a close code of its own, `4403`, and those
+  words as the reason.
+
+Signing in again changes nothing, and `4403` is not to be tried again: a client that takes it
+for a lost connection and comes back with the same subscriptions is closed again. The words
+name `/proxy/<service>/` on the page's own host. That is the road for a page's requests; no
+events come that way. An app's own page that opens a socket hears its own service and no other
+app's, and the chain's block events are among what it does not hear. What an app is shown of
+other services' events is decided by the supervisor, whose pages own the signed-in socket.
+Refused nothing are the supervisor's pages and those of the node's own services, a service's
+own page where it asks its own service, every page where it asks the supervisor's service, and
+a client that names no page.
 
 **Who is shown a token.** No app's service: the HTTP server service takes the authentication
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)

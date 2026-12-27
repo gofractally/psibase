@@ -175,15 +175,16 @@ namespace SystemService
       /// OF `target` (gofractally/psibase#3424), and with what: the
       /// answer a request of that page to the service's host gets (403,
       /// http_detail::betweenHostsRefusal), or nothing where the rule
-      /// lets it through. Nothing is served and nobody is looked up.
+      /// lets it through. Nothing is served; the target's account is
+      /// read for its name where the name is long.
       ///
       /// For x-events, by way of x-http, as `query` is. A message on the
       /// events socket that asks for a service's EVENTS (a `subscribe`)
       /// is asked by the page that opened the socket, as its query is,
       /// and is held to the same rule by the same one place
-      /// (http_detail::betweenHosts); x-events asks this of every service
-      /// a message names before it applies anything of the message, and
-      /// reads no rule itself.
+      /// (http_detail::betweenHosts); x-events asks this of the services
+      /// a message names, up to the first that is refused, before it
+      /// applies anything of the message, and reads no rule itself.
       ///
       /// `req` says where the request comes from, as a browser does: its
       /// `Origin` is the page that opened the socket. Its `host` is any

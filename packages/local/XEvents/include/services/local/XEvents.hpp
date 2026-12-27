@@ -381,10 +381,14 @@ namespace LocalService
    /// query starts, ask for the service's events as the socket's account:
    /// that service's data for the account, which a page of another app's
    /// host is not to have for a token. This service keeps the Origin of
-   /// the request that opened the socket, and of every service a message
-   /// names in its `query` or in its `subscribe` it asks the chain's HTTP
-   /// service, which holds the rule (HttpServer::hostsRefusal, by way of
-   /// x-http). It reads no rule itself.
+   /// the request that opened the socket, and of the services a message
+   /// names in its `query` or in its `subscribe`, one after another up to
+   /// the first that is refused, it asks the chain's HTTP service, which
+   /// holds the rule (HttpServer::hostsRefusal, by way of x-http). It
+   /// reads no rule itself. Which host an Origin names is read at the
+   /// handshake as the rule reads it (http_detail::originOfNetwork): a
+   /// text that names no host of the network opens no socket, so the
+   /// page a socket is kept as is one the rule holds.
    ///
    /// A MESSAGE THAT NAMES A SERVICE THE RULE REFUSES THE PAGE IS REFUSED
    /// WHOLE, in the shape of 4 above (`tokenNotTakenCode`), so that the
@@ -412,6 +416,31 @@ namespace LocalService
    /// rule. (The chain's HTTP service asks the same rule of the request
    /// a query is answered from, HttpServer::query: a road that answers a
    /// request holds the rule itself, whoever calls it.)
+   ///
+   /// WHAT FOLLOWS FROM THE RULE, said here and nowhere else:
+   /// - AN APP'S OWN PAGE THAT OPENS ITS OWN SOCKET HEARS ITS OWN SERVICE
+   ///   AND NO OTHER APP'S, with a token and as nobody alike (the
+   ///   supervisor's service is every page's to ask). That takes in the
+   ///   chain's block events, which are the transaction service's: the
+   ///   supervisor's page may ask for them, an app's page may not. A
+   ///   message that names the page's own service and another app's is
+   ///   refused whole: what it asks of its own service is not applied
+   ///   either.
+   /// - THE ASKS ARE MADE BEFORE THE TOKEN AND BEFORE THE GATED MODE
+   ///   (`identityRequired`): one for each distinct service a message
+   ///   names, at most `maxUiEventFilters` (64) a message, each a call to
+   ///   x-http and from there to the chain's HTTP service. They are
+   ///   charged to nobody, also on a node that answers only whom it can
+   ///   bill, and no answer is kept: a socket that a page opened pays one
+   ///   ask a service with every message that carries a query or a
+   ///   subscribe. A refused message whose token has also ended is told
+   ///   of the rule (403, or `betweenHostsCode`), not of the token.
+   /// - A CLIENT THAT DOES NOT KNOW `betweenHostsCode` READS IT AS A LOST
+   ///   CONNECTION: it comes back with the same subscriptions and is
+   ///   closed again. The code is not to be tried again, since nothing a
+   ///   client says changes the answer. No socket in this tree can meet
+   ///   it: every one that names a page is opened at the supervisor's
+   ///   origin.
    ///
    /// On a node that keeps no events (psinode --ui-events off) the socket
    /// is closed when it asks for a subscription.

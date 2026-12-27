@@ -1102,10 +1102,14 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   subscription"). The service does not evaluate anything per block per
   socket: the page applies the events to what it holds.
 * **What a page may ask** (gofractally/psibase#3424). `x-events` keeps the
-  `Origin` of the request that opened the socket. Of every service a
-  message names in its `query` or its `subscribe` it asks the chain's HTTP
-  service whether the rule between two apps' hosts refuses that page
-  (`hostsRefusal`, by way of `x-http`; `x-events` reads no rule). A
+  `Origin` of the request that opened the socket (which host it names is
+  read at the handshake as the rule reads it: a text that names no host
+  of the network opens no socket). Of the services a message names in its
+  `query` or its `subscribe`, up to the first that is refused, it asks the
+  chain's HTTP service whether the rule between two apps' hosts refuses
+  that page (`hostsRefusal`, by way of `x-http`; `x-events` reads no
+  rule): at most 64 asks a message, before the token and before the gated
+  mode, charged to nobody. A
   message that names a refused one is refused whole, before its token is
   looked at: with a query, the query is answered 403 in the rule's words
   and the socket stays open; with none, the socket is closed, `4403` and
