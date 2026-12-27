@@ -32,6 +32,15 @@
 // that stands under the request's line. ONCE for a request, OWN_ASKS_A_TAKE times in a take, and never again
 // whatever it gave. The request's own timer starts it, and nothing waits for it: no step is a moment longer.
 //
+// THE FRAME'S OWN FETCH. The walk's own request goes from the walk's process, on a connection of its own: it says
+// whether the node answers, and nothing of the way the page itself has to the host. So a step that ends with a request
+// of kind script unanswered can have THE FRAME THAT ASKED FOR IT fetch the same address itself (`askedAgain`, with
+// what signin-lib.mjs gives it to ask with). Answered there while the script's own request still stands: it is that
+// one request that is held, and the frame's way to the host is open. With it: how many workers the browser library
+// lists for the frame's page, and how many of them at that script's address. Of AGAIN_AT_MOST requests at most, the
+// oldest first, and how many more there are is said; what is thrown on the way is said in the request's line and goes
+// no further. Of the address such a line shows nothing after a "?".
+//
 // NOTHING PRIVATE IS KEPT TO BE PRINTED. Of an address: its first 140 characters, as before (the whole address is
 // held only to match the browser's two accounts of one request). No header but a response's Content-Length, as a
 // number. No body.
@@ -58,6 +67,8 @@ export const LISTED_AT_MOST = 12;
 export const FAILED_LISTED = 6;
 /** Of a window's workers' own scripts whose end is not told, the last so many are listed. */
 export const WORKERS_LISTED = 3;
+/** Of a window's unanswered requests of kind script, so many at most have the frame that asked for them fetch them itself. */
+export const AGAIN_AT_MOST = 3;
 /** How much of an address is printed. */
 const SHOWN = 140;
 
@@ -71,6 +82,8 @@ const ASKER = {
 const unrefd = (fn, ms) => void setTimeout(fn, ms).unref?.();
 /** An address without its fragment: what both accounts of a request have. */
 const whole = (address) => String(address).split("#")[0];
+/** An address as the line of a frame's own fetch shows it: nothing after a "?". */
+const bare = (address) => whole(address).split("?")[0].slice(0, SHOWN);
 // (Lists by a key, the oldest first: those of one account of a request that the other has not been matched to.)
 const put = (lists, key, one) => void (lists.get(key) ?? lists.set(key, []).get(key)).push(one);
 const drop = (lists, key, one) => {
@@ -167,6 +180,23 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
         return said.join("; ");
     };
 
+    /**
+     * What the frame's own fetch for `entry` came to, in words. `got`, as signin-lib.mjs gives it: `{ gone }` where the
+     * frame that asked is no longer attached; else `{ status, ms }`, `{ none, ms }` (no answer within its limit) or
+     * `{ error, ms }`, each with `workers`, the addresses of the workers the browser library lists for the frame's page.
+     */
+    const againSaid = (entry, got) => {
+        if (got?.gone) return "the frame that asked is gone, and nothing was asked of it";
+        let fetched;
+        if (typeof got?.status === "number") fetched = `was answered with status ${got.status} after ${got.ms} ms`;
+        else if (got?.none) fetched = `was NOT ANSWERED in ${got.ms} ms`;
+        else if (got?.error !== undefined) fetched = `FAILED after ${got.ms} ms: ${String(got.error).slice(0, 80)}`;
+        else throw new Error("it gave nothing that can be read");
+        const workers = Array.isArray(got.workers) ? got.workers.map(whole) : undefined;
+        const lists = !workers ? "which workers the browser library lists for that page was not said" : `the browser library lists ${workers.length} worker(s) of that page${workers.length ? `, ${workers.filter((url) => url === entry.url).length} of them at that script's address` : ""}`;
+        return `the frame that asked, fetching it itself past the browser's cache, ${fetched}; ${lists}`;
+    };
+
     /** One window's record. `name`: what the window is called in a line ("A's window"). */
     const window = (name) => {
         const w = { name, open: new Map(), count: { asked: 0, whole: 0, failed: 0 }, failedBy: new Map(), failedLast: [], protocols: new Map(), connections: new Set(), workers: new Set() };
@@ -185,6 +215,8 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
             net.entry = entry;
             if (net.head) statused(entry, net.head.status, net.headAt);
         };
+        /** The unanswered requests a list has: those unanswered for longer than LISTED_OLDER_MS, in the order they were asked, and no worker's own script. */
+        const listed = (at) => [...w.open.values()].filter((entry) => !ownScript(w, entry) && at - entry.at > LISTED_OLDER_MS);
         /** The request is no longer unanswered. Gives its entry, where it was. */
         const closed = (key) => {
             const entry = w.open.get(key);
@@ -271,7 +303,28 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
             },
             /** The requests unanswered for longer than LISTED_OLDER_MS, the oldest first (`open` keeps them in the order they were asked): for how long, which, what is known of each, and the walk's own request where one was due. No worker's own script is among them. */
             held(at = now()) {
-                return [...w.open.values()].filter((entry) => !ownScript(w, entry) && at - entry.at > LISTED_OLDER_MS).map((entry) => ({ ms: at - entry.at, what: entry.what, state: stateOf(entry), own: ownSaid(entry, at) }));
+                return listed(at).map((entry) => ({ ms: at - entry.at, what: entry.what, state: stateOf(entry), own: ownSaid(entry, at) }));
+            },
+            /**
+             * THE FRAME'S OWN FETCH (the head of this file), for those of `held`'s requests that are of kind script,
+             * the oldest first and AGAIN_AT_MOST at most: `again(key, url)` is asked for each in turn (the key the
+             * request was asked under, and its whole address, query and all), and one line says what it gave; a last
+             * line says how many more there are. NOTHING THROWN GETS OUT of a request's asking: it is said in its line.
+             */
+            async askedAgain(again, at = now()) {
+                const scripts = listed(at).filter((entry) => entry.kind === "script");
+                const out = [];
+                for (const entry of scripts.slice(0, AGAIN_AT_MOST)) {
+                    let said;
+                    try {
+                        said = againSaid(entry, await again(entry.key, entry.url));
+                    } catch (e) {
+                        said = `could not ask: ${String(e?.message ?? e).slice(0, 120)}`;
+                    }
+                    out.push(`GET script ${bare(entry.url)}, unanswered for ${at - entry.at} ms: ${said}`);
+                }
+                if (scripts.length > AGAIN_AT_MOST) out.push(`and ${scripts.length - AGAIN_AT_MOST} more unanswered of kind script, each asked later than those: not asked`);
+                return out;
             },
             /** The workers' own scripts whose end the walk was not told, in the order they were asked: for how long, which, and the status line of each. */
             scripts(at = now()) {

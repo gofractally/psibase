@@ -439,6 +439,10 @@ describe("WHERE THE PAGE DOES NOT ASK BY ITSELF, it says so", () => {
     it("an account of which this browser does not know how it signs in: the passkey, as ever", () => {
         expect(noKeyWords("alice", "unknown")).toEqual({ said: "This device has no key for alice.", press: "Use your passkey" });
     });
+    // (gofractally/psibase#3409: the press opens the form for its key file, main.ts `toKeyFile`, and says so.)
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE: the press names the key file; the sentence above it is the same", () => {
+        expect(noKeyWords("alice", "key-file")).toEqual({ said: "This device has no key for alice.", press: "Use your key file" });
+    });
 });
 
 describe("THE FRAME'S NOTES (vault-locked.ts): taken once, young or at any age", () => {

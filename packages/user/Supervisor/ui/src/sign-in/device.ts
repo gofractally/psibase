@@ -9,13 +9,14 @@ import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { nodeOwn } from "./node-own";
-import { forgetSignedOut } from "../left-list";
-import { type SignsInBy, openedBy, signsInBy } from "../opened-by";
-import { markSigned } from "../signed-mark";
+import { forgetSignedOut, notedSignedOut } from "../left-list";
+import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
+import { markSigned, seesOwnPage } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { adopting, loggingIn } from "./adopt-tries";
+import { adopting, bringing, loggingIn } from "./adopt-tries";
+import { DEVICE_KEY, markedSignedOut } from "./device-mark";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { type RemoveDoors } from "./remove-here";
 import {
@@ -32,6 +33,8 @@ import {
     accountKeys,
     adoptInVault,
     chooseOtherWay,
+    dropBroughtInVault,
+    keepBroughtInVault,
     leaveWayToVault,
     noteFor,
     notesOnChain,
@@ -43,8 +46,8 @@ import {
 } from "./passkey";
 
 // ------------------------------------------------------- this browser
-
-const DEVICE_KEY = "psibase.accounts.v1";
+// (The record's name, and the one reading of the mark "signed out of the dock", are in a module the page's first step
+// can read without this one: device-mark.ts.)
 
 /** `held` is false while this browser knows the account but has no key for it. */
 export interface DeviceEntry extends ListedAccount {
@@ -53,6 +56,7 @@ export interface DeviceEntry extends ListedAccount {
      * The person signed out of the dock as this account (host/sign-out.ts): it stays listed, the vault has forgotten
      * its signing key in this browser, and the way back is its passkey ("Log in as <name>"). Taken away when the
      * account is logged in to again (`markSignedOut`). Not `held === false`: nothing of the account changed anywhere.
+     * WHILE IT IS THERE THE ACCOUNT IS NOT IN (`inHere`), whatever `held` says.
      */
     signedOut?: boolean;
     /**
@@ -127,7 +131,12 @@ export interface DeviceAccounts {
  */
 export const NETWORK_KEY = "psibase.network.v1";
 
-export const loadDevice = (): DeviceAccounts => {
+/**
+ * THE RECORD AS IT IS STORED, FOR WHOEVER WRITES IT: the account in front (`current`) is the one the record stores
+ * where that account is listed, and NOBODY otherwise. Every function here that writes the record back starts from
+ * this one, so that nobody is put in front by a write that was about something else.
+ */
+const storedDevice = (): DeviceAccounts => {
     // (Accounts made on the vault's own page, which came by none of these pages: arrived-list.ts.)
     if (window.top === window) takeUpArrivals();
     try {
@@ -135,28 +144,66 @@ export const loadDevice = (): DeviceAccounts => {
             window.localStorage.getItem(DEVICE_KEY) ?? "{}",
         ) as Partial<DeviceAccounts>;
         const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
-        const current = accounts.some((a) => a.name === parsed.current)
-            ? parsed.current
-            : accounts[0]?.name;
+        const current = accounts.some((a) => a.name === parsed.current) ? parsed.current : undefined;
         return { ...parsed, accounts, current };
     } catch {
         return { accounts: [] };
     }
 };
 
+/**
+ * THE RECORD FOR ITS READERS. Where it stores nobody in front who is listed, `current` is A GUESS here: the first
+ * account, for a page that has to select or name one (the accounts' page, the foot). It says nothing of who is
+ * signed in (`signedInAs` reads what is stored), AND IT IS NEVER WRITTEN BACK: what is read here is not handed to
+ * `saveDevice` (`storedDevice` is). Written back, the guess became the account in front: once the one in front was
+ * removed from this browser, the next write of the record, whatever it was about, put the next account in the list
+ * there, and the wallet, the network's front page and the dock were entered as it with no log-in and no switch.
+ */
+export const loadDevice = (): DeviceAccounts => {
+    const device = storedDevice();
+    return device.current === undefined && device.accounts.length ? { ...device, current: device.accounts[0]?.name } : device;
+};
+
+/**
+ * THE BROWSER'S MARK FOLLOWS THE SIGN-IN PAGES' RECORD, AND NO COPY OF IT (../signed-mark.ts, its header;
+ * gofractally/psibase#3415). `listed`: the record just written lists an account. Only a document that sees the
+ * sign-in pages' own storage says so to the browser (`seesOwnPage`: a page at the top, or a frame that finds their
+ * mark). A frame kept apart has written a copy of its own under the record's name, which says nothing of what the
+ * pages know: after a return it lists no account, and the mark was deleted by it. The one rule for both writers below.
+ */
+const markByRecord = (listed: boolean): void => {
+    if (seesOwnPage()) markSigned(listed);
+};
+
+/** Writes the record. Handed what `storedDevice` answered with the writer's own change, never what `loadDevice` did. */
 const saveDevice = (device: DeviceAccounts) => {
     window.localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
     // What a frame of this origin can see under any app's page (signed-mark.ts).
-    markSigned(device.accounts.length > 0);
+    markByRecord(device.accounts.length > 0);
 };
 
+/**
+ * THE ENTRY OF AN ACCOUNT IS WRITTEN ANEW, from the facts in `entry`. Every road that brings an account's key to this
+ * browser writes through here: a log-in with its passkey or with its secret key typed (`claimByName`), a key file
+ * (account.ts `importAccount`), a recovery and a new account (account.ts `settle`), the passkey's list
+ * (`syncAccounts`), a signing key replaced on the accounts' page (manage.ts `rotateActive`).
+ *
+ * AN ENTRY WRITTEN ANEW HAS NO MARK "signed out of the dock" (`signedOut`); and WRITTEN AS HELD, THE NOTE OF THE
+ * ACCOUNT'S SIGN-OUT IS DROPPED WITH IT (../left-list.ts `forgetSignedOut`; gofractally/psibase#3409). The key was
+ * brought in after the sign-out, whichever road brought it: a sign-in page that was open before the sign-out never
+ * took the note up, and the next page to start would mark the account again, and refuse it at every door (`inHere`)
+ * although its key was just brought in. Written as NOT held, nothing logged the account in, and the note stays.
+ * (Every road that writes an entry as held hands the chain's facts alone: a name and two numbers. One road hands the
+ * entry it found, whole, and writes it as not held: manage.ts `dropHeld`, for an account that was frozen. What that
+ * entry carried, its mark too, stays with it.)
+ */
 export const rememberOnDevice = (
     entry: ListedAccount,
     makeCurrent: boolean,
     held = true,
     source?: "imported",
 ) => {
-    const device = loadDevice();
+    const device = storedDevice();
     // The account's passkey is known from when it was last used here; the
     // facts in `entry` come from the chain and say nothing of it. Nor do
     // they say that a terminal was handed the signing key, which stays
@@ -179,16 +226,20 @@ export const rememberOnDevice = (
                 signsInBy(before) === "key",
             ),
         ),
-        current: makeCurrent ? entry.name : (device.current ?? entry.name),
+        // WHO IS IN FRONT: this account where the caller says so (a log-in). Else whoever the record stores; and
+        // with nobody stored, this account ONLY WHERE THE BROWSER LISTED NONE (the first account brought to it, as
+        // ever). A browser that lists accounts and has nobody in front keeps nobody there through this write.
+        current: makeCurrent ? entry.name : (device.current ?? (device.accounts.length === 0 ? entry.name : undefined)),
         // The name chosen with the passkey is spoken for once it is an
         // account, and the passkey made for it is then that account's.
         pendingName: device.pendingName === entry.name ? undefined : device.pendingName,
         pendingMade: device.pendingName === entry.name ? undefined : device.pendingMade,
     });
+    if (held) forgetSignedOut(entry.name);
 };
 
 export const setCurrent = (name: string | undefined) =>
-    saveDevice({ ...loadDevice(), current: name });
+    saveDevice({ ...storedDevice(), current: name });
 
 /** The record with `name`'s entry marked as signed out, or with the mark taken away; no other entry is touched. */
 export const withSignedOut = (device: DeviceAccounts, name: string, out: boolean): DeviceAccounts => ({
@@ -219,20 +270,51 @@ export const sameAccount = (a: unknown, b: unknown): boolean => {
  */
 export const markSignedOut = (name: string, out: boolean) => {
     if (!out) forgetSignedOut(name);
-    const device = loadDevice();
+    const device = storedDevice();
     const entry = device.accounts.find((a) => sameAccount(a.name, name));
     if (!entry || !!entry.signedOut === out) return;
     saveDevice(withSignedOut(device, entry.name, out));
 };
 
-/** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. */
-export const signedOutHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.signedOut === true);
+/** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. (By the one reading of the mark: device-mark.ts.) */
+export const signedOutHere = (name: string): boolean => markedSignedOut(loadDevice().accounts, name);
 
 /** The accounts this browser's record marks as signed out of the dock. */
 export const signedOutAccounts = (): string[] =>
     loadDevice()
         .accounts.filter((a) => a.signedOut === true)
         .map((a) => a.name);
+
+/**
+ * WHETHER `name` IS IN ON THIS BROWSER: this browser's record has it with a key that is held, AND THE DOCK HAS NOT
+ * SIGNED IT OUT (gofractally/psibase#3409). An account the dock signed out stays listed, and its entry may still say
+ * `held`: the vault was asked to forget its key and the record of that is the mark, nothing else. IT IS IN AGAIN ONLY
+ * BY ITS OWN LOG-IN ON THE SIGN-IN PAGE (its passkey, its secret key typed, or its key file), which writes its entry
+ * anew (`rememberOnDevice`). No other road admits it, and none opens on the vault's word.
+ *
+ * THE ONE RULE OF EVERY DOOR THAT ADMITS AN ACCOUNT BY THE RECORD ALONE: who this browser is signed in as
+ * (`signedInAs`), the switching page (switch.ts), and the accounts' own entering (account.ts `enter`). False for a
+ * name that is not listed.
+ *
+ * AND THE DOCK'S WORD IS READ WHERE THIS RECORD COULD NOT BE WRITTEN: THE NOTE OF THE SIGN-OUT (../left-list.ts
+ * `notedSignedOut`). The frame that signs an account out may keep its record apart from this one; it notes the
+ * account, and a sign-in page marks this record from the note as it starts. Until one starts the record does not know:
+ * the switching page, which takes no note up and enters an app by itself, and a sign-in page that was open before the
+ * sign-out, would admit the account by it. So an account the note names is not in. The note is read and left: taking
+ * it up stays the sign-in page's. The account's own log-in drops it with the mark (`rememberOnDevice`).
+ */
+export const inHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.held !== false && a.signedOut !== true) && !notedSignedOut(name);
+
+/**
+ * THIS BROWSER'S ACCOUNTS AS THE CHOOSER DRAWS THEM (account.ts `showChooser`): each entry as the record has it, AND
+ * AS ONE SIGNED OUT ALSO WHERE THE NOTE OF ITS SIGN-OUT NAMES IT (../left-list.ts `notedSignedOut`), which is the
+ * dock's word where this record could not be written (`inHere`). A row then says what its press does: on a page that
+ * takes no note up (one in the dock's frame; one that was open before the sign-out) the row read "Continue as <name>"
+ * while its press was the account's log-in. BY THE TWO WORDS OF A SIGN-OUT, the record's mark or the note, and not by
+ * whether the account is in: one listed with no key here, of which neither says anything, keeps its own row. Nothing
+ * is written, and the note is left.
+ */
+export const accountsAsDrawn = (): DeviceEntry[] => loadDevice().accounts.map((a) => (a.signedOut !== true && notedSignedOut(a.name) ? { ...a, signedOut: true } : a));
 
 /**
  * Notes which passkey opened `name` here. Nothing if the account is not on this browser.
@@ -242,7 +324,7 @@ export const signedOutAccounts = (): string[] =>
  * away.
  */
 export const noteCredential = (name: string, credentialId: string, byKey: boolean) => {
-    const device = loadDevice();
+    const device = storedDevice();
     if (!device.accounts.some((a) => a.name === name)) return;
     saveDevice({
         ...device,
@@ -255,6 +337,17 @@ export const noteCredential = (name: string, credentialId: string, byKey: boolea
  * knows (`passkey`), or neither is known here (`unknown`: not listed, or listed with nothing noted of what opened it).
  */
 export const signsInHere = (name: string): SignsInBy => signsInBy(loadDevice().accounts.find((a) => a.name === name));
+
+/**
+ * THE WAY BACK IN TO `name` ON THIS BROWSER, by its record here (../opened-by.ts `WayBack`): ITS KEY FILE where the
+ * key this browser keeps for it was brought in from one (`source: "imported"`), whatever id is noted beside it: that
+ * key is made by no passkey and by no secret key typed in one's place. For every other account, how it signs in here
+ * (`signsInHere`).
+ */
+export const wayBackHere = (name: string): WayBack => {
+    const entry = loadDevice().accounts.find((a) => a.name === name);
+    return entry?.source === "imported" ? "key-file" : signsInBy(entry);
+};
 
 /**
  * Whether what was just used is what this browser's record says opened `name` here: the same id, of the same kind.
@@ -275,8 +368,19 @@ export const openedHereBy = (name: string, used: { credentialId: string; byKey: 
  *
  * For every other account NOTHING is said of the way (passkey.ts `leaveWayToVault`): the vault's page asks as its own
  * record of the account says, a passkey unless the vault itself was last opened with the key.
+ *
+ * AND IT ANSWERS THE ACCOUNT'S WAY BACK IN (`wayBackHere`; gofractally/psibase#3409). A LOG-IN reads the answer: for
+ * an account whose key was brought in from a key file (`key-file`) it opens the accounts' form for one, with the name
+ * filled in, and makes no visit to the vault's page, where such an account would be asked for a passkey it does not
+ * have (main.ts `askPasskey`, and the first screen's "Log in"). What is no log-in does not read it and goes to the
+ * vault's page as before, with nothing said of the way: an owner action's passkey (main.ts `unlock`), and the page
+ * that shows a signing key (manage.ts `exportKey`).
  */
-export const chooseWayFor = (name: string): void => (signsInHere(name) === "key" ? chooseOtherWay() : leaveWayToVault());
+export const chooseWayFor = (name: string): WayBack => {
+    if (signsInHere(name) === "key") chooseOtherWay();
+    else leaveWayToVault();
+    return wayBackHere(name);
+};
 
 /**
  * A ROW'S PRESS FOR A PASSKEY, said to the vault's page only where it goes against this browser's record of `name`:
@@ -299,7 +403,7 @@ export const withWayFor = (name: string, params: Record<string, string>): Record
  * browser.
  */
 export const noteTerminal = (name: string, activeSeq: string, at: number) => {
-    const device = loadDevice();
+    const device = storedDevice();
     const before = device.accounts.find((a) => a.name === name);
     if (!before) return;
     if (before.terminal?.at === at && before.terminal.activeSeq === activeSeq) return;
@@ -326,7 +430,7 @@ export const credentialFor = (name: string): Uint8Array | undefined => {
 };
 
 export const dropFromDevice = (name: string) => {
-    const device = loadDevice();
+    const device = storedDevice();
     saveDevice({
         ...device,
         accounts: device.accounts.filter((a) => a.name !== name),
@@ -336,7 +440,7 @@ export const dropFromDevice = (name: string) => {
 
 export const clearDevice = () => {
     window.localStorage.removeItem(DEVICE_KEY);
-    markSigned(false);
+    markByRecord(false);
 };
 
 /**
@@ -348,7 +452,7 @@ export const carryPasskey = (name?: string) =>
     saveDevice({ accounts: [], carriedPasskey: true, ...(name ? { pendingName: name } : {}) });
 
 export const dropPendingName = () => {
-    const { pendingName: _dropped, pendingMade: _made, ...rest } = loadDevice();
+    const { pendingName: _dropped, pendingMade: _made, ...rest } = storedDevice();
     saveDevice(rest);
 };
 
@@ -357,7 +461,7 @@ export const dropPendingName = () => {
  * now, which one (see `pendingMade`).
  */
 export const notePending = (name: string, madeCredentialId?: string) =>
-    saveDevice({ ...loadDevice(), pendingName: name, pendingMade: madeCredentialId });
+    saveDevice({ ...storedDevice(), pendingName: name, pendingMade: madeCredentialId });
 
 /**
  * The choice made for `app`: an account this browser can sign in as, "" for
@@ -373,13 +477,20 @@ export const choiceFor = (app: string): string | undefined => {
 
 /**
  * The apps that are entered without asking which account: the network's
- * own pages, which are its wallet and its home page (`www`, which shows
- * the user's apps). With no account of its own
+ * own pages, which are its wallet, the app of its front page (`www`) and
+ * the dock. With no account of its own
  * yet, one of them is entered as the current user: someone signed in on
  * this browser who opens it is not asked who they are. (The wallet is
- * also shown by the home page without having been opened:
- * live/home-page.ts KNOWS_EVERY_USER.) Any other app is entered as an
- * account only after the visitor chose one for it.
+ * also one of those the supervisor's live feed asks as the user without
+ * its having been opened: live/home-page.ts KNOWS_EVERY_USER.) Any other
+ * app is entered as an account only after the visitor chose one for it.
+ *
+ * `www` TODAY (gofractally/psibase#3405): the front page is one static page (Www ui src/main.ts). It frames no
+ * supervisor, starts no round of its own, and its links are the sign-in page FOR THE DOCK. So this entry is read
+ * for it only by a page of this host whose address names `www` as the app (the sign-in page, the switching page),
+ * or by a frame under a page of that origin, and the front page offers neither. THIS SET SAYS WHO IS ENTERED
+ * WITHOUT THE CHOOSER, NOT WHO MAY ASK whether the browser is signed in: that is ./probe-askers.ts `ASKERS`, which
+ * `www` has left and which never read this set.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
     "tokens",
@@ -395,13 +506,17 @@ const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
  * The account this browser is signed in as: the one last signed in or
  * switched to, if it is still an account this browser holds the key of.
  * Unlike `loadDevice().current` it is never a guess (the first account).
+ *
+ * NOBODY WHERE THE DOCK SIGNED THAT ACCOUNT OUT (`inHere`; gofractally/psibase#3409): the wallet, the network's front
+ * page and the dock, which are entered as this account while none is chosen for them (`accountFor`), are then entered
+ * as nobody, and the sign-in page shows the accounts. Never the next account in the list.
  */
 export const signedInAs = (): string | undefined => {
     try {
         const { current } = JSON.parse(
             window.localStorage.getItem(DEVICE_KEY) ?? "{}",
         ) as Partial<DeviceAccounts>;
-        return typeof current === "string" && heldAccounts().includes(current)
+        return typeof current === "string" && inHere(current)
             ? current
             : undefined;
     } catch {
@@ -443,7 +558,7 @@ export const appsEnteredAs = (account: string): string[] => {
  */
 export const rememberChoice = (app: string, account: string | undefined) => {
     if (account && nodeOwn(app)) return;
-    const device = loadDevice();
+    const device = storedDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
 };
 
@@ -459,7 +574,7 @@ export const notePasskey = (details: {
     displayName?: string;
     pendingName?: string;
 }) => {
-    const device = loadDevice();
+    const device = storedDevice();
     saveDevice({
         ...device,
         userId: details.userId ?? device.userId,
@@ -588,6 +703,56 @@ export const keptKeyReplaced = (
 };
 
 /**
+ * WHETHER A KEY OF THE ACCOUNT IS KEPT ON THIS DEVICE (gofractally/psibase#3411), out of what the vault's frame under
+ * the sign-in page says it keeps (`frame`: yes, no, or nothing said).
+ *
+ * THE FRAME'S YES IS A YES ANYWHERE. ITS NO IS THE DEVICE'S NO ONLY WHERE IT SEES THE VAULT'S OWN STORAGE. In a
+ * browser that keeps a framed page's storage apart (`apart`; Safari) the frame speaks for itself alone, and once the
+ * browser ended it keeps nothing: its "no" is then every return's, and by it a device signed out from another one was
+ * never told so. There this page's own record speaks in the frame's place (`held`: `recordSaysHeld`): an account it
+ * has with a key held is kept on the device. Where the record does not hold it, the frame's answer stands.
+ *
+ * WHAT THIS LOOSENS: there, "kept" can be said of a device whose vault in truth keeps no key of the account any more
+ * (its storage was cleared). `keptKeyReplaced` then still says "replaced" only where the record's numbers are no
+ * longer the network's, and the sentence it leads to stays true: the keys were replaced, and this browser cannot
+ * sign as the account.
+ */
+export const keyKeptOnDevice = (frame: boolean | undefined, apart: boolean, held: boolean): boolean | undefined => (frame === true || (apart && held) ? true : frame);
+
+/**
+ * WHETHER THIS PAGE'S RECORD HOLDS A KEY OF `account`, for `keyKeptOnDevice`: it has the account, not marked as not
+ * held, AND NOT AS SIGNED OUT OF. An account the person signed out of the dock as stays listed and still says held
+ * (`signedOut`: nothing of the account changed), and the vault has forgotten its key: no kept key.
+ */
+export const recordSaysHeld = (accounts: readonly Pick<DeviceEntry, "name" | "held" | "signedOut">[], account: string): boolean =>
+    accounts.some((a) => a.name === account && a.held !== false && a.signedOut !== true);
+
+/** What `keptKeyOf` is handed of the page. */
+export interface KeptKeyDoors {
+    /** What the vault's frame under this page says it keeps of the account (passkey.ts `vaultKeepsKey`): yes, no, or nothing said. */
+    frameKeeps(account: string): Promise<boolean | undefined>;
+    /** The account's key record as the network names it now (`fetchRecord`). */
+    keysNow(account: string): Promise<KeysNow | undefined>;
+}
+
+/**
+ * WHAT IS KEPT HERE FOR `account`, AND WHETHER IT IS A KEY THE ACCOUNT NO LONGER HAS (main.ts `keptKey`).
+ * `vault`: the frame's own answer, as it gave it. `replaced`: `keptKeyReplaced`, of what is kept ON THE DEVICE
+ * (`keyKeptOnDevice`). `apart`: the frame does not see the vault's own storage; the caller says so only for the rule
+ * that asks it of the device (quiet-entry.ts rule 7), and false leaves everything by the frame's answer alone.
+ * The account's key record is read only where a key is kept on the device and this browser's record has the
+ * account; where it cannot be read, nothing is said of "replaced". A frame that cannot be asked at all is the
+ * caller's failure.
+ */
+export const keptKeyOf = async (account: string, apart: boolean, does: KeptKeyDoors): Promise<{ vault: boolean | undefined; replaced: boolean }> => {
+    const vault = await does.frameKeeps(account);
+    const accounts = loadDevice().accounts;
+    const kept = keyKeptOnDevice(vault, apart, recordSaysHeld(accounts, account));
+    const now = kept === true && accounts.some((a) => a.name === account) ? await does.keysNow(account).catch(() => undefined) : undefined;
+    return { vault, replaced: keptKeyReplaced(kept, accounts, account, now) };
+};
+
+/**
  * Checks the accounts this browser lists against the chain without the
  * passkey: one that is gone is dropped, and one whose keys were replaced
  * since is marked as not held, so it is not offered as a way in.
@@ -612,6 +777,137 @@ export const recheckDevice = async (net: Network) => {
             );
         }
     }
+};
+
+// ------------------------------------- the record kept up with the key
+//
+// THE RECORD'S TWO NUMBERS ARE THE ONES THE KEY KEPT HERE WAS MADE WITH, and "replaced" is said where they are no
+// longer the network's (`keysReplaced`). So every road that brings this device the account's present key, or changes
+// the key from here, leaves the record with the network's numbers (gofractally/psibase#3411). The passkey's own roads
+// on these pages did (`claimByName`, `syncAccounts`, the sign-up, the recovery). Two roads did not, and are here.
+
+/**
+ * THE KEY KEPT HERE FOR `account` PROVED TO BE ITS PRESENT ONE, by a road that is not this page's own passkey log-in:
+ * the record is told. It names the two numbers the network names (`now`), and the key is held.
+ *
+ * NOTHING where the record has not the account (this is no road onto the list), where its key was brought in from a
+ * key file (`numbersSpeakFor`: the numbers say nothing of such a key), where the network did not say, or where the
+ * record says so already.
+ *
+ * THE TWO NUMBERS AND `held`, AND NOTHING ELSE. THE ENTRY IS NOT BUILT ANEW (`rememberOnDevice` builds one, for a
+ * log-in by the account's own key, and that drops what the entry said before). Above all THE MARK OF A SIGN-OUT IS
+ * KEPT AS IT IS FOUND (`signedOut`): an account the dock signed out is not logged in to again by this write, and
+ * who may make this login for such an account is not decided here. What opened the account here, a terminal's note
+ * (which names its own key's number, and is read against the network's where it is said) and the entry's place in
+ * the list stay too. AND NOBODY IS PUT IN FRONT BY IT: the write starts from the record as it is stored
+ * (`storedDevice`), as every writer here does.
+ */
+export const rememberPresentKey = (account: string, now: KeysNow | undefined): void => {
+    const device = storedDevice();
+    const before = device.accounts.find((a) => a.name === account);
+    if (!before || !now || !numbersSpeakFor(before)) return;
+    if (before.held !== false && !keysReplaced(before, now)) return;
+    const told = { ...before, ownerSeq: String(now.owner.seq), activeSeq: String(now.active.seq), held: true };
+    saveDevice({ ...device, accounts: device.accounts.map((entry) => (entry === before ? told : entry)) });
+};
+
+/** What `loginProvingKey` is handed of the page. */
+export interface OwedLogin {
+    /** The account's key record as the network names it now (`fetchRecord`). */
+    keysNow(account: string): Promise<KeysNow | undefined>;
+    /** The token host:auth keeps for the app and the account at this moment (`tokenFor`). Nothing: none is kept. */
+    keptToken(): Promise<string | undefined>;
+    /** The app's login is made as the account (`loginFor`): signed by the key the vault's frame under this page keeps, WHERE NO TOKEN IS KEPT FOR IT. */
+    login(): Promise<void>;
+}
+
+/**
+ * THE LOGIN THAT WAS OWED IS MADE (main.ts `resumeHandOver`; gofractally/psibase#3252), AND THE RECORD IS TOLD WHAT IT
+ * PROVED (gofractally/psibase#3418). FOR THAT LOGIN ALONE: no other login is to be handed to this function.
+ *
+ * The vault's own page derived the account's key with its passkey and handed it to the vault's frame under this page;
+ * no passkey was used on this page, so nothing here wrote the record. It kept the numbers from before: after a key
+ * change on another device, the numbers of a key this device no longer holds. The accounts' check then marked the
+ * account as not held (`recheckDevice`), and the screen for replaced keys was shown on a device that holds the present
+ * key.
+ *
+ * A LOGIN THE NETWORK TOOK, SIGNED BY THE KEY KEPT HERE, PROVES THAT KEY IS THE ACCOUNT'S PRESENT ONE: it is signed
+ * for the key the network names, and the node checks the signature. So the two numbers are read BEFORE the login is
+ * made (a key change after it is then not taken for the key that signed), and written only AFTER it was made.
+ *
+ * NOT EVERY LOGIN IS SIGNED. host:login makes one from the token host:auth keeps for the app and the account wherever
+ * the node still takes it, and then NO KEY SIGNS (Host plugin login/src/kept_token.rs `login`, lines 88 to 99). A LOGIN
+ * MADE FROM A KEPT TOKEN PROVES NOTHING OF THE KEY IN THE FRAME. The owed login is signed anew, by three things read
+ * (the lines are this commit's):
+ * - It is owed only where the first try failed for want of the key (enter.ts `owesLogin`). Those words are said in one
+ *   place, where the vault answers a request to sign with "no key" (supervisor.ts `sign`), and a login comes there
+ *   only by its one signature (Transact plugin query-auth/src/lib.rs 134-135; AuthSig plugin src/lib.rs 109-124; Host
+ *   plugin crypto/src/lib.rs 91-98). Both ways `loginFor` has into host:login go by that one rule (login/src/adopt.rs
+ *   79-106; adopt-tries.ts `loggingIn`).
+ * - The rule signs only where no kept token was taken: none was kept, or the node refused the one kept, and host:auth
+ *   then dropped its row (auth/src/cookie.rs `set_session`, 131-136; auth/src/lib.rs 103-105). So the first try left
+ *   NO token kept.
+ * - That row has one writer, a login the node took (cookie.rs 127-130), which the host's own plugins alone may ask
+ *   for (auth/src/lib.rs 141-144) and host:login alone does (login/src/session.rs 31-33).
+ * So when the visitor is back the row is empty still and the login is signed by the key that was just placed, UNLESS
+ * ANOTHER DOCUMENT that shares this host's storage (another tab on these pages) logged the same account in to the same
+ * app meanwhile.
+ *
+ * THEREFORE THE RULE: the token kept is asked for LAST, just before the login (`keptToken`), and THE RECORD IS TOLD
+ * ONLY WHERE NONE WAS KEPT. Where one was kept, or it could not be asked for, the login is made all the same and the
+ * record stands: nothing proves that a key signed. (One that was kept and is then refused is signed anew as well; the
+ * page cannot tell the two apart, and keeps to the safe side.)
+ *
+ * NOT CLOSED, AND NOT BY CONSTRUCTION: a token another document keeps between this page's read and the plugin's own
+ * read is still taken for none. That is one call wide, where it was as wide as the visit to the vault's own page.
+ * Closing it whole needs host:login to say how it logged in, which it does not (not built).
+ * WHAT IT WOULD COST A PERSON, and only where the key the vault's page handed over is besides not the account's
+ * present one: the record says the key is held when it is not. Nothing says "replaced"; the next thing they sign
+ * fails for want of the key, and the account's passkey puts it right.
+ *
+ * A login that fails proves nothing: its failure is the caller's and the record stands. A network that does not say
+ * its numbers stops no login, and the record stands. (No later login tells it: the ones that follow are signed by the
+ * key now kept, or made from the token this one left, and none of them is owed.)
+ */
+export const loginProvingKey = async (account: string, does: OwedLogin): Promise<void> => {
+    const now = await does.keysNow(account).catch(() => undefined);
+    const noneKept = await does.keptToken().then(
+        (token) => token === undefined,
+        () => false,
+    );
+    await does.login();
+    if (noneKept) rememberPresentKey(account, now);
+};
+
+/** What `replaceKeyHere` is handed of the page. */
+export interface KeyChange {
+    /** The network takes the new key: over once the transaction is in a block. */
+    push(): Promise<unknown>;
+    /** Queries can trail the transaction by a block: the wait before the vault's frame is asked. */
+    settled(): Promise<unknown>;
+    /** The vault's frame under this page takes the new key (`adoptFromVault`). */
+    adopt(): Promise<unknown>;
+}
+
+/**
+ * THE ACCOUNT'S SIGNING KEY IS REPLACED FROM THIS BROWSER (manage.ts `rotateActive`, "Sign out other devices").
+ * `entry`: the account with the numbers of the new key.
+ *
+ * THE RECORD IS TOLD AS SOON AS THE NETWORK TOOK THE NEW KEY, before the wait and before the vault's frame takes the
+ * key. It was told last: a tab that was put away in the wait, or a frame that did not take the key, left the network
+ * with the new key and the record with the old numbers, and these pages then said the keys were replaced ON ANOTHER
+ * DEVICE of a change made on this one.
+ * WHERE THE FRAME THEN DOES NOT TAKE THE KEY the failure is the caller's, and the record names the network's numbers
+ * with the key from before still in the frame. A login as the account then fails for want of the key and nothing
+ * says "replaced": the pressed road asks for the account's passkey, which derives the present key and has the frame
+ * take it (`claimByName`). The same remedy as that sentence's, without the sentence.
+ * Where the network does not take the new key, nothing is written.
+ */
+export const replaceKeyHere = async (entry: ListedAccount, does: KeyChange): Promise<void> => {
+    await does.push();
+    rememberOnDevice(entry, false);
+    await does.settled();
+    await does.adopt();
 };
 
 /** Brings the password manager's label up to date, where the browser can. */
@@ -643,11 +939,20 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
 /**
  * Signs an account in to `app` with a key the visitor brought as a key
  * file (imported-key.ts). The key is theirs and was pasted into this page;
- * `host:crypto` hands it to the vault, which keeps it from then on and
- * signs with it.
+ * the vault keeps it from then on and signs with it.
+ *
+ * THE VAULT IS HANDED THE KEY WITH THE ACCOUNT'S NAME FIRST, AND THE PLUGINS ARE TOLD AFTER (adopt-tries.ts `bringing`;
+ * gofractally/psibase#3409). `host:crypto` hands the vault the same key once the plugins have checked the name and
+ * the key, and names nobody: kept by that alone, the key was nobody's to the vault, and stayed when the account was
+ * signed out of this browser. Where the plugins refuse the account, the vault takes the name off again.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true);
+    bringing({
+        keep: () => keepBroughtInVault(account, activePem),
+        adopt: () => adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true),
+        drop: (publicKey) => dropBroughtInVault(account, publicKey),
+        warn: (e) => console.warn(`sign-in: the vault did not take ${account}'s name off the key the plugins refused:`, e),
+    });
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
@@ -947,7 +1252,7 @@ export const syncAccounts = async (
     // always come from the chain.
     const noted = notesOnChain(unlocked.notes, unlocked.chainId);
     const carried = noted.names;
-    if (unlocked.notes) saveDevice({ ...loadDevice(), notedElsewhere: noted.elsewhere });
+    if (unlocked.notes) saveDevice({ ...storedDevice(), notedElsewhere: noted.elsewhere });
     const listed = await fetchList(listStore(net, unlocked))
         .then((list) => list.accounts.map((a) => a.name))
         .catch(() => [] as string[]);

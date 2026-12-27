@@ -47,6 +47,14 @@ describe("what the screen says where the page stops", () => {
     it("an account of which this browser does not know how it signs in, a key kept: the passkey's sentence, as ever", () => {
         expect(refusedWords("tokens.example.org", true, "unknown")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your passkey is not needed again.");
     });
+    // (gofractally/psibase#3409: an account whose key was brought in from a key file has no passkey here, and is
+    // told of none.)
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE, a key kept: the sentence names the key file", () => {
+        expect(refusedWords("tokens.example.org", true, "key-file")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your key file is not needed again.");
+    });
+    it("such an account, no key kept: nothing in that sentence's place, as for any other", () => {
+        expect(refusedWords("tokens.example.org", false, "key-file")).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+    });
 });
 
 describe("the screen that says an account's keys were replaced, in words: it names what the log-in under it asks for", () => {
@@ -58,6 +66,10 @@ describe("the screen that says an account's keys were replaced, in words: it nam
     });
     it("an account of which this browser does not know how it signs in: the passkey's sentence, as ever", () => {
         expect(replacedWords("bobby2", "unknown")).toBe("The keys of bobby2 were replaced on another device, so this browser can no longer sign as bobby2. Log in with bobby2's passkey to use it here again.");
+    });
+    // (gofractally/psibase#3409: the log-in under it opens the form for the account's key file, main.ts `toKeyFile`.)
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE: the way back in is its key file", () => {
+        expect(replacedWords("alice", "key-file")).toBe("The keys of alice were replaced on another device, so this browser can no longer sign as alice. Log in with alice's key file to use it here again.");
     });
 });
 

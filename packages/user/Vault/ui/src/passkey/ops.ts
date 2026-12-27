@@ -16,7 +16,7 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { forgetAccountKey, keepAccountKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
+import { NotAKey, dropBroughtKey, forgetAccountKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
 import { openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
@@ -407,8 +407,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             await discardPasskey(request.credentialId);
             return {};
         case "pk/keeps-account-key":
-            return { kept: await keepsAccountKey(String(request.account)) };
-        case "pk/forget-account":
+            // (By the account's epoch as it reads NOW: a key from before the account last left this browser is not kept.)
+            return { kept: await keepsAccountKey(String(request.account), epochs()) };
+        case "pk/forget-account": {
             await forgetAccountKey(String(request.account));
             await dropGrant(String(request.account));
             // And the request this frame keeps waiting for the account's signing key to be carried to it
@@ -419,12 +420,48 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
             // passkey before it hands the account's keys on again.
-            raiseEpoch(String(request.account));
+            // WHETHER THE EPOCH MOVED is read back from the browser. Where it did not, those copies stand on, and
+            // the account is not answered to be forgotten: said below, once all the rest is done.
+            const raised = raiseEpoch(String(request.account));
             // And whatever is in transit for this host (transit.ts) goes
             // now, not when its two minutes are up: the node clears a
             // host's transit values where that host's session is ended.
             await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
+            if (!raised) throw new Error(`This browser did not keep what the vault has to remember about ${String(request.account)}: copies of its keys under other pages still stand.`);
             return {};
+        }
+        case "pk/keep-brought": {
+            // A KEY THE PERSON BROUGHT AS A KEY FILE, for an account (gofractally/psibase#3409; wire.ts).
+            const { account, privateKey } = request;
+            if (typeof account !== "string" || !ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
+            // KEPT ONLY WITH THE ACCOUNT'S EPOCH. A key that names its account and no epoch has nothing to be judged
+            // by: in a frame whose storage is kept apart it would sign on, out of reach of every sign-out. So where
+            // the browser does not keep the epoch, nothing is kept, and the person is told now, in words the sign-in
+            // page shows as they are (a failure with no code of this door's own goes by its message).
+            let epoch: number;
+            try {
+                epoch = presentEpoch(account);
+            } catch {
+                throw new Error(`This browser did not keep what the vault has to remember about ${account}, so the key was not kept here.`);
+            }
+            // NO FAILURE'S WORDS HOLD ANY OF THE KEY: whatever is wrong with what was handed in (not text, no armor,
+            // not base64, not a private key of a curve the vault signs with), ONE sentence says it. What the readers
+            // of the key said of it is dropped where they are called (keystore.ts `NotAKey`).
+            try {
+                return { publicKey: await keepBroughtKey(account, privateKey, epoch) };
+            } catch (e) {
+                if (e instanceof NotAKey) throw new PasskeyError("invalid-input", "That is not a private key the vault can keep.");
+                throw e;
+            }
+        }
+        case "pk/drop-brought": {
+            const { account, publicKey } = request;
+            if (typeof account !== "string" || !ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
+            // (The name the vault answered: a curve and its compressed point. Anything else is refused unread.)
+            if (typeof publicKey !== "string" || !/^(k1|r1):[0-9a-f]{66}$/.test(publicKey)) throw new PasskeyError("invalid-input", "not the name of a public key");
+            await dropBroughtKey(account, publicKey);
+            return {};
+        }
         case "pk/place":
             return { shared: await seesOwnPage() };
         case "pk/otk-waits":
@@ -504,9 +541,11 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/key-begin": {
             const account = String(request.account);
             if (!ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
-            // ONLY WHERE THIS FRAME KEEPS ITS STORAGE APART AND HAS NO KEY OF THE ACCOUNT'S. Where it sees the
-            // vault's own storage the key store is that one; where it keeps a key, that key signs.
-            if ((await seesOwnPage()) || (await keepsAccountKey(account))) return {};
+            // ONLY WHERE THIS FRAME KEEPS ITS STORAGE APART AND HAS NO KEY OF THE ACCOUNT'S THAT STANDS. Where it sees
+            // the vault's own storage the key store is that one; where it keeps a key that stands, that key signs.
+            // (One from before the account last left this browser signs nothing: it does not hold the request back,
+            // and what is carried here takes its place, `keepAccountKey`.)
+            if ((await seesOwnPage()) || (await keepsAccountKey(account, epochs()))) return {};
             const made = await newRequestKey();
             await putRecord({ id: KEY_REQUEST, account, ...made, at: Date.now() } satisfies KeyRequest);
             return { request: encodeRequest({ ...made, shared: false }) };

@@ -88,6 +88,16 @@ describe("the arriving frame, where its storage is the sign-in pages' own", () =
         // (And no note is left for a sign-in page to take up a second time.)
         expect(document.cookie).not.toMatch(/ARRIVED=[^;]/);
     });
+
+    // (gofractally/psibase#3409. The vault's own page makes an account only of a name it has no vault for, so the
+    // account of an arrival was made in that very visit; an entry of its name that the record still marks as signed
+    // out of the dock is an older account's, and is replaced whole.)
+    it("THE ARRIVAL'S ENTRY IS WRITTEN ANEW: a mark \"signed out of the dock\" on an entry of the same name is gone with the rest of it, and another account's mark stays", () => {
+        const marked = (name: string) => ({ name, ownerSeq: "3", activeSeq: "4", held: true, credentialId: "older", signedOut: true });
+        window.localStorage.setItem(DEVICE, JSON.stringify({ accounts: [marked("bob"), marked("alice")], apps: {}, current: "alice" }));
+        recordArrival({ app: "home", account: "bob", credentialId: "cred" });
+        expect(device()?.accounts).toEqual([marked("alice"), { name: "bob", ownerSeq: "0", activeSeq: "0", held: true, credentialId: "cred" }]);
+    });
 });
 
 describe("who needs no second sign-in at an app (`arrivedAt`)", () => {
