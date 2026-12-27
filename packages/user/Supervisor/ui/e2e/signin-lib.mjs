@@ -3,7 +3,7 @@
 // the chain and the browser say afterwards. Lifted from sign-in-flow.mjs.
 //
 // A script that uses this is run from a directory that holds it, the script,
-// signup-steps.mjs, open-lines.mjs and request-record.mjs:
+// signup-steps.mjs, open-lines.mjs, request-record.mjs and secret-on-page.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
 //
 // WHAT EVERY WALK ON THIS PRINTS OF ITS REQUESTS (request-record.mjs, which says what a line holds): where a step
@@ -23,6 +23,7 @@
 // its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { openLines } from "./open-lines.mjs";
 import { OWN_PATH, requestRecord } from "./request-record.mjs";
+import { secretLines, secretPages, someHoldsKey } from "./secret-on-page.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -31,6 +32,26 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+
+// WHAT THIS PROCESS WRITES HOLDS NO KEY A WALK HAS READ (secret-on-page.mjs `secretLines`). Both of the process's
+// streams are put behind the one place here, before anything else of this file runs, for every walk on this library.
+// WITH NO KEY SAID (`secretRead`) EVERY WRITE IS HANDED ON AS IT CAME: a walk that reads no key prints as it did.
+const lines = secretLines();
+lines.guard(process);
+/**
+ * The walk has read `secret` (a signing key, as text). Said AS SOON AS IT IS READ, before anything else is done with
+ * it: from here no line this process writes holds it, or a piece of it of 16 characters or more (a step's failure
+ * with the end of a window's log, an error of the browser library that repeats what was to be typed, an error nobody
+ * caught), and fixed words stand where it stood. A text too short to be found is refused.
+ */
+export const secretRead = (secret) => lines.say(secret);
+/**
+ * Whether `p`'s log holds `secret`, or a piece of it of 16 characters or more: the lines a failed step prints the end
+ * of (signup-steps.mjs `equip`: of each page of the visitor's that the walk listens to, the first 300 characters of
+ * every console line and page error, and of every answer with a status of 400 or more the first 150 characters of
+ * its address), since the log was last emptied.
+ */
+export const logHoldsSecret = (p, secret) => someHoldsKey(p.log, secret);
 
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : import.meta.url)("playwright-core");
 
@@ -235,6 +256,53 @@ const browserSays = async (context, tab, seen) => {
     }
 };
 
+/** How long a frame's own fetch has to be answered (request-record.mjs, "THE FRAME'S OWN FETCH"). One constant. */
+const AGAIN_MS = 10000;
+/**
+ * THE FRAME'S OWN FETCH, as the record's `askedAgain` asks for it: the frame that asked for `request` (the browser
+ * library's object for it) GETs `url` itself, from inside the frame and past the browser's cache, and has AGAIN_MS to
+ * be answered; with it, the addresses of the workers the browser library lists for that frame's page. (What the frame
+ * is given to run touches nothing of the page's: it fetches, reads the status line, and lets the body go.)
+ */
+const frameFetches = async (request, url) => {
+    const frame = request.frame();
+    if (frame.isDetached()) return { gone: true };
+    let late;
+    const got = await Promise.race([
+        frame.evaluate(
+            async ({ url, limit }) => {
+                const began = performance.now();
+                const ms = () => Math.round(performance.now() - began);
+                const end = new AbortController();
+                const timer = setTimeout(() => end.abort(), limit);
+                try {
+                    return { status: (await fetch(url, { cache: "no-store", signal: end.signal })).status, ms: ms() };
+                } catch (e) {
+                    return end.signal.aborted ? { none: true, ms: ms() } : { error: String(e?.message ?? e), ms: ms() };
+                } finally {
+                    clearTimeout(timer);
+                    end.abort();
+                }
+            },
+            { url, limit: AGAIN_MS },
+        ),
+        // (A frame that does not run what it is given: said as that, a little after the fetch's own limit.)
+        new Promise((resolve) => {
+            late = setTimeout(() => resolve({ error: "the frame did not run what the walk gave it", ms: AGAIN_MS + 5000 }), AGAIN_MS + 5000);
+        }),
+    ]).finally(() => clearTimeout(late));
+    return { ...got, workers: frame.page().workers().map((worker) => worker.url()) };
+};
+/**
+ * What `p`'s window says of its unanswered requests of kind script once the frames that asked for them have fetched
+ * them themselves: lines (request-record.mjs `askedAgain`), none where it has no such request. FOR A STEP'S OWN LINE,
+ * where the step found nothing to go on with. NOTHING IT MEETS FAILS A WALK: what is thrown is a line.
+ */
+export const scriptsAskedAgain = (p) =>
+    Promise.resolve()
+        .then(() => p.unanswered.askedAgain(frameFetches))
+        .catch((e) => [`could not ask: ${String(e?.message ?? e).slice(0, 120)}`]);
+
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
 export const person = async (label, hasPrf, { userAgent } = {}) => {
@@ -276,16 +344,32 @@ export const person = async (label, hasPrf, { userAgent } = {}) => {
 
 let n = 0;
 export const results = [];
+// A WINDOW WITH A SECRET ON ITS PAGE (secret-on-page.mjs): a signing key shown, or typed into a field. A walk says so
+// before the key can be there (`secretOn`), and takes that back (`noSecretOn`) only once it has read that the page
+// holds the key no more. Of such a window NO PICTURE IS TAKEN (`snap`, by whoever asks) AND A FAILED STEP DOES NOT
+// READ ITS TEXT (`step`): a step that fails in between never takes the mark off, so its failure records the window's
+// address, its frames and the end of its log, and nothing of what the page shows. (And those lines, as every line of
+// this process, hold no key the walk has said it read: `secretRead`, at the top of this file.)
+// THE END OF ITS LOG ONLY ONCE THE WALK HAS SAID A KEY. Between the mark and the key's reading the page may have
+// written to its console a key the walk has not read yet, and nothing could keep that out of a line: until a key was
+// said, fixed words stand where the end of a marked window's log would be. The marks are told of the keys said.
+const secrets = secretPages(lines.said);
+/** A secret can be on `p`'s page from here. */
+export const secretOn = (p) => secrets.on(p);
+/** It is there no more: the walk has read that it is not. */
+export const noSecretOn = (p) => secrets.off(p);
 /**
- * A picture of the visitor's page. `fullPage: false` for a page with a menu open: Chromium takes a full page's
+ * A picture of the visitor's page: its file, or words that say why there is none (a secret is on the page, above).
+ * `fullPage: false` for a page with a menu open: Chromium takes a full page's
  * picture by resizing the window for a moment (1 px wide, seen in the vault's window a sign-up ends in), and a
  * sidebar that has a narrow form (shared-ui `useIsMobile`) changes to it and back, which takes its open menu away.
  */
-export const snap = async (p, name, { fullPage = true } = {}) => {
-    const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
-    await p.page.screenshot({ path: file, fullPage }).catch(() => {});
-    return file;
-};
+export const snap = (p, name, { fullPage = true } = {}) =>
+    secrets.picture(p, async () => {
+        const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
+        await p.page.screenshot({ path: file, fullPage }).catch(() => {});
+        return file;
+    });
 // THE WINDOW A STEP STANDS IN. A step is started with one visitor and may go on in another's window (a second
 // browser of the same person, a visitor made inside the step): it says so as it goes (`goesOnIn`), and WHAT A FAILURE
 // RECORDS (the address, the frames, the picture, the text, the end of the log) IS OF THAT WINDOW, not of the one the
@@ -317,9 +401,11 @@ export const step = async (p, label, fn) => {
         console.log(`     what follows is of ${windowOf(w)}, where the step stood`);
         for (const f of w.page.frames()) console.log("     frame " + f.url().slice(0, 110));
         console.log("     at " + w.page.url() + "  (" + (await snap(w, "fail")) + ")");
-        const text = await w.page.locator("body").innerText().catch(() => "");
+        // (Not read where a secret is on that window's page, as no picture of it was taken: `secretOn`, above.)
+        const text = await secrets.text(w, () => w.page.locator("body").innerText().catch(() => ""));
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        for (const l of w.log.slice(-25)) console.log("     " + l);
+        // (Of a window a secret is on, only once the walk has said a key, which the lines then do not hold: `secrets`, above.)
+        for (const l of secrets.log(w, () => w.log.slice(-25))) console.log("     " + l);
         console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);
@@ -339,6 +425,13 @@ let listedOpen = [];
 export const openOn = (listed) => {
     open = openLines(listed);
     listedOpen = Object.keys(listed);
+};
+/**
+ * ONE listed check is taken off this run's list: the run did not come to it (it was stopped before, or the press the
+ * check is of could not be made), which the walk says in a line of its own. What was judged of the others stands.
+ */
+export const openOff = (id) => {
+    listedOpen = listedOpen.filter((listed) => listed !== id);
 };
 /** `check`, for a check that may be on the walk's list of open ones (`id`). */
 export const held = (id, ok, what) => {

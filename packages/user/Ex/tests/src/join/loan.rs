@@ -487,16 +487,23 @@ fn page_amount(atoms: u64, precision: u32) -> String {
     }
 }
 
-/// A SHARE AS THE PAGE WRITES IT (ui/src/components/margin.tsx, `share`):
-/// hundredths of a percent, CUT and never rounded up.
-fn page_share(ppm: u64) -> String {
-    format!("{}.{:02}%", ppm / 10_000, ppm % 10_000 / 100)
+/// A SHARE AS THE PAGE WRITES IT (ui/src/lib/num.ts, `share`): hundredths of
+/// a percent TO THE NEAREST, a half going away from nothing (9,769
+/// millionths read 0.98%, where a cut would read 0.97%); and whether that
+/// is nothing at all, which is written with no sign.
+fn page_share(ppm: u64) -> (String, bool) {
+    let hundredths = (ppm + 50) / 100;
+    (
+        format!("{}.{:02}%", hundredths / 100, hundredths % 100),
+        hundredths == 0,
+    )
 }
 
 /// WHAT A LOAN HAS WON OR LOST AS THE PAGE WRITES IT of the plugin's answer
 /// to the page's own query (`profit` of `owes`: quote atoms, a loss where it
-/// says so, the share in millionths): the shape, the amount and the share,
-/// each with its sign; and the atoms. Nothing said: the page's dash.
+/// says so, the share in millionths): the shape, the amount with its sign
+/// and the share with the same sign (none before a share that is nothing);
+/// and the atoms. Nothing said: the page's dash.
 fn page_says(profit: &Value, precision: u32) -> (String, u64) {
     if profit.is_null() {
         return ("—".to_string(), 0);
@@ -506,10 +513,11 @@ fn page_says(profit: &Value, precision: u32) -> (String, u64) {
         true => ("▼", "−"),
         false => ("▲", "+"),
     };
+    let (share, nothing) = page_share(ppm);
     let figure = format!(
-        "{shape} {sign}{} {sign}{}",
+        "{shape} {sign}{} {}{share}",
         page_amount(atoms, precision),
-        page_share(ppm)
+        if nothing { "" } else { sign }
     );
     (figure, atoms)
 }
@@ -563,14 +571,16 @@ fn one_word(open: &mut Open, page: &Query, precision: u32, lost: bool, at: &str)
 /// Here the REAL plugin over the REAL services answers both at one block,
 /// the terminal view's own model draws its line of it, and that line is
 /// held against the page's figure as the page writes one (`page_amount`,
-/// `page_share`): the same atoms, the same shape and sign, the same cut
-/// share. After the borrower's own market order moved the pool (the loan
-/// stands a little under, by what the order was charged), after another's
-/// purchase raised the price (a loan that has won), and after another's
-/// sale took the price under what the loan bought at (a loan that has
-/// lost). The market's quote token has 8 places: the terminal writes
-/// every one of them and the page four digits that say something, so the
-/// two texts differ and it is the amount that is held.
+/// `page_share`): the same atoms, the same shape and sign, the same share
+/// to the nearest hundredth of a percent (the first case is one a cut
+/// would write otherwise: 0.9769% lost reads 0.98%). After the borrower's
+/// own market order moved the pool (the loan stands a little under, by
+/// what the order was charged), after another's purchase raised the price
+/// (a loan that has won), and after another's sale took the price under
+/// what the loan bought at (a loan that has lost). The market's quote
+/// token has 8 places: the terminal writes every one of them and the page
+/// four digits that say something, so the two texts differ and it is the
+/// amount that is held.
 /// (The page's own code is held to the same rule by its own tests and, on a
 /// node, by the margin walk.)
 #[psibase::test_case(packages("Tokens", "Ex"))]

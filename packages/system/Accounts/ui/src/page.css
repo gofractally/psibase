@@ -42,6 +42,9 @@ p { margin: 0 0 0.6rem; }
 .banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1.1rem 1.2rem; margin-bottom: 1rem; }
 section.request { border-color: var(--accent); }
+/* The approval page (approve.html): one card, and nothing under it. */
+main.approve { padding-bottom: 1.25rem; }
+main.approve > section { margin-bottom: 0; }
 .tabs { display: flex; gap: 0.25rem; overflow-x: auto; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
 .tabs button { flex: none; min-height: 44px; min-width: 44px; padding: 0 0.9rem; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--muted); }
 .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 650; border-bottom-color: var(--accent); }

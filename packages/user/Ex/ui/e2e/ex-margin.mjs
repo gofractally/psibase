@@ -81,7 +81,8 @@
 //     within the window: the price now as the row says it and the interest so far, each beside its name, in words that
 //     stand out from their ground; it closes by its own close, Escape and a press outside, the focus back on the
 //     figure; "Near liq. price" beside the level of a position that is near, on one line; a loan that has not traded
-//     says a dash, and its guide that one sentence. EX_SHOTS: a picture of each;
+//     says a dash, and its guide that one sentence. EX_SHOTS: a picture of each, and (pictures alone, nothing measured)
+//     of the margin form filled in beside the row of a long and of a short;
 //   - "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin
 //     column only where the margin of the market shown is open, the first figure "Spot" beside it and "Available"
 //     where there is none;
@@ -2204,7 +2205,8 @@ for (const engine of ENGINES) {
         // guide by a press, by Enter and by Space, whole within the window, with the price now as the row says it and the
         // interest so far, its words standing out from their ground; its three ways to close, the focus back on the figure;
         // "Near liq. price" beside the level of a position that is near; a loan that has not traded: a dash, and the
-        // guide's one sentence. EX_SHOTS: a picture of each state and of each guide is kept there.
+        // guide's one sentence. EX_SHOTS: a picture of each state and of each guide is kept there, and of the margin form
+        // filled in beside a long's row and a short's.
         if (part("profit") && (!keptOnly || narrow)) {
             const until = (page, when, arg = null) => page.waitForFunction(when, arg, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
             const FIGURE = "#positions .pos .ppl", TIP = "Interest so far counted in, the closing fee left out"; // prettier-ignore
@@ -2254,8 +2256,8 @@ for (const engine of ENGINES) {
                 const m = /^([▲▼]) ([+−])([\d,]+(?:\.\d+)?) (\S+) ([+−])(\d+\.\d\d)%$/.exec(says ?? "");
                 return m && { shape: m[1], sign: m[2], amount: Number(m[3].replaceAll(",", "")), token: m[4], shareSign: m[5], share: Number(m[6]) };
             };
-            /** The figure is the row's own arithmetic of a long (the sample states' positions are longs): what the size has won or lost between the entry price and the price now, and that as a share of what it cost. */
-            const adds = (f, says) => !!says && Math.abs(says.amount - Math.abs(f.price - f.entry) * f.size) <= Math.max(0.006, 0.0005 * says.amount) && Math.abs(says.share - (100 * says.amount) / (f.entry * f.size)) <= 0.011;
+            /** The figure is the row's own arithmetic of a long (the sample states' positions are longs): what the size has won or lost between the entry price and the price now, and that as a share of what it cost, TO THE NEAREST HUNDREDTH OF A PERCENT (never further from it than half a hundredth: a share that is cut is, where its third place is 5 or more). */
+            const adds = (f, says) => !!says && Math.abs(says.amount - Math.abs(f.price - f.entry) * f.size) <= Math.max(0.006, 0.0005 * says.amount) && Math.abs(says.share - (100 * says.amount) / (f.entry * f.size)) <= 0.00501;
             /** WHOLE WITHIN ITS ROW, at every width: on one line, within the row and the window, on top at its own middle, and nothing else of the row's head on it. */
             const whole = (f, state, scheme) => ok(f.there && f.within && f.oneLine && f.onTop && f.apart, `the profit figure of ${state}, ${scheme}: it is not whole within its row on one line, clear of the rest of the row's head`, { within: f.within, oneLine: f.oneLine, onTop: f.onTop, apart: f.apart, says: f.says });
             /** The guide as it stands: whether it is the page's top sheet, whole within the window; its two figures, each beside its name; its words. */
@@ -2332,6 +2334,9 @@ for (const engine of ENGINES) {
                 await picture(page, `${scheme}-profit-near`);
                 ok(near.near === "▲ Near liq. price" && near.nearWhole && /^\d\.\d\dx$/.test(near.level ?? "") && near.liqInk === "warnink", `a position near its forced cover, ${scheme}: its row does not say "Near liq. price" beside its level, whole within the row`, { near: near.near, whole: near.nearWhole, level: near.level, liq: near.liqInk });
                 whole(near, "a position near its forced cover", scheme);
+                // (ITS SHARE IS SAID TO THE NEAREST: it has lost 450 of 6,850, which is 6.569%, and reads −6.57%; cut, it would read −6.56%)
+                const nearSays = parts(near.says);
+                ok(!!nearSays && nearSays.shape === "▼" && nearSays.shareSign === "−" && adds(near, nearSays), `the profit figure of a position near its forced cover, ${scheme}: its share is not what the position has lost of what it cost, to the nearest hundredth of a percent`, { says: near.says, entry: near.entry, price: near.price, size: near.size });
                 await page.close();
 
                 // A LOAN THAT HAS NOT TRADED (all of it waits in an order): a dash in no colour, still a button; its guide says that and no figure
@@ -2346,6 +2351,27 @@ for (const engine of ENGINES) {
                 await picture(page, `${scheme}-profit-none-guide`);
                 ok(dash.open && dash.none === "Nothing of the loan has traded yet." && dash.price === null && dash.interest === null && dash.rows.length === 0, `the profit guide of a loan that has not traded, ${scheme}: it does not say that one sentence, with no price and no interest`, dash);
                 await page.close();
+
+                // EX_SHOTS ALONE, AND NOTHING IS MEASURED HERE: THE MARGIN FORM FILLED IN BESIDE THE POSITION ITS ORDER ADDS TO,
+                // of a long and of a short (a limit purchase of 0.01, the order the button's own states are walked with). A
+                // desk has the form and the Positions row in one window; a phone shows a section at a time: the form, and
+                // after it the short's row (a long's row is "profit-won"). A form that has not said in time what the order
+                // does is named in a "note" line, and its picture is kept as it stands.
+                if (SHOTS) {
+                    for (const state of ["long", "short"]) {
+                        page = await fresh(`flags=network&scheme=${scheme}&margin=${state}&form=margin&type=limit&amount=0.01&atab=positions`);
+                        const says = await until(page, () => document.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!document.querySelector("#mliq"));
+                        if (!says) results.push(`note  ${where}: the picture of the margin form, ${state}, ${scheme}: the form has not said what the order does`);
+                        if (!narrow && (await until(page, () => !!document.querySelector("#positions .pos")))) await page.locator("#positions .pos").first().scrollIntoViewIfNeeded();
+                        await picture(page, `${scheme}-margin-${state}`);
+                        await page.close();
+                    }
+                    if (narrow) {
+                        page = await pane("short", scheme);
+                        await picture(page, `${scheme}-margin-short-row`);
+                        await page.close();
+                    }
+                }
             }
         }
         // ---- "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin column
@@ -3107,7 +3133,11 @@ for (const engine of ENGINES) {
                 const left = await list(page), took = await page.inputValue("#price"); // prettier-ignore
                 const trades = await typed("70000", "r-fills"), all = [empty, waits, typing, left, trades]; // prettier-ignore
                 ok([empty, waits, left].every((s) => s.places.join() === "r-avail,r-est,r-fee") && typing.places.join() === "r-avail,r-rests,r-est,r-fee" && trades.places.join() === "r-avail,r-fills,r-est,r-fee" && all.every((s) => s.more.length === 0), "spot, a limit order: the list has not its lines: with a grid price in the field (nothing typed, an order that waits, the field left) what is available, what is paid and the fee; while a figure off the grid is typed, where the order rests besides; of an order that trades at once, where it fills to", { empty: empty.places, waits: waits.places, typing: typing.places, left: left.places, trades: trades.places });
-                ok(/—$/.test(empty.says["r-est"]) && /—$/.test(empty.says["r-fee"]) && !/—$/.test(waits.says["r-est"]) && /—$/.test(waits.says["r-fee"]) && /^Rests at ?60,000\.00$/.test(typing.says["r-rests"] ?? "") && [trades.says["r-fills"], trades.says["r-est"], trades.says["r-fee"]].every((line) => !/—$/.test(line ?? "—")), "spot, a limit order: a place does not say its figure where there is one, or a dash where there is none (the fee of an order that only waits is none); or, while 60,000.5 is typed, the list does not say that the order rests at 60,000.00", { empty: empty.says, waits: waits.says, typing: typing.says, trades: trades.says });
+                ok(/—$/.test(empty.says["r-est"]) && /—$/.test(empty.says["r-fee"]) && !/—$/.test(waits.says["r-est"]) && /^Rests at ?60,000\.00$/.test(typing.says["r-rests"] ?? "") && [trades.says["r-fills"], trades.says["r-est"], trades.says["r-fee"]].every((line) => !/—$/.test(line ?? "—")), "spot, a limit order: a place does not say its figure where there is one, or a dash where there is none; or, while 60,000.5 is typed, the list does not say that the order rests at 60,000.00", { empty: empty.says, waits: waits.says, typing: typing.says, trades: trades.says });
+                // THE FEE OF AN ORDER THAT ONLY WAITS IS A FIGURE, AND IT IS NOTHING: "Fee" with no rate beside it and 0 of the token
+                // the fee is charged in, never a dash (which reads as a figure that is missing). With nothing typed there is no
+                // order: the rate and a dash. An order that trades at once: the rate, and its fee.
+                ok(/^Fee ?0 USD$/.test(waits.says["r-fee"] ?? "") && /^Fee ?0 USD$/.test(typing.says["r-fee"] ?? "") && /^Fee 0\.10% ?—$/.test(empty.says["r-fee"] ?? "") && /^Fee 0\.10% ?[\d,.]*[1-9][\d,.]* USD$/.test(trades.says["r-fee"] ?? ""), "spot, a limit order: the fee of an order that only waits is not \"Fee\" and 0 of its token with no rate; or the line of no order is not the rate and a dash; or an order that trades at once does not say the rate and its fee", { empty: empty.says["r-fee"], waits: waits.says["r-fee"], typing: typing.says["r-fee"], trades: trades.says["r-fee"] });
                 ok(took === "60,000", "spot, a limit order: the price's field, left with 60,000.5 in it, has not taken the grid's price for a purchase, 60,000", took);
                 ok(new Set(all.map((s) => s.go)).size === 1 && new Set(all.map((s) => s.high)).size === 1 && all.every((s) => !s.held), "spot, a limit order: the list is not as high, or the button does not stand at one place, with nothing typed, with an order that waits, while a figure off the grid is typed, with the field left, and with an order that trades", all.map((s) => [s.go, s.high, s.held]));
                 await page.close();

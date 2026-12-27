@@ -96,10 +96,13 @@ export const terminalNote = (account: string): Promise<TerminalNote> =>
     ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
 /**
- * Whether the vault keeps a signing key for the account at all. (When a
- * transaction found no key the network takes and the vault does keep one,
- * the one it keeps is from before the account's key was replaced.)
- * Undefined if the vault could not be asked.
+ * Whether the vault's frame in this page keeps a signing key for the account
+ * THAT STILL STANDS: one kept since the account last left this browser, by
+ * the account's epoch as the frame reads it now (Vault ui keystore.ts
+ * `keepsAccountKey`). A key from before that signs nothing, and is not said
+ * to be kept. (When a transaction found no key the network takes and the
+ * vault does keep one, the one it keeps is from before the account's key was
+ * replaced.) Undefined if the vault could not be asked.
  */
 export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
     ask<{ kept?: boolean }>({ op: "pk/keeps-account-key", account }).then(
@@ -116,6 +119,23 @@ export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
  * console, and the page went on to its signed-out screen.
  */
 export const forgetVaultKey = (account: string): Promise<void> => ask<unknown>({ op: "pk/forget-account", account }).then(() => undefined);
+
+/**
+ * A KEY THE PERSON BROUGHT AS A KEY FILE IS HANDED TO THE VAULT WITH THE NAME OF THE ACCOUNT IT IS FOR
+ * (gofractally/psibase#3409; Vault ui passkey/ops.ts `pk/keep-brought`): the vault keeps it under that name, so that
+ * it goes when the account is signed out of this browser. The plugins hand the vault the same key afterwards and name
+ * nobody; kept by them alone, no sign-out reached it. The name the vault keeps the key under, as it answers it.
+ * REJECTS, IN THE VAULT'S OWN WORDS, where the vault did not keep it (the browser does not keep what the vault has to
+ * remember about the account; the frame gave no answer): the plugins are then not told (adopt-tries.ts `bringing`).
+ */
+export const keepBroughtInVault = (account: string, privateKey: string): Promise<string> =>
+    ask<{ publicKey?: unknown }>({ op: "pk/keep-brought", account, privateKey }).then((answer) => {
+        if (typeof answer.publicKey !== "string") throw new Error("The vault did not say which key it kept.");
+        return answer.publicKey;
+    });
+
+/** The plugins refused the account that key was brought in for: the vault takes the account's name off it again, and deletes a key that then names nobody (`pk/drop-brought`). */
+export const dropBroughtInVault = (account: string, publicKey: string): Promise<void> => ask<unknown>({ op: "pk/drop-brought", account, publicKey }).then(() => undefined);
 
 /**
  * Whether the vault's frame in this page sees the vault's own storage. Where
@@ -191,9 +211,13 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
  * unread, in the address of the vault's page (enter.ts `signer`). Nothing
  * where the frame shares the vault's storage, keeps a key, or could not be
  * asked: the visit is then as it always was.
+ * `refused`: THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY (main.ts
+ * `enterApp`, and nowhere else). The frame is told so with this request: a
+ * key it keeps is then not the one the network takes, and does not hold its
+ * request back.
  */
-export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
-    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+export const vaultKeyRequest = (account: string, refused = false): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account, ...(refused ? { refused: true } : {}) }).then(
         (answer) => (typeof answer.request === "string" ? answer.request : undefined),
         () => undefined,
     );
@@ -382,8 +406,11 @@ export type Resume =
     /**
      * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
      * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     * `pressed`: the log-in was A PERSON'S PRESS ON THIS PAGE (once-more.ts `pressedLogIn`): only after such a log-in
+     * is the vault's own page told that the account is their choice for the app. The tab's own word, kept as
+     * `renewed` is; a log-in the page asks for by itself leaves it out.
      */
-    | { kind: "signin"; name: string; renewed?: true }
+    | { kind: "signin"; name: string; renewed?: true; pressed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }

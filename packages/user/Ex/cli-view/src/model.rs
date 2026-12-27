@@ -126,8 +126,9 @@ pub const IN_A_DAY: &str = "in a day";
 /// stands where "Under" would, as on the page.
 pub const NEAR_LIQ: &str = "▲ Near liq. price";
 /// WHAT THE LOAN HAS WON OR LOST at the price now, as the plugin says it (the page's "Profit / loss"): a shape
-/// and a sign, the amount in the quote token, and the same in hundredths of a percent, cut. Under it what the
-/// figure counts, in the words of the page's tip. "—": the plugin says none (nothing of the loan has traded).
+/// and a sign, the amount in the quote token, and the same in hundredths of a percent, to the nearest (`share`).
+/// Under it what the figure counts, in the words of the page's tip. "—": the plugin says none (nothing of the
+/// loan has traded).
 pub const PROFIT_LOSS: &str = "Profit / loss";
 pub const PROFIT_COUNTS: &str = "Interest so far counted in, the closing fee left out";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
@@ -234,6 +235,21 @@ pub fn times(level: u32) -> String {
         grouped(&(level / 1_000_000).to_string()),
         level % 1_000_000 / 10_000
     )
+}
+
+/// A SHARE OF WHAT A LOAN HAS WON OR LOST for reading, as the page says it: the plugin's millionths (the size,
+/// and whether it is a loss) as hundredths of a percent, ROUNDED TO THE NEAREST, a half away from nothing:
+/// 65,690 lost reads "−6.57%", 65,650 won "+6.57%", 65,649 won "+6.56%", 50 lost "−0.01%". A share that rounds
+/// to nothing has no sign ("0.00%", never "−0.00%"). Whole-number arithmetic. (A margin level is cut and never
+/// rounded up, `times`: it has a safe side; a share has none.)
+pub fn share(ppm: u32, loss: bool) -> String {
+    let hundredths = (u64::from(ppm) + 50) / 100;
+    let sign = match (hundredths, loss) {
+        (0, _) => "",
+        (_, true) => "−",
+        (_, false) => "+",
+    };
+    format!("{sign}{}.{:02}%", hundredths / 100, hundredths % 100)
 }
 
 /// A number with exactly `d` places, grouped.
@@ -2954,10 +2970,9 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
                     false => ("▲", "+"),
                 };
                 out.push(format!(
-                    "  {PROFIT_LOSS:<14} {shape} {sign}{}   {sign}{}.{:02}%",
+                    "  {PROFIT_LOSS:<14} {shape} {sign}{}   {}",
                     said(won, &m.row.quote),
-                    ppm / 10_000,
-                    ppm % 10_000 / 100
+                    share(ppm, loss)
                 ));
                 out.push(format!("  {:<14} {PROFIT_COUNTS}", ""));
             }

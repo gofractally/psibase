@@ -168,17 +168,24 @@ describe("a position, on a network", () => {
         expect(head()).toEqual(["Under " + times(side.open_margin_ppm), times(1_050_000), ""]);
     });
 
-    it("says what the loan has won or lost as the plugin answered it: a shape and a sign with the amount, in the quote token, and the share, cut and never rounded up; a dash in no colour where the plugin says none; and nothing of it where its flag is off", async () => {
+    it("says what the loan has won or lost as the plugin answered it: a shape and a sign with the amount, in the quote token, and the share, to the nearest hundredth of a percent; a share that rounds to nothing with no sign and dim; a dash in no colour where the plugin says none; and nothing of it where its flag is off", async () => {
         const row = (p: Position) => (m: typeof import("./components/margin")) => <m.MarginPositions positions={[p]} orders={[]} stops={[]} open={() => undefined} />;
         const figure = () => [text(".pos [data-pl]"), document.querySelector(".pos [data-pl]")!.className];
-        /** The plugin's amount as the page writes one of the quote token (two places), and its share cut to hundredths of a percent (the test's own writing). */
-        const won = owes.profit!, money = about(units(won.amount, 2), 2, 2), cut = (ppm: number) => (Math.floor(ppm / 100) / 100).toFixed(2) + "%"; // prettier-ignore
+        /** The plugin's amount as the page writes one of the quote token (two places), and its share to the nearest hundredth of a percent (the test's own writing). */
+        const won = owes.profit!, money = about(units(won.amount, 2), 2, 2), nearest = (ppm: number) => (Math.round(ppm / 100) / 100).toFixed(2) + "%"; // prettier-ignore
         // (the play's sale on loan has won)
         const screen = await mount("", LIVE, {}, row(position));
-        expect([won.loss, ...figure()]).toEqual([false, `▲ +${money} issuer.#2 +${cut(won.ppm)}`, "up"]);
-        // A LOSS, of a share that is no whole hundredth: the other shape and sign, and the share CUT (22.4557% is 22.45%, never 22.46%)
+        expect([won.loss, ...figure()]).toEqual([false, `▲ +${money} issuer.#2 +${nearest(won.ppm)}`, "up"]);
+        // A LOSS, of a share that is no whole hundredth: the other shape and sign, and the share TO THE NEAREST (22.4557% is 22.46%; cut, it read 22.45%)
         await screen.again(row({ ...position, owes: { ...owes, profit: { ...won, loss: true, ppm: 224_557 } } }));
-        expect(figure()).toEqual([`▼ −${money} issuer.#2 −22.45%`, "down"]);
+        expect(figure()).toEqual([`▼ −${money} issuer.#2 −22.46%`, "down"]);
+        // A SHARE THAT ROUNDS TO NOTHING (0.0049% lost): 0.00% with no sign, dim, in no colour of a loss; the amount beside it keeps its sign and its colour
+        const share = () => [text(".pos [data-pl] > i"), document.querySelector(".pos [data-pl] > i")!.className];
+        await screen.again(row({ ...position, owes: { ...owes, profit: { ...won, loss: true, ppm: 49 } } }));
+        const nothing = [...share(), ...figure()];
+        // (and one that does not, half a hundredth lost: its sign, and its colour the figure's own)
+        await screen.again(row({ ...position, owes: { ...owes, profit: { ...won, loss: true, ppm: 50 } } }));
+        expect([nothing, share()]).toEqual([["0.00%", "dim", `▼ −${money} issuer.#2 0.00%`, "down"], ["−0.01%", ""]]);
         // NOTHING OF THE LOAN HAS TRADED YET (the plugin says no figure): a dash, in no colour
         await screen.again(row({ ...position, owes: { ...owes, profit: null } }));
         expect(figure()).toEqual(["—", ""]);
@@ -270,8 +277,12 @@ describe("the margin order form, on a network", () => {
         // THE LOAN THAT STANDS says its rate, the loan's own as an APR, after an "@" on the line of what is owed: no money a day.
         expect([text("#mowed"), document.querySelector("#mowed .cost")!.getAttribute("aria-label")]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, `interest ${apr(owes.rate_ppm)}`]);
         expect([text("#mowed [data-owed]"), text("#mowed .cost"), held()]).toEqual([coin(owes.amount, 1), `@ ${apr(owes.rate_ppm)}`, [has(position.held.base, 1), has(position.held.quote, 2)]]);
-        // (the order borrows more of the token owed: its rate is said once, at the loan; the two lines are the money alone)
-        expect([text("#l-borrow"), text("#borrows"), text("#owedafter")]).toEqual(["Borrows now", coin(rests.borrows, 1), "≈ " + coin(rests.owes_after, 1)]);
+        // (the order borrows more of the token owed: its rate is said once, at the loan; the two lines are the money alone.
+        // WHAT THE ORDER BORROWS IS AN EXACT AMOUNT OF THE ORDER, written to the token's last unit as what it pays is: the
+        // play's 39.9999, never "40"; what is owed after is a figure "about", in four digits as it was)
+        expect([text("#l-borrow"), text("#borrows"), text("#owedafter")]).toEqual(["Borrows now", has(rests.borrows, 1), "≈ " + coin(rests.owes_after, 1)]);
+        // (PART OF THE ORDER RESTS: a pointer resting on "Margin level after" is told why the level reads as it does while the order waits)
+        expect(document.querySelector("#r-after")!.getAttribute("title")).toBe("While the order waits, what is set aside for it does not count as collateral.");
         // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
         // figures; and so the forced-cover price now, the position's, and the one after the order, the quote's)
         expect([text("#mlevel b"), text("#mafter b")]).toEqual([times(owes.level), times(rests.level_after!)]);
@@ -289,7 +300,10 @@ describe("the margin order form, on a network", () => {
     it("a market order: borrows at the trade, or repays; and is sent as a take of the margin account", async () => {
         const takes = said<Quote>("quote-margin-takes", "quote").margin!, repays = said<Quote>("quote-margin-repays", "quote").margin!; // prettier-ignore
         let calls = await mount("type=market&side=sell&amount=60", LIVE, quoting("quote-margin-takes"), form);
-        expect([text("#l-borrow"), text("#borrows [data-owed]"), document.querySelector("#r-repay")]).toEqual(["Borrows", coin(takes.borrows, 1), null]);
+        // (what it borrows, to the last unit: the play's 60.2615, never "60.26")
+        expect([text("#l-borrow"), text("#borrows [data-owed]"), document.querySelector("#r-repay")]).toEqual(["Borrows", has(takes.borrows, 1), null]);
+        // (ALL OF IT TRADES NOW, nothing waits: "Margin level after" has no such tip)
+        expect([text("#mafter b") !== null, document.querySelector("#r-after")!.getAttribute("title")]).toEqual([true, null]);
         await press("#go");
         await settle();
         expect(calls.map((c) => [c[0], c[1], c[2], c[6]])).toEqual([["take", 1, "SELL", "MARGIN"]]);
@@ -373,9 +387,10 @@ describe("the margin order form, on a network", () => {
         expect(feeLines()).toEqual(["Fee", `${amount(back.fee, 4, 4)} issuer.#2`, ["of which surcharge", `${amount(back.surcharge, 4, 4)} issuer.#2`]]);
         await mount("type=market&side=sell&amount=60", LIVE, quoting("quote-margin-takes"), form);
         expect(feeLines()).toEqual(["Fee", `${amount(sale.fee, 4, 4)} issuer.#1`, ["of which surcharge", `${amount(sale.surcharge, 4, 4)} issuer.#1`]]);
-        // (an order that trades nothing is charged nothing: the fee's place says a dash)
+        // (AN ORDER THAT ONLY WAITS IS CHARGED NOTHING, AND THE LINE SAYS SO: "Fee" alone, no rate beside it, and 0 of the
+        // token a purchase's fee is charged in; a dash would read as a figure that is missing)
         await mount("type=limit&side=buy&price=1.9&amount=1.5", LIVE, quoting("quote"), form);
-        expect([text("#fee"), document.querySelector("#r-surcharge")]).toEqual(["—", null]);
+        expect([text("#l-fee"), text("#fee"), document.querySelector("#r-surcharge")]).toEqual(["Fee", "0 issuer.#2", null]);
     });
 
     it("an order the plugin would refuse: the button is off before any press, its words are the kind's sentence with the plugin's figures, and what the refusal offers is a press that fills the field", async () => {
@@ -627,6 +642,9 @@ describe("the Close sheet, on a network", () => {
         // (that one figure, and no sum of the quote's others; and the same answer with no surcharge)
         await mount("", LIVE, answering({ ...clears, at_most: clears.at_most + 700n, surcharge: 0n }), sheet);
         expect([text("#c-for"), feeLines("c-"), feeAt(market)]).toEqual([`≈ ${amount(clears.at_most + 700n, 2, 2)} issuer.#2`, [feeAt(market), `${amount(clears.fee, 2, 2)} issuer.#2`, null], "Fee 0.30%"]);
+        // (the same purchase where the quote says a fee of nothing: "Fee" alone, no rate, and 0 of the line's token; never a dash)
+        await mount("", LIVE, answering({ ...clears, fee: 0n, surcharge: 0n }), sheet);
+        expect(feeLines("c-")).toEqual(["Fee", "0 issuer.#2", null]);
         // (no quote yet: the line is there with a dash, as the sheet's other lines are)
         await mount("", LIVE, answering(null), sheet);
         expect([feeLines("c-"), text("#c-for")]).toEqual([[feeAt(market), "—", null], "—"]);
@@ -2589,9 +2607,14 @@ describe("the spot form between asking the plugin and its answer", () => {
         expect(seen).toEqual(CASES.flatMap(([kind, , , cases]) => cases.map(([what, , , want]) => [`${kind}, ${what}`, want, []])));
         // (as many places with the line of how far one order reaches as with its room alone; and a limit order as many with its room empty as with its line)
         expect([REACH.length, KEPT.length]).toEqual([MARKET.length, LIMIT("r-rests").length]);
-        // (the fee's place says a dash where nothing is charged, and where an order waits)
+        // (THE FEE OF AN ORDER THAT ONLY WAITS IS NOTHING, AND ITS PLACE SAYS SO: "Fee" with no rate and 0 of its token, never a dash)
         await shown(false, "0.1", waits, "5.4");
-        expect([text("#r-fee"), text("#r-rests")?.startsWith("Rests at"), document.querySelector("#rests")?.className]).toEqual(["Fee 0.10%—", true, "rest"]);
+        expect([text("#r-fee"), text("#r-rests")?.startsWith("Rests at"), document.querySelector("#rests")?.className]).toEqual(["Fee0 issuer.#2", true, "rest"]);
+        await act(async () => root?.unmount());
+        root = null;
+        // (a quote that says nothing of the order, one refused before it ran: the rate and a dash, as where no amount is typed)
+        await shown(false, "0.1", refused, "5.4");
+        expect(text("#r-fee")).toBe("Fee 0.10%—");
         await act(async () => root?.unmount());
         root = null;
         // (a limit order that trades in part and waits with the rest, a figure that is no grid price being typed: where it rests is a line MORE, marked as one)

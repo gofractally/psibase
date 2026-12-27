@@ -12,8 +12,9 @@
 import { type ClientPlugin, type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
 import { type PqlArtifact, PqlPrepared, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
-import type { Asking, AskingPages, Live, TrustedApp, TrustedPages } from "./hooks";
+import type { Asking, AskingPages, Live, TrustedApp, TrustedPages, Waiting } from "./hooks";
 import pageRequestsQuery from "./queries/page-requests.graphql";
+import requestQuery from "./queries/request.graphql";
 import requestsQuery from "./queries/requests.graphql";
 import trustedPagesQuery from "./queries/trusted-pages.graphql";
 import trustedQuery from "./queries/trusted.graphql";
@@ -36,6 +37,8 @@ type RequestsData = { requests: { id: string; app: string; account: string; code
 type TrustedData = { trusted: { account: string; app: string; since: Seconds }[] | null };
 type PageRequestsData = { pageRequests: { id: string; app: string; account: string; question: string; note: string; always: string; folderId: string; askedAt: Seconds }[] | null };
 type TrustedPagesData = { trustedPages: { account: string; app: string; kind: number; since: Seconds }[] | null };
+/** One request by its id: a row of one of the two tables, or of neither (null where that table has no such row). */
+type RequestData = { request: NonNullable<RequestsData["requests"]>[number] | null; pageRequest: NonNullable<PageRequestsData["pageRequests"]>[number] | null };
 
 const UPDATED = "Accounts was updated. Reload this page.";
 
@@ -45,16 +48,23 @@ const said = (message: string | undefined) =>
 
 /**
  * Keeps one prepared query open for as long as somebody is signed in. `pick` takes what the page shows out of the
- * answer's data; undefined: the answer does not have it (the first field error is the reason).
+ * answer's data; undefined: the answer does not have it (the first field error is the reason). `failed`: the
+ * answer carries a field error (for a query whose field may be null with nothing wrong: null alone does not say).
+ * `values`: the query's variables; none for a query that has none.
  */
-const watch = <Data, T>(artifact: PqlArtifact, pick: (data: Data) => T | undefined, onItem: (item: Live<T>) => void): (() => void) => {
-    const prepared = loadPrepared<Record<string, never>, Data>(artifact);
+const watch = <Data, T, Values extends Record<string, string> = Record<string, never>>(
+    artifact: PqlArtifact,
+    pick: (data: Data, failed: boolean) => T | undefined,
+    onItem: (item: Live<T>) => void,
+    values: Values = {} as Values,
+): (() => void) => {
+    const prepared = loadPrepared<Values, Data>(artifact);
     let stop: (() => void) | undefined;
     let user: string | undefined;
     const open = () => {
         stop?.();
         stop = plugin().live(
-            prepared.request({}),
+            prepared.request(values),
             (item) => {
                 let answer;
                 try {
@@ -63,7 +73,7 @@ const watch = <Data, T>(artifact: PqlArtifact, pick: (data: Data) => T | undefin
                     return onItem({ pending: item.pending, followed: item.followed, error: (e as Error)?.message ?? String(e) });
                 }
                 // (A field that failed is null in the data, and its reason is the answer's first error.)
-                const picked = answer.data ? pick(answer.data) : undefined;
+                const picked = answer.data ? pick(answer.data, !!answer.errors?.length) : undefined;
                 if (picked !== undefined) return onItem({ pending: item.pending, followed: item.followed, data: picked });
                 onItem({ pending: item.pending, followed: item.followed, error: PqlPrepared.otherDefinitions(item.answer) ? UPDATED : said(answer.errors?.[0]?.message) });
             },
@@ -104,6 +114,24 @@ export const watchTrusted = (onItem: (item: Live<TrustedApp[]>) => void) =>
 /** The requests about an account's pages that wait for the person's decision, oldest first: now, and whenever one comes or is decided. */
 export const watchPageRequests = (onItem: (item: Live<AskingPages[]>) => void) =>
     watch<PageRequestsData, AskingPages[]>(pageRequestsQuery, (data) => data.pageRequests?.map((row) => ({ ...row, askedAt: Number(row.askedAt) })), onItem);
+
+/**
+ * ONE request that waits, by its id (the approval page's): now, and whenever it is decided or runs out. One query
+ * of both tables with the same id: an id is of one table, so at most one field has a row; neither: null, nothing
+ * waits under that id. A field that FAILED is null too, so an answer that carries an error is no "nothing waits".
+ */
+export const watchRequest = (id: string, onItem: (item: Live<Waiting | null>) => void) =>
+    watch<RequestData, Waiting | null, { id: string }>(
+        requestQuery,
+        (data, failed) => {
+            if (failed) return undefined;
+            if (data.request) return { about: "program", request: { ...data.request, askedAt: Number(data.request.askedAt) } };
+            if (data.pageRequest) return { about: "pages", request: { ...data.pageRequest, askedAt: Number(data.pageRequest.askedAt) } };
+            return null;
+        },
+        onItem,
+        { id },
+    );
 
 /** The apps the person always trusts to publish an account's pages: now, and whenever one is trusted or its trust taken back. */
 export const watchTrustedPages = (onItem: (item: Live<TrustedPages[]>) => void) =>

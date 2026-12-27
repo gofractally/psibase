@@ -42,16 +42,21 @@ export const expiryTime = (choice: string, typed: string, now: number): number |
  * there), from the plugin's quote. The quote's `fee` is all the trade is charged: "Fee" with the market's rate beside
  * it, and the figure. WHERE THE QUOTE SAYS A SURCHARGE (the pool charges over the fee; it is inside `fee`): the figure
  * is not that rate of the trade, so the label is "Fee" alone, and right under it "of which surcharge" with the quote's
- * own figure, in the same token, written the same way (`write`). Nothing is subtracted and nothing divided. No fee:
- * nothing is drawn (`dash`: the line with a dash, where the lines of a sheet stand before their figures come; `none`:
- * the dash as the place writes it). The surcharge's line is one more than the lines that always stand (`data-extra`).
+ * own figure, in the same token, written the same way (`write`). Nothing is subtracted and nothing divided.
+ * THE ORDER AS TYPED PAYS NO FEE (the quote says what the order does, it trades or it rests, and says a fee of
+ * nothing: an order that only waits): "Fee" alone, no rate beside it, and 0 of the line's own token, written the same
+ * way. A dash there would read as a figure that is missing; it is a figure, and it is nothing. A QUOTE THAT SAYS
+ * NOTHING OF THE ORDER (none yet; one that was refused before it ran), and a form with no amount: nothing is drawn
+ * (`dash`: the line with the rate and a dash, where the lines of a sheet stand before their figures come; `none`: the
+ * dash as the place writes it). The surcharge's line is one more than the lines that always stand (`data-extra`).
  */
-export function FeeLines({ q, rate, write, at = "", dash = false, none = "—", room = false }: { q: Pick<Quote, "fee" | "surcharge"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean; none?: ReactNode; room?: boolean }) {
+export function FeeLines({ q, rate, write, at = "", dash = false, none = "—", room = false }: { q: Pick<Quote, "fee" | "surcharge" | "base" | "rests"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean; none?: ReactNode; room?: boolean }) {
     const fee = q && q.fee > 0n ? q.fee : null, over = fee !== null && !!q && q.surcharge > 0n; // prettier-ignore
-    if (fee === null && !dash) return null;
+    const free = fee === null && !!q && (q.base > 0n || q.rests > 0n);
+    if (fee === null && !free && !dash) return null;
     return (
         <>
-            <div id={at + "r-fee"}><span id={at + "l-fee"}>{over ? "Fee" : `Fee ${pct(rate)}`}</span><b id={at + "fee"}>{fee !== null ? write(fee) : none}</b></div>
+            <div id={at + "r-fee"}><span id={at + "l-fee"}>{over || free ? "Fee" : `Fee ${pct(rate)}`}</span><b id={at + "fee"}>{fee !== null ? write(fee) : free ? write(0n) : none}</b></div>
             {over && <div id={at + "r-surcharge"} className="of" data-extra={room ? undefined : ""}><span id={at + "l-surcharge"}>of which surcharge</span><b id={at + "surcharge"}>{write(q.surcharge)}</b></div>}
         </>
     ); // prettier-ignore

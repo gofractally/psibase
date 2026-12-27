@@ -84,17 +84,18 @@ import {
     type Stop,
     type TrustedApp,
     type TrustedPages,
+    type Waiting,
     why,
 } from "./hooks";
+import { requestSheet, sizeWords, tools } from "./request-sheet";
 import { fingerprintWords } from "../../../../shared-ui/lib/fingerprint.ts";
 
 export const TABS = ["profile", "security", "services"] as const;
 export type Tab = (typeof TABS)[number];
 const TAB_NAME: Record<Tab, string> = { profile: "Profile", security: "Security", services: "Services" };
 
-/** A size for a person: "512 bytes", "47.1 KB", "2.4 MB". */
-export const sizeWords = (bytes: number): string =>
-    bytes < 1024 ? `${bytes} ${bytes === 1 ? "byte" : "bytes"}` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/** A size for a person: "512 bytes", "47.1 KB", "2.4 MB" (request-sheet.ts: the sheet of a request says it). */
+export { sizeWords };
 /** A fingerprint as it is read aloud and compared: in fours. The pages' one function for it (packages/shared-ui/lib/fingerprint.ts). */
 export { fingerprintWords };
 /** A name as the network writes one, whatever was typed: small letters, digits and hyphens. */
@@ -191,8 +192,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     // The same two about an account's pages: lists of their own, as the plugin's rows are.
     let pageRequests: AskingPages[] = [];
     let trustedPages: TrustedPages[] = [];
-    /** A request that waits, whichever it is about. */
-    type Waiting = { about: "program"; request: Asking } | { about: "pages"; request: AskingPages };
     /** Every request that waits, the oldest first. */
     const waiting = (): Waiting[] =>
         [...requests.map((request): Waiting => ({ about: "program", request })), ...pageRequests.map((request): Waiting => ({ about: "pages", request }))].sort(
@@ -472,53 +471,16 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     };
 
     // ----------------------------------------------------------- drawing
-    const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string, testid?: string) => {
-        const made = doc.createElement(tag);
-        if (text !== undefined) made.textContent = text;
-        if (className) made.className = className;
-        if (testid) made.dataset.testid = testid;
-        return made;
-    };
-    const button = (text: string, testid: string, press: () => void, primary = false, disabled = false) => {
-        const made = el("button", text, primary ? "primary" : undefined, testid);
-        made.type = "button";
-        made.disabled = disabled;
-        made.addEventListener("click", press);
-        return made;
-    };
-    const link = (text: string, href: string, testid: string, className = "button primary") => {
-        const made = el("a", text, className, testid);
-        made.href = href;
-        return made;
-    };
-    const facts = (rows: [string, string][]) => {
-        const details = el("details", undefined, undefined, "details");
-        details.append(el("summary", "Details"));
-        const list = el("dl");
-        for (const [name, value] of rows) list.append(el("dt", name), el("dd", value));
-        details.append(list);
-        return details;
-    };
-    const accountName = (name: string) => el("span", `@${name}`, "account-name");
+    // (The elements a page of Accounts is made of: request-sheet.ts `tools`, which the approval page takes too.)
+    const { el, button, link, facts, accountName, actions, sentence } = tools(doc);
     /** Names an item of the design (src/spec-status.ts has a row for each): the mock marks its build status by it. */
     const spec = <E extends HTMLElement>(made: E, id: string): E => {
         made.dataset.spec = id;
         return made;
     };
-    const actions = (...made: HTMLElement[]) => {
-        const row = el("div", undefined, "actions");
-        row.append(...made);
-        return row;
-    };
     const noteOf = (note: Note, testid: string) => {
         const made = el("p", note.text, note.bad ? "note bad" : "notice", testid);
         made.setAttribute("role", "status");
-        return made;
-    };
-    /** A sentence with account names in it: "@name" becomes a name. */
-    const sentence = (words: string, className?: string, testid?: string, tag: "p" | "h2" = "p") => {
-        const made = el(tag, undefined, className, testid);
-        made.append(...words.split(/(@[a-z0-9-]+)/).map((part) => (/^@[a-z0-9-]+$/.test(part) ? accountName(part.slice(1)) : part)));
         return made;
     };
     /**
@@ -550,49 +512,14 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         wrap.append(input);
         return wrap;
     };
-    const drawRequest = ({ about, request }: Waiting, count: number) => {
-        const sheet = spec(el("section", undefined, "request", "request"), "services.requests");
-        sheet.setAttribute("aria-labelledby", "request-question");
-        const asked = el("h2", request.question, undefined, "request-question");
-        asked.id = "request-question";
-        sheet.append(asked);
-        // What allowing does, in the plugin's one line (a request about pages has one).
-        if (about === "pages" && request.note) sheet.append(el("p", request.note, undefined, "request-does"));
-        if (count > 1) sheet.append(el("p", `${count - 1} more ${count === 2 ? "request waits" : "requests wait"} after this one.`, "note", "request-more"));
-
-        const taken = answering || answered.has(request.id);
-        // The box is the plugin's words for it: where it has none (taking pages down is asked every time), there is no box.
-        if (request.always) {
-            const check = el("label", undefined, "check");
-            const box = el("input", undefined, undefined, "request-always");
-            box.type = "checkbox";
-            box.checked = alwaysTrust;
-            box.disabled = taken;
-            box.addEventListener("change", () => void (alwaysTrust = box.checked));
-            check.append(box, el("span", request.always));
-            sheet.append(check);
-        }
-
-        sheet.append(actions(button("Allow", "request-allow", () => answer(request, true), true, taken), button("Don't allow", "request-decline", () => answer(request, false), false, taken)));
-        if (requestNote) sheet.append(el("p", requestNote, "note bad", "request-note"));
-        if (about === "pages") {
-            // The folder's id is the plugin's text of it, the one the file store shows for the folder; a request to
-            // take pages down names no folder. (The same names as the plugin's terminal view gives them.)
-            sheet.append(facts([["Asked", dateWords(request.askedAt)], ...(request.folderId ? ([["Folder id", request.folderId]] as [string, string][]) : [])]));
-            return sheet;
-        }
-        // The hash of a request is the chain's: of the code as it is stored, not of a file. Its size is what the app
-        // STATED for the code and nobody checked: it is named so, and nothing here calls the code a program. (The
-        // same names as the plugin's terminal view gives them: packages/system/Accounts/cli-view/src/model.rs.)
-        sheet.append(
-            facts([
-                ["Asked", dateWords(request.askedAt)],
-                ["Size stated for the code", `${sizeWords(request.size)} (${request.size} bytes)`],
-                ["Code hash (SHA-256 of the stored code)", fingerprintWords(request.codeHash)],
-            ]),
+    /** The sheet of a request that waits: THE ONE DRAWING of it (request-sheet.ts), which the approval page draws too. `count`: how many wait, this one with them. */
+    const drawRequest = (waiting: Waiting, count: number) =>
+        requestSheet(
+            doc,
+            waiting,
+            { always: alwaysTrust, taken: answering || answered.has(waiting.request.id), note: requestNote, more: count - 1 },
+            { always: (on) => void (alwaysTrust = on), answer: (allow) => answer(waiting.request, allow) },
         );
-        return sheet;
-    };
 
     // ------------------------------------------------------------ Profile
     const saveAbout = () => {
