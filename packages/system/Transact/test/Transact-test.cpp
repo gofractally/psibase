@@ -6903,3 +6903,93 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    CHECK(marks(*billing).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 }
+
+// THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS IS HANDED TO
+// THE BILLING SERVICE (doc/consensus/claims-build.md, 4.7): the third
+// argument of `useCpuSys`, in the units a run is counted in. It is the
+// library's reading of the 16 bits of the transaction's header
+// (claim_gas::gas) under the pair in force at the block the transaction
+// names, whatever the checks used. A transaction with no claim states
+// nothing: 0 is handed.
+//
+// The chain is the default one. Its billing service is the billing
+// package's own, and what that service was handed is read from the trace
+// of the transaction. No pair was ever set on this chain, so the pair in
+// force is the default one whatever block is named.
+//
+// WHAT THIS CASE DOES NOT HOLD: that the gas is worked out under the pair
+// of the block NAMED on a chain that changed its pair. No C++ test writes
+// the claim gas record (native table 32). That is held for the Rust build
+// of the service, which reads the same record with the same functions of
+// its library, by two tests of
+// rust/node/psinode-native/tests/system_services.rs:
+// `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` and
+// `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`.
+// What this case holds, that file's
+// `transact_hands_the_billing_service_the_gas_a_transaction_states` holds
+// for the Rust build.
+namespace
+{
+   // The call of `method` at `service`, wherever it is in the trace
+   const ActionTrace* callOf(const ActionTrace& action, AccountNumber service, MethodNumber method)
+   {
+      if (action.action.service == service && action.action.method == method)
+         return &action;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = callOf(*below, service, method))
+               return found;
+      return nullptr;
+   }
+}  // namespace
+
+TEST_CASE("Transact hands the billing service the gas a transaction states for its proofs")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice", aliceKeys.first);
+   auto             bob   = t.addAccount("bob");
+
+   // What `useCpuSys` was handed in a transaction: the account billed, the
+   // time of the run, the gas stated for the proofs
+   using Handed = std::tuple<AccountNumber, std::uint64_t, std::uint64_t>;
+   auto handed  = [](const TransactionTrace& trace) -> std::optional<Handed>
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"useCpuSys"}))
+            return psio::from_pssz<Handed>(call->action.rawData);
+      return std::nullopt;
+   };
+
+   // ONE CLAIM, alice's key: the gas of the budget her signer stated
+   {
+      auto signedTrx = t.signTransaction(
+          t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(alice)}),
+          {aliceKeys});
+      REQUIRE(signedTrx.transaction->claims().size() == 1);
+      const std::uint16_t stated = signedTrx.transaction->tapos().claimBudget();
+      REQUIRE(stated != 0);
+      const auto gas = claim_gas::gas(claim_gas::defaultLimit, stated);
+      // (it covers the setup of one claim and the check of one signature)
+      REQUIRE(gas >= claim_gas::defaultSetup + claim_gas::signatureCheck);
+
+      auto trace = t.pushTransaction(signedTrx);
+      INFO("the transaction: " << trace.error.value_or("no error"));
+      REQUIRE(!trace.error);
+      const auto call = handed(trace);
+      REQUIRE(call.has_value());
+      CHECK(std::get<0>(*call) == alice);
+      CHECK(std::get<2>(*call) == gas);
+   }
+
+   // NO CLAIM: nothing is stated, and 0 is handed
+   {
+      auto trace = t.pushTransaction(
+          t.makeTransaction({transactor<Accounts>{bob, Accounts::service}.exists(bob)}));
+      INFO("the transaction: " << trace.error.value_or("no error"));
+      REQUIRE(!trace.error);
+      const auto call = handed(trace);
+      REQUIRE(call.has_value());
+      CHECK(std::get<0>(*call) == bob);
+      CHECK(std::get<2>(*call) == 0);
+   }
+}

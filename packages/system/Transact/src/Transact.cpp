@@ -1357,6 +1357,33 @@ namespace SystemService
       statusTable.put(status);
    }
 
+   // THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS, in the
+   // units a run is counted in: what its sender is billed for them,
+   // whatever the checks used (doc/consensus/claims-build.md, 4.7). It is
+   // the library's reading of the header's 16 bits (claim_gas::gas) under
+   // the pair the node held the transaction to, the one in force at the
+   // block it names (claim_gas::inForce, by that block's number:
+   // namedBlock, which reads no row). The record is read here, at the end
+   // of the transaction, and the node read it before the transaction ran:
+   // the two agree, because a transaction of the block that changes the
+   // pair names an earlier block and is held to the pair before by both
+   // (4.2). As the Rust build works it out (`stated_proof_gas`,
+   // service-rs/src/state.rs).
+   //
+   // A transaction with no claim states nothing: 0, and no row is read
+   // for it.
+   static std::uint64_t statedProofGas(const Tapos& tapos, const std::vector<Claim>& claims)
+   {
+      if (claims.empty())
+         return 0;
+      // (`checkTapos` has refused a transaction that names no block)
+      const auto& stat = getStatus();
+      check(stat.head.has_value(), namesNoBlock);
+      const auto named = namedBlock(stat.head->header.blockNum, tapos.refBlockIndex);
+      check(named.has_value(), namesNoBlock);
+      return claim_gas::gas(claim_gas::inForce(claimGasRecord(), named).limit, tapos.claimBudget);
+   }
+
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
@@ -1517,10 +1544,11 @@ namespace SystemService
          add(stored.system, since(stored.windowEnd, closedAt));
          if (enforceAuth)
          {
+            // (worked out first: reading it is part of the time billed)
+            const std::uint64_t      proofGas = statedProofGas(tapos, claims);
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
-            // The C++ build of Transact bills no proof gas yet.
             to<VirtualServer>(*billing).useCpuSys(trx.actions()[0].sender(), cpuUsage.count(),
-                                                  uint64_t{0});
+                                                  proofGas);
          }
          // ONE settlement of the transaction, storage included: each root
          // action's net is a use of disk or a free, in order, and the

@@ -710,15 +710,26 @@ namespace SystemService
       return *summary;
    }  // getBlockSummary()
 
+   // The chain's claim gas record (psibase/nativeTables.hpp, ClaimGasRow):
+   // the one row of native table 32, or, where there is none, the record
+   // of a chain that never set a pair. One row read.
+   inline psibase::claim_gas::Record claimGasRecord()
+   {
+      auto row =
+          psibase::Native::tables(psibase::KvMode::read).open<psibase::ClaimGasTable>().get({});
+      return (row ? *row : psibase::ClaimGasRow{}).record();
+   }
+
    // What a signer reads before it signs (psibase/claims.hpp,
    // SigningHead), from the status row and the node's record of recent
    // blocks. Before there is a head: the record of no block, usable for
    // the transactions of the genesis block (index 0, nothing named).
-   // THE PAIR IS THE DEFAULT ONE WHATEVER THE CHAIN'S ROW HOLDS: this
-   // build does not read the claim gas record (native table 32) yet. The
-   // Rust build answers the pair in force for the block the answer names
-   // (doc/consensus/claims-build.md, 4.2, "The head a signer reads", and
-   // 4.9 for what this build is to do).
+   // THE PAIR IS THE ONE IN FORCE FOR THE BLOCK THE ANSWER NAMES
+   // (claim_gas::inForce), which is what a transaction that names that
+   // block is held to (doc/consensus/claims-build.md, 4.2, "The head a
+   // signer reads"): the pair before the last change where the block
+   // named is before the block that changed it. As the Rust build answers
+   // it (`signing_head`, service-rs/src/state.rs).
    inline psibase::SigningHead signingHead()
    {
       auto& stat = getOptionalStatus();
@@ -726,18 +737,23 @@ namespace SystemService
          return {};
       auto record =
           psibase::Native::tables(psibase::KvMode::read).open<psibase::RecentBlockTable>();
+      const auto  gas  = claimGasRecord();
       const auto& head = *stat->head;
-      return psibase::signingHead(
-          head.header.blockNum, head.blockId,
-          std::chrono::floor<psibase::Seconds>(head.header.time), head.header.commitNum,
-          psibase::claim_gas::defaultPair,
-          [&](std::uint8_t slot) -> std::optional<psibase::Checksum256>
-          {
-             auto row = record.get(slot);
-             if (!row)
-                return std::nullopt;
-             return row->blockId;
-          });
+      auto        named =
+          psibase::signingHead(head.header.blockNum, head.blockId,
+                               std::chrono::floor<psibase::Seconds>(head.header.time),
+                               head.header.commitNum, gas.current,
+                               [&](std::uint8_t slot) -> std::optional<psibase::Checksum256>
+                               {
+                                  auto row = record.get(slot);
+                                  if (!row)
+                                     return std::nullopt;
+                                  return row->blockId;
+                               });
+      const auto pair     = psibase::claim_gas::inForce(gas, named.refBlockNum);
+      named.claimGasLimit = pair.limit;
+      named.claimGasSetup = pair.setup;
+      return named;
    }
 
    inline bool isStartBlock(psio::pssz_view<psibase::Action> act)
