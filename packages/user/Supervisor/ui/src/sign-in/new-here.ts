@@ -2,13 +2,13 @@
 // service (`x-signup`) answered at `/status`.
 //
 // A new account is made by the sign-up service, and only where the node's operator has opened sign-up there. A node
-// that has not (one that joined a network, say) answers `{"open": false, "providers": []}`. The page then SAYS so, in
-// the service's own sentence (packages/local/XSignup/ui/src/common.js `noAccountsWords`): a visitor with no account is
+// that has not (one that joined a network, say) answers `{"open": false, "providers": []}`. The page then SAYS what a
+// person can do, in one sentence that states nothing of how accounts are made: a visitor with no account is
 // not left with a "Log in" form and nothing else. Three things are told apart, and never taken for one another:
 //
-//   not answered yet      nothing is shown: no button, and not the sentence (the node may well be inviting);
-//   could not be asked    said as that, with a way to ask again: not the sentence about invitations;
-//   answered              the button to create an account, or the sentence that this host gives no invitations.
+//   not answered yet      nothing is shown: no button, and not the sentence (the node may well be open);
+//   could not be asked    said as that, with a way to ask again: not the sentence of a node that is not open;
+//   answered              the button to create an account, or the sentence that says whom to ask.
 
 export interface SignupProvider {
     name: string;
@@ -40,14 +40,16 @@ export const createsAccounts = (status: unknown): boolean => {
 };
 
 /**
- * The sentence where this host gives no invitations: the sign-up service's own. `host` is THIS NODE'S HOST as a person
- * knows it (never a service's address on it: "x-signup.…" is plumbing), and `network` the network's name. Where the
- * page has no name for the network but the host's, the host is not said twice: it is "this host" the second time.
+ * The sentence where the sign-up service is not making accounts now, whatever its reason (never opened; opened and not
+ * able to just now; open with no way offered). It says what a person can do, and nothing of how accounts are made.
+ * `network` is the network's name as the page has it.
  */
-export const closedWords = (host: string, network: string): string =>
-    `New accounts on ${network} are made by invitation, and ${network === host ? "this host" : host} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`;
+export const closedWords = (network: string): string => `To get an account on ${network}, ask its administrator.`;
 
-/** The words where the service could not be asked, and the press that asks again. */
+/**
+ * The words where the service could not be asked, and the press that asks again. `host` is THIS NODE'S HOST as a
+ * person knows it (never a service's address on it: "x-signup.…" is plumbing).
+ */
 export const unaskedWords = (host: string): string => `${host} could not be asked whether it is making new accounts.`;
 export const ASK_AGAIN = "Try again";
 
@@ -58,7 +60,7 @@ export const CREATE: SignupProvider = { name: "new", label: "Create an account" 
 export const newHereOf = (answer: StatusAnswer | undefined, host: string, network: string): NewHere => {
     if (answer === undefined) return { is: "asking" };
     if (!answer.asked) return { is: "unasked", words: unaskedWords(host), again: ASK_AGAIN };
-    return createsAccounts(answer.status) ? { is: "offered", providers: [CREATE] } : { is: "closed", words: closedWords(host, network) };
+    return createsAccounts(answer.status) ? { is: "offered", providers: [CREATE] } : { is: "closed", words: closedWords(network) };
 };
 
 /** The service's answer, from its reply: a reply that is not its answer (not ok, not JSON, not an object) is "could not be asked". */
