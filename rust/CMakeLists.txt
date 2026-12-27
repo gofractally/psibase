@@ -1335,10 +1335,12 @@ add_test(
 # from a client that names no page. A subscribe from such a page closes the
 # socket, with a token and with none, and a message that is refused is
 # refused whole and leaves no filter, also where it names a service the
-# page may ask beside the one it may not. Seven more nodes are booted.
+# page may ask beside the one it may not. And the handshake reads the
+# host out of an Origin as the rule does: a text that is another site to
+# the rule opens no socket. Eight more nodes are booted.
 add_test(
     NAME rust-node-ui-events-between-hosts
-    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1100
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1200
             TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_answered_403
             TestUiEvents.test_query_from_the_services_page_or_the_supervisors_is_the_account
             TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_refused_with_no_token_too
@@ -1346,6 +1348,7 @@ add_test(
             TestUiEvents.test_subscribe_from_one_apps_page_with_no_token_closes_the_socket_too
             TestUiEvents.test_a_message_refused_between_hosts_is_refused_whole_and_leaves_no_filter
             TestUiEvents.test_a_message_that_names_an_allowed_service_and_a_refused_one_is_refused_whole
+            TestUiEvents.test_origin_is_one_host_to_the_handshake_and_to_the_rule_between_hosts
 )
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once

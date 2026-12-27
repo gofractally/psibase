@@ -1172,6 +1172,59 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(await t.sent(listener), ['for all'])
 
     @testutil.psinode_test
+    async def test_origin_is_one_host_to_the_handshake_and_to_the_rule_between_hosts(
+            self, cluster):
+        # THE ORIGIN IS READ IN ONE WAY (gofractally/psibase#3424). The
+        # opening request's Origin is read at two places: at the handshake,
+        # which opens no socket for a page of another site, and by the rule
+        # between two apps' hosts, which holds what the socket then asks to
+        # what that page may ask. Both read the host out of it by one
+        # function, so that no text is a host of this network to the one
+        # and something else to the other.
+        #
+        # `Origin: https://other.example/.<the network's host>` was such a
+        # text. No browser writes it (an origin is a scheme, a host and a
+        # port: no path); a program can. The handshake took all that
+        # follows `://` for the host, and that ends in the network's host:
+        # a socket was opened. The rule cuts the host at the first `/`:
+        # `other.example`, no host of the network, so the socket was no
+        # page's and was let through at every service. The text names
+        # another site: no socket, 400, as for `Origin: null`. The same
+        # where the path spells the supervisor's host, whose page may ask
+        # every app's service.
+        #
+        # What that leaves as it is: an app's page opens a socket, also
+        # where its origin names a port (both places cut it), and is that
+        # app's page: it listens to its own service.
+        #
+        # Fails if the handshake reads the host out of an Origin otherwise
+        # than the rule does (101 for the first two: the socket opened),
+        # and if it refuses a page of the network (not 101, or the last
+        # socket is closed where it listens).
+        t = self.socket_owners(cluster)
+        async def answered(origin):
+            '''The status an opening request that names this origin is answered with:
+            101 where a socket opens'''
+            try:
+                async with open_socket(t.a, t.url, {'Origin': origin}):
+                    return 101
+            except websockets.exceptions.InvalidHandshake as refusal:
+                # (the exception's shape depends on the version of the module)
+                response = getattr(refusal, 'response', None)
+                return response.status_code if response is not None else refusal.status_code
+        own = t.page_of(EMITTER)['Origin']
+        origins = ['https://other.example/.' + t.a.hostname,
+                   'https://other.example/supervisor.' + t.a.hostname,
+                   own,
+                   own + ':1234']
+        self.assertEqual([await answered(origin) for origin in origins], [400, 400, 101, 101])
+        # (an app's page whose origin names a port is that app's page)
+        async with open_socket(t.a, t.url, {'Origin': own + ':1234'}) as ws:
+            listener = await t.listen(ws)
+            await t.emit()
+            self.assertEqual(await t.sent(listener), ['for all'])
+
+    @testutil.psinode_test
     async def test_bearer_header_at_the_handshake_is_nobody(self, cluster):
         # A token in the Authorization header of the opening request is not
         # read either, from a page of a host that is not x-events' (the
