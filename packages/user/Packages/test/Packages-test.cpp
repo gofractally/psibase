@@ -596,14 +596,19 @@ TEST_CASE("the packages of a chain's start are recorded with the handle of their
 // record of the package), and nothing notices, because nothing else in the
 // tree installs a package on a chain that is already running.
 //
-// Mailbox is not one of a chain's first packages, nor a package any of them
-// needs, and it has a service and a query service on a subaccount
-// of it. After install: the package is recorded with the handle of the file it
+// Hosts is in none of the sets a chain boots from, nor a package any of them
+// needs, and it has a service and a query service on a subaccount of it.
+// After install: the package is recorded with the handle of the file it
 // came from, and the query service answers at the service's own host (a
 // subaccount has no host: its base account names it as its server).
+//
+// install puts ONE package on the chain, not what it names. Of what Hosts
+// names, a default test chain lacks Profiles alone: it is booted with it.
 TEST_CASE("a package installed on a booted chain is recorded and its services answer")
 {
-   DefaultTestChain t;
+   auto packages = DefaultTestChain::defaultPackages();
+   packages.push_back("Profiles");
+   DefaultTestChain t{packages};
 
    auto installed = [&]
    {
@@ -614,20 +619,20 @@ TEST_CASE("a package installed on a booted chain is recorded and its services an
    };
    auto asked = [&]
    {
-      // With nobody signed in the answer is no links, whatever is asked for.
-      auto reply = t.post(AccountNumber{"mailbox"}, "/graphql",
-                          GraphQLBody{R"( query { links(accounts: ["alice"]) { account } } )"});
+      // With nobody signed in the answer is no hosts, whoever is asked about.
+      auto reply = t.post(AccountNumber{"hosts"}, "/graphql",
+                          GraphQLBody{R"( query { hostsOf(account: "alice") } )"});
       return std::pair{static_cast<int>(reply.status),
                        std::string(reply.body.begin(), reply.body.end())};
    };
 
    auto dir     = TestChain::defaultPackageDir();
-   auto package = DirectoryRegistry(dir).get("Mailbox");
-   auto handle  = site_files::fileHandle(readWholeFile(dir + "/Mailbox.psi"));
-   auto record  = R"({"node":{"name":"Mailbox","handle":)" + psio::to_ijson(handle) + "}}";
+   auto package = DirectoryRegistry(dir).get("Hosts");
+   auto handle  = site_files::fileHandle(readWholeFile(dir + "/Hosts.psi"));
+   auto record  = R"({"node":{"name":"Hosts","handle":)" + psio::to_ijson(handle) + "}}";
 
    // Not there on a new chain: what follows is install's doing.
-   REQUIRE_THAT(installed(), !Catch::Matchers::ContainsSubstring(R"("name":"Mailbox")"));
+   REQUIRE_THAT(installed(), !Catch::Matchers::ContainsSubstring(R"("name":"Hosts")"));
    REQUIRE(asked().first != 200);
 
    t.install(package);
@@ -636,5 +641,5 @@ TEST_CASE("a package installed on a booted chain is recorded and its services an
    CHECK_THAT(installed(), Catch::Matchers::ContainsSubstring(record));
    auto [status, body] = asked();
    CHECK(status == 200);
-   CHECK(body == R"({"data":{"links":[]}})");
+   CHECK(body == R"({"data":{"hostsOf":[]}})");
 }

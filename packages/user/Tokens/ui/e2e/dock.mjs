@@ -1,8 +1,8 @@
 // THE WALLET UNDER THE DOCK (gofractally/psibase#2444): someone signs up,
 // opens the wallet from the dock, and the wallet's own page comes up in
 // its frame through the dock's ONE supervisor: their tokens by name, live;
-// a send to an account of another network is handed to the bridge by a
-// plain link; and the terminal's wallet screen, in the Terminal app.
+// and a send to an account of another network is handed to the bridge by
+// a plain link.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node dock.mjs <port>
 //
@@ -345,39 +345,6 @@ await step(p, "the approval page in the dock: asked for as another account than 
         await page.evaluate(() => document.getElementById("probe-approval")?.remove()).catch(() => undefined);
     }
     return `as another account: "${wrong.text}"; as the dock's account: "${right.text.slice(0, 70)}"; in a frame the dock did not make: "${stray.text}"`;
-}, false);
-
-await step(p, "the Terminal, from the dock: the wallet's text screen shows the network token by its label, and its token facts say that name and the token's number", async () => {
-    const added = await addToDock("cli");
-    const asked = `${added ? "the Terminal was added from the store's list first; " : ""}${await open("cli", () => window.__cli?.ready === true)}`;
-    const f = frameOf(page, "cli");
-    const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
-    const until = async (ok, why) => {
-        const end = Date.now() + T;
-        for (;;) {
-            const text = await screen().catch(() => "");
-            if (ok(text)) return text;
-            if (Date.now() > end) throw new Error(`the terminal does not show ${why}:\n${text}`);
-            await page.waitForTimeout(150);
-        }
-    };
-    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
-    const card = /(\d)\s+Wallet/.exec(landing)?.[1];
-    check(card, `no card for the wallet on the landing screen:\n${landing}`);
-    await f.locator("#terminal").click();
-    await page.keyboard.press(card);
-    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && namesNetworkToken(t.split("\n").slice(1).join("\n")), `the wallet's screen with ${NETWORK_TOKEN}`);
-    // The token's own screen, headed by its label, and its facts under i: its name and number.
-    // (A line of the facts' box, without the box's own sides.)
-    const inBox = (line) => line.replace(/[\u2500-\u257f|]/g, " ").trim().replace(/\s+/g, " ");
-    const named = (line) => /^name \S+ \(token #\d+\)$/.test(inBox(line)) && inBox(line).startsWith(`name ${NETWORK_TOKEN} (token #`);
-    await page.keyboard.press("Enter");
-    await until((t) => t.split("\n").some((l) => l.trim() === NETWORK_TOKEN), `the token's screen headed ${NETWORK_TOKEN}`);
-    await page.keyboard.press("i");
-    const facts = await until((t) => t.split("\n").some(named), "the token's facts with its name");
-    await shot("dock-terminal-wallet");
-    await page.keyboard.press("Escape");
-    return `${asked}; the facts say: "${inBox(facts.split("\n").find(named))}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
 }, false);
 
 await done();

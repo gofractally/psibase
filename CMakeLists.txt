@@ -2326,9 +2326,10 @@ psibase_package(
 # NOT HERE: a name beginning `x-` (the accounts service gives that prefix to nobody who asks),
 # and `namemarket` (gofractally/psibase#3441; a line of generic-names.txt). Nor a name that
 # nothing in the tree answers to and that a network built on this one will want for an app
-# of its own (`contacts`; `www`, the name a front page of a network's own had): that is a
-# line of generic-names.txt too. This list stays exact, so that a finding of the rule means
-# something.
+# of its own (`contacts`; `www`, the name a front page of a network's own had; `cli`, the
+# name a terminal in a page had: no page of the base gives a page at that name standing):
+# that is a line of generic-names.txt too. This list stays exact, so that a finding of the
+# rule means something.
 # HELD BY tools/basesdk/check-tree.py, both ways. caller-apart: a name by which a plugin lets
 # a caller through is made by a package that the plugin's own package reaches, or is on this
 # list. held-unused: a name on this list is answered to, by a plugin or by a file that the
@@ -2385,13 +2386,6 @@ psibase_package(
         # Pages only: the vault's page opens a channel to the page at this name,
         #   packages/user/Vault/ui/src/passkey/invite.ts:30
         invite
-        # Pages only. The terminal page: a page at this account may say which app it is the
-        # view of.
-        #   packages/user/Home/ui/src/carry.ts:193
-        #   packages/user/Supervisor/ui/src/host/shell.ts:54
-        # KEPT: by decision, the name stays the network's also when the pages stop answering
-        # to it.
-        cli
 )
 
 psibase_package(

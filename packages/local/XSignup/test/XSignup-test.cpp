@@ -2,8 +2,9 @@
 // account lists, the service's own pages, a sign-up's first steps (its
 // ticket, the provider's round trip, the bound on tickets), the providers'
 // secrets and the configuration. The chain these cases run on has no
-// invite service and bills in no token, so every request for an invite is
-// answered "not inviting".
+// invite service and bills in no token, so a request for an invite is
+// answered "not inviting" where the node's inviting account is not there,
+// and "no invites to give" where it is.
 //
 // NOT TESTED HERE ANY MORE: two roads that need a network's token and its
 // invite service, which the base system does not have.
@@ -874,6 +875,37 @@ TEST_CASE("x-signup: a sign-up begun on the service's own page")
    CHECK(errorOf(reply).find("isn't inviting new accounts") != std::string::npos);
    // What was begun can still be asked about.
    CHECK(f.infoOf(begun.ticket).state == "verified");
+}
+
+// THE FAULT THIS HOLDS OFF: on a network with no invite service, a node that
+// is set to invite and whose inviting account is there with the node's key
+// tries to make an invite all the same, or answers the visitor in the words
+// of a node that is not inviting, when the node is in order and it is the
+// network that has none to give.
+TEST_CASE("x-signup: a node set to invite on a network with no invite service says it has none")
+{
+   Fixture f;
+
+   // What an operator does: the inviting account, with the key the node
+   // signs as it with. The node is in order from then on.
+   auto                 info = f.t.http(XSignup::service).get<InviterInfo>("/inviter");
+   SubjectPublicKeyInfo key{AuthSig::parseSubjectPublicKeyInfo(info.key)};
+   f.nextBlock();
+   f.t.addAccount(inviter, key);
+   REQUIRE(f.t.http(XSignup::service).get<InviterInfo>("/inviter").ready);
+
+   auto begun = f.begun("dev");
+   REQUIRE(f.infoOf(begun.ticket).state == "verified");
+
+   // The first page is told nothing is open, and the request for an invite
+   // is answered in words about the network, not about the node.
+   CHECK(!f.status().open);
+   Key  k;
+   auto asked = f.invite(begun.ticket, k);
+   CHECK(asked.status == HttpStatus::serviceUnavailable);
+   auto said = saidBy(asked);
+   CHECK(said.code == "closed");
+   CHECK(said.error == "This network has no invites to give.");
 }
 
 namespace

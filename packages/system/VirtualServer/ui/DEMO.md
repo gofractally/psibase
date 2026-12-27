@@ -10,7 +10,6 @@ that one tree. DevDefault, billing on.
 |---|---|
 | The Resources page | https://vserver.vsui.lvh.me:8809/ |
 | The landing page (its apps list has "Resources") | https://www.vsui.lvh.me:8809/ |
-| The terminal page (Resources, then `d` for Disk) | https://cli.vsui.lvh.me:8809/ |
 | Files (to store and unpin something) | https://ipfs.vsui.lvh.me:8809/ |
 
 ## Steps
@@ -41,9 +40,9 @@ that one tree. DevDefault, billing on.
    figures and no chart.
 5. In "Reserve disk": type an amount in MB, read the three parts of the
    price, press "Reserve". Your positions and the history show it.
-6. Store a small file in Files (or in the terminal page: Files, `u`), then
-   unpin it; come back. The history has a row for each transaction, in a
-   sentence: "Stored 512 B: 512 B from your reserved disk"; "Stored 512 B,
+6. Store a small file in Files, then unpin it; come back. The history has
+   a row for each transaction, in a sentence:
+   "Stored 512 B: 512 B from your reserved disk"; "Stored 512 B,
    removed 1,280 B: 512 B returned to your reserved disk. 256 B were not
    yours: shared among accounts that paid for disk".
 7. "Give back" in the same panel: what it quotes is what the history then
