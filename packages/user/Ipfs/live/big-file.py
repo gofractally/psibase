@@ -10,6 +10,8 @@ Against a running chain that has the Ipfs package (boot.sh or demo-chain.sh). Th
 
     /big-5m.bin      5 MiB + 1 byte (6 chunks, the last of one byte), stored objective
     /site/big.bin    3 MiB exactly (3 chunks), stored replicated: a file of the account's website
+                     (the folder `/site` is then published as a tool publishes it: the account's own
+                     setcode.setEntry and the file store's followEntry, in one transaction)
 
 It prints their addresses and sha256, and then there are TWO PARTS, told apart in every line:
 
@@ -88,6 +90,23 @@ def push(sender, service, *actions):
     body = json.dumps([{'sender': sender, 'service': service, 'method': m, 'data': d} for m, d in actions])
     run = psibase('push', '-', stdin=body)
     return run.returncode == 0, (run.stdout + run.stderr).strip()[-400:]
+
+
+def digest_of(folder_id):
+    """The 32 bytes a folder's content id names, in hex (FORMAT.md: the id is `b` and the base32 of 01 70 12 20
+    and the digest)."""
+    text = folder_id[1:].upper()
+    raw = base64.b32decode(text + '=' * (-len(text) % 8))
+    assert folder_id[:1] == 'b' and raw[:4] == bytes([1, 0x70, 0x12, 0x20]) and len(raw) == 36, folder_id
+    return raw[4:].hex()
+
+
+def publish_actions(account, folder_id):
+    """What PUBLISHES the folder as the account's pages, as a tool sends it with the path's change (SITES.md,
+    "What is published"): the account's own code entry names the folder (setcode.setEntry, kind 1, the digest of
+    the folder's id), then the file store follows the entry (ipfs.followEntry). A path alone publishes nothing."""
+    return [{'sender': account, 'service': 'setcode', 'method': 'setEntry', 'data': {'account': account, 'kind': 1, 'hash': digest_of(folder_id)}},
+            {'sender': account, 'service': 'ipfs', 'method': 'followEntry', 'data': {'account': account}}]
 
 
 def http(name, target, method='GET', headers=(), body=None, kind=None):
@@ -209,6 +228,10 @@ if not (five_id and three_id):
 push(ACCOUNT, 'ipfs', ('mkdir', {'path': '/site'}))
 ok, said = push(ACCOUNT, 'ipfs', ('setPath', {'path': '/big-5m.bin', 'id': five_id}), ('setPath', {'path': '/site/big.bin', 'id': three_id}))
 check('store', 'both are put at their paths: /big-5m.bin and /site/big.bin', ok, said)
+# What /site names now is published: the account's website is the folder its code entry names, and no path.
+site_id = json.loads(http('ipfs', f'/@{ACCOUNT}/site')[1] or b'{}').get('id', '')
+run = psibase('push', '-', stdin=json.dumps(publish_actions(ACCOUNT, site_id)))
+check('store', 'the folder /site is published as the account\'s website', run.returncode == 0, (run.stdout + run.stderr).strip()[-400:])
 import time
 time.sleep(2)
 

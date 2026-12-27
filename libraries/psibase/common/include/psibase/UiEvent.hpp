@@ -396,7 +396,11 @@ namespace psibase
       std::uint32_t                          block = 0;
       std::uint32_t                          sub   = 0;
       std::vector<psio::nested<UiEventBody>> events;
-      PSIO_REFLECT(EventsOfBlock, block, sub, events)
+      /// The block's time, its header's: seconds since 1970. It is known
+      /// when the block starts, so the events of a transaction carry it
+      /// before the block is finished (gofractally/psibase#2659).
+      std::uint32_t time = 0;
+      PSIO_REFLECT(EventsOfBlock, block, sub, events, time)
    };
    /// Events were lost: the chain switched forks. What the client holds
    /// is to be read again; its subscriptions continue with the blocks
@@ -410,6 +414,12 @@ namespace psibase
    /// x-events service, not by the node): the reply's HTTP status and
    /// body, and the block it was read at. The subscription the query
    /// started is sent the events of the blocks after that one.
+   ///
+   /// One answer is x-events' own and not the service's: status 401 with
+   /// the body `invalid_token`, to a query that came in a message whose
+   /// token the node does not take (services/local/XEvents.hpp,
+   /// `tokenNotTakenStatus`). The service was not asked, `block` is the
+   /// head as for any answer, and that query started no subscription.
    ///
    /// TODO (gofractally/psibase#2311): the body is what the service's
    /// server returned, which for GraphQL is JSON text. It is to become

@@ -38,6 +38,17 @@ impl Deployment {
 /// It is made of two rows of the `native` database and nothing else: the
 /// account's code row and its row of code entries (table 34). An account
 /// with no code hash and no row of code entries has no leaf.
+///
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, and has no leaf: the
+/// numbers 0 to 255 ([`AccountNumber::base`] is the primary: the number
+/// with its lowest 8 bits made zero). No name's spelling is one of them;
+/// 1 to 255 have a text all the same, the sub-numbers of the null primary
+/// (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). A node refuses a code row
+/// and a row of code entries of such a number where a block or a state
+/// delta writes either, so neither leaves one; a snapshot's rows are held
+/// only by the signed hash of the whole state. [`Leaf::of_rows`] gives
+/// such a number no leaf whatever rows it is handed, and bytes under the
+/// leaf's key of one are no leaf's row ([`Leaf::of_row`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub account: u64,
@@ -56,13 +67,17 @@ pub struct Leaf {
 impl Leaf {
     /// The leaf of the account with this code row and this row of code
     /// entries (each `None` where the account has none), or `None` where
-    /// the account has no leaf. The row of code entries is one the check
-    /// of its form admits ([`CodeEntriesRow::canonical`]).
+    /// the account has no leaf: it has no code hash and no entry, or its
+    /// primary is 0 and it is no account. The row of code entries is one
+    /// the check of its form admits ([`CodeEntriesRow::canonical`]).
     pub fn of_rows(
         account: AccountNumber,
         code: Option<&CodeRow>,
         entries: Option<&CodeEntriesRow>,
     ) -> Option<Leaf> {
+        if account.base().value == 0 {
+            return None;
+        }
         let mut leaf = Leaf {
             account: account.value,
             site: [0; 32],
@@ -117,10 +132,14 @@ impl Leaf {
     }
 
     /// The leaf that `row` is under the key of `account`, or why the bytes
-    /// are not the row of a leaf: the one form [`Leaf::row`] writes.
+    /// are not the row of a leaf: the one form [`Leaf::row`] writes, under
+    /// the key of a number that is an account.
     pub fn of_row(account: u64, row: &[u8]) -> Result<Leaf, &'static str> {
         if row.len() < 66 || (row.len() - 66) % 33 != 0 {
             return Err("invalid deployment leaf length");
+        }
+        if AccountNumber::new(account).base().value == 0 {
+            return Err("deployment leaf of no account");
         }
         let leaf = Leaf {
             account,
@@ -132,7 +151,7 @@ impl Leaf {
                 .map(|entry| (entry[0], entry[1..].try_into().unwrap()))
                 .collect(),
         };
-        if account == 0 || leaf.absent() {
+        if leaf.absent() {
             return Err("empty deployment leaf");
         }
         if leaf.code == [0; 32] && leaf.vm != [0; 2] {
@@ -196,6 +215,14 @@ pub struct Proof {
     pub siblings: Vec<Hash>,
 }
 impl Proof {
+    /// Whether this is the proof of `account`'s leaf under `root`.
+    ///
+    /// The number 0 is refused: it is the floor of this form and of the
+    /// transition's, in which accounts rise strictly from it. The form
+    /// has a place for every other number, the numbers 1 to 255 among
+    /// them, which are no account. What keeps those out is the tree: no
+    /// tree a node makes has a leaf for one ([`Leaf::of_rows`]), so no
+    /// proof of one checks against the root of a block header.
     pub fn verify(&self, account: u64, root: &Hash) -> bool {
         if account == 0
             || account != self.deployment.account
@@ -433,8 +460,10 @@ mod tests {
     /// The leaves of doc/consensus/vectors/deployment-tree.json: the leaf
     /// made of each case's rows has the file's row and the file's hash,
     /// reads back from its row, and an account the file gives no leaf has
-    /// none. While a leaf has no entry of a further kind it is the
-    /// `Deployment`'s, byte for byte, and its row is 66 bytes.
+    /// none: one without a code hash and without entries, and a number
+    /// whose primary is 0 whatever its rows. While a leaf has no entry of
+    /// a further kind it is the `Deployment`'s, byte for byte, and its row
+    /// is 66 bytes.
     #[test]
     fn a_leaf_is_as_the_vectors_say() {
         let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
@@ -444,6 +473,7 @@ mod tests {
         .unwrap();
         let cases = file["leaves"].as_array().unwrap();
         let (mut plain, mut extended, mut none) = (0, 0, 0);
+        let mut no_account = Vec::new();
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let account =
@@ -478,6 +508,12 @@ mod tests {
             assert_eq!(leaf.is_some(), case["hasLeaf"].as_bool().unwrap(), "{name}");
             let Some(leaf) = leaf else {
                 none += 1;
+                if account.base().value == 0 {
+                    // (it has a code row with a hash: it is the number
+                    // that leaves it no leaf)
+                    assert!(code.is_some_and(|row| row.codeHash != [0; 32]), "{name}");
+                    no_account.push(account.value);
+                }
                 continue;
             };
             let row = unhex(case["row"].as_str().unwrap());
@@ -506,15 +542,17 @@ mod tests {
                 }
             }
         }
-        assert_eq!((plain, extended, none), (9, 4, 2));
+        assert_eq!((plain, extended, none), (9, 4, 5));
+        assert_eq!(no_account, [0, 1, 255]);
     }
 
     /// The bytes that are not the row of a leaf: each one rule away from a
     /// row that is.
     #[test]
     fn a_row_of_another_form_is_not_a_leaf() {
+        const ALICE: u64 = 0x700;
         let leaf = Leaf {
-            account: 7,
+            account: ALICE,
             site: [1; 32],
             code: [2; 32],
             vm: [0, 1],
@@ -522,32 +560,43 @@ mod tests {
         };
         let row = leaf.row();
         assert_eq!(row.len(), 132);
-        assert_eq!(Leaf::of_row(7, &row), Ok(leaf.clone()));
+        assert_eq!(Leaf::of_row(ALICE, &row), Ok(leaf.clone()));
         let refused = |account: u64, row: &[u8], why: &str| {
             assert_eq!(Leaf::of_row(account, row), Err(why), "{row:02x?}");
         };
-        refused(0, &row, "empty deployment leaf");
+        // A number whose primary is 0 is no account: under its key there
+        // is no leaf's row. 256 is the first number that is one.
+        for number in [0, 1, 255] {
+            refused(number, &row, "deployment leaf of no account");
+        }
+        assert_eq!(
+            Leaf::of_row(256, &row),
+            Ok(Leaf {
+                account: 256,
+                ..leaf.clone()
+            })
+        );
         for len in [0, 65, 67, 98, 131, 133] {
             let mut other = row.clone();
             other.resize(len, 9);
-            refused(7, &other, "invalid deployment leaf length");
+            refused(ALICE, &other, "invalid deployment leaf length");
         }
-        refused(7, &[0; 66], "empty deployment leaf");
+        refused(ALICE, &[0; 66], "empty deployment leaf");
         // a vm with no code
         let mut other = row.clone();
         other[32..64].fill(0);
-        refused(7, &other, "deployment leaf has a vm and no code");
+        refused(ALICE, &other, "deployment leaf has a vm and no code");
         // kinds 0 and 1 are not further kinds; kinds rise strictly
         let rising = "deployment leaf's further kinds do not rise from 2";
         for (at, kind) in [(66, 0), (66, 1), (99, 2), (99, 1)] {
             let mut other = row.clone();
             other[at] = kind;
-            refused(7, &other, rising);
+            refused(ALICE, &other, rising);
         }
         let mut other = row.clone();
         other[100..132].fill(0);
         refused(
-            7,
+            ALICE,
             &other,
             "deployment leaf has a further entry with no hash",
         );
@@ -559,7 +608,7 @@ mod tests {
             further: vec![(255, [5; 32])],
             ..leaf
         };
-        assert_eq!(Leaf::of_row(7, &alone.row()), Ok(alone.clone()));
+        assert_eq!(Leaf::of_row(ALICE, &alone.row()), Ok(alone.clone()));
         assert_eq!(alone.deployment(), None);
     }
 }

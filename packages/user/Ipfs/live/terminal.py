@@ -111,9 +111,9 @@ def main():
     check('`download … -o <folder>`: kept in it under its own name, the same bytes', status == 0 and open(FILES + '/kept/two.png', 'rb').read() == pattern(1_200_000, 2), out + err)
 
     status, out, err = clpsi('ipfs', 'publish', 'dist', '--to', '@me/site')
-    check('`publish dist --to @me/site`: the folder becomes alice\'s site', status == 0 and '@alice/site is in place: 2 files' in out, out + err)
+    check('`publish dist --to @me/site`: the folder becomes the folder alice\'s website is kept in', status == 0 and '@alice/site is in place: 2 files' in out, out + err)
     status, out, err = clpsi('ipfs', 'ls', '@me')
-    check('  `ls @me` marks it as the website', status == 0 and any(line.startswith('site/') and 'the website of alice' in line for line in out.splitlines()), out + err)
+    check('  `ls @me` marks it as the files of the website', status == 0 and any(line.startswith('site/') and "the files of alice's website" in line for line in out.splitlines()), out + err)
     served = subprocess.run(['curl', '-sS', '--cacert', f'{CA}/ca.pem', '--resolve', f'ipfs.{HOST}:{PORT}:127.0.0.1', f'https://ipfs.{HOST}:{PORT}/@alice/site/css/main.css'], capture_output=True)
     check('  the node serves the published file, as it was on disk', served.stdout == site['css/main.css'], served.stdout[:120].decode(errors='replace') + served.stderr.decode()[:200])
 
@@ -131,8 +131,8 @@ def main():
 
     # ---- the full-screen view, with keys ----
     out = screen('until:big.bin dump')
-    check('the view lists alice\'s files, folders first, the site marked live with its address',
-          'Your files' in out and '▸ shots' in out and f'● live  alice.{HOST}' in out and 'big.bin' in out and '5.0 MB' in out, out[-1500:])
+    check('the view lists alice\'s files, folders first, the site folder marked with its address',
+          'Your files' in out and '▸ shots' in out and f'● files of alice.{HOST}' in out and 'big.bin' in out and '5.0 MB' in out, out[-1500:])
     # `u`: clpsi's own chooser, in the directory the terminal is in; what is typed filters; Enter takes the file.
     out = screen('until:big.bin u until:Choose_files_of_this_computer dump text:second until:second.txt dump Enter until:Add_1_file until:New_storage dump Enter until:second.txt wait:300 gone:Uploading dump')
     check('`u` brings up clpsi\'s chooser (in clpsi\'s colours, naming the app), not a screen of the app\'s',

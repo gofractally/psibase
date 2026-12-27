@@ -58,10 +58,35 @@
 //! validated: what the chain admits it decides itself. It is sent as a
 //! stream that holds it not compressed (`psibase::code_not_compressed`),
 //! with its own length as the stated size.
+//!
+//! THE SECOND ACTION IS AN ACCOUNT'S PAGES (gofractally/psibase#3374):
+//! `set_entry(account, kind, hash, tx)`, the chain's
+//! `setcode::setEntry(account, kind, hash)`. Publishing an account's pages
+//! is one entry of the account: its kind is the pages' ([`ENTRY_HASH_BYTES`]
+//! bytes of hash: the hash inside the id of the folder that holds them), and
+//! a hash of zeros TAKES THE PAGES DOWN.
+//!
+//! - WHO: `account` is the signed-in account, as for a program. The asker
+//!   is ANOTHER APP'S OWN PLUGIN while the person is on that app's page,
+//!   with the transaction it opened. Accounts' own view publishes nothing:
+//!   pages are published from the app that holds them.
+//! - WHAT: the pages' kind only, and a hash of exactly
+//!   [`ENTRY_HASH_BYTES`] bytes. Anything else is refused in words.
+//! - THE PERSON IS ASKED as for a program, in words of their own
+//!   ([`pages_question`], [`pages_note`], [`pages_always`]), and the request
+//!   is of that app, that account and THAT FOLDER: another hash is another
+//!   question, and takes the older one's place. The rows are tables of
+//!   their own (`AskedEntry`, `TrustedEntry`): TRUSTING AN APP TO PUBLISH
+//!   AN ACCOUNT'S PAGES IS NOT TRUSTING IT TO REPLACE THE PROGRAM, nor the
+//!   other way round, and each trust is taken back by itself (`distrust`,
+//!   `distrust_entry`).
+//! - TAKING PAGES DOWN IS ASKED EVERY TIME ([`no_pages_question`],
+//!   [`no_pages_note`]): no trust covers it, no choice to remember it is
+//!   offered, and a decision that says "always" to it is refused.
 
 pub mod live;
 
-pub use live::{Asking, TrustedApp};
+pub use live::{Asking, AskingPages, TrustedApp, TrustedPages};
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -88,6 +113,46 @@ pub fn question(app: &str, account: &str) -> String {
 /// The words beside the choice that is remembered for (account, app).
 pub fn always(app: &str) -> String {
     format!("Always trust {app} for this")
+}
+
+/// The bytes of an entry's hash: a SHA-256.
+pub const ENTRY_HASH_BYTES: usize = 32;
+
+/// The question about publishing an account's pages, in accounts' own words.
+pub fn pages_question(app: &str, account: &str) -> String {
+    format!("Allow {app} to publish the pages of {account}?")
+}
+
+/// The one line under [`pages_question`]: what allowing it does.
+pub fn pages_note(account: &str) -> String {
+    format!("Everyone who opens {account} gets these pages.")
+}
+
+/// The words beside the choice that is remembered for (account, app), for
+/// publishing pages.
+pub fn pages_always(app: &str, account: &str) -> String {
+    format!("Always trust {app} to publish the pages of {account}")
+}
+
+/// What the asking app hears, once, where the person did not allow it.
+pub fn pages_declined(app: &str, account: &str) -> String {
+    format!("You did not allow {app} to publish the pages of {account}.")
+}
+
+/// The question about taking an account's pages down. It is asked every
+/// time: there are no words for a choice that is remembered.
+pub fn no_pages_question(app: &str, account: &str) -> String {
+    format!("Allow {app} to take down the pages of {account}?")
+}
+
+/// The one line under [`no_pages_question`]: what allowing it does.
+pub fn no_pages_note(account: &str) -> String {
+    format!("{account} will have no pages.")
+}
+
+/// What the asking app hears, once, where the person did not allow that.
+pub fn no_pages_declined(app: &str, account: &str) -> String {
+    format!("You did not allow {app} to take down the pages of {account}.")
 }
 
 /// The file the person chose as an account's next program, read and checked
@@ -153,11 +218,35 @@ interface! {
         /// apps that are always trusted: see [`live`]). Accounts' own view
         /// only, as everything below. Nothing of these is read by a call.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
-        /// The person's decision. `always` (with `allow`): the app is
-        /// trusted for that account from now on. It answers nothing to
-        /// draw: the open queries say what became of it.
+        /// The person's decision about a request, whichever it is about (a
+        /// program, or an account's pages). `always` (with `allow`): the
+        /// app is trusted with that for that account from now on; refused
+        /// for a request to take pages down, which then still waits. It
+        /// answers nothing to draw: the open queries say what became of it.
         fn answer_request(id: String, allow: bool, always: bool);
-        /// Takes that trust back: the app is asked about again.
+        /// Takes the trust to replace the program back: the app is asked
+        /// about again.
         fn distrust(account: String, app: String);
+        /// Publishes the pages of `account` (the chain's
+        /// `setcode::setEntry`): `kind` is the pages' kind and `hash` the
+        /// 32 bytes inside the id of the folder that holds them; 32 zeros
+        /// take the pages down. `account` is the signed-in account.
+        ///
+        /// From another app's own plugin, on that app's page, with the
+        /// transaction it opened (`tx`): the action is added there if the
+        /// person allowed that app, and nothing is answered; otherwise the
+        /// failure is `needs-user` (the request waits in accounts) or
+        /// `declined`. From anybody else, accounts' own view included:
+        /// refused. See the top of this file.
+        fn set_entry(
+            account: String,
+            kind: u8,
+            hash: Vec<u8>,
+            tx: Option<u64>,
+        ) -> Option<String>;
+        /// Takes the trust to publish entries of `kind` back (the pages'
+        /// kind: the trust to publish the account's pages): the app is
+        /// asked about again.
+        fn distrust_entry(account: String, app: String, kind: u8);
     }
 }

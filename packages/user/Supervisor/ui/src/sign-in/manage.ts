@@ -14,18 +14,18 @@ import {
     type ChainRecord,
     adoptFromVault,
     chooseWayFor,
-    dropFromDevice,
     fetchRecord,
-    forgetAccount,
     keysFor,
     loadDevice,
     noteTerminal,
     rememberOnDevice,
+    removeDoors,
     sameKey,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
-import { CONFIRM_TITLE, accountsLede, notTheOwner, removedHere, signedOutOthers } from "./manage-words";
+import { CONFIRM_TITLE, accountsLede, notTheOwner, signedOutOthers } from "./manage-words";
+import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
@@ -70,6 +70,18 @@ export const runManageStep = async (ctx: PageContext) => {
         node.hidden = !message;
         node.textContent = message ?? "";
     };
+
+    // "SIGN OUT OF THIS BROWSER" STOPPED WITH ACCOUNTS STILL HERE (main.ts; remove-here.ts): the page's sentence
+    // stands above the list AT ONCE, on the list as it stood, and the list is then drawn again, so that the accounts
+    // that went leave it. At once, and said from this step's first moment: drawing the list reads every account's
+    // record, and the commonest cause of a stop is a network that does not answer.
+    // (`draw`: how the list is drawn, from where this step can draw it, below.)
+    const list: { draw?: () => Promise<void> } = {};
+    ctx.listed(async (say) => {
+        ctx.show("manage");
+        notice(say);
+        await list.draw?.();
+    });
 
     const sponsor = await fetch(`${net.siblingOrigin("x-signup")}/status`, {
         headers: { Authorization: `Bearer ${net.token}` },
@@ -205,11 +217,19 @@ export const runManageStep = async (ctx: PageContext) => {
         // (Read before the account leaves this browser's list: how it was held here says what brings it back.)
         const fromKeyFile = loadDevice().accounts.find((a) => a.name === name)?.source === "imported";
         ctx.working("Removing " + name, "from this browser");
-        await forgetAccount(name).catch((e) => console.warn(e));
-        dropFromDevice(name);
+        // (It leaves the list only where the plugins forgot it: remove-here.ts.)
+        const removal = await removeHere(name, removeDoors);
+        const said = removalSaid(name, fromKeyFile, removal, (app) => `${app}.${ctx.rootName}`);
+        if (!removal.removed) {
+            // NOT REMOVED. Nothing of this page's changed, so the list comes back AS IT STOOD, with its press, and is
+            // not drawn anew: the press is in the account's panel, which is drawn only where the account's record
+            // could be read, and the commonest cause of this is a network that cannot be reached.
+            ctx.show("manage");
+            return notice(said);
+        }
         selected = loadDevice().current ?? "";
         await render();
-        notice(removedHere(name, fromKeyFile));
+        notice(said);
     };
 
     // ---------------------------------------------------------- views
@@ -660,9 +680,12 @@ export const runManageStep = async (ctx: PageContext) => {
         ctx.show("manage");
     };
 
+    list.draw = render;
     await render();
     // In the dock's frame: what this page, in a tab of its own, did with the passkey just now (in-dock.ts).
-    if (inDock) notice(takeNotice());
+    // (Only where there is something: a line that is standing already, the sign-out's above, is left.)
+    const done = inDock ? takeNotice() : undefined;
+    if (done) notice(done);
 
     // The visitor chose one of the actions above, was sent to the vault's
     // page for the passkey, and is back with it used: the action is carried

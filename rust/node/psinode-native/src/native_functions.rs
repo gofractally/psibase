@@ -357,6 +357,37 @@ pub(crate) fn check_verify_code_version(flags: u64, vm_version: u8) -> Result<()
     )
 }
 
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT (gofractally/psibase#3374):
+/// the numbers 0 to 255. The primary is the number with its lowest 8 bits
+/// made zero (`AccountNumber::base`). No name's spelling is one of these
+/// numbers; 1 to 255 have a text all the same, the sub-numbers of the
+/// null primary (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). No block
+/// and no state delta leaves a code row of one: a put of one in a block
+/// is refused ([`verify_code_row`]), and so is a row of one in a state
+/// delta ([`verify_native_row_of_delta`]), each after the row's key is
+/// held to its account. The row of code entries of such a number is
+/// refused in both by the library's check of that row
+/// (`psibase::CodeEntriesRow::canonical`). A snapshot's rows are NOT held
+/// one by one: the signed hash of the whole state stands for them
+/// (gofractally/psibase#3379), so it is by that hash alone that a state
+/// taken from a snapshot holds neither row. Whatever rows such a number
+/// has, the deployment tree has no leaf for it
+/// (`psibase::deployments::Leaf::of_rows`).
+///
+/// (A node's own services, the code rows of `nativeSubjective`, are not
+/// held to this: they are in no block and no rule between nodes is about
+/// them.)
+pub const CODE_ROW_OF_NO_ACCOUNT: &str =
+    "CodeRow is of no account: the primary of its account is 0";
+
+fn check_code_row_account(code: &CodeRow) -> Result<()> {
+    check_as(
+        code.codeNum.base().value != 0,
+        Cause::Argument,
+        CODE_ROW_OF_NO_ACCOUNT,
+    )
+}
+
 fn verify_code_row(
     tc: &TransactionContext,
     key: &[u8],
@@ -393,7 +424,8 @@ fn verify_code_row(
         key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
         Cause::Argument,
         "CodeRow has incorrect key",
-    )
+    )?;
+    check_code_row_account(&code)
 }
 
 fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
@@ -896,6 +928,9 @@ pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Recor
 /// by its rule needs the row before and the block, and is held by the
 /// nodes that ran the blocks.
 ///
+/// A code row is held to its account too, as a put of it in a block is:
+/// no row is of a number that is no account ([`CODE_ROW_OF_NO_ACCOUNT`]).
+///
 /// The refusal is `state delta: native table N: ` and the write check's
 /// own text.
 pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()> {
@@ -935,7 +970,8 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
                 Cause::Argument,
                 "CodeRow has incorrect key",
-            )
+            )?;
+            check_code_row_account(&code)
         } else if table == nt::CODE_BY_HASH_TABLE {
             verify_code_by_hash_row(key, value)?;
             // The stored-code rule, as a write in a block holds a row to

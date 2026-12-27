@@ -1,9 +1,10 @@
 <!doctype html>
 <!--
     The page of a shared account (auth-multi): People, Waiting. The account is named in the address
-    (#/<account>/people). Plain modules over the network's shared library; nothing is built.
+    (#/<account>/people). Plain modules over the network's shared library.
     main.js, the styles and the drawing are the account page's (packages/system/AuthSig/ui/site); what is this
-    service's own is page-config.js, hooks.js (the one module that reads and sends) and the ask page.
+    service's own is page-config.js, the ask page, and hooks.js (the one module that reads and sends), which is
+    the one file here that is built: ../new/src/account-hooks.js, an entry of ../new's build.
 -->
 <html lang="en">
     <head>

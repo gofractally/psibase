@@ -449,6 +449,24 @@ fn expire() {
     }
 }
 
+/// What a request named [`LOGIN`] is answered when anybody but the host
+/// sent it: the one sentence, whichever module was asked and whoever asked.
+///
+/// `login` is the host's message (who is signed in, as which app, on which
+/// network). [`deliver`] hands a message of that name to the module's own
+/// code ONLY when the host sent it; from any other sender a request is
+/// answered this before the module sees it, and a notification is dropped
+/// (this sentence goes to the developer's log, nothing is sent). So a
+/// module that acts on `login` acts on the host's word alone, without
+/// looking at the sender itself, and none can forget to look
+/// (gofractally/psibase#3385).
+///
+/// It begins with the word a plugin's own refusal of a caller begins with
+/// where a plugin makes one (`not-the-caller`). That word is a prefix of
+/// the text and not a kind of failure ([`crate::kind`]): a new kind waits
+/// for the next change of the contract, as [`crate::NO_TERMINAL`] says.
+pub const LOGIN_IS_THE_HOSTS: &str = "not-the-caller: login is for the host alone";
+
 /// One envelope in. Runs tasks until all wait.
 pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
     expire();
@@ -481,7 +499,25 @@ pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
         run();
         return;
     }
-    if envelope.method == LOGIN && envelope.from == crate::envelope::HOST {
+    if envelope.method == LOGIN {
+        if envelope.from != crate::envelope::HOST {
+            // Not the module's to see, whatever it says: who sent it is
+            // looked at before anything of it is read.
+            if envelope.request == 0 {
+                log(&format!("{LOGIN}: {LOGIN_IS_THE_HOSTS}"));
+            } else {
+                send(&Envelope {
+                    instance: instance(),
+                    in_reply_to: Some(envelope.request),
+                    to: envelope.from,
+                    method: ERROR.to_string(),
+                    body: psio::to_pssz(&LOGIN_IS_THE_HOSTS.to_string()),
+                    ..Envelope::default()
+                });
+            }
+            run();
+            return;
+        }
         // Once in an instance's life: who, as what, on which network.
         if let Ok((user, service, chain)) =
             psio::from_pssz::<(String, String, String)>(&envelope.body)

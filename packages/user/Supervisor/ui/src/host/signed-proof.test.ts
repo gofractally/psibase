@@ -5,10 +5,8 @@
 // JSON of its reply, and a proof's packed bytes are only ever the file's `packed` (how the bytes lie is the record's
 // own business: inclusion-proof.ts).
 //
-// EACH OF THE FILE'S HEADERS IS GIVEN A DEPLOYMENT ROOT HERE (`rooted`, ./inclusion-proof-rooted.ts): the file was
-// written with headers that have none, and the reader refuses those. A case's `header`, `packed` and `blockId` are
-// then the test's own bytes, made from the file's record; every other member is the file's. When the file's own
-// headers carry roots, `rooted` changes nothing.
+// THE FILE'S RECORDS ARE READ AS THEY ARE: every header of it has a deployment root, as the header of every block
+// has, and a case's `header`, `packed` and `blockId` are the file's own bytes.
 //
 // The file is read from the repository, not copied here: one that is missing fails this whole file.
 import { readFileSync } from "node:fs";
@@ -18,7 +16,6 @@ import { bytesToHex as hex, hexToBytes as unhex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BlockHeaderRecord, InclusionProofRecord, checkInclusionProof, readHashedHeader } from "./inclusion-proof";
-import { rooted } from "./inclusion-proof-rooted";
 import { NOTED_PROOF, type Note, dropHeld, heldNotes, noteAnswered, noteSending, replyOf, setFold } from "./signed-log";
 import { MOST_WITHDRAWN, PROOF_WORDS, type SignedRow, foldNoted, memorySigned, merged, packedProof, proofOf, provenOf, rowOf, stateOf } from "./signed-rows";
 import { HOST_SIGNED_PENDING_PREFIX } from "./storage-keys";
@@ -41,7 +38,7 @@ type Proves = {
 type Refused = { name: string; transactionId: string; blockId: string; packed: string };
 
 const folder = resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors");
-const vectors = rooted(JSON.parse(readFileSync(resolve(folder, "inclusion-proof.json"), "utf8")) as { proves: Proves[]; refused: Refused[] });
+const vectors = JSON.parse(readFileSync(resolve(folder, "inclusion-proof.json"), "utf8")) as { proves: Proves[]; refused: Refused[] };
 /** The file's proving cases, each under its name (inclusion-proof.test.ts holds the file to the names it must have). */
 const PROVES = vectors.proves.map((v) => [v.name, v] as const);
 const ONLY = vectors.proves.find((v) => v.name === "the only transaction of its block")!;

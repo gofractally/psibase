@@ -6,8 +6,9 @@
 // store; owner keys are nowhere.
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
-import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { nodeOwn } from "./node-own";
 import { forgetSignedOut } from "../left-list";
 import { type SignsInBy, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
@@ -16,6 +17,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 
 import { adopting, loggingIn } from "./adopt-tries";
 import { bytesToHex, hexToBytes } from "./key-format";
+import { type RemoveDoors } from "./remove-here";
 import {
     type ListedAccount,
     type ListStore,
@@ -432,7 +434,15 @@ export const appsEnteredAs = (account: string): string[] => {
     return Object.keys(apps).filter((app) => sameAccount(apps[app], account));
 };
 
+/**
+ * The choice made for `app` is recorded: `account`, or that the visitor left it (nothing given).
+ *
+ * NO ACCOUNT IS RECORDED FOR ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): no account is
+ * entered into one. THAT ONE WAS LEFT IS RECORDED AS FOR ANY APP: a browser that entered one before that was refused
+ * has the choice in its record, and leaving it is what takes it out.
+ */
 export const rememberChoice = (app: string, account: string | undefined) => {
+    if (account && nodeOwn(app)) return;
     const device = loadDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
 };
@@ -698,17 +708,30 @@ export const enteredHereAs = async (): Promise<string | undefined> => {
 };
 export const forgetAccount = (account: string) =>
     callPlugin(loginAdmin("forgetAccount", account));
+/**
+ * What "Remove from this browser" and "Sign out of this browser" ask of this browser (remove-here.ts): the plugins
+ * forget the account; where they did not, they are asked where a sign-in of it is still kept; and only an account
+ * that was forgotten leaves this browser's list.
+ */
+export const removeDoors: RemoveDoors = {
+    forget: forgetAccount,
+    // (This host's own beside the apps of the record: a page here brought the account to this browser as it.)
+    entered: (account) => [...appsEnteredAs(account), SUPERVISOR_APP],
+    kept: tokenFor,
+    drop: dropFromDevice,
+    warn: (...said) => console.warn(...said),
+};
 
 // ----------------------------------------------------- chain records
 
 export interface ChainKey {
-    /** The key: a key of the record as the hex of its DER bytes; a key of a recovery request as the service's text query writes it (PEM, or that hex). */
+    /** The key: a key of the record, as the hex of its DER bytes. */
     key: string;
     seq: bigint;
     /**
      * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the 8 bytes of
-     * the id of that checker's code (the keys of a recovery request are not asked for one). A claim's 8 bytes are
-     * made of it in one place, ../stored-checker.ts; nothing here reads it.
+     * the id of that checker's code. A claim's 8 bytes are made of it in one place, ../stored-checker.ts; nothing
+     * here reads it.
      */
     checker?: unknown;
 }
@@ -729,13 +752,13 @@ export interface ChainRecord {
         pauseSeconds?: number;
         freezeSeconds?: number;
     };
-    recoveryRequests: { id: number; owner: ChainKey; active: ChainKey }[];
+    /** The recovery requests that wait, by their ids: these pages say how many there are and nothing of them. */
+    recoveryRequests: { id: number }[];
 }
 
-// THE RECORD ITSELF IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: one prepared query, where `checker`
-// is 8 bytes and a key its DER bytes). What is asked beside it, as text: the recovery requests that wait, which are
-// no member of the record and whose keys carry no checker for these pages.
-const REQUESTS_FIELDS = `recoveryRequests { id owner { key seq } active { key seq } }`;
+// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is 8 bytes
+// and a key its DER bytes), and so are the recovery requests that wait, which are no member of the record: a second
+// prepared query beside it, by their ids alone. Nothing is asked of the service as text.
 
 // A public key however the node writes it (PEM or hex DER), as the hex of
 // its compressed point, so that two spellings of one key compare equal.
@@ -767,13 +790,11 @@ export const sameKey = (a: string, b: string) => pointOf(a) === pointOf(b);
 const chainKey = (raw: RecordKey): ChainKey => ({ key: bytesToHex(raw.key), seq: raw.seq, checker: raw.checker });
 const nameOf = (account: { value: bigint } | null): string | undefined => (account && account.value !== 0n ? accountName(account.value) : undefined);
 
-type RawKey = { key: string; seq: string | number };
-type RawRequest = { id: number; owner: RawKey; active: RawKey };
-/** A key of a recovery request, as the service's text query writes it. */
-const requestKey = (raw: RawKey): ChainKey => ({ key: raw.key, seq: BigInt(String(raw.seq)) });
-
-/** The record as these pages use it, from the service's packed answer (a time is seconds) and the requests that wait. */
-export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recoveryRequests"] = []): ChainRecord => ({
+/**
+ * The record as these pages use it, from the service's packed answer (a time is seconds) and the requests that wait.
+ * (The requests are always given: a record whose requests were not read is not a record with none.)
+ */
+export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recoveryRequests"]): ChainRecord => ({
     account: accountName(raw.account.value),
     owner: chainKey(raw.owner),
     active: chainKey(raw.active),
@@ -796,8 +817,9 @@ export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recover
 
 /**
  * The account's record as of the current block, or nothing if there is no such key-controlled account. Two
- * questions, asked together: the record (the prepared query, at the service's `/pql`) and the recovery requests that
- * wait. A question the node did not answer, or answered with what is no answer, throws: that is never "no account".
+ * questions, asked together, each a prepared query at the service's `/pql`: the record, and the recovery requests
+ * that wait. A question the node did not answer, or answered with what is no answer, throws: that is never "no
+ * account", and never "no request waits".
  */
 export const fetchRecord = async (
     authOrigin: string,
@@ -805,19 +827,17 @@ export const fetchRecord = async (
     token?: string,
 ): Promise<ChainRecord | undefined> => {
     const who: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-    const [record, requests] = await Promise.all([
-        fetch(`${authOrigin}${RECORD_PATH}`, { method: "POST", headers: { "Content-Type": RECORD_TYPE, ...who }, body: recordRequest(name) as BodyInit }).then(async (res) => {
-            if (!res.ok) throw new Error("Could not read the account.");
-            return recordOf(new Uint8Array(await res.arrayBuffer()));
-        }),
-        fetch(`${authOrigin}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", ...who }, body: `{ account(name: ${JSON.stringify(name)}) { ${REQUESTS_FIELDS} } }` }).then(async (res) => {
-            if (!res.ok) throw new Error("Could not read the account.");
-            const reply = (await res.json()) as { data?: { account?: { recoveryRequests?: RawRequest[] } | null }; errors?: { message: string }[] };
-            if (reply.errors?.length) throw new Error(reply.errors[0].message);
-            return (reply.data?.account?.recoveryRequests ?? []).map((r) => ({ id: Number(r.id), owner: requestKey(r.owner), active: requestKey(r.active) }));
-        }),
-    ]);
-    return record ? toRecord(record, requests) : undefined;
+    /** One prepared question, asked: the bytes of the service's answer. */
+    const asked = async (request: Uint8Array): Promise<Uint8Array> => {
+        const res = await fetch(`${authOrigin}${RECORD_PATH}`, { method: "POST", headers: { "Content-Type": RECORD_TYPE, ...who }, body: request as BodyInit });
+        if (!res.ok) throw new Error("Could not read the account.");
+        return new Uint8Array(await res.arrayBuffer());
+    };
+    const [record, requests] = await Promise.all([asked(recordRequest(name)).then(recordOf), asked(requestsRequest(name)).then(requestsOf)]);
+    if (!record) return undefined;
+    // (The two were answered apart. A record whose requests were answered "no record" is not a record with none.)
+    if (requests === null) throw new Error("Could not read the account.");
+    return toRecord(record, requests);
 };
 
 /**

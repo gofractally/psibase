@@ -98,6 +98,21 @@ add_test(
 )
 set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
 
+# The vectors that the tests of every language only READ are what the
+# programs beside them write: nobody edited a vectors file by hand, and
+# nobody changed a program without writing its file again. Each program is
+# hashlib and integers, shares no code with what it tests, and checks itself
+# against published values first. Reads two files; needs no build.
+add_test(
+    NAME secret-text-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/secret-text-vectors.py --check
+)
+add_test(
+    NAME wif-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/wif-vectors.py --check
+)
+set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
@@ -151,6 +166,59 @@ add_test(
 )
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# No service takes a request's session as it comes: every read of one
+# (RTransact getSession, getUser, lookupSession) in a service's source is
+# passed through sessionUser or asks sessionSpeaks (or their two twins for a
+# host of the node's own services), is of a token alone, or is a place the
+# script names with its reason (gofractally/psibase#3386). Reads the tracked
+# files, so it needs no build, and it needs git: where the sources are no git
+# checkout it FAILS and says so (nothing is checked there, and a check that
+# was skipped reads as one that passed). -unit is the rules' own cases, and
+# the check run on small checkouts it makes in a temporary folder and removes
+# again.
+add_test(
+    NAME session-readers
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME session-readers-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py --self-test
+)
+set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120)
+
+# No Rust source outside the library and the node names the node's calls
+# that give or close a database handle, or the library's ways to a bare one,
+# as code or as a link_name: a handle is opened through the library's
+# KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
+# the names and the folders left out are in the script). Reads the tracked
+# sources, so it needs no build. -unit is the reader's own cases.
+add_test(
+    NAME service-handles-close
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME service-handles-close-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(service-handles-close service-handles-close-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# A vector file that a program writes is what that program writes
+# (gofractally/psibase#3374): each maker in the script's table is run into
+# a folder of its own under the build tree, removed after the run, and what
+# it wrote is compared with the file in the source tree, byte for byte. A
+# hand edit of such a file fails here, whether or not the nodes agree with
+# it. It needs no build. -unit is the comparison's own cases.
+add_test(
+    NAME vector-files-are-their-makers
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-vector-makers.py ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR}/vector-makers
+)
+add_test(
+    NAME vector-files-are-their-makers-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-vector-makers.py --self-test
+)
+set_tests_properties(vector-files-are-their-makers vector-files-are-their-makers-unit PROPERTIES TIMEOUT 120)
 
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
@@ -672,6 +740,9 @@ add_user_workspace_tests(UserCores-tests
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+# x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
+# rs-test-XFiles; a chain test cannot make a node's file store refuse).
+add_user_workspace_tests(XFiles-host-tests x-files)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
 
@@ -794,7 +865,7 @@ add_test(
     COMMAND cargo test -r
         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
-        -p host-login --test kept_token --test sign_out
+        -p host-login --test kept_token --test sign_out --test adopt
 )
 
 # ---------------------------------------------------------------------------
@@ -1189,6 +1260,10 @@ add_test(
             TestUiEvents.test_block_in_parts
             TestUiEvents.test_query_over_socket
             TestUiEvents.test_identity_gate
+            TestUiEvents.test_cookie_at_the_handshake_is_nobody
+            TestUiEvents.test_bearer_header_at_the_handshake_is_nobody
+            TestUiEvents.test_token_message_is_the_account_whatever_the_handshake_carried
+            TestUiEvents.test_guests_cookie_or_header_at_the_handshake_is_nobody
             TestUiEvents.test_limits
             TestUiEvents.test_block_without_room
 )
@@ -1232,6 +1307,30 @@ set_tests_properties(rust-node-ui-events-test_slowest_is_shed
     RUN_SERIAL TRUE
     LABELS unstable
     TIMEOUT 1800
+)
+
+# The sign-up service's roads that act for a guest, against a page of
+# another host (gofractally/psibase#3386; programs/psinode/tests/
+# test_signup.py, the C++ node's test too), with psinode-rs as the node: no
+# road takes a body a page can send without asking; a guest's cookie on a
+# request that names another origin, or that a browser labels as another
+# host's page's and that names none, is no guest; and the arrival road
+# answers the invite's page by the sign-up's own cookie. Four cases of that
+# file; its first (test_own_pages) is not among them: nobody has tried it on
+# the Rust node.
+add_test(
+    NAME rust-node-signup-guest-roads
+    COMMAND ${rust_node_python_test} --test test_signup --time-limit 900
+            TestSignup.test_guest_roads_from_another_hosts_page
+            TestSignup.test_guest_cookie_from_another_hosts_page_is_no_guest
+            TestSignup.test_guest_cookie_by_another_hosts_page_that_names_no_origin
+            TestSignup.test_arrival_goes_by_the_signups_own_cookie
+)
+set_tests_properties(rust-node-signup-guest-roads PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1000
 )
 
 # A query that names the block it wants to be answered at or after

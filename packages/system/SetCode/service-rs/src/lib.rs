@@ -7,6 +7,14 @@
 //! entries beside its code row, the folder of its pages first (`setEntry`,
 //! `authEntry`; gofractally/psibase#3374). Privileged: it writes the
 //! native code tables.
+//!
+//! THE BUILT MODULE HOLDS ONE LINE NUMBER OF THIS FILE: where `setEntry`
+//! inserts into the list of entries, an insert that can panic, and the
+//! compiler keeps where. A line added or taken away above that place
+//! changes one byte of the module, also where the change is a comment. So
+//! a change of this file that moves its lines rides a commit that builds
+//! the stored module again (`build.sh`; `tools/check-stored-modules.py`
+//! says whether the stored file is what the tree builds).
 
 #[psibase::service_tables]
 pub mod tables {
@@ -226,6 +234,8 @@ pub mod service {
     const NO_HOLD: &str = "the sender does not hold that code";
     // An account's further code entries (`setEntry`, `authEntry`)
     const ENTRY_KIND_ZERO: &str = "kind 0 is the account's own program, which is set with setCode";
+    const ENTRY_NO_ACCOUNT: &str =
+        "an account whose primary is 0 is no account: it has no code entries";
     const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
     const ENTRY_AUTH_BY: &str = "only the account itself, or the primary account of a sub-account, may authorise its code entries";
     const CODE_SET_DAYS: u16 = 30;
@@ -877,7 +887,11 @@ pub mod service {
     }
 
     // The account's entries as the chain holds them: none where it has no
-    // row. A row that is there is in canonical form (no put leaves another).
+    // row. A row that is there is held to the canonical form HERE. No put
+    // of a service and no state delta leaves another, but a row that came
+    // with a snapshot is held by nothing, and this service builds on no
+    // row that is not in the form: it refuses in the words of the rule
+    // the row breaks, whatever the write asked for.
     fn entries_of(key: &[u8]) -> Vec<CodeEntry> {
         match kv_get_bytes(&native(KvMode::Read), key) {
             None => Vec::new(),
@@ -919,6 +933,13 @@ pub mod service {
 
     #[action]
     fn authEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        // AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, refused before
+        // anything else is looked at: account 0, and the numbers 1 to 255,
+        // whose primary is 0 by arithmetic. Account 0 is the sender of
+        // what a node runs by itself, so neither "the sender is the
+        // account" nor "the sender is the account's primary" may be asked
+        // of one of them.
+        check(account.base().value != 0, ENTRY_NO_ACCOUNT);
         let sender = get_sender();
         check(
             sender == account || (account.is_subaccount() && sender == account.base()),
@@ -930,10 +951,15 @@ pub mod service {
 
     #[action]
     fn setEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        // (an account whose primary is 0: as in authEntry, before
+        // anything else)
+        check(account.base().value != 0, ENTRY_NO_ACCOUNT);
         check(kind != 0, ENTRY_KIND_ZERO);
         // The account itself, or anyone the account gave its consent to
         // for exactly this account, kind and hash (authEntry): the consent
         // is used up here, whether or not the write then changes the row.
+        // The account's own write needs no consent and uses none up: one
+        // it gave earlier stands until its transaction ends.
         if get_sender() != account {
             check(take_entry_auth(account, kind, hash), ENTRY_NOT_AUTHORISED);
         }
@@ -957,7 +983,13 @@ pub mod service {
             kv_remove_bytes(&native, &key);
         } else {
             let row = psio::to_pssz(&CodeEntriesRow { account, entries });
-            // (held here to what the node holds it to, by the same check)
+            // THE NODE'S CHECK AT THE PUT IS THE ONE THAT HOLDS THE FORM:
+            // it is made of every put, whoever writes. This call of the
+            // same function cannot fail while the arms above are right
+            // (each leaves in the form a row that was in the form), and no
+            // test reaches its refusal. It stays as the guard of those
+            // arms: a fault made in them ends here, in the rule's words,
+            // before this service asks the node for such a row.
             if let Err(why) = CodeEntriesRow::canonical(&key, &row) {
                 abort_message(&why.to_string())
             }

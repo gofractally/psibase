@@ -60,3 +60,57 @@ TEST_CASE("login token: what is not a token is no token")
    const std::string other(32, 'j');
    CHECK(!decodeJWT(JWTKey{other}, good));
 }
+
+// A value of a token's form is read apart from whether the key signed it:
+// what tells a token that is not taken from what is no token at all
+// (gofractally/psibase#2817). `decodeJWT` is the same reading with the
+// signature required, so the case above holds for it as before.
+TEST_CASE("login token: the form is read apart from the signature")
+{
+   const std::string secret(32, 'k');
+   const std::string other(32, 'j');
+   const JWTKey      key{secret};
+   const std::string text = R"({"sub":"alice"})";
+   const std::string good = encodeJWT(key, text);
+
+   const auto firstDot  = good.find('.');
+   const auto secondDot = good.find('.', firstDot + 1);
+   const auto header    = good.substr(0, firstDot);
+   const auto payload   = good.substr(firstDot + 1, secondDot - firstDot - 1);
+   const auto signature = good.substr(secondDot + 1);
+
+   // Signed by the key
+   {
+      auto parsed = parseJWT(key, good);
+      REQUIRE(parsed.has_value());
+      CHECK(parsed->signedByKey);
+      CHECK(parsed->payload == text);
+   }
+   // The same form, and not signed by this key: another key's token, and
+   // a third part that is changed, cut off or no base64url
+   for (const std::string& unsignedForm :
+        {encodeJWT(JWTKey{other}, text), header + "." + payload + ".",
+         header + "." + payload + "." + signature + "x", header + "." + payload + ".!!!!",
+         header + "." + payload + "." + std::string(signature.size(), 'A')})
+   {
+      INFO(unsignedForm);
+      auto parsed = parseJWT(key, unsignedForm);
+      REQUIRE(parsed.has_value());
+      CHECK(!parsed->signedByKey);
+      CHECK(parsed->payload == text);
+      // ... which is no token to a caller that requires the signature
+      CHECK(!decodeJWT(key, unsignedForm));
+   }
+   // Not the form: fewer parts, a first part that is not this library's
+   // header (signed or not), a second part that is not base64url
+   const std::string otherHeader = toBase64Url(R"({"typ":"JWT","alg":"none"})");
+   for (const std::string& bad :
+        {std::string{}, std::string{"abc"}, std::string{"abc.def"}, std::string{"abc.def.ghi"},
+         std::string{".."}, "!!!." + payload + "." + signature, otherHeader + "." + payload + ".",
+         payload + "." + payload + "." + signature, header + ".!!!." + signature,
+         header + "." + payload + "x." + signature})
+   {
+      INFO(bad);
+      CHECK(!parseJWT(key, bad));
+   }
+}

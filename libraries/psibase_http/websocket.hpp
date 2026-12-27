@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <psibase/BlockContext.hpp>
+#include <psibase/Failure.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvents.hpp>
@@ -89,6 +90,7 @@ namespace psibase::http
          UiStreamRun   uiRun;
          BlockNum      uiBlock   = 0;
          std::uint32_t uiSub     = 0;
+         std::uint32_t uiTime    = 0;
          std::uint64_t uiExpires = 0;
       };
 
@@ -124,11 +126,53 @@ namespace psibase::http
 
       void onClose(const std::optional<std::string>& message) noexcept override
       {
+         {
+            // The socket's close is asked here, once, however it comes
+            // about. What a service gives for the close frame from now on
+            // is not kept (keepClosePayload). The state does not say this:
+            // it stays normal until the job posted below has run.
+            std::lock_guard l{mutex};
+            closeAsked = true;
+         }
          impl->close(shared_from_this());
       }
       void onLock(CloseLock&& l) override { impl->onLock(std::move(l), shared_from_this()); }
+      // THE PAYLOAD OF THIS SOCKET'S CLOSE FRAME, given by the service
+      // that owns the socket (a send with WebSocketFlags::close; the
+      // contract is beside the flag, in psibase/WebSocket.hpp). It is
+      // checked and kept, and nothing else happens: no message is queued
+      // and the socket is not closed here. The frame is written when the
+      // socket is closed (startClose), after every message the socket has
+      // accepted. A second payload replaces the first. The node's own code
+      // and reason (uiTooSlow) are written in place of the service's
+      // whenever the node has set them by then.
+      //
+      // The payload's form is checked by the one function that checks it
+      // where socketSend is entered (closePayloadRefusal), for every
+      // payload, also for one that is not kept.
+      //
+      // A payload given after the socket's close was asked (onClose), or
+      // when the socket has failed, is checked and NOT KEPT: what the
+      // frame carries is settled when the close is asked, and does not
+      // depend on how far the close has come when a late payload arrives.
+      void keepClosePayload(std::span<const char> payload)
+      {
+         if (const auto words = closePayloadRefusal(payload); !words.empty())
+            psibase::fail(Cause::argument, words);
+         const auto      reason = payload.subspan(2);
+         std::lock_guard l{mutex};
+         if (closeAsked || state != StateType::normal)
+            return;
+         serviceClose =
+             ServiceClose{closeCodeOf(payload), std::string{reason.begin(), reason.end()}};
+      }
       void send(Writer&, std::span<const char> data, std::uint32_t flags) override
       {
+         if (flags == WebSocketFlags::close)
+         {
+            keepClosePayload(data);
+            return;
+         }
          if (flags != WebSocketFlags::binary && flags != WebSocketFlags::text)
             abortMessage("Invalid websocket flags: " + std::to_string(flags));
          std::vector<char> copy(data.begin(), data.end());
@@ -196,6 +240,7 @@ namespace psibase::http
                                  .uiRun     = run,
                                  .uiBlock   = events.block,
                                  .uiSub     = events.sub,
+                                 .uiTime    = events.time,
                                  .uiExpires = events.expires});
          }
          if (first)
@@ -346,7 +391,8 @@ namespace psibase::http
             if (!stream ||
                 !copyRun(*stream, item.uiRun, item.uiExpires, uiScratch, uiSizes, uiBodies))
                return std::nullopt;
-         eventsOfBlockHeader(uiPrefix, mine.front().uiBlock, mine.front().uiSub, uiSizes);
+         eventsOfBlockHeader(uiPrefix, mine.front().uiBlock, mine.front().uiSub,
+                             mine.front().uiTime, uiSizes);
          return std::array<boost::asio::const_buffer, 2>{
              boost::asio::const_buffer{uiPrefix.data(), uiPrefix.size()},
              boost::asio::const_buffer{uiBodies.data(), uiBodies.size()}};
@@ -564,6 +610,17 @@ namespace psibase::http
       std::string closeReason;
       // And the code that goes with it, if the socket has one of its own
       std::optional<boost::beast::websocket::close_code> uiCloseCode;
+      // What the service that owns the socket gave for its close frame
+      // (keepClosePayload). Guarded by the mutex.
+      struct ServiceClose
+      {
+         std::uint16_t code;
+         std::string   reason;
+      };
+      std::optional<ServiceClose> serviceClose;
+      // The socket's close has been asked (onClose): nothing is kept for
+      // the close frame any more. Guarded by the mutex.
+      bool closeAsked = false;
       //
       std::function<void(const std::error_code&, std::vector<char>&&)> readCallback;
    };
@@ -702,6 +759,20 @@ namespace psibase::http
          boost::beast::websocket::close_reason reason{code};
          {
             std::lock_guard l{self->mutex};
+            // What the frame carries: the node's own code and reason where
+            // the node has set them; else what the socket's service gave
+            // for this frame; else `code` (1000) and no reason. A close
+            // the node asks for itself without a code of its own carries
+            // what the service gave.
+            if (self->serviceClose)
+            {
+               reason.code   = self->serviceClose->code;
+               reason.reason = self->serviceClose->reason;
+            }
+            // The node's own. uiTooSlow is the one place that sets them,
+            // and it sets the two together (1008 "too slow", 1013 "too
+            // many subscribers"): the frame never carries the node's code
+            // with the service's reason, or the other way about.
             if (!self->closeReason.empty())
                reason.reason = self->closeReason;
             if (self->uiCloseCode)

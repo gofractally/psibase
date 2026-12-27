@@ -69,6 +69,96 @@ namespace LocalService
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
 
+   /// WHO A SOCKET IS, AND WHAT BECOMES OF A TOKEN: THE WHOLE RULE.
+   ///
+   /// 1. A socket opens as nobody. Nothing of the request that opens it
+   ///    says who it is (see XEvents, below).
+   /// 2. A message whose `token` is EMPTY makes the socket nobody (signed
+   ///    out). It is never refused.
+   /// 3. A message whose `token` the node TAKES (a session, an account's
+   ///    or a guest's) makes that the socket's standing identity: the
+   ///    socket keeps the token, and what it asks from then on is read as
+   ///    the token's account (a guest's: as nobody, by somebody the node
+   ///    knows), until its next `token` message.
+   /// 4. A message whose `token` the node DOES NOT TAKE is refused whole.
+   ///    Nothing of it is applied: the socket keeps whom it was signed in
+   ///    as and what it was subscribed to, an `unsubscribe` or `subscribe`
+   ///    in the message is not done, and no subscription is made for its
+   ///    query. Then:
+   ///    - if the message carries a `query`, the query is answered in the
+   ///      ordinary answer frame (`QueryResult`): under the query's own
+   ///      `sub`, with the head block as any answer has, the status
+   ///      `tokenNotTakenStatus` and the body `tokenNotTakenReason`. The
+   ///      socket stays open. One socket serves every app of a page and
+   ///      each app's own token comes with that app's query: one app's
+   ///      ended token does not close the others' feed;
+   ///    - if it carries no query, the socket is closed, with the close
+   ///      frame's code `tokenNotTakenCode` and reason
+   ///      `tokenNotTakenReason`. One code of this service's own, so that
+   ///      a client can tell this close from every other.
+   /// 5. A message WITHOUT a token that carries a `subscribe` or a `query`,
+   ///    on a socket that keeps a token: THE KEPT TOKEN IS LOOKED AT AGAIN
+   ///    before anything of the message is applied. A sign-in can end
+   ///    while its socket is open (gofractally/psibase#2817: the account's
+   ///    keys change, the token is given up, or it expires). A kept token
+   ///    that is no session any more closes the socket as in 4
+   ///    (`tokenNotTakenCode`, `tokenNotTakenReason`), and nothing of the
+   ///    message is applied.
+   /// 6. A message without a token that carries an `unsubscribe` and
+   ///    neither of those is applied, with no look at the kept token.
+   /// 7. WHAT THE SOCKET HAD, WHERE A TOKEN CHANGES WHO IT IS. A filter
+   ///    reads as the account the socket was when the filter was made.
+   ///    - A message that brings a `token` (2 or 3) and NOTHING ELSE (no
+   ///      `unsubscribe`, no `subscribe` and no `query`), and after which
+   ///      the socket is somebody else than before (another account, a
+   ///      guest in place of an account or of nobody, or nobody), DROPS
+   ///      EVERY FILTER THE SOCKET HAS. Nothing is said on the socket for
+   ///      it. This is the client whose user changed: what it was sent as
+   ///      the last user ends there, whatever it asks next.
+   ///    - A token that comes WITH a `subscribe` or a `query` drops
+   ///      nothing. It says whom that message's own filters read as, and
+   ///      what the earlier messages asked for goes on, each filter as
+   ///      the account it was made under. This is the socket that serves
+   ///      every app of a page, each app's messages with that app's own
+   ///      token.
+   ///    - A token that comes WITH an `unsubscribe` and neither of those
+   ///      removes what the message names and drops nothing more: that
+   ///      socket's other apps keep what they asked for.
+   ///    - A token that comes alone and leaves the socket who it was (the
+   ///      token it has, or another of the same account) drops nothing.
+   ///
+   /// The word is the one a request is told the same thing with
+   /// (`WWW-Authenticate: Bearer error="invalid_token"`), and the client
+   /// signs in again.
+   ///
+   /// Where the socket is closed nothing else is said on it first. What
+   /// comes before the token is looked at stays before it and closes the
+   /// socket as it did: a message that is not this record, and a query
+   /// over the sizes above.
+   ///
+   /// WHAT IS NOT LOOKED AT (gofractally/psibase#3381). A filter that the
+   /// socket keeps reads as the account it was made under, and the token
+   /// it was made under is never looked at again for its sake. So what a
+   /// socket subscribed to while its token was a session goes on being
+   /// sent to it, what is for that account alone too, after that token
+   /// has ended, for as long as no message drops it (7). It stays where
+   /// the socket afterwards:
+   /// - sends nothing that asks a subscribe or a query;
+   /// - brings its tokens only WITH a query, a subscribe or an
+   ///   unsubscribe (7): what such a message asks is read as its token's
+   ///   account, and the filters the socket had stay the old account's;
+   /// - sends each query with a token of its own that has ended (4: the
+   ///   query is answered `tokenNotTakenStatus` and the socket stays
+   ///   open);
+   /// - only unsubscribes, from other services (6).
+   /// None of these makes anything new in the old account's name: the
+   /// kept token is looked at before that (5). It ends where a token
+   /// comes alone and makes the socket somebody else (7): the empty
+   /// token, and another account's.
+   inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
+   inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
+   inline constexpr std::uint16_t    tokenNotTakenStatus = 401;
+
    /// A message from the client: binary, this record packed (pssz), with
    /// one or more of the members. They are applied in the order listed
    /// here. Both ends have the types and nothing on this socket is JSON:
@@ -77,22 +167,36 @@ namespace LocalService
    {
       /// Who the queries and subscriptions that FOLLOW are read as: the
       /// token a query carries as `Authorization: Bearer`. A browser cannot
-      /// put a header on a WebSocket, so this is the first message. What
-      /// the socket already subscribed to keeps the account it was made
+      /// put a header on a WebSocket, so this is the first message. Sent
+      /// WITH a query or a subscribe, it leaves what the socket already
+      /// subscribed to as it is, each filter as the account it was made
       /// under: being signed in is per app, and one socket serves every
-      /// app, so the token is sent again whenever the next app's user is a
-      /// different one. An empty token: nobody (signed out). A token that
-      /// does not check out closes the socket.
+      /// app, so the token is sent with the next app's query whenever
+      /// that app's user is a different one. Sent WITH an unsubscribe,
+      /// the message removes what it names and nothing more. Sent ALONE,
+      /// with no other member, where it makes the socket somebody else,
+      /// it drops what the socket had subscribed to: the client's user
+      /// changed. An empty token: nobody (signed out). A token that does
+      /// not check out refuses the whole message: its query is answered
+      /// `tokenNotTakenStatus`, and a message without a query closes the
+      /// socket (`tokenNotTakenCode`). The whole rule is above
+      /// (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
       /// Services to receive events of, in addition to those already asked
       /// for. Naming a service again replaces what was asked of it. There
       /// may be many of these messages over the life of a socket, one as
-      /// each app's query is made.
+      /// each app's query is made. If the token the socket keeps is no
+      /// longer a session nothing is subscribed to: the socket is closed
+      /// (`tokenNotTakenCode`).
       std::optional<std::vector<EventFilterRequest>> subscribe;
       /// A query, and with it the subscription to what changes its answer.
       /// It replaces what the socket had subscribed to of that service.
+      /// If the token the socket keeps is no longer a session the query is
+      /// not answered: the socket is closed (`tokenNotTakenCode`). If the
+      /// message brings a token of its own that is no session, the query
+      /// is answered `tokenNotTakenStatus` and starts no subscription.
       std::optional<EventQueryRequest> query;
       PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe, query)
    };
@@ -126,9 +230,15 @@ namespace LocalService
    /// and described in psibase/UiEvent.hpp. This service runs once per
    /// connection and once per message from the client, never per event.
    ///
-   /// A socket that sends no token (and was not opened with a credential
-   /// in the request) reads as nobody: public events only. That is what an
-   /// app's page gets if it opens one itself, since a page has no token.
+   /// WHO A SOCKET IS comes from its `token` messages and from nothing
+   /// else. Nothing of the request that opens the socket is read for it:
+   /// not this host's session cookie, an account's or a guest's, which a
+   /// browser sends with a socket that a page of any host of the network
+   /// opens (gofractally/psibase#3386), and not a token in the
+   /// Authorization header. So a socket that reads as somebody holds that
+   /// somebody's token. A socket that has sent no token reads as nobody:
+   /// public events only. That is what an app's page gets if it opens one
+   /// itself, since a page has no token.
    /// What an app may read of the user's services is decided by the
    /// supervisor, which owns the signed-in socket.
    ///

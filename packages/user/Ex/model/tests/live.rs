@@ -197,24 +197,28 @@ fn the_new_events_and_fields() {
     assert!((0..4)
         .all(|step| events(step).is_empty() && v["steps"][step]["expect"]["refused"].is_null()));
     assert_eq!(common::refused(&v, 4), "no token");
-    // Event 0: (market, base, quote, feePpm, shareToken, basePrecision, sidePoolOf, quotePrecision).
+    // Event 0: (market, base, quote, feePpm, shareToken, basePrecision, sidePoolOf,
+    // quotePrecision, baseName, quoteName); the two names always, empty when none was given.
     assert_eq!(
         events(5)[0],
         (
             "marketCreated".to_string(),
-            j("[1, 1, 2, 1000, 3, 4, 0, 4]")
+            j(r#"[1, 1, 2, 1000, 3, 4, 0, 4, "", ""]"#)
         )
     );
     assert_eq!(
         events(6)[0],
         (
             "marketCreated".to_string(),
-            j("[2, 3, 2, 3000, 4, 4, 1, 4]")
+            j(r#"[2, 3, 2, 3000, 4, 4, 1, 4, "", ""]"#)
         )
     );
     assert_eq!(
         events(7)[0],
-        ("marketCreated".to_string(), j("[3, 1, 3, 0, 5, 4, 1, 4]"))
+        (
+            "marketCreated".to_string(),
+            j(r#"[3, 1, 3, 0, 5, 4, 1, 4, "", ""]"#)
+        )
     );
     // A market's creation says the market and its pool, and nothing of anybody's balance.
     let names: Vec<String> = events(6).into_iter().map(|e| e.0).collect();
@@ -498,6 +502,8 @@ fn what_tokens_would_not_create() {
         base_amount: 1_000_000,
         quote_amount: 1_000_000,
         fee_ppm: 1000,
+        base_name: String::new(),
+        quote_name: String::new(),
     };
     assert_eq!(
         m.step(1, "alice", &create(5, 2)).unwrap_err(),

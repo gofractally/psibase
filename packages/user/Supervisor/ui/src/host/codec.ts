@@ -57,6 +57,8 @@ const EventSocketMessage = variant({
         sub: u32,
         // Each as its bytes: that is how a plugin is given them.
         events: list(nested(UiEventBody, { deferred: true })),
+        // The block's time: its header's, seconds since 1970.
+        time: u32,
     }),
     EventsReset: record("EventsReset", { block: u32 }),
     QueryResult: record("QueryResult", { sub: u32, block: u32, status: u16, body: bytes }),
@@ -101,7 +103,7 @@ export type SocketRequest = {
 /** What arrives. Bodies and answers stay bytes: plugins read them. */
 export type SocketMessage =
     | { type: "subscribed"; block: number }
-    | { type: "events"; block: number; sub: number; bodies: Uint8Array[] }
+    | { type: "events"; block: number; sub: number; time: number; bodies: Uint8Array[] }
     | { type: "reset"; block: number }
     | { type: "result"; sub: number; block: number; status: number; body: Uint8Array }
     | { type: "gap"; sub: number; oldest: number };
@@ -141,20 +143,22 @@ export const socketCodec = {
             case "QueryResult":
                 return { type: "result", sub: value.sub, block: value.block, status: value.status, body: value.body };
             case "EventsOfBlock":
-                return { type: "events", block: value.block, sub: value.sub, bodies: value.events };
+                return { type: "events", block: value.block, sub: value.sub, time: value.time, bodies: value.events };
         }
     },
 
     /**
      * The block a body announces, if it is the node's block event (the
-     * transaction service's, with the block event's bit). None otherwise.
+     * transaction service's, with the block event's bit), and its time in
+     * whole seconds since 1970 (the event has microseconds). None otherwise.
      */
-    blockEvent: (body: Uint8Array, transact: bigint): { block: number } | undefined => {
+    blockEvent: (body: Uint8Array, transact: bigint): { block: number; time: number } | undefined => {
         if (!UiEventBody.validate(body).ok) return undefined;
         const { service, type, data } = UiEventBody.decode(body);
         if (service !== transact || (type & EVENT_TYPE_BITS) !== BLOCK_EVENT_BIT || !BlockEvent.validate(data).ok)
             return undefined;
-        return { block: BlockEvent.decode(data).blockNum };
+        const { blockNum, time } = BlockEvent.decode(data);
+        return { block: blockNum, time: Number(time / 1000000n) };
     },
 };
 

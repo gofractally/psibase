@@ -551,12 +551,14 @@ fn only_the_broker_signs_the_plugin_in() {
     assert_eq!(before["rounds"][0]["mine"], sending(1000, 0, 41, 0, 3));
     let reads = host.reads.len();
     // Anybody else who says "bob is signed in" is refused, and what is
-    // held for alice (here what she has just sent) stays as it was.
+    // held for alice (here what she has just sent) stays as it was. (The
+    // runtime refuses it, in its one sentence, before the plugin sees it:
+    // gofractally/psibase#3385.)
     let says_bob = psio::to_pssz(&("bob".to_string(), APP.to_string(), "c0ffee".to_string()));
     for (origin, from) in [("other", "other/view"), ("other", "other"), (APP, VIEW)] {
         assert_eq!(
             host.call_on(origin, from, "login", says_bob.clone()),
-            Err(api::NOT_YOURS.to_string()),
+            Err(psibase_client_plugin::rt::LOGIN_IS_THE_HOSTS.to_string()),
             "{origin} {from}"
         );
     }

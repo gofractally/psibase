@@ -173,6 +173,10 @@ fn generated_names_and_arbitrary_wire_values() {
         assert_eq!(unpack_account_name(pack_account_name(&name)), name);
         let id = account_number_from_str(&name);
         assert_ne!(id, 0);
+        // A name's spelling is no number whose primary is 0 (0 to 255):
+        // 1 to 255 have a text all the same, and it is no name's
+        // (`malformed_numbers_have_text`).
+        assert_ne!(id & !0xff, 0, "{name}");
         let text = account_number_to_string(id);
         assert_eq!(account_number_from_str(&text), id);
         if id >> 63 == 0 {

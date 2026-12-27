@@ -224,6 +224,27 @@ pub async fn stat(cids: &[Cid]) -> Result<Vec<Stat>> {
     Ok(rows)
 }
 
+/// The bytes of the stored file a content id names. None: the store has
+/// nothing whole under it, or a folder.
+pub async fn file_size(cid: &Cid) -> Result<Option<u64>> {
+    let (data, _) = ask(
+        format!(
+            "query {{ stat(handles: [{}]) {{ stored kind size }} }}",
+            quoted(&cid.to_string())
+        ),
+        None,
+    )
+    .await?;
+    let rows = data.get("stat").and_then(Value::as_array);
+    let Some([row]) = rows.map(Vec::as_slice) else {
+        return Err(Error::new(
+            "the file store's answer does not match the question",
+        ));
+    };
+    let stored = row.get("stored").and_then(Value::as_bool).unwrap_or(false);
+    Ok((stored && text(row, "kind") == "file").then(|| number(row, "size")))
+}
+
 /// The file at a path of an account's files. None: there is none (or it is a folder).
 pub async fn resolve(account: &str, path: &str) -> Result<Option<Found>> {
     let (data, _) = ask(format!("query {{ resolve(account: {}, folder: \"\", path: {}) {{ kind handle contentType encoding }} }}", quoted(account), quoted(path)), None).await?;

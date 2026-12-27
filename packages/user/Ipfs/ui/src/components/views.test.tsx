@@ -184,24 +184,29 @@ describe("dialog 3: before an unpin", () => {
 });
 
 describe("the folder tree, the banner and the strip", () => {
-    it("draws the folders on the way to the open one, and marks the site live", () => {
+    it("draws the folders on the way to the open one, and marks the folder the website is kept in", () => {
         const tree = { "/": ["photos", "site", "site-next"], "/site": ["css", "img"] };
         const markup = renderToStaticMarkup(<FolderTree account="alice" mine tree={tree} path="/site" />);
         const text = words(markup);
         expect(text).toContain("Your files");
-        expect(text).toMatch(/photos site live css img site-next/);
+        expect(text).toMatch(/photos site website css img site-next/);
+        // Where the site is kept, and not that it is shown: the page does not read what is published.
+        expect(text).not.toMatch(/\blive\b/);
         expect(markup).toContain('aria-current="page"');
         expect(words(renderToStaticMarkup(<FolderTree account="bob" mine={false} tree={{ "/": [] }} path="/" />))).toContain("bob's files");
     });
-    it("says the folder is the website, with the link to <account>.<network>", () => {
+    it("says the folder keeps the website's files, where it is shown once published, and how to publish", () => {
         const location = { protocol: "https:", host: "ipfs.files.lvh.me:8741" };
         const mine = renderToStaticMarkup(<SiteBanner account="alice" mine location={location} />);
-        expect(words(mine)).toContain("This folder is your website. Open alice.files.lvh.me");
+        expect(words(mine)).toContain("This folder keeps the files of your website. Open alice.files.lvh.me");
         expect(mine).toContain('href="https://alice.files.lvh.me:8741/"');
-        expect(words(mine)).toContain("What you put here is live at alice.files.lvh.me as soon as it is uploaded.");
+        expect(words(mine)).toContain(
+            "It is shown at alice.files.lvh.me once it is published. To publish it, run psibase files upload --to site or psibase files deploy.",
+        );
+        expect(words(mine)).not.toMatch(/\blive\b/);
         expect(words(mine)).not.toContain("not switched on");
         expect(words(renderToStaticMarkup(<SiteBanner account="bob" mine={false} location={location} />))).toContain(
-            "This folder is bob's website. Open bob.files.lvh.me",
+            "This folder keeps the files of bob's website. Open bob.files.lvh.me",
         );
     });
     const upload = (over: Partial<Upload>): Upload => ({

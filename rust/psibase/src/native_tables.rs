@@ -764,8 +764,11 @@ pub const SITE_KIND: u8 = 1;
 /// follow these: that is stated here (the cap), not left to follow from
 /// the members, because it is what makes the size before each entry's
 /// fixed part ONE byte. An entry is 34 bytes today (that byte, the kind,
-/// the hash). A member that could take an entry past 255 bytes would make
-/// that size 2 or 4 bytes wide and change every stored row: a hard fork.
+/// the hash). With the cap stated, a member more does not widen that
+/// size: it stays one byte, and an entry such a member takes past 255
+/// bytes is refused where it is packed and where it is read. Only a
+/// change of the stated cap itself to more than 255 widens the size (to 2
+/// bytes, or to 4), and that changes every stored row: a hard fork.
 #[derive(
     Debug,
     Clone,
@@ -818,12 +821,14 @@ pub struct CodeEntriesRow {
 /// Why bytes under a key are not a row of [`CODE_ENTRY_TABLE`]
 /// ([`CodeEntriesRow::canonical`]): one rule each. THE ORDER THEY ARE
 /// LOOKED AT, which decides the answer for bytes that break more than
-/// one: the format; the key; that there is an entry; and then ENTRY BY
-/// ENTRY, in the row's order, of each entry its kind 0, its hash of
-/// zeros, and its kind against the entry's before it. So the first entry
-/// that breaks a rule gives the answer, by the first rule it breaks: the
-/// kinds 2, 1, 0 are "kinds do not strictly rise" (the second entry), not
-/// "kind 0" (the third).
+/// one: the format; the key; the account; that there is an entry; and
+/// then ENTRY BY ENTRY, in the row's order, of each entry its kind 0, its
+/// hash of zeros, and its kind against the entry's before it. So a row of
+/// an account whose primary is 0 is refused for the account whatever its
+/// entries, and under another key than its own for the key. And the first
+/// entry that breaks a rule gives the answer, by the first rule it breaks:
+/// the kinds 2, 1, 0 are "kinds do not strictly rise" (the second entry),
+/// not "kind 0" (the third).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotCodeEntries {
     /// The bytes are not exactly the packing of a row: they do not read
@@ -831,6 +836,9 @@ pub enum NotCodeEntries {
     Format,
     /// The key is not the key of the row's account.
     Key,
+    /// The row is of an account whose primary is 0, which is no account:
+    /// account 0, or one of the numbers 1 to 255.
+    NoAccount,
     /// The row has no entry: an account with no entry has no row.
     NoEntry,
     /// An entry has kind 0.
@@ -846,6 +854,9 @@ impl std::fmt::Display for NotCodeEntries {
         f.write_str(match self {
             NotCodeEntries::Format => "CodeEntriesRow has invalid format",
             NotCodeEntries::Key => "CodeEntriesRow has incorrect key",
+            NotCodeEntries::NoAccount => {
+                "CodeEntriesRow is of an account whose primary is 0, which is no account"
+            }
             NotCodeEntries::NoEntry => {
                 "CodeEntriesRow has no entry: an account with no entry has no row"
             }
@@ -893,10 +904,17 @@ impl CodeEntriesRow {
     /// 1. `value` is exactly the packing of a row ([`crate::exact_pssz`]):
     ///    nothing the type does not have, and no byte too many.
     /// 2. `key` is the key of the row's account ([`code_entries_key`]).
-    /// 3. The row has at least one entry. An account with no entry has no
+    /// 3. The account's primary is not 0 ([`AccountNumber::base`]: the
+    ///    number with its last byte made zero). An account whose primary
+    ///    is 0 is no account, and it has no row. That is account 0 (the
+    ///    sender of what a node runs by itself) and the numbers 1 to 255,
+    ///    which would be its numbered accounts: no name spells one, and
+    ///    for each of them "the sender is the account's primary" would
+    ///    be asked of account 0.
+    /// 4. The row has at least one entry. An account with no entry has no
     ///    row: whoever removes the last entry removes the row.
-    /// 4. No entry has kind 0, and none a hash of 32 zero bytes.
-    /// 5. The kinds strictly rise: one entry a kind, in one order.
+    /// 5. No entry has kind 0, and none a hash of 32 zero bytes.
+    /// 6. The kinds strictly rise: one entry a kind, in one order.
     ///
     /// So a row has at most 255 entries, and an account's entries have
     /// exactly one row of bytes. Bytes longer than the longest row
@@ -910,6 +928,9 @@ impl CodeEntriesRow {
         let row: CodeEntriesRow = crate::exact_pssz(value).map_err(|_| NotCodeEntries::Format)?;
         if key != psio::to_key(&code_entries_key(row.account)).as_slice() {
             return Err(NotCodeEntries::Key);
+        }
+        if row.account.base().value == 0 {
+            return Err(NotCodeEntries::NoAccount);
         }
         if row.entries.is_empty() {
             return Err(NotCodeEntries::NoEntry);
@@ -2920,6 +2941,229 @@ mod code_entries_tests {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "{text}");
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// `doc/consensus/vectors/code-entries.json`: the rows and what each is
+    /// held to, written by a program that packs and reads the row by itself
+    /// (`code_entries_vectors.py`, beside it). The node program written in
+    /// C++ is to read the same file.
+    fn vectors() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../doc/consensus/vectors/code-entries.json"
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// The row a vector case states as members (`account`, `entries`).
+    fn row_of(members: &serde_json::Value) -> CodeEntriesRow {
+        CodeEntriesRow {
+            account: AccountNumber::new(members["account"].as_str().unwrap().parse().unwrap()),
+            entries: members["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| CodeEntry {
+                    kind: u8::try_from(entry["kind"].as_u64().unwrap()).unwrap(),
+                    hash: unhex(entry["hash"].as_str().unwrap()).try_into().unwrap(),
+                })
+                .collect(),
+        }
+    }
+
+    const ALL_REFUSALS: [(&str, NotCodeEntries); 7] = [
+        ("format", NotCodeEntries::Format),
+        ("key", NotCodeEntries::Key),
+        ("noAccount", NotCodeEntries::NoAccount),
+        ("noEntry", NotCodeEntries::NoEntry),
+        ("kindZero", NotCodeEntries::KindZero),
+        ("zeroHash", NotCodeEntries::ZeroHash),
+        ("kindsNotRising", NotCodeEntries::KindsNotRising),
+    ];
+
+    /// THE VECTOR FILE, row by row: what the check says of each is what
+    /// the file says, in the file's words; the members a case states pack
+    /// to the case's bytes; and the cases with a member this node does not
+    /// know are rows that a reader which skips such members takes.
+    #[test]
+    fn every_row_of_the_vectors_is_judged_as_the_file_says() {
+        use psio::pssz::{Pssz, PsszPack};
+        let file = vectors();
+        assert_eq!(file["table"].as_u64(), Some(CODE_ENTRY_TABLE as u64));
+        assert_eq!(file["siteKind"].as_u64(), Some(SITE_KIND as u64));
+        assert_eq!(
+            file["maxPacked"].as_u64(),
+            Some(CodeEntriesRow::MAX_PACKED as u64)
+        );
+        assert_eq!(file["maxEntries"].as_u64(), Some(255));
+        assert_eq!(
+            file["entryCap"].as_u64().map(|cap| cap as usize),
+            <CodeEntry as PsszPack<Pssz>>::MAX_DYNAMIC_DATA,
+            "the cap the type states is the file's"
+        );
+        let words = file["refusals"].as_object().unwrap();
+        assert_eq!(words.len(), ALL_REFUSALS.len());
+        for (name, refusal) in ALL_REFUSALS {
+            assert_eq!(words[name].as_str(), Some(refusal.to_string().as_str()));
+        }
+        assert_eq!(
+            file["accounts"]["alice"].as_str(),
+            Some(alice().value.to_string().as_str())
+        );
+
+        let mut failures = Vec::new();
+        let mut met = std::collections::BTreeMap::new();
+        let mut skipped = 0;
+        for case in file["rows"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let key = unhex(case["key"].as_str().unwrap());
+            let value = unhex(case["value"].as_str().unwrap());
+            let said = CodeEntriesRow::canonical(&key, &value);
+            let expected = match case["outcome"].as_str().unwrap() {
+                "accepted" => None,
+                "refused" => Some(case["why"].as_str().unwrap().to_string()),
+                other => panic!("{name}: outcome {other}"),
+            };
+            if said.as_ref().err().map(|why| why.to_string()) != expected {
+                failures.push(format!("{name}: {said:?}, the file: {expected:?}"));
+            }
+            if case.get("entries").is_some() {
+                let row = row_of(case);
+                if psio::to_pssz(&row) != value {
+                    failures.push(format!("{name}: its members pack to other bytes"));
+                }
+                if expected.is_none() && said.as_ref().ok() != Some(&row) {
+                    failures.push(format!("{name}: taken as another row"));
+                }
+            } else if expected.is_none() {
+                failures.push(format!("{name}: an accepted case states its members"));
+            }
+            if let Some(members) = case.get("skipping") {
+                skipped += 1;
+                let read = psio::from_pssz::<CodeEntriesRow>(&value).ok();
+                if read != Some(row_of(members)) {
+                    failures.push(format!("{name}: a skipping reader reads {read:?}"));
+                }
+                if expected.as_deref() != Some("CodeEntriesRow has invalid format") {
+                    failures.push(format!("{name}: a member more is a matter of the format"));
+                }
+            }
+            *met.entry(expected.unwrap_or_else(|| "accepted".into()))
+                .or_insert(0) += 1;
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!(
+            met.len(),
+            8,
+            "every refusal and a row that is taken: {met:?}"
+        );
+        assert!(met["accepted"] >= 9 && skipped >= 4, "{met:?}, {skipped}");
+    }
+
+    /// EVERY NEAR NEIGHBOUR OF A ROW (the vector file's `sweep`): the row,
+    /// each byte of it changed four ways, each beginning of it and the row
+    /// with four tails, and the row under each neighbour of its key. What
+    /// the check says of each is the letter the file has for it, and
+    /// whatever the check takes is exactly its own packing. The last of
+    /// the file's rows is one the check refuses, of account 0: no near
+    /// neighbour of an account's row is such a row under its own key.
+    #[test]
+    fn every_near_neighbour_of_a_row_is_judged_as_the_vectors_say() {
+        let file = vectors();
+        let sweep = &file["sweep"];
+        let letter = |said: &Result<CodeEntriesRow, NotCodeEntries>| match said {
+            Ok(_) => 'a',
+            Err(NotCodeEntries::Format) => 'f',
+            Err(NotCodeEntries::Key) => 'k',
+            Err(NotCodeEntries::NoAccount) => 'o',
+            Err(NotCodeEntries::NoEntry) => 'n',
+            Err(NotCodeEntries::KindZero) => 'z',
+            Err(NotCodeEntries::ZeroHash) => 'h',
+            Err(NotCodeEntries::KindsNotRising) => 'r',
+        };
+        // The letters are the file's.
+        let letters = sweep["letters"].as_object().unwrap();
+        assert_eq!(letters.len(), 8);
+        assert_eq!(letters["a"].as_str(), Some("accepted"));
+        for (_, refusal) in ALL_REFUSALS {
+            let one = letter(&Err(refusal)).to_string();
+            assert_eq!(letters[&one].as_str(), Some(refusal.to_string().as_str()));
+        }
+        let changes: Vec<u8> = sweep["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|change| u8::try_from(change.as_u64().unwrap()).unwrap())
+            .collect();
+        let tails: Vec<Vec<u8>> = sweep["tails"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tail| unhex(tail.as_str().unwrap()))
+            .collect();
+        assert_eq!((changes.len(), tails.len()), (4, 4));
+        // Each byte of `bytes` with each change in it, byte by byte.
+        let changed = |bytes: &[u8]| -> Vec<Vec<u8>> {
+            let mut all = Vec::new();
+            for at in 0..bytes.len() {
+                for change in &changes {
+                    let mut other = bytes.to_vec();
+                    other[at] ^= change;
+                    all.push(other);
+                }
+            }
+            all
+        };
+        let mut met = std::collections::BTreeSet::new();
+        let cases = sweep["of"].as_array().unwrap();
+        assert!(cases.len() >= 4);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let key = unhex(case["key"].as_str().unwrap());
+            let value = unhex(case["value"].as_str().unwrap());
+            let mut inputs = vec![value.clone()];
+            inputs.extend(changed(&value));
+            inputs.extend((0..value.len()).map(|cut| value[..cut].to_vec()));
+            for tail in &tails {
+                let mut longer = value.clone();
+                longer.extend_from_slice(tail);
+                inputs.push(longer);
+            }
+            let verdicts: String = inputs
+                .iter()
+                .map(|bytes| {
+                    let said = CodeEntriesRow::canonical(&key, bytes);
+                    if let Ok(row) = &said {
+                        assert_eq!(&psio::to_pssz(row), bytes, "{name}: taken, not its packing");
+                    }
+                    letter(&said)
+                })
+                .collect();
+            let expected = case["verdicts"].as_str().unwrap();
+            assert_eq!(verdicts.len(), expected.len(), "{name}");
+            let differ: Vec<usize> = (0..expected.len())
+                .filter(|at| verdicts.as_bytes()[*at] != expected.as_bytes()[*at])
+                .collect();
+            assert!(
+                differ.is_empty(),
+                "{name}: the inputs numbered {differ:?} are judged otherwise:\n{verdicts}\n{expected}"
+            );
+            let keys: String = changed(&key)
+                .iter()
+                .map(|other| letter(&CodeEntriesRow::canonical(other, &value)))
+                .collect();
+            assert_eq!(keys, case["keys"].as_str().unwrap(), "{name}: the keys");
+            met.extend(verdicts.chars());
+        }
+        assert_eq!(met.len(), 8, "every answer the check has is met: {met:?}");
+    }
+
     #[test]
     fn the_key_is_the_table_the_index_and_the_account_as_the_code_rows() {
         // alice is 0x0917_8f00_0000_0000 as a number; a key has it most
@@ -2935,11 +3179,16 @@ mod code_entries_tests {
 
     // THIS LITERAL IS WHAT HOLDS THE ENTRY'S HEADER AT ONE BYTE (the "21"
     // before each entry: the size of its fixed part). `CodeEntry` states
-    // that an entry packs to at most 255 bytes; a member or a change of
-    // that statement that widens the header changes every stored row and
-    // is a hard fork, and these bytes then no longer come out.
+    // that an entry packs to at most 255 bytes, and the first assert below
+    // holds that statement itself: without it the header would rest on
+    // what the members happen to add up to. A member more does not widen
+    // the header (an entry it takes past 255 bytes is refused). A change
+    // of the stated cap to more than 255 does: it changes every stored row
+    // and is a hard fork, and these bytes then no longer come out.
     #[test]
     fn a_row_in_canonical_form_is_taken_and_its_bytes_are_these() {
+        use psio::pssz::{Pssz, PsszPack};
+        assert_eq!(<CodeEntry as PsszPack<Pssz>>::MAX_DYNAMIC_DATA, Some(255));
         let one = row(alice(), &[(SITE_KIND, 0xab)]);
         let packed = psio::to_pssz(&one);
         assert_eq!(hex(&packed), WORKED_EXAMPLE);
@@ -3105,7 +3354,20 @@ mod code_entries_tests {
             refused.unwrap_err().to_string(),
             "CodeEntriesRow has invalid format"
         );
-        // One entry with a member more among entries without is no better.
+        // One entry with a member more AMONG ENTRIES WITHOUT is no better:
+        // the same row of two entries, the first alone with the member.
+        let mixed = unhex(FIRST_ENTRY_WITH_A_MEMBER_MORE);
+        assert_eq!(mixed.len(), psio::to_pssz(&known).len() + 2);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&mixed).ok(),
+            Some(known.clone()),
+            "the bytes written out here are the row with one member more in its first entry"
+        );
+        assert_eq!(
+            CodeEntriesRow::canonical(&key_of(alice()), &mixed),
+            Err(NotCodeEntries::Format)
+        );
+        // Nor is the one entry of a row.
         let one = row(alice(), &[(1, 0xab)]);
         let wider = with_a_member_more_in_each_entry(&one);
         assert_eq!(
@@ -3117,6 +3379,35 @@ mod code_entries_tests {
             Err(NotCodeEntries::Format)
         );
     }
+
+    /// `{ account: alice, entries: [{ kind: 1, hash: 32 bytes of 0xab },
+    /// { kind: 2, hash: 32 bytes of 0xcd }] }` as a writer packs it whose
+    /// entry has one member more, after `hash`, and who gave that member to
+    /// the FIRST entry only: 94 bytes, the 92 of the row and 2.
+    const FIRST_ENTRY_WITH_A_MEMBER_MORE: &str = concat!(
+        // the row's fixed part, the account and the place of the entries,
+        // as in every row
+        "0c000000",
+        "00000000008f1709",
+        "0c000000",
+        // the list's two places: the first entry begins at byte 8, the
+        // second at byte 44 (after the first entry's 36 bytes, not 34)
+        "08000000",
+        "2c000000",
+        // the first entry: its fixed part is 34 bytes (not 33): kind, hash,
+        // and the place of the member this node does not know, which
+        // follows the fixed part (34 bytes from its start); then the
+        // member's one byte
+        "22",
+        "01",
+        "abababababababababababababababababababababababababababababababab",
+        "22",
+        "07",
+        // the second entry, as this node packs it
+        "21",
+        "02",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    );
 
     #[test]
     fn a_row_under_another_key_than_its_accounts_is_refused() {
@@ -3133,6 +3424,76 @@ mod code_entries_tests {
         longer.push(0);
         assert_eq!(CodeEntriesRow::canonical(&longer, &packed), wrong);
         assert_eq!(CodeEntriesRow::canonical(&[], &packed), wrong);
+    }
+
+    /// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT. An account's primary
+    /// is its number with the last byte made zero (`AccountNumber::base`),
+    /// so these are account 0 and the numbers 1 to 255, which would be its
+    /// numbered accounts. A row of one of them is refused under its own
+    /// key, the one key it could stand under, whatever its entries. NO
+    /// OTHER NUMBER: 256 is a primary, and its row, the rows of its
+    /// numbered accounts and the row of 2^64 - 1 are rows as any. WHERE
+    /// THE ACCOUNT IS LOOKED AT: after the format and the key (a row of
+    /// such an account under another key is refused for the key), before
+    /// anything of the entries (with no entry, with an entry of kind 0,
+    /// with a hash of zeros, with a kind twice, the answer is the account).
+    #[test]
+    fn a_row_of_an_account_whose_primary_is_0_is_refused_after_its_key_and_before_its_entries() {
+        const WORDS: &str =
+            "CodeEntriesRow is of an account whose primary is 0, which is no account";
+        let said = |row: &CodeEntriesRow| checked(row).map_err(|why| why.to_string());
+        let refused = |key: &[u8], value: &[u8]| {
+            CodeEntriesRow::canonical(key, value).map_err(|why| why.to_string())
+        };
+        let zeros = [0, 0x22, 0, 0, 0, 0, 0, 0, 0, 0];
+        for number in [0u64, 1, 2, 128, 254, 255] {
+            let no_account = AccountNumber::new(number);
+            assert_eq!(no_account.base().value, 0, "account {number}");
+            assert_eq!(key_of(no_account), [&zeros[..], &[number as u8]].concat());
+            for entries in [&[(1u8, 0xabu8)][..], &[(1, 0xab), (2, 0xcd)], &[(255, 1)]] {
+                assert_eq!(
+                    said(&row(no_account, entries)),
+                    Err(WORDS.to_string()),
+                    "account {number}"
+                );
+            }
+            // after the format: bytes that are no row, under its key
+            assert_eq!(
+                refused(&key_of(no_account), &[1, 2, 3]),
+                Err("CodeEntriesRow has invalid format".to_string())
+            );
+            // after the key: its row under alice's key, and under the key
+            // of another number whose primary is 0
+            let packed = psio::to_pssz(&row(no_account, &[(1, 0xab)]));
+            for other in [alice(), AccountNumber::new(number ^ 1)] {
+                assert_eq!(
+                    refused(&key_of(other), &packed),
+                    Err("CodeEntriesRow has incorrect key".to_string()),
+                    "account {number} under the key of {}",
+                    other.value
+                );
+            }
+            // before "no entry", and before every rule of an entry
+            for entries in [
+                &[][..],
+                &[(0u8, 0xabu8)],
+                &[(0, 0)],
+                &[(1, 0)],
+                &[(1, 0xab), (1, 0xab)],
+            ] {
+                assert_eq!(
+                    said(&row(no_account, entries)),
+                    Err(WORDS.to_string()),
+                    "account {number}: {entries:?}"
+                );
+            }
+        }
+        // no other number
+        for number in [256u64, 257, 511, 512, 1 << 56, u64::MAX] {
+            let one = row(AccountNumber::new(number), &[(1, 0xab)]);
+            assert_ne!(one.account.base().value, 0, "account {number}");
+            assert_eq!(said(&one), Ok(one.clone()), "account {number}");
+        }
     }
 
     #[test]
@@ -3177,6 +3538,10 @@ mod code_entries_tests {
             (NotCodeEntries::Format, "CodeEntriesRow has invalid format"),
             (NotCodeEntries::Key, "CodeEntriesRow has incorrect key"),
             (
+                NotCodeEntries::NoAccount,
+                "CodeEntriesRow is of an account whose primary is 0, which is no account",
+            ),
+            (
                 NotCodeEntries::NoEntry,
                 "CodeEntriesRow has no entry: an account with no entry has no row",
             ),
@@ -3202,10 +3567,13 @@ mod code_entries_tests {
     }
 
     /// BYTES THAT BREAK TWO RULES are answered by the one looked at first:
-    /// the format, the key, that there is an entry, and then entry by
-    /// entry, of each its kind 0, its hash of zeros, its kind against the
-    /// one before. One case for each two rules next to each other, and
-    /// the case that tells "entry by entry" from "rule by rule".
+    /// the format, the key, the account, that there is an entry, and then
+    /// entry by entry, of each its kind 0, its hash of zeros, its kind
+    /// against the one before. One case for each two rules next to each
+    /// other, and the case that tells "entry by entry" from "rule by
+    /// rule". (The account's place among them has a test of its own:
+    /// `a_row_of_an_account_whose_primary_is_0_is_refused_after_its_key_and_
+    /// before_its_entries`.)
     #[test]
     fn a_row_that_breaks_two_rules_is_refused_by_the_first_looked_at() {
         let bob = key_of("bob".parse().unwrap());

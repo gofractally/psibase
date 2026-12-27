@@ -3,10 +3,12 @@ use psibase_plugin_workspace_hack as _;
 #[allow(warnings)]
 mod bindings;
 
+mod adopt;
 mod errors;
 mod helpers;
 mod import;
 mod kept_token;
+mod node_own;
 mod session;
 mod sign_out;
 

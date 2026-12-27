@@ -2189,6 +2189,27 @@ TEST_CASE("x-signup: where the visitor was going is carried from the first reque
       CHECK(headerOf(reply, "Cache-Control") == "no-store");
       CHECK(psio::from_ijson<Arrival>(textOf(reply)).next == std::optional<std::string>{"chat/room"});
    }
+   // As a browser sends that request: with its labels for a page of
+   // another host of the site that asks across origins, and with whatever
+   // else it holds for this host, a session's cookie among it. Neither is
+   // read on this road: it goes by the page that asks and by the sign-up's
+   // own cookie, and is answered before any session is looked at (a session
+   // cookie with a request that names another origin is nobody's,
+   // gofractally/psibase#3386; this road asks nobody's session).
+   {
+      HttpRequestBuilder builder{XSignup::service};
+      builder.header("Origin", inviteOrigin);
+      builder.header("Sec-Fetch-Site", "same-site");
+      builder.header("Sec-Fetch-Mode", "cors");
+      builder.header("Sec-Fetch-Dest", "empty");
+      builder.header("Cookie", cookie + "; __Host-SESSION=" + TestGuest::login(f.t).token);
+      auto reply = f.t.http(builder.get("/arrival?invite=" + mine.invite.address));
+      INFO(textOf(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(headerOf(reply, "Access-Control-Allow-Origin") == inviteOrigin);
+      CHECK(headerOf(reply, "Access-Control-Allow-Credentials") == "true");
+      CHECK(psio::from_ijson<Arrival>(textOf(reply)).next == std::optional<std::string>{"chat/room"});
+   }
    auto told = [&](const std::string& address, const std::string& shown)
    {
       auto reply = arrival(f, address, shown);

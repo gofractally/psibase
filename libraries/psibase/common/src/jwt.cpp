@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <psibase/base64.hpp>
 #include <psibase/check.hpp>
@@ -24,7 +25,7 @@ namespace psibase
       friend bool operator==(const token_header&, const token_header&) = default;
    };
    PSIO_REFLECT(token_header, typ, alg);
-   std::optional<std::string> decodeJWT(const JWTKey& key, std::string_view token)
+   std::optional<ParsedJWT> parseJWT(const JWTKey& key, std::string_view token)
    {
       auto end_header = token.find('.');
       if (end_header == std::string_view::npos)
@@ -41,12 +42,6 @@ namespace psibase
       // base64url is not a token, never an abort. A request that carried
       // one was once answered 500 whatever it asked for
       // (gofractally/psibase#2383).
-      Checksum256 mac       = hmacSha256(key, signing_input);
-      auto        signature = tryFromBase64Url(encoded_signature);
-      if (!signature || signature->size() != mac.size() ||
-          std::memcmp(signature->data(), mac.data(), mac.size()) != 0)
-         return std::nullopt;
-
       token_header header;
       auto         headerText = tryFromBase64Url(encoded_header);
       if (!headerText ||
@@ -54,8 +49,25 @@ namespace psibase
                .ok() ||
           header != token_header{})
          return std::nullopt;
+      auto payload = tryFromBase64Url(encoded_payload);
+      if (!payload)
+         return std::nullopt;
 
-      return tryFromBase64Url(encoded_payload);
+      // The signature is compared, and what does not compare (another
+      // key's, a changed one, text that is not base64url) is "not signed
+      // by this key": the value keeps its form.
+      Checksum256 mac       = hmacSha256(key, signing_input);
+      auto        signature = tryFromBase64Url(encoded_signature);
+      return ParsedJWT{.payload     = std::move(*payload),
+                       .signedByKey = signature && signature->size() == mac.size() &&
+                                      std::memcmp(signature->data(), mac.data(), mac.size()) == 0};
+   }
+   std::optional<std::string> decodeJWT(const JWTKey& key, std::string_view token)
+   {
+      auto parsed = parseJWT(key, token);
+      if (!parsed || !parsed->signedByKey)
+         return std::nullopt;
+      return std::move(parsed->payload);
    }
    std::string encodeJWT(const JWTKey& key, std::string_view token)
    {

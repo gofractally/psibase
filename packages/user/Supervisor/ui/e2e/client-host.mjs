@@ -17,7 +17,7 @@
 // (On a chain whose certificate is the developer CA's, as tools/page-load/boot-chain.sh
 // boots one, also NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem: some steps ask the node
 // from this script's own process (the chain's id, a plugin's file, the supervisor's module,
-// the list of key checkers, an account's code row), which trusts only what Node does.)
+// the list of key checkers), which trusts only what Node does.)
 //
 // Every step asserts what it says and prints PASS or FAIL.
 //
@@ -237,45 +237,50 @@ const hostFrame = async (mode, during) => {
 
 // ---------------------------------------------------------------------
 // THE PUSHED TRANSACTION, read from the bytes that leave the browser.
-// A reader of its own (not src/host/transaction.ts, which is what is under
-// test): the packed `SignedTransaction` and `Transaction` of
-// rust/psibase/src/block.rs. A record is `u32 size of its fixed part`, the
-// fixed part (a member of no fixed size is a u32 offset from the fixed
-// part's start), then the members' bytes; a list of such records is its
-// u32 offsets (from the list's start; the first says how many) and then
-// the records; the last member ends where its container ends.
+// THE PACKED `Transaction` IS READ BY THE ONE READER OF ITS FORM, the shared
+// library's (common-lib src/transaction-bytes.ts `readTransaction`: strict,
+// it throws on bytes that are not exactly a transaction in its one form), so
+// a change of the form turns this walk with it and no place inside a
+// transaction is counted here. (It is not src/host/transaction.ts, which is
+// what is under test.)
+// THE ENVELOPE around it, `SignedTransaction { transaction, proofs, .. }` of
+// rust/psibase/src/block.rs, has no reader in the shared library yet, so its
+// two members are taken out here: a record is `u32 size of its fixed part`,
+// the fixed part (a member of no fixed size is a u32 offset from the fixed
+// part's start), then the members' bytes; the list of proofs is its u32
+// offsets (from the list's start; the first says how many) and then each
+// proof's bytes; the last member ends where its container ends. THESE LINES
+// GO when the shared library reads the envelope too.
 const u32 = (b, at) => b.readUInt32LE(at);
 const u64 = (b, at) => b.readBigUInt64LE(at);
-const pushedActions = (body) => {
-    // SignedTransaction { transaction (nested), proofs, .. }
-    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    // Transaction { tapos (15 bytes, fixed), actions, claims }
-    const list = tx.subarray(4 + u32(tx, 19), 4 + u32(tx, 23));
-    if (list.length === 0) return [];
-    const count = u32(list, 0) / 4;
-    return Array.from({ length: count }, (_, i) => {
-        const el = list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length);
-        // Action { sender u64, service u64, method u64, rawData }
-        return { sender: u64(el, 4), service: u64(el, 12), method: u64(el, 20), data: el.subarray(4 + u32(el, 28)) };
-    });
+/** The same bytes as a Buffer: the steps read numbers and text out of them. */
+const buffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/** The envelope's two members: the packed transaction's bytes, and the proofs (each its bytes), in order. */
+const pushedEnvelope = (body) => {
+    const proofsAt = 4 + u32(body, 8);
+    const list = body.subarray(proofsAt);
+    const count = list.length === 0 ? 0 : u32(list, 0) / 4;
+    return {
+        transaction: body.subarray(4 + u32(body, 4), proofsAt),
+        proofs: Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length)),
+    };
 };
 /**
- * The claims and the proofs of a pushed `SignedTransaction`, in order: `Claim { checker (8 bytes), rawData }` at
- * the end of the nested transaction, and the list of proofs (each its bytes) after it. For EVIDENCE: a claim after
- * the signer's own and, at the same place among the proofs, its proof.
- * `checker`: the claim's first 8 bytes AS THEY STAND. They name what checks the claim BY THE ID OF ITS CODE
- * (gofractally/psibase#3275), never by an account: they are read as no number here, and compared with none.
+ * What a pushed `SignedTransaction` says, in order: `actions` (each `{ sender, service, method, data }`), `claims`
+ * (each `{ checker, data }`) and `proofs` (each its bytes). For EVIDENCE: a claim after the signer's own and, at the
+ * same place among the proofs, its proof.
+ * `checker`: the claim's first 8 bytes AS THEY STAND (the shared reader's `verifier`). They name what checks the claim
+ * BY THE ID OF ITS CODE (gofractally/psibase#3275), never by an account: they are read as no number here, and
+ * compared with none.
  */
-const pushedClaims = (body) => {
-    const items = (list) => {
-        if (list.length === 0) return [];
-        const count = u32(list, 0) / 4;
-        return Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length));
+const pushedBody = (body) => {
+    const { transaction, proofs } = pushedEnvelope(body);
+    const { actions, claims } = readTransaction(new Uint8Array(transaction));
+    return {
+        actions: actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, data: buffer(a.rawData) })),
+        claims: claims.map((c) => ({ checker: buffer(c.verifier), data: buffer(c.rawData) })),
+        proofs,
     };
-    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    const claims = items(tx.subarray(4 + u32(tx, 23))).map((el) => ({ checker: el.subarray(4, 12), data: el.subarray(4 + u32(el, 12)) }));
-    const proofs = items(body.subarray(4 + u32(body, 8)));
-    return { claims, proofs };
 };
 /**
  * tokens's transfer(token_id, from, to, amount, memo, data, flags, terms), from its packed arguments: the fixed part
@@ -298,10 +303,11 @@ const transferArgs = (d) => {
 };
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 // (The chain's checker ACCOUNTS, from the one table of them in JavaScript; the one reader in JavaScript of the
-// packed list the node answers of them, and where it is answered; and the id of code from its hash.)
+// packed list the node answers of them, and where it is answered; the id of code from its hash; and the one reader of
+// a packed transaction, for what is pushed, above.)
 import { checkerAccounts } from "../../../CommonApi/common/packages/common-lib/src/verifier.ts";
 import { CHECKERS_PATH, readCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers.ts";
-import { codeId } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
+import { readTransaction } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
 const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
@@ -311,11 +317,19 @@ const pushes = [];
 context.on("request", (request) => {
     if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/push_transaction")) return;
     const body = request.postDataBuffer();
-    const entry = { url: request.url(), actions: body ? pushedActions(body) : undefined, status: undefined, error: undefined };
+    const entry = { url: request.url(), actions: undefined, status: undefined, error: undefined };
     try {
-        Object.assign(entry, body ? pushedClaims(body) : {});
-    } catch {
-        // (What cannot be read is left out: a step that reads the claims says so.)
+        Object.assign(entry, body ? pushedBody(body) : {});
+    } catch (e) {
+        // A BODY THE ONE READER REFUSES is not an empty transaction: a step that asks for its actions is told the
+        // reader's own words and fails with them (a check that "no action is a refill" must not pass on nothing read).
+        // Its claims and proofs are left out: a step that reads them says so.
+        const why = `a pushed body was not read: ${e?.message ?? e}`;
+        Object.defineProperty(entry, "actions", {
+            get() {
+                throw new Error(why);
+            },
+        });
     }
     pushes.push(entry);
     request
@@ -551,13 +565,30 @@ await step("send 1.5 psi: the command resolves when applied; the balance changes
     return `in block ${receipt.block} (the reply's block.number ${node.inBlock}; the reply was stamped Psibase-Block ${node.block}); the push waited for its block and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
 });
 
+/**
+ * WHAT A SEND OF MORE THAN THE BALANCE COMES TO, in the product's own words: the PLUGIN's failure (`source`: the plugin
+ * answered, common-lib client-plugin.ts), of the kind `chain` (the chain refused the transaction: the supervisor hands
+ * its refusal on as one text, `chain: <the service's words>`, src/supervisor.ts `hostSubmit`), with the token service's
+ * sentence for an amount the balance does not hold (packages/user/Tokens/core/src/lib.rs, `Insufficient`). A send that
+ * failed any other way (not signed in, no fuel, the node not reached, a plugin that did not answer) was not refused
+ * by the chain for want of balance.
+ */
+const OVER_THE_BALANCE = "plugin: chain: insufficient balance";
+/** A send of more than the balance, through `attempt`: "ok", or the failure's source and its words. */
+const sendOverTheBalance = () =>
+    page.evaluate(async () => {
+        const a = await window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false });
+        return a.ok ? "ok" : `${a.error.source}: ${a.error.message}`;
+    });
+/** Fails unless `came` (of `sendOverTheBalance`) is the chain's refusal for want of balance; says what it was. */
+const refusedOverTheBalance = (came) => expect(came === OVER_THE_BALANCE, came === "ok" ? "a send of more than the balance was applied" : `a send of more than the balance failed, but not with the chain's refusal for want of balance: ${came}`);
+
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {
     expect(legacyBundleRequests().some((u) => /legacy-start-/.test(u)), "the legacy supervisor was not loaded, yet a transaction was signed");
     const files = requests.filter((u) => new URL(u).host.startsWith("supervisor.") || /\.wasm/.test(u)).length;
     const before = requests.length;
     // One the chain refuses: it is signed and sent all the same, and nothing changes.
-    const second = await page.evaluate(() => window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false }));
-    expect(!second.ok, "a send of more than the balance was applied");
+    refusedOverTheBalance(await sendOverTheBalance());
     const after = requests.slice(before).filter((u) => /\/assets\/|\.wasm/.test(u));
     expect(after.length === 0, `a later transaction fetched files again: ${after.slice(0, 3).join(" ")}`);
     return `${files} supervisor and plugin files so far; the next transaction fetched none`;
@@ -588,11 +619,8 @@ await step("two transactions back to back, the second depending on the first: a 
 });
 
 await step("a send the chain refuses rejects with the reason, and nothing changes", async () => {
-    const r = await page.evaluate(async () => {
-        const a = await window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false });
-        return a.ok ? "ok" : `${a.error.source}: ${a.error.message}`;
-    });
-    expect(r !== "ok", "it was applied");
+    const r = await sendOverTheBalance();
+    refusedOverTheBalance(r);
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     expect(got.edges.find((e) => e.node.token.id === 1)?.node.amount === "98.5000", "the balance moved");
     return r.slice(0, 120);
@@ -1353,7 +1381,91 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `shop_ask answered in ${took} ms: ${said(asked)}; the payment: ${refusal}`;
             });
 
-            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+            // WHICH TOKEN THE HOST PRESENTS FOR THE THIRD APP'S FILE IS A RACE, AND BOTH ENDS OF IT ARE RIGHT. The host
+            // has ONE token for all its user's apps (the one a frame stated), and by the time the third app's page
+            // opens the node has retired it for certain: the wallet was logged out and entered again above, the
+            // shop is in this step.
+            //   - TOLD AT A JOIN (since c3332f5004 of 11 December 2026, "token check after a switch"; src/host/
+            //     remote.ts, `stillTaken`): a frame that joins a host which holds a token, and a page attached to
+            //     one, has that token checked with the node. The node says it is nobody's, the frames state the
+            //     new one, and the third app's file is asked for with a living token: served at once.
+            //   - REFUSED ONCE: that check is made AT MOST ONCE IN 5 SECONDS (`CHECK_AGAIN_MS`), and a page is
+            //     attached without waiting for it. Where the shop's new sign-in comes within 5 s of the check
+            //     before it, nobody has told the host: the file is asked for with the retired token, the node
+            //     refuses it, the frames are asked for the token again, and the second request is served.
+            // So this step holds NEITHER ORDER. It holds what is true in both: every answer of the node to the
+            // host's request for the file is 200 or 401, and THE LAST IS 200; no page is told a loss; all three
+            // are live. And it SAYS WHICH of the two this run saw. A first answer of 200 says "the host did not
+            // present the retired token" ONLY BECAUSE THE PROBE HELD (that token, at a door of the same kind:
+            // 401). Where the probe did not hold, what the host met is NOT JUDGED and the step is red: it never
+            // passes on the host's answers alone.
+            // PLANT (a take of its own): the host does not ask the frames again after a refusal (src/host/deps.ts
+            // `notGiven` without `env.refused`): where the file was refused once it then ENDS refused, and "the
+            // last is 200" is red. In a run that was told at a join there is no refusal for that plant to act on.
+            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again, and the node retired each one's token (probed: the shop's old token opens nothing, its new one does). A page of a THIRD app (${OTHER}) then opens. Whether the host was told at a join and asks with a living token, or its file is refused once and the frames state a token the node takes: the file's last answer is 200 and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+                // THE NODE'S OWN RULE FOR A TOKEN GIVEN UP, PROBED BY THIS SCRIPT ITSELF (beside what the host meets,
+                // below): the shop's sign-in token from BEFORE its log-out, presented alone at a door that needs a
+                // sign-in, an app's plugin file (the shop's: the kind of door the host knocks at, and one that is
+                // there before the log-out). FOUR ANSWERS: that token before the log-out, 200 (it was a living
+                // one); after the log-out and the new sign-in: no token, 401 (the door does need a sign-in); THAT
+                // SAME TOKEN, 401 in the node's words; the new sign-in's token, 200.
+                // AND ONE MORE, at the door the host's own check knocks at (the supervisor's host, `/common/whoami`,
+                // which answers anybody): BEFORE the log-out the node says that token is the account's; after it
+                // the node says THAT SAME TOKEN is NOBODY'S; beside it, so that "nobody" is not what every token
+                // is told there, the new sign-in's token is the account's.
+                // AND A THIRD DOOR, OF ANOTHER KIND: a query route, the wallet's schema (`tokens`, `/pql-schema`),
+                // which the node gives an account and refuses whoever is not signed in (a schema is the same for
+                // everyone, and asking for it changes nothing). After the log-out it is asked with no token, with
+                // that same token, and with the new one.
+                // WHAT IS HELD OF THE THREE TOGETHER: AT EVERY DOOR THE TOKEN GIVEN UP GETS EXACTLY WHAT NO TOKEN
+                // GETS (the status and the node's words; at whoami, whose it is). And the third door is one that a
+                // living token opens otherwise than no token: without that its two equal answers would say nothing.
+                // WHERE THE TOKEN IS TAKEN: the legacy key store puts the SAME string into its own record, which
+                // a frame states to the host, and into the session cookie of the app's host (Host plugin auth,
+                // `set_active_query_token`); this script reads that cookie of this browser.
+                // THE TOKEN'S VALUE IS NEVER SAID: it stays in two constants of this step; a check's words carry a
+                // status and, of a refusal, the node's own words, with the token taken out should it ever be in them.
+                const shopFile = `https://${SHOP}.${root}/client/client-plugin.wasm`;
+                const shopToken = async () => (await context.cookies(`https://${SHOP}.${root}/`)).find((c) => c.name === "__Host-SESSION")?.value || undefined;
+                const whoami = `https://supervisor.${root}/common/whoami`;
+                const queryDoor = `https://tokens.${root}/pql-schema`;
+                /** One GET of this script's own with `token` alone: the status and the body's words, the token taken out of them. (Of a file or a schema that came, the status alone.) */
+                const alone = async (url, token) => {
+                    const unsaid = (text) => (token ? text.split(token).join("(the token)") : text);
+                    // (A request context of its own: no cookie of this browser goes with it, as none goes with the host's.)
+                    const own = await apiRequest.newContext();
+                    try {
+                        const reply = await own.get(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, maxRedirects: 0 });
+                        return { status: reply.status(), body: url !== whoami && reply.status() === 200 ? "" : unsaid(await reply.text()) };
+                    } catch (e) {
+                        // (The first line alone: what follows it in a failure of this kind lists the request.)
+                        return { status: "not reached", body: unsaid(String(e?.message ?? e).split("\n")[0]).slice(0, 120) };
+                    } finally {
+                        await own.dispose();
+                    }
+                };
+                /** A member of a JSON body; undefined where the body is not JSON or has none. */
+                const member = (body, name) => {
+                    try {
+                        return JSON.parse(body)?.[name];
+                    } catch {
+                        return undefined;
+                    }
+                };
+                /** A door (the shop's plugin file, or the wallet's query schema), asked with `token` alone: "200", or the status and the node's own words (its refusal is `{"error": <words>}`). */
+                const knock = async (token, door = shopFile) => {
+                    const { status, body } = await alone(door, token);
+                    const words = member(body, "error");
+                    return status === 200 ? "200" : `${status} "${(typeof words === "string" ? words : body).slice(0, 80)}"`;
+                };
+                /** WHOSE THE NODE SAYS `token` IS, the question the host itself asks of the supervisor's host: an account's name, "nobody", or the answer as it came. */
+                const whose = async (token) => {
+                    const { status, body } = await alone(whoami, token);
+                    const account = member(body, "account");
+                    return status === 200 && account === null ? "nobody" : status === 200 && typeof account === "string" ? account : `${status} "${body.slice(0, 80)}"`;
+                };
+                const old = await shopToken();
+                const probe = { before: old ? await knock(old) : "not asked", whoseBefore: old ? await whose(old) : "not asked" };
                 // The wallet was logged out and entered again above. Now the shop: so the token the host
                 // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
                 await page.bringToFront();
@@ -1365,6 +1477,29 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 await enter(SHOP, HARNESS_PATH);
                 for (const tab of [walletTab, shopTab])
                     await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                const fresh = await shopToken();
+                const taken = !!old && !!fresh && old !== fresh;
+                if (taken)
+                    Object.assign(probe, {
+                        none: await knock(),
+                        old: await knock(old),
+                        fresh: await knock(fresh),
+                        whoseNone: await whose(),
+                        whoseOld: await whose(old),
+                        whoseFresh: await whose(fresh),
+                        queryNone: await knock(undefined, queryDoor),
+                        queryOld: await knock(old, queryDoor),
+                        queryFresh: await knock(fresh, queryDoor),
+                    });
+                // (Each door: the shop's token before its log-out; then, after it and the new sign-in: no token, THAT SAME TOKEN, the new one.)
+                const probed = taken
+                    ? `to this script, a token alone, as [before the log-out | then: no token | THAT SAME TOKEN | the new one]: ${SHOP}'s plugin file [${probe.before} | ${probe.none} | ${probe.old} | ${probe.fresh}]; whose the node says it is [${probe.whoseBefore} | ${probe.whoseNone} | ${probe.whoseOld} | ${probe.whoseFresh}]; the wallet's query schema [not asked | ${probe.queryNone} | ${probe.queryOld} | ${probe.queryFresh}]`
+                    : `THE WALK COULD NOT TAKE the shop's sign-in token from its host's session cookie (before the log-out: ${old ? "taken" : "none there"}; after the new sign-in: ${!fresh ? "none there" : fresh === old ? "the same one as before" : "taken"})`;
+                const refusedInWords = (answer) => /^401 /.test(answer ?? "") && /sign-in required/.test(answer);
+                // AT EVERY DOOR THE TOKEN GIVEN UP GETS EXACTLY WHAT NO TOKEN GETS.
+                const asNoToken = probe.old === probe.none && probe.whoseOld === probe.whoseNone && probe.queryOld === probe.queryNone;
+                const probeHeld =
+                    taken && probe.before === "200" && probe.whoseBefore === A && refusedInWords(probe.none) && refusedInWords(probe.old) && probe.fresh === "200" && probe.whoseOld === "nobody" && probe.whoseFresh === A && asNoToken && probe.queryFresh !== probe.queryNone;
                 await putOnChain(OTHER);
                 await enter(OTHER, HARNESS_PATH);
                 // What the node answers from here on (its own log, where this script is told the chain's directory).
@@ -1387,13 +1522,24 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const answers = nodeLog
                     ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
                     : undefined;
-                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                // (The probe's answers first: a failed step's words are cut short.)
+                const said = `the node, ${probed}; ${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                // THE PROBE HELD: a token given up opens nothing at the node, and the same door opens to a living one.
+                // (Without it nothing below is judged: see the top of this step.)
+                // (Short words: a failed step's are cut, and the answers must be in them.)
+                // (Wanted: the file [200 | 401 | 401 | 200], whose [the account | nobody | nobody | the account], the schema [- | x | x | not x].)
+                expect(probeHeld, `A TOKEN GIVEN UP, NOT JUDGED: ${taken ? "the probe did not hold" : "not probed"}. ${said}`);
                 for (const [who, list] of Object.entries(states))
                     expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
                 for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
-                // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
-                if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
-                return said;
+                if (!answers) return `WHAT THE HOST MET: not read (no CHAIN_DIR: the node's log is not at hand). ${said}`;
+                // WHAT THE HOST MET, in either order: 200 or 401 each time, and the last is 200.
+                expect(answers.length > 0 && answers.every((status) => status === "200" || status === "401") && answers.at(-1) === "200", `the node's answers to the host's requests for ${OTHER}'s plugin are not each 200 or 401 with the last 200. ${said}`);
+                // WHICH OF THE TWO THIS RUN SAW (the probe held: a retired token at such a door is 401).
+                const met = answers.includes("401")
+                    ? "THE HOST'S TOKEN WAS REFUSED AND RENEWED: it presented the retired token, the node refused it, and the file was served to the token the frames then stated"
+                    : "THE HOST DID NOT PRESENT THE RETIRED TOKEN: it was told at a join, and the file was served at once";
+                return `${met}. ${said}`;
             });
 
             // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
@@ -1506,8 +1652,10 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         await allow(otherTab, OTHER, SHOP, OUT);
                         const [now, answer] = await through();
                         expect(now && answer.startsWith("200 application/json"), `the pairing, allowed: ${now} ${answer}`);
-                        // ...and that allowed nothing for the other app's own plugin.
-                        expect(!(await outside(otherTab, "/proof"))[0], `${OTHER}'s own plugin was served on the pairing's allowance`);
+                        // ...and that allowed nothing for the other app's own plugin: it is refused as it was before, in the
+                        // host's own words for a host that is not on the list (src/host/host.ts, `not-allowed`).
+                        const [still, whyStill] = await outside(otherTab, "/proof");
+                        expect(!still && whyStill.startsWith(`not-allowed: ${OTHER} may not contact ${OUT}: it is not on your list of outside hosts`),`${OTHER}'s own plugin, after the pairing was allowed, ${still ? "was served on the pairing's allowance" : `was refused, but with: ${whyStill}`}`);
                         return `${whyOwn.split(":").slice(0, 2).join(":")} | ${why.split(":").slice(0, 2).join(":")} | allowed: ${answer}`;
                     });
                     await step("OUTSIDE: the host's own page stays closed. A script in /host.html cannot connect to the outside host (its policy has no https:), and /outside.html reads the list itself: handed a host that is not on it, it sends nothing", async () => {
@@ -1633,9 +1781,10 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // that is the claim's bytes in REVERSE order and aborts otherwise; any other action it takes and
             // does nothing), it is deployed here on the shop's account, WITH NO FLAG (the node reads none for a
             // transaction's claim and the host asks none for evidence: an app's own checker is code its account
-            // holds), and then a transaction with evidence is APPLIED through the browser host, and one with a
-            // wrong proof is signed and sent by the host (the bytes are the plugin's: no host reads them) and
-            // REFUSED BY THE CHAIN. WITHOUT THEM THE SHOP'S ACCOUNT HOLDS NO CODE, and then it is THE HOST that refuses, before
+            // holds), and then a transaction with a wrong proof is signed and sent by the host (the bytes are the
+            // plugin's: no host reads them) and REFUSED BY THE CHAIN in the mirror's own words, FIRST: that
+            // refusal is what says which code a claim's 8 bytes name (`ranTheMirror`); and one with evidence is
+            // APPLIED through the browser host. WITHOUT THEM THE SHOP'S ACCOUNT HOLDS NO CODE, and then it is THE HOST that refuses, before
             // anything is signed: the plugin names the verify service by its account, and the host writes the
             // claim's 8 bytes from the code that account holds NOW (gofractally/psibase#3275; src/host/key-ids.ts
             // `readCodeId`). There is none to write: "evidence: <shop> holds no code", and NOTHING is pushed.
@@ -1663,14 +1812,16 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 );
             const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
             // WHAT A PUSHED CLAIM'S 8 BYTES ARE HELD TO (gofractally/psibase#3275). A claim names what checks it BY
-            // THE ID OF ITS CODE, never by an account: no account's number is compared with them anywhere here.
+            // THE ID OF ITS CODE, never by an account.
             //   - THE SIGNER'S claim: an id the node's list of key checkers answers NOW for one of the table's
-            //     checker accounts (`keyCheckerOf`);
-            //   - an EVIDENCE claim: the id of the code its verify service's account holds NOW (`heldToCodeOf`).
-            // EACH READING IS MADE ANEW JUST BEFORE ITS COMPARISON, never once for the walk: the code an account
-            // holds can be replaced at any block. Each is asked from this script's own process, as its other
-            // questions to the node are, and AS NOBODY: a request context of its own, with no cookie of this
-            // browser and no token.
+            //     checker accounts (`keyCheckerOf`). THE LIST IS READ ANEW JUST BEFORE EACH COMPARISON, never once
+            //     for the walk (the code an account holds can be replaced at any block), from this script's own
+            //     process, as its other questions to the node are, and AS NOBODY: a request context of its own,
+            //     with no cookie of this browser and no token.
+            //   - an EVIDENCE claim: the 8 bytes under which THE NODE RAN THE MIRROR'S CODE in this run
+            //     (`ranTheMirror`). Nobody is asked for them. The node's list is of the table's checker accounts
+            //     alone, and the shop is none of them; and the id is of the code AS IT IS STORED (the tool
+            //     compresses a module when it uploads it), so the file this script deploys does not say it either.
             const asNobody = async (ask) => {
                 const nobody = await apiRequest.newContext();
                 try {
@@ -1715,34 +1866,28 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return CHECKER_ACCOUNTS.get(holder.account);
             };
             /**
-             * AN EVIDENCE CLAIM (`claim.checker`, 8 bytes) against THE CODE `account` HOLDS NOW, as the host reads it
-             * to write those bytes (src/host/key-ids.ts `readCodeId`): setcode's `code(account) { codeHash vmType }`,
-             * and the id of that code is the first 8 bytes of its hash (common-lib `codeId`).
-             * FAILS THE STEP IN WORDS THAT SAY WHICH IT WAS: the row DID NOT COME; the account holds NO CODE (no row,
-             * or the zeros of a row without code); its code is of A KIND that checks no claim (vmType not 0); or the
-             * claim carries ANOTHER ID.
+             * AN EVIDENCE CLAIM'S 8 BYTES (`claim.checker`), AND WHY THEY ARE BELIEVED: THE CHAIN'S WORD BY WHAT IT
+             * DOES. The node finds the code that checks a claim BY those 8 bytes and runs it. In the step of the
+             * WRONG proof (`wrongProofStep`; with code on the shop's account it runs BEFORE the steps that lean on
+             * it) the node refused the push IN THE MIRROR'S OWN WORDS ("the proof is not the claim's bytes in
+             * reverse order"): what it found under that push's 8 bytes and ran is the mirror's code. That step keeps
+             * those 8 bytes in `mirrorRanAs`, and ONLY WHERE IT PASSED. A later push's evidence claim is held to the
+             * SAME 8 bytes here; that the chain then applies it with the right proof is the step's own check.
+             * FAILS THE STEP IN WORDS THAT SAY WHICH IT WAS: NOT JUDGED (the step of the wrong proof did not pass in
+             * this run, so nothing says which code any id names); 8 ZERO BYTES (they name no code); THE NUMBER OF THE
+             * SHOP'S ACCOUNT (the form that left, in which a claim named its checker's account); or OTHER BYTES than
+             * the ones the mirror's code ran under.
+             * PLANTS, each red at its own words: `mirrorRanAs` never kept; `/[^0]/` held the other way round; the
+             * account's number held with `===`; `mirrorRanAs` kept from the SIGNER's claim of that push.
              */
-            const heldToCodeOf = async (claim, account, which) => {
-                const from = `https://setcode.${root}/graphql`;
-                let row;
-                try {
-                    row = await asNobody(async (nobody) => {
-                        const reply = await nobody.post(from, { headers: { "Content-Type": "application/graphql" }, data: `{ code(account: ${JSON.stringify(account)}) { codeHash vmType } }` });
-                        const text = await reply.text();
-                        if (reply.status() !== 200) throw new Error(`status ${reply.status()}: ${text.slice(0, 200)}`);
-                        const answer = JSON.parse(text);
-                        if (answer?.errors != null || typeof answer?.data !== "object" || answer.data === null || !("code" in answer.data)) throw new Error(`no answer to the question: ${text.slice(0, 200)}`);
-                        return answer.data.code;
-                    });
-                } catch (e) {
-                    throw new Error(`${which}: THE CODE ROW OF ${account} DID NOT COME (POST ${from}): ${String(e?.message ?? e).slice(0, 240)}`);
-                }
-                expect(row !== null, `${which}: ${account} holds NO CODE (setcode has no row of it)`);
-                expect(typeof row?.codeHash === "string" && /^[0-9a-fA-F]{64}$/.test(row.codeHash) && typeof row.vmType === "number", `${which}: THE CODE ROW OF ${account} DID NOT COME as one: ${String(JSON.stringify(row)).slice(0, 200)}`);
-                const id = hexOf(codeId(Buffer.from(row.codeHash, "hex")));
-                expect(/[^0]/.test(id), `${which}: ${account} holds NO CODE (its row is one without code: the hash begins with 8 zero bytes)`);
-                expect(row.vmType === 0, `${which}: the code of ${account} is of a kind (vmType ${row.vmType}) that checks no claim`);
-                expect(hexOf(claim.checker) === id, `${which} carries the id ${hexOf(claim.checker)}; the code ${account} holds now has the id ${id}`);
+            let mirrorRanAs;
+            const ranTheMirror = (claim, which) => {
+                const id = hexOf(claim.checker);
+                expect(mirrorRanAs !== undefined, `${which}: NOT JUDGED: the step "${wrongProofStep.slice(0, 60)}…" did not pass in this run, so nothing says which code the 8 bytes ${id} name`);
+                expect(/[^0]/.test(id), `${which} carries 8 ZERO BYTES: they name no code`);
+                expect(claim.checker.readBigUInt64LE(0) !== SHOP_N, `${which} carries THE NUMBER OF THE ACCOUNT ${SHOP} (${id}): a claim names its checker by the id of its code, never by an account`);
+                expect(id === mirrorRanAs, `${which} carries ${id}; the node ran the mirror's code under ${mirrorRanAs}`);
+                return id;
             };
             /** The host's own refusal of evidence whose verify service's account holds no code (src/host/consent.ts, EVIDENCE; key-ids.ts `readCodeId`). */
             const NO_CODE = new RegExp(`evidence: ${SHOP} holds no code`);
@@ -1756,12 +1901,13 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(NO_CODE.test(result.error), `refused, but not in the host's words for an account without code: ${said(result)}`);
                 return `the host: ${said(result).slice(0, 120)}; nothing pushed`;
             };
-            const firstEvidenceStep = accepting
-                ? "EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the shop's account holds the verify service's code, and THE CHAIN APPLIES IT"
+            const rightProofStep = accepting
+                ? "EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the claim's 8 bytes are the ones under which the node ran the mirror's code (the step of the WRONG proof), and THE CHAIN APPLIES IT"
                 : "EVIDENCE: the shop's account holds NO CODE, and the host writes an evidence claim's 8 bytes from the code its account holds: the shop's own transaction with a claim for its own account is REFUSED BY THE HOST in its own words, and NOTHING is pushed";
-            await step(firstEvidenceStep, async () => {
-                // (The code, and nothing else: no flag is set for it.)
-                if (accepting) P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
+            const wrongProofStep = accepting
+                ? "EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and THE CHAIN's verify service refuses it in the mirror's own words: nothing is applied"
+                : "EVIDENCE: with a WRONG proof it is the same refusal: the host reads no proof, and refuses evidence for an account without code before anything is signed; NOTHING is pushed";
+            const rightProof = () => step(rightProofStep, async () => {
                 const { result, sent } = await prove(SHOP, CLAIM, PROOF);
                 if (!accepting) return refusedForNoCode(result, sent);
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
@@ -1770,17 +1916,15 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(p.actions.length >= 1 && p.actions.at(-1).service === SHOP_N && p.actions.at(-1).sender === ME, `the pushed actions are ${words(sent)}`);
                 expect(p.claims.length === 2 && p.proofs.length === 2, `pushed ${p.claims.length} claim(s) and ${p.proofs.length} proof(s)`);
                 const checkedBy = await keyCheckerOf(p.claims[0], "the first claim (the signer's key)");
-                await heldToCodeOf(p.claims[1], SHOP, "the second claim (the evidence)");
+                const id = ranTheMirror(p.claims[1], "the second claim (the evidence)");
                 expect(hexOf(p.claims[1].data) === CLAIM, `the second claim's bytes are ${hexOf(p.claims[1].data)}`);
                 expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
                 expect(result.ok && applied(p), `the chain refused it: ${result.ok ? JSON.stringify(p.error) : said(result)}`);
-                return `claims: [the signer's key (${p.claims[0].data.length} bytes, checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (checked by the code ${SHOP} holds)]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; APPLIED (the node answered ${p.status})`;
+                return `claims: [the signer's key (${p.claims[0].data.length} bytes, checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (checked by the code of the id ${id}: the mirror's, by its refusal of the wrong proof)]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; APPLIED (the node answered ${p.status})`;
             });
-
-            const wrongProofStep = accepting
-                ? "EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and THE CHAIN's verify service refuses it: nothing is applied"
-                : "EVIDENCE: with a WRONG proof it is the same refusal: the host reads no proof, and refuses evidence for an account without code before anything is signed; NOTHING is pushed";
-            await step(wrongProofStep, async () => {
+            const wrongProof = () => step(wrongProofStep, async () => {
+                // (The code, and nothing else: no flag is set for it. Deployed by the step that runs first where there is code to deploy.)
+                if (accepting) P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
                 const wrong = `${PROOF.slice(0, -1)}!`;
                 const { result, sent } = await prove(SHOP, CLAIM, wrong);
                 if (!accepting) return refusedForNoCode(result, sent);
@@ -1791,8 +1935,13 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // The refusal is the chain's, not the host's: the host said nothing against it.
                 expect(!/^host: |evidence: /.test(said(result)), `refused by the host, not the chain: ${said(result)}`);
                 expect(/proof is not the claim's bytes in reverse order/.test(`${said(result)} ${JSON.stringify(p.error)}`), `refused, but not by the verify service: ${said(result)} | ${JSON.stringify(p.error).slice(0, 300)}`);
-                return `the node: ${said(result).slice(0, 160)}`;
+                // THE NODE RAN THE MIRROR'S CODE UNDER THESE 8 BYTES (`ranTheMirror`): kept here, after the last check of this step.
+                mirrorRanAs = hexOf(p.claims[1].checker);
+                return `the node: ${said(result).slice(0, 160)}; the evidence claim's 8 bytes: ${mirrorRanAs}`;
             });
+            // WITH CODE ON THE SHOP'S ACCOUNT THE WRONG PROOF GOES FIRST: the step of the right proof, and ATTACHED
+            // below, lean on it by name (`ranTheMirror`). Without code the two refusals come in the order of their words.
+            for (const run of accepting ? [wrongProof, rightProof] : [rightProof, wrongProof]) await run();
 
             await step("EVIDENCE: without evidence the same call is a plain transaction: one claim and one proof, the signer's", async () => {
                 const { result, sent } = await prove("", "", "");
@@ -1844,12 +1993,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(p.actions.filter((a) => !isRefill(a) && !isRefresh(a)).every((a) => a.service === OTHER_N && a.sender === ME), `the pushed actions are ${words(sent)}`);
                 expect(p.claims?.length === 2 && p.proofs?.length === 2, `pushed ${p.claims?.length} claim(s) and ${p.proofs?.length} proof(s)`);
                 const checkedBy = await keyCheckerOf(p.claims[0], "the first claim (the signer's key)");
-                await heldToCodeOf(p.claims[1], SHOP, "the second claim (the attached evidence)");
+                const id = ranTheMirror(p.claims[1], "the second claim (the attached evidence)");
                 expect(hexOf(p.claims[1].data) === CLAIM, `the second claim's bytes are ${hexOf(p.claims[1].data)}`);
                 expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
                 // (Whether the chain applies it is the chain's: ${OTHER}'s account runs no service here. The host said nothing against it.)
                 expect(!/^host: |evidence: |declined: /.test(words_), `refused by the host: ${words_}`);
-                return `claims: [the signer's key (checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin, checked by the code ${SHOP} holds)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
+                return `claims: [the signer's key (checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin, checked by the code of the id ${id}: the mirror's, by its refusal of the wrong proof)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
             });
             await step(`ATTACHED: refused, and NOTHING is pushed: ${OTHER}'s plugin attaching ${SHOP}'s verifier ITSELF; ${SHOP}'s plugin attaching a key verifier or another app's account; and the two that cannot share a transaction: attached evidence and the other plugin's own ACTION`, async () => {
                 const refused = [];
@@ -1974,7 +2123,13 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const hinted = await open(id, "nobodyhere");
                         const other = await shown(hinted);
                         await hinted.close();
-                        expect(other.includes("This request was made as another account") && !other.includes("nobodyhere") && !other.includes("0.2500") && !other.includes(`@${SHOP}`), `under another account's hint the page shows: ${other}`);
+                        // THE PAGE'S OWN LINE for an account this device does not know (Tokens ui src/approve/ask.ts
+                        // `notOpenAsScreen`): who the wallet is open as here, the name from the address NOT said, and the
+                        // ordinary chooser to press.
+                        expect(
+                            other.includes(`The wallet is open as @${A} here.`) && other.includes("Choose the account") && !other.includes("nobodyhere") && !other.includes("0.2500") && !other.includes(`@${SHOP}`),
+                            `under another account's hint the page shows: ${other}`,
+                        );
                         return `${unknown.slice(0, 60)} | ${other.slice(0, 80)}`;
                     });
 

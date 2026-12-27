@@ -1,0 +1,1358 @@
+scalar AccountNumber
+
+type BilledEvent {
+	account: AccountNumber!
+	"""
+	Whether it was charged to one of the account's named reserves.
+	"""
+	reserve: Boolean!
+	"""
+	The transaction's size, in bytes.
+	"""
+	netBytes: Int!
+	"""
+	The time the transaction ran, in milliseconds, rounded up.
+	"""
+	cpuMs: Int!
+	"""
+	The net of the objective state it stored, in billed bytes: added
+	less removed.
+	"""
+	diskBytes: Int!
+	"""
+	The billed bytes its writes added to objective state.
+	"""
+	diskAdded: Int!
+	"""
+	The billed bytes its writes removed from objective state.
+	"""
+	diskRemoved: Int!
+	"""
+	The billed bytes it wrote to the write-only database (events).
+	Recorded; not charged.
+	"""
+	writeOnlyBytes: Int!
+	"""
+	What its bytes cost.
+	"""
+	netCost: String!
+	"""
+	What its time cost.
+	"""
+	cpuCost: String!
+	"""
+	What disk taken from the market cost it (the curve's price and
+	the surge fee) less what giving reserved disk back paid it.
+	"""
+	diskCost: String!
+	"""
+	What it cost in all (with the price of this record); negative when
+	more was refunded than charged.
+	"""
+	cost: String!
+	"""
+	`cost` as a whole number of the billing token's smallest unit.
+	"""
+	costUnits: String!
+	"""
+	The credit that remained after it.
+	"""
+	credit: String!
+	"""
+	`credit` as a whole number of the billing token's smallest unit.
+	"""
+	creditUnits: String!
+	"""
+	`diskCost` as a whole number of the billing token's smallest unit.
+	"""
+	diskCostUnits: String!
+	"""
+	Whether it wrote or removed any billed byte (also when it removed
+	as many as it wrote), or reserved, gave back or redeemed.
+	"""
+	diskMoved: Boolean!
+	"""
+	The block it was in.
+	"""
+	block: Int!
+	"""
+	That block's time, in seconds since 1970.
+	"""
+	time: Int!
+	"""
+	WHAT IT DID TO THE ACCOUNT'S DISK, in billed bytes. Used from its
+	reserved disk, at no cost.
+	"""
+	diskFromReserve: Int!
+	"""
+	Used beyond its reserved disk: bought from the market.
+	"""
+	diskFromMarket: Int!
+	"""
+	Reserved (`buy_disk`): bought from the market.
+	"""
+	diskBought: Int!
+	"""
+	Given back to the market (`sell_disk`).
+	"""
+	diskSold: Int!
+	"""
+	Freed into its reserved disk.
+	"""
+	diskFreed: Int!
+	"""
+	Removed beyond what the account had paid for: gone to the pool of
+	freed bytes.
+	"""
+	diskPooled: Int!
+	"""
+	Made its reserved disk from the pool, at the transaction's start.
+	"""
+	diskRedeemed: Int!
+	"""
+	What the bytes from the market cost on the curve.
+	"""
+	diskCurve: String!
+	diskCurveUnits: String!
+	"""
+	The surge fee on them.
+	"""
+	diskSurge: String!
+	diskSurgeUnits: String!
+	"""
+	THE ACCOUNT'S DISK AFTER IT: bytes reserved.
+	"""
+	reserved: Int!
+	"""
+	Bytes paid for.
+	"""
+	paid: Int!
+	"""
+	The cost basis of the reservation.
+	"""
+	costBasis: String!
+	costBasisUnits: String!
+	"""
+	The cost in use.
+	"""
+	costInUse: String!
+	costInUseUnits: String!
+}
+
+type BilledEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [BilledEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [BilledEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type BilledEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: BilledEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+GraphQL object that adds block context (`block`) to a typed event payload.
+
+`T`'s fields are flattened alongside `block`. `T` must not have a field named
+`block`.
+"""
+type BilledEventWithBlockContext {
+	"""
+	The block it was in.
+	"""
+	block: Int!
+	account: AccountNumber!
+	"""
+	Whether it was charged to one of the account's named reserves.
+	"""
+	reserve: Boolean!
+	"""
+	The transaction's size, in bytes.
+	"""
+	netBytes: Int!
+	"""
+	The time the transaction ran, in milliseconds, rounded up.
+	"""
+	cpuMs: Int!
+	"""
+	The net of the objective state it stored, in billed bytes: added
+	less removed.
+	"""
+	diskBytes: Int!
+	"""
+	The billed bytes its writes added to objective state.
+	"""
+	diskAdded: Int!
+	"""
+	The billed bytes its writes removed from objective state.
+	"""
+	diskRemoved: Int!
+	"""
+	The billed bytes it wrote to the write-only database (events).
+	Recorded; not charged.
+	"""
+	writeOnlyBytes: Int!
+	"""
+	What its bytes cost.
+	"""
+	netCost: String!
+	"""
+	What its time cost.
+	"""
+	cpuCost: String!
+	"""
+	What disk taken from the market cost it (the curve's price and
+	the surge fee) less what giving reserved disk back paid it.
+	"""
+	diskCost: String!
+	"""
+	What it cost in all (with the price of this record); negative when
+	more was refunded than charged.
+	"""
+	cost: String!
+	"""
+	`cost` as a whole number of the billing token's smallest unit.
+	"""
+	costUnits: String!
+	"""
+	The credit that remained after it.
+	"""
+	credit: String!
+	"""
+	`credit` as a whole number of the billing token's smallest unit.
+	"""
+	creditUnits: String!
+	"""
+	`diskCost` as a whole number of the billing token's smallest unit.
+	"""
+	diskCostUnits: String!
+	"""
+	Whether it wrote or removed any billed byte (also when it removed
+	as many as it wrote), or reserved, gave back or redeemed.
+	"""
+	diskMoved: Boolean!
+	"""
+	That block's time, in seconds since 1970.
+	"""
+	time: Int!
+	"""
+	WHAT IT DID TO THE ACCOUNT'S DISK, in billed bytes. Used from its
+	reserved disk, at no cost.
+	"""
+	diskFromReserve: Int!
+	"""
+	Used beyond its reserved disk: bought from the market.
+	"""
+	diskFromMarket: Int!
+	"""
+	Reserved (`buy_disk`): bought from the market.
+	"""
+	diskBought: Int!
+	"""
+	Given back to the market (`sell_disk`).
+	"""
+	diskSold: Int!
+	"""
+	Freed into its reserved disk.
+	"""
+	diskFreed: Int!
+	"""
+	Removed beyond what the account had paid for: gone to the pool of
+	freed bytes.
+	"""
+	diskPooled: Int!
+	"""
+	Made its reserved disk from the pool, at the transaction's start.
+	"""
+	diskRedeemed: Int!
+	"""
+	What the bytes from the market cost on the curve.
+	"""
+	diskCurve: String!
+	diskCurveUnits: String!
+	"""
+	The surge fee on them.
+	"""
+	diskSurge: String!
+	diskSurgeUnits: String!
+	"""
+	THE ACCOUNT'S DISK AFTER IT: bytes reserved.
+	"""
+	reserved: Int!
+	"""
+	Bytes paid for.
+	"""
+	paid: Int!
+	"""
+	The cost basis of the reservation.
+	"""
+	costBasis: String!
+	costBasisUnits: String!
+	"""
+	The cost in use.
+	"""
+	costInUse: String!
+	costInUseUnits: String!
+}
+
+type BilledEventWithBlockContextConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [BilledEventWithBlockContextEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [BilledEventWithBlockContext!]!
+}
+
+"""
+An edge in a connection.
+"""
+type BilledEventWithBlockContextEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: BilledEventWithBlockContext!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+type BillingConfig {
+	"""
+	The `tokens` token resources are billed in
+	"""
+	token: Int!
+	"""
+	Account number that receives all resource billing fees
+	"""
+	feeReceiver: AccountNumber!
+	"""
+	Whether the resource billing system is enabled
+	"""
+	enabled: Boolean!
+	"""
+	What an account that has its billing kept in the history
+	(`BILLING_HISTORY`) pays for each transaction's record, in the
+	billing token's smallest unit. It is part of the charge the
+	record reports, and goes to the fee receiver.
+	"""
+	historyPrice: Int!
+	"""
+	What is taken off the bandwidth and CPU charges of an account
+	that asked to be sent no billing event at all (`BILLING_QUIET`),
+	in parts per million. 0: nothing.
+	"""
+	quietDiscountPpm: Int!
+	"""
+	THE COMMISSION RATE: the part of the fees a payer pays that is
+	for the payer's inviter, in parts per million
+	(`set_commission`). 100,000, a tenth, unless set.
+	"""
+	commissionPpm: Int!
+	initialized: Boolean!
+}
+
+"""
+The token resources are billed in.
+"""
+type BillingToken {
+	id: Int!
+	"""
+	Its decimal places.
+	"""
+	precision: Int!
+	"""
+	What the token is called: its issuer's name of it (the tokens
+	service's `label`: "alice.GOLD"; "alice.#7" while its issuer has
+	not named it).
+	"""
+	label: String!
+}
+
+"""
+GraphQL object that adds block context (`block`) to a typed event payload.
+
+`T`'s fields are flattened alongside `block`. `T` must not have a field named
+`block`.
+"""
+type BlockUsageEventWithBlockContext {
+	block: EventBlockInfo!
+	blockNum: Int!
+	"""
+	The block's time, in seconds since 1970.
+	"""
+	timeSec: Int!
+	"""
+	The amount of network usage in the block as a percentage of total capacity
+	"""
+	netUsagePct: Decimal!
+	"""
+	The amount of CPU usage in the block as a percentage of total capacity
+	"""
+	cpuUsagePct: Decimal!
+	"""
+	Disk taken (stored or reserved) as a percentage of total capacity
+	"""
+	diskUsagePct: Decimal!
+	"""
+	The price of one billable unit of CPU time.
+	"""
+	cpuPrice: Decimal!
+	"""
+	The price of one billable unit of network.
+	"""
+	netPrice: Decimal!
+	"""
+	Bytes stored, the unpaid ones among them.
+	"""
+	diskUsed: Int!
+	"""
+	Bytes accounts hold reserved and unused.
+	"""
+	diskReserved: Int!
+	"""
+	Bytes in the pool of freed bytes.
+	"""
+	diskPool: Int!
+	"""
+	Bytes stored that nobody paid for.
+	"""
+	diskUnpaid: Int!
+	diskCapacity: Int!
+	"""
+	The curve's price of disk, per MB.
+	"""
+	spotPrice: Decimal!
+	"""
+	The network surge fee, per MB.
+	"""
+	surgeFee: Decimal!
+	"""
+	The network surge, in parts per million of the curve's price.
+	"""
+	surgePpm: Int!
+	"""
+	The disk price index, per MB.
+	"""
+	diskIndex: Decimal!
+}
+
+type BlockUsageEventWithBlockContextConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [BlockUsageEventWithBlockContextEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [BlockUsageEventWithBlockContext!]!
+}
+
+"""
+An edge in a connection.
+"""
+type BlockUsageEventWithBlockContextEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: BlockUsageEventWithBlockContext!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+One bar of the network's resources: prices at the bucket's open, high,
+low and close, taken once a block, and how disk was allocated at its
+close (for the open bar: now). Prices of disk are per MB (1,000,000
+bytes); `cpu*` and `net*` are the price of one billable unit
+(`cpuPricing { billableUnit }`, `networkPricing { billableUnit }`).
+"""
+type CandleView {
+	"""
+	The second the bucket starts at, since 1970: a multiple of `interval`.
+	"""
+	time: Int!
+	"""
+	The bucket's length, in seconds.
+	"""
+	interval: Int!
+	"""
+	Whether the bucket has closed. The first bar of the newest page
+	is the one still open.
+	"""
+	complete: Boolean!
+	spotOpen: Decimal!
+	spotHigh: Decimal!
+	spotLow: Decimal!
+	spotClose: Decimal!
+	surgeOpen: Decimal!
+	surgeHigh: Decimal!
+	surgeLow: Decimal!
+	surgeClose: Decimal!
+	cpuOpen: Decimal!
+	cpuHigh: Decimal!
+	cpuLow: Decimal!
+	cpuClose: Decimal!
+	netOpen: Decimal!
+	netHigh: Decimal!
+	netLow: Decimal!
+	netClose: Decimal!
+	"""
+	Bytes stored, the unpaid ones among them.
+	"""
+	used: Int!
+	"""
+	Bytes accounts hold reserved and unused.
+	"""
+	reserved: Int!
+	"""
+	Bytes in the pool of freed bytes.
+	"""
+	pool: Int!
+	"""
+	Bytes stored that nobody paid for.
+	"""
+	unpaid: Int!
+	capacity: Int!
+	"""
+	The disk price index.
+	"""
+	index: Decimal!
+}
+
+type CandleViewConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [CandleViewEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [CandleView!]!
+}
+
+"""
+An edge in a connection.
+"""
+type CandleViewEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: CandleView!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Capacity-limited pricing state: the curve disk is bought from and
+given back to (gofractally/psibase#2445).
+
+THE CURVE'S STATE IS TWO FIGURES: `collateral`, the billing tokens
+it holds (what was paid in for bytes less what was paid out for
+bytes returned), and `remaining_capacity`, the bytes left. A paid
+byte moves both along the curve; a byte nobody paid for moves the
+bytes left alone, and the curve is taken to pass through the new
+point. Nothing is ever owed that is not held.
+"""
+type CapacityPricing {
+	resourceId: Int!
+	"""
+	Bytes left: neither stored nor reserved
+	"""
+	remainingCapacity: Int!
+	"""
+	Total resource capacity
+	"""
+	maxCapacity: Int!
+	"""
+	Curve / virtual-offset parameter
+	"""
+	curveD: Int!
+	"""
+	Bytes allocated and not stored: what accounts hold reserved
+	and unused, all accounts together, and what the pool of freed
+	bytes holds
+	"""
+	reserved: Int!
+	"""
+	Bytes stored that nobody paid for: the first block's rows, the
+	system's own writes, anything stored while billing is off
+	"""
+	unpaid: Int!
+	"""
+	The fee on giving reserved bytes back, in parts per million of
+	their share of the cost basis
+	"""
+	giveBackFeePpm: Int!
+	"""
+	The budget: the most tokens that can ever be paid in, denominated in the billing token.
+	"""
+	maxReserve: Decimal!
+	"""
+	The billing tokens the curve holds for bytes taken from it.
+	"""
+	collateral: Decimal!
+	"""
+	Spot price per MB (1,000,000 bytes), denominated in the billing token.
+	"""
+	spotPrice: Decimal!
+	utilizationPct: String!
+}
+
+scalar DateTimeSeconds_u32
+
+scalar Decimal
+
+"""
+An account's disk.
+"""
+type DiskAccountView {
+	"""
+	Bytes paid for and not used.
+	"""
+	reserved: Int!
+	"""
+	The net bytes of stored rows the account itself paid for: a free
+	is credited to the reservation up to this.
+	"""
+	paid: Int!
+	"""
+	Bytes of the pool of freed bytes accrued to the account and not
+	yet redeemed.
+	"""
+	accrued: Int!
+	"""
+	Of those, what the start of the account's next transaction makes
+	its reserved bytes (no more than `paid`).
+	"""
+	redeemable: Int!
+	"""
+	The billing tokens the reservation stands for.
+	"""
+	costBasis: Decimal!
+	costBasisUnits: String!
+	"""
+	What the account's disk in use cost: the billing tokens its bytes
+	paid for stand for. A byte freed returns to the reservation with
+	its share of this.
+	"""
+	costInUse: Decimal!
+	costInUseUnits: String!
+	"""
+	The cost basis per MB reserved.
+	"""
+	avgCost: Decimal!
+	avgCostUnits: String!
+	"""
+	The account's own average of bytes taken from the market, now.
+	"""
+	taken: Int!
+	"""
+	The level of it up to which the account pays no surge of its own.
+	"""
+	allowance: Int!
+	"""
+	The account's own surge on its next byte from the market, in
+	parts per million of the curve's price.
+	"""
+	surgePpm: Int!
+	"""
+	What giving the whole reservation back would pay now.
+	"""
+	giveBackValue: Decimal!
+	giveBackValueUnits: String!
+}
+
+"""
+The parameters of disk reservations, the surge fee and the index
+(gofractally/psibase#2445). `set_disk_params` sets them, all at once;
+the defaults are what `init` sets.
+"""
+type DiskParams {
+	"""
+	The fee on giving reserved disk back, in parts per million of its
+	share of the cost basis.
+	"""
+	giveBackFeePpm: Int!
+	"""
+	The target rate: the bytes a block the network means to let be
+	taken from the market, net of what is given back.
+	"""
+	surgeTargetRate: Int!
+	"""
+	The blocks the network's rate is averaged over.
+	"""
+	surgeBlocksAvg: Int!
+	"""
+	The network surge falls while the average rate is under this, in
+	parts per million of the target rate.
+	"""
+	surgeIdlePpm: Int!
+	"""
+	The network surge rises while the average rate is over this, in
+	parts per million of the target rate.
+	"""
+	surgeCongestedPpm: Int!
+	"""
+	The time in which the surge multiplier doubles at one target rate
+	over the threshold, in seconds.
+	"""
+	surgeDoublingSec: Int!
+	"""
+	The time in which the surge multiplier halves while the rate is
+	under the idle threshold, in seconds.
+	"""
+	surgeHalvingSec: Int!
+	"""
+	The window of an account's own average: what it took decays by
+	`1 - 1/window` a block.
+	"""
+	acctWindowBlocks: Int!
+	"""
+	The account allowance: the level of an account's own average, in
+	bytes, up to which it pays no account surge.
+	"""
+	acctAllowance: Int!
+	"""
+	The account surge factor, in parts per million: at twice the
+	allowance, a byte costs the account this share of the curve's
+	price more. (Half by default: 500000.)
+	"""
+	acctFactorPpm: Int!
+	"""
+	The window of the disk price index, in blocks.
+	"""
+	indexWindowBlocks: Int!
+}
+
+"""
+The price of bytes from the market, in its parts.
+"""
+type DiskPrice {
+	"""
+	The bytes priced.
+	"""
+	bytes: Int!
+	"""
+	The curve's price: what becomes cost basis when reserving.
+	"""
+	curve: Decimal!
+	curveUnits: String!
+	"""
+	The network surge fee. Never returned.
+	"""
+	networkSurge: Decimal!
+	networkSurgeUnits: String!
+	"""
+	The account's own surge fee. Never returned.
+	"""
+	accountSurge: Decimal!
+	accountSurgeUnits: String!
+	total: Decimal!
+	totalUnits: String!
+}
+
+"""
+A quote for `bytes` of disk, for an account or for nobody in particular.
+"""
+type DiskQuote {
+	bytes: Int!
+	"""
+	Reserving `bytes` (`buy_disk`): all from the market.
+	"""
+	reserve: DiskPrice!
+	"""
+	Storing `bytes`: this many come from the account's reservation, at
+	no cost...
+	"""
+	useFromReservation: Int!
+	"""
+	...and the rest from the market, at this price.
+	"""
+	use: DiskPrice!
+	"""
+	Giving back: how many of `bytes` the account has reserved,
+	"""
+	giveBackBytes: Int!
+	"""
+	what giving them back pays the account,
+	"""
+	giveBack: Decimal!
+	giveBackUnits: String!
+	"""
+	and what the curve releases beyond that, which the fee receiver gets.
+	"""
+	giveBackFee: Decimal!
+	giveBackFeeUnits: String!
+}
+
+"""
+The state of disk now. Bytes are billed bytes; prices are per MB
+(1,000,000 bytes) in the billing token; each has a twin ending `Units`
+with the whole number of the token's smallest unit.
+"""
+type DiskState {
+	"""
+	All there is.
+	"""
+	capacity: Int!
+	"""
+	Bytes stored, the unpaid ones among them.
+	"""
+	used: Int!
+	"""
+	Bytes accounts hold reserved and unused.
+	"""
+	reserved: Int!
+	"""
+	Bytes in the pool of freed bytes: removed in transactions whose
+	payers had not paid for them, accrued to the accounts that have
+	paid for disk and not yet redeemed.
+	"""
+	poolBytes: Int!
+	"""
+	The sum of every account's bytes paid for.
+	"""
+	paid: Int!
+	"""
+	Bytes stored that nobody paid for.
+	"""
+	unpaid: Int!
+	"""
+	Bytes left: neither stored, reserved nor in the pool.
+	"""
+	left: Int!
+	"""
+	The billing tokens the curve holds.
+	"""
+	collateral: Decimal!
+	collateralUnits: String!
+	"""
+	The curve's price of the next byte.
+	"""
+	spotPrice: Decimal!
+	spotPriceUnits: String!
+	"""
+	The network surge fee on a byte from the market.
+	"""
+	surgeFee: Decimal!
+	surgeFeeUnits: String!
+	"""
+	The network surge, in parts per million of the curve's price.
+	"""
+	surgePpm: Int!
+	"""
+	The spot price averaged over the index window.
+	"""
+	index: Decimal!
+	indexUnits: String!
+	indexWindowBlocks: Int!
+	"""
+	The index's running sum: the spot price at each block's start,
+	summed, modulo 2^64.
+	"""
+	cumulative: String!
+	"""
+	Net bytes taken from the market in the block being built.
+	"""
+	takenThisBlock: Int!
+	"""
+	The average of that over the last blocks, in bytes a block.
+	"""
+	avgTaken: Int!
+	"""
+	The target rate, in bytes a block.
+	"""
+	targetRate: Int!
+	block: Int!
+}
+
+"""
+Block context for an event row
+"""
+type EventBlockInfo {
+	blockNum: Int
+	blockTime: DateTimeSeconds_u32
+}
+
+"""
+The specs of the network are derived from (and necessarily lower than
+or equal to) the server specs due to overhead in distributing server load
+across network peers.
+"""
+type NetworkSpecs {
+	"""
+	Amount of network bandwidth capacity per second in bits per second
+	"""
+	netBps: Int!
+	"""
+	Amount of network compute nanoseconds per second
+	"""
+	cpuNs: Int!
+	"""
+	Amount of storage space in bytes allocated to chain data
+	"""
+	objStorageBytes: Int!
+	"""
+	Amount of storage space in bytes allocated to subjective (node-local)
+	storage (e.g. event history)
+	"""
+	subjStorageBytes: Int!
+}
+
+"""
+Variables that are used to derive the specs of the network from the server specs.
+"""
+type NetworkVariables {
+	"""
+	How much faster a node replays blocks compared to the live network
+	"""
+	blockReplayFactor: Int!
+	"""
+	Amount of compute nanoseconds per second consumed by system functionality
+	that is executed on each block (`on_block` callbacks, native consensus, etc.)
+	"""
+	perBlockSysCpuNs: Int!
+	"""
+	Amount of storage space in bytes allocated to objective state
+	"""
+	objStorageBytes: Int!
+	"""
+	Amount of storage space in bytes allocated to subjective (node-local) state
+	"""
+	subjStorageBytes: Int!
+}
+
+"""
+Information about pagination in a connection
+"""
+type PageInfo {
+	"""
+	When paginating backwards, are there more items?
+	"""
+	hasPreviousPage: Boolean!
+	"""
+	When paginating forwards, are there more items?
+	"""
+	hasNextPage: Boolean!
+	"""
+	When paginating backwards, the cursor to continue.
+	"""
+	startCursor: String
+	"""
+	When paginating forwards, the cursor to continue.
+	"""
+	endCursor: String
+}
+
+type Query {
+	"""
+	Returns the current billing configuration
+	"""
+	getBillingConfig: BillingConfig
+	"""
+	Returns the current server specs.
+	
+	These specifications are effectively the minimum specs that any full
+	node must have available.
+	
+	`recommended_min_memory_bytes` is the minimum *suggested* amount of memory in bytes
+	per server. Any less than this amount of memory may result in degraded
+	node performance.
+	"""
+	getServerSpecs: ServerSpecs!
+	"""
+	Returns the current network variables that are used to derive the network
+	specs from the server specs.
+	"""
+	getNetworkVariables: NetworkVariables!
+	"""
+	Returns the current network specs.
+	
+	These are the specifications of the server as perceived by users of the network.
+	These are therefore the specs that are relevant for metering/billing.
+	"""
+	getNetworkSpecs: NetworkSpecs!
+	"""
+	Returns the data related to pricing of network bandwidth
+	"""
+	networkPricing: RateLimitPricing
+	"""
+	Returns the data related to pricing of CPU time
+	"""
+	cpuPricing: RateLimitPricing
+	"""
+	Returns the data related to pricing of disk storage
+	"""
+	diskPricing: CapacityPricing
+	"""
+	Returns the objective disk bytes already written when the service was initialized
+	"""
+	dbPrealloc: Int!
+	"""
+	The three numbers of the curve a stored row is counted by, to
+	show: a row of `n = key + value` bytes is about
+	`n + min(cap, base + n*n/divisor)`. They are informative and do not
+	define the figure: ask `rowCost` for what a row costs. Each root
+	action of a transaction is settled for the billed bytes its rows
+	add and remove: `diskQuote`.
+	"""
+	storageCost: StorageCost!
+	"""
+	What one row with a stored key of `keyLen` bytes and a value of
+	`valueLen` bytes is billed as, in bytes (`psibase::storage_cost`).
+	"""
+	rowCost(keyLen: Int!, valueLen: Int!): Int!
+	"""
+	The token resources are billed in: its id, its decimals and what
+	it is called. Nothing before billing is initialized.
+	"""
+	billingToken: BillingToken
+	"""
+	What taking `bytes` billed bytes of disk from the market costs now,
+	in all: `diskQuote { reserve { total } }`. For `account` when one
+	is named (it must have authorized the query): with its own surge.
+	"""
+	diskCost(bytes: Int!, account: AccountNumber): Decimal!
+	"""
+	A quote for `bytes` billed bytes of disk now: what reserving them
+	costs, in its three parts; what storing them costs (the account's
+	reservation first, the rest from the market); and what giving them
+	back pays. For `account` when one is named (it must have
+	authorized the query); without one, no reservation and no surge
+	of an account's own.
+	"""
+	diskQuote(bytes: Int!, account: AccountNumber): DiskQuote!
+	"""
+	The state of disk now: how it is allocated, the spot price, the
+	network surge fee, the index.
+	"""
+	diskState: DiskState
+	"""
+	The parameters of disk reservations, the surge fee and the index.
+	"""
+	diskParams: DiskParams
+	"""
+	The account's disk: its reservation, its bytes paid for, its cost
+	basis, its own surge. The specified account must have authorized
+	the query.
+	"""
+	diskAccount(account: AccountNumber!): DiskAccountView!
+	"""
+	The bars of the network's resources at one resolution, the newest
+	first: the bar that is still open (cursor `open`), then closed ones
+	from the node's history. `interval` is 7200, 28800, 86400 or
+	345600 seconds (2 hours, 8 hours, a day, 4 days: a week, a month,
+	a quarter and a year are each under 100 bars). `first` bars, at
+	most 100 (100 unless said); `after` a cursor of an earlier page,
+	for older ones. No bar is made up for a time without blocks.
+	"""
+	candles(interval: Int!, first: Int, after: String): CandleViewConnection!
+	"""
+	What each transaction did to the account's disk, oldest first, as a
+	connection (at most 1000 a page): the records kept for an account
+	that has its billing kept in the history (`set_billing_events`),
+	those of transactions that stored, removed, reserved, gave back or
+	redeemed anything. Each says what moved and the account's disk
+	after it. EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED THAT ON: nothing
+	is kept for it; what its disk is now is `diskAccount`. The
+	specified account must have authorized the query.
+	"""
+	diskHistory(account: AccountNumber!, first: Int, last: Int, before: String, after: String): BilledEventConnection!
+	"""
+	What an account pays to give an account it creates enough fuel to act:
+	the smallest resource buffer, a fifth of a standard one, which is also
+	the level under which a buffer is refilled. None while billing is off:
+	then a new account needs no fuel.
+	"""
+	newAccountFuel: Decimal
+	"""
+	Returns information related to the account's resource buffer.
+	The specified account must have authorized the query.
+	"""
+	userResources(account: AccountNumber!): UserResources!
+	"""
+	What each transaction cost the specified account, newest last: the
+	records kept for an account that has its billing kept in the history
+	(`set_billing_events`), from when it turned that on. Empty for an
+	account that has not: its record is the one its own client keeps.
+	The specified account must have authorized the query.
+	"""
+	billedHistory(account: AccountNumber!, first: Int, last: Int, before: String, after: String): BilledEventWithBlockContextConnection!
+	"""
+	Returns the history of block usage events
+	
+	This event is emitted at some interval (e.g. every 10 blocks). It contains a summary of the
+	average resource consumption of the network in the latest block.
+	"""
+	blockUsageHistory(first: Int, last: Int, before: String, after: String): BlockUsageEventWithBlockContextConnection!
+	"""
+	Registered resource providers and their payment portals.
+	"""
+	resourceProviders(first: Int, last: Int, before: String, after: String): ResourceProviderConnection!
+}
+
+"""
+Pricing configuration for a rate-limited resource.
+
+A rate-limited resource is one that has a max capacity per unit time and uses
+a "difficulty adjustment" algorithm to adjust price based on congestion.
+"""
+type RateLimitPricing {
+	resourceId: Int!
+	"""
+	The number of blocks over which to compute the average usage
+	"""
+	numBlocksToAverage: Int!
+	"""
+	The approximate amount of time it takes to double the price when congested
+	"""
+	doublingTimeSec: Int!
+	"""
+	The approximate amount of time it takes to halve the price when idle
+	"""
+	halvingTimeSec: Int!
+	"""
+	The smallest unit of billable resource consumption. Consumed amount
+	is rounded up to the nearest billable unit.
+	"""
+	billableUnit: Int!
+	"""
+	The resource usage as a percentage of total capacity averaged over the
+	last `num_blocks_to_average` blocks
+	"""
+	avgUsagePct: String!
+	"""
+	The threshold percentages below/above which the price will decrease/increase
+	"""
+	thresholds: Thresholds!
+	"""
+	The price per billable unit
+	"""
+	pricePerUnit: Int!
+	"""
+	The total number of available billable units
+	"""
+	availableUnits: Int!
+}
+
+"""
+A producer that accepts payment for resources through a node-local app.
+"""
+type ResourceProvider {
+	"""
+	Producer account that provides resources
+	"""
+	provider: AccountNumber!
+	"""
+	Node-local app account (must start with `x-`) that accepts payments
+	"""
+	app: AccountNumber!
+	"""
+	Currencies the provider accepts. Stored lowercase.
+	"""
+	accepted: [String!]!
+	"""
+	Payment-portal origin (`{app}` subdomain of the producer candidate endpoint).
+	"""
+	endpoint: String
+	"""
+	Whether this producer is currently in the active producer set.
+	"""
+	activeInfraProvider: Boolean!
+}
+
+type ResourceProviderConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [ResourceProviderEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [ResourceProvider!]!
+}
+
+"""
+An edge in a connection.
+"""
+type ResourceProviderEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: ResourceProvider!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+type ServerSpecs {
+	"""
+	Amount of bandwidth capacity per second per server
+	"""
+	netBps: Int!
+	"""
+	Amount of storage space in bytes per server
+	"""
+	storageBytes: Int!
+	"""
+	Suggested minimum amount of memory in bytes per server
+	"""
+	recommendedMinMemoryBytes: Int!
+}
+
+"""
+The three integers of the curve a stored row is counted by
+(gofractally/psibase#2509; doc/consensus/storage-billing.md), as the
+service's `get_storage_cost` and its query `storageCost` say them: with
+`n = key + value`, a row is about `n + min(cap, base + n*n/divisor)`
+bytes. They are fixed in the node's code and are not the chain's to
+set.
+
+THEY ARE INFORMATIVE: for a page to show. They do not define the
+function (the rounding down, the last size the curve holds for and
+what a sum beyond 64 bits does are not in them). Whoever computes
+what a row costs calls [`crate::storage_cost`] (the query `rowCost`
+for a page), and does not work it out from these.
+
+Each root action of a transaction is settled for the NET of the billed
+bytes its rows add and remove: add up [`crate::storage_cost`] of
+every row it makes, take off that of every row it removes, and for a
+row it replaces the difference of the two. A net increase uses disk
+(the payer's reserved disk first, then the market: `diskQuote`); a net
+decrease returns the bytes to the payer's reserved disk and pays no
+tokens (gofractally/psibase#2445).
+"""
+type StorageCost {
+	"""
+	What a row of no bytes is counted as.
+	"""
+	base: Int!
+	"""
+	What the square of a row's bytes is divided by.
+	"""
+	divisor: Int!
+	"""
+	The most a row is counted over its own bytes.
+	"""
+	cap: Int!
+}
+
+type Thresholds {
+	"""
+	The percentage of average consumption below which the price of the
+	resource will decrease
+	"""
+	idlePct: String!
+	"""
+	The percentage of average consumption above which the price of the
+	resource will increase
+	"""
+	congestedPct: String!
+}
+
+type UserResources {
+	"""
+	What the account has to spend on resources: `credit` and `escrow`
+	together.
+	"""
+	balance: Decimal!
+	"""
+	The account's fuel: the number its transactions are charged to. No
+	token moves when it is spent.
+	"""
+	credit: Decimal!
+	"""
+	What waits in the account's fuel escrow in the token service, where
+	what is bought for it arrives. It is taken whole into the credit
+	when the credit runs low.
+	"""
+	escrow: Decimal!
+	"""
+	The capacity of the user's resource buffer
+	"""
+	bufferCapacity: Decimal!
+	"""
+	`balance` as a whole number of the billing token's smallest unit, in
+	decimal digits: for a reader that compares amounts and must not
+	depend on how a decimal is written.
+	"""
+	balanceUnits: String!
+	"""
+	`credit` in the same unit and form.
+	"""
+	creditUnits: String!
+	"""
+	`escrow` in the same unit and form.
+	"""
+	escrowUnits: String!
+	"""
+	`buffer_capacity` in the same unit and form.
+	"""
+	bufferCapacityUnits: String!
+	"""
+	The account's choice of billing events: 0, a UI event for each
+	transaction and nothing kept; 1, a history event as well, which it
+	pays for; 2, none.
+	"""
+	billingEvents: Int!
+	"""
+	The percentage at which client-side tooling should attempt to refill the user's
+	resource buffer. A value of 0 means that the client should not auto refill.
+	"""
+	autoFillThresholdPercent: Int!
+}
+
+"""
+Directs the executor to include this field or fragment only when the `if` argument is true.
+"""
+directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Directs the executor to skip this field or fragment when the `if` argument is true.
+"""
+directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+schema {
+	query: Query
+}
