@@ -1044,7 +1044,7 @@ fn published(chain: &Chain, path: &str, mark: &str, accounts: &[AccountNumber]) 
         let module = marked(&module, format!("{account} {mark}").as_bytes());
         tree.extend(app_folder(
             *account,
-            &[(SERVICE_FILE, &module)],
+            &[(&service_file(*account), &module)],
             &format!("<p>{account} {mark}</p>"),
         ));
         code.push((*account, module));
@@ -1052,7 +1052,9 @@ fn published(chain: &Chain, path: &str, mark: &str, accounts: &[AccountNumber]) 
     let out = publish(chain, X, path, &tree);
     let says = code
         .iter()
-        .map(|(account, module)| of_account(&out, *account, &[(0, SERVICE_FILE, module)]))
+        .map(|(account, module)| {
+            of_account(&out, *account, &[(0, &service_file(*account), module)])
+        })
         .collect();
     release_of(&out, mark, says)
 }

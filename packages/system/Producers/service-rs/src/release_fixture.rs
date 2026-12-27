@@ -201,8 +201,17 @@ pub fn code_file(sub: u8, name: &str, module: &[u8]) -> CodeOf {
     }
 }
 
-pub const SERVICE_FILE: &str = "server/service.wasm";
-pub const QUERY_FILE: &str = "server/query.wasm";
+/// An account's own code in its folder, named as a project names its
+/// files: `server/<project>.wasm` (the project here has its account's
+/// name). The release says whose code a file is; the name does not.
+pub fn service_file(account: AccountNumber) -> String {
+    format!("server/{account}.wasm")
+}
+
+/// Its query service's code: `server/<project>-query.wasm`.
+pub fn query_file(account: AccountNumber) -> String {
+    format!("server/{account}-query.wasm")
+}
 
 /// The folder `account`'s code entry names as its pages, if it has one.
 pub fn pages_of(chain: &Chain, account: AccountNumber) -> Option<[u8; 32]> {

@@ -2474,12 +2474,12 @@ fn with_a_producer_whose_auth_fails(
     let wren = account!("wren");
     owned_by_root(chain, wren)?;
     let code = marked(&module_of(chain, PRODUCERS), b"wren 1");
-    let tree = app_folder(wren, &[(SERVICE_FILE, &code)], "<p>wren 1</p>");
+    let tree = app_folder(wren, &[(&service_file(wren), &code)], "<p>wren 1</p>");
     let out = publish(chain, X, "/release-1", &tree);
     let release = release_of(
         &out,
         "1",
-        vec![of_account(&out, wren, &[(0, SERVICE_FILE, &code)])],
+        vec![of_account(&out, wren, &[(0, &service_file(wren), &code)])],
     );
     // An account on `auth-sig` with no key record: that service ends
     // every transaction that asks it about this account. (Made while
@@ -2768,12 +2768,12 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
         &chain,
         X,
         "/release-1",
-        &app_folder(wren, &[(SERVICE_FILE, &code)], "<p>wren 1</p>"),
+        &app_folder(wren, &[(&service_file(wren), &code)], "<p>wren 1</p>"),
     );
     let of_wren = AccountRelease {
         account: wren,
         folder: out.of(wren),
-        code: BoundedList(vec![code_file(0, SERVICE_FILE, &code)]),
+        code: BoundedList(vec![code_file(0, &service_file(wren), &code)]),
     };
     let release = |label: &str, accounts: Vec<AccountRelease>| Release {
         folder: out.folder,
@@ -2835,7 +2835,10 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
     };
     refused(
         A,
-        &release("1", vec![with_code(wren, code_file(1, QUERY_FILE, &code))]),
+        &release(
+            "1",
+            vec![with_code(wren, code_file(1, &query_file(wren), &code))],
+        ),
         "wren+1 is not an account",
     )?;
     refused(
@@ -2844,7 +2847,7 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
             "1",
             vec![with_code(
                 PRODUCERS,
-                code_file(3, "server/index2.wasm", &code),
+                code_file(3, "server/producers-index2.wasm", &code),
             )],
         ),
         "producers+3 is the producers' joint account: it runs no code",
@@ -3158,17 +3161,27 @@ fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), p
     let wren1 = marked(&service0, b"wren 1");
     let mut tree = app_folder(
         PRODUCERS,
-        &[(SERVICE_FILE, &service1), (QUERY_FILE, &query1)],
+        &[
+            (&service_file(PRODUCERS), &service1),
+            (&query_file(PRODUCERS), &query1),
+        ],
         "<p>producers 1</p>",
     );
-    tree.extend(app_folder(wren, &[(SERVICE_FILE, &wren1)], "<p>wren 1</p>"));
+    tree.extend(app_folder(
+        wren,
+        &[(&service_file(wren), &wren1)],
+        "<p>wren 1</p>",
+    ));
     let out = publish(&chain, X, "/release-1", &tree);
     let of_producers = of_account(
         &out,
         PRODUCERS,
-        &[(0, SERVICE_FILE, &service1), (1, QUERY_FILE, &query1)],
+        &[
+            (0, &service_file(PRODUCERS), &service1),
+            (1, &query_file(PRODUCERS), &query1),
+        ],
     );
-    let of_wren = of_account(&out, wren, &[(0, SERVICE_FILE, &wren1)]);
+    let of_wren = of_account(&out, wren, &[(0, &service_file(wren), &wren1)]);
     let release = release_of(&out, "1", vec![of_producers.clone(), of_wren.clone()]);
     let id = name_release(&chain, A, &release).get()?;
     let change = Change::Upgrade { release: id };
@@ -3273,10 +3286,17 @@ fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), p
     );
     let mut tree = app_folder(
         PRODUCERS,
-        &[(SERVICE_FILE, &service2), (QUERY_FILE, &query1)],
+        &[
+            (&service_file(PRODUCERS), &service2),
+            (&query_file(PRODUCERS), &query1),
+        ],
         "<p>producers 2</p>",
     );
-    tree.extend(app_folder(wren, &[(SERVICE_FILE, &wren2)], "<p>wren 2</p>"));
+    tree.extend(app_folder(
+        wren,
+        &[(&service_file(wren), &wren2)],
+        "<p>wren 2</p>",
+    ));
     let out2 = publish(&chain, X, "/release-2", &tree);
     let mut wrong = release_of(
         &out2,
@@ -3285,9 +3305,12 @@ fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), p
             of_account(
                 &out2,
                 PRODUCERS,
-                &[(0, SERVICE_FILE, &service2), (1, QUERY_FILE, &query1)],
+                &[
+                    (0, &service_file(PRODUCERS), &service2),
+                    (1, &query_file(PRODUCERS), &query1),
+                ],
             ),
-            of_account(&out2, wren, &[(0, SERVICE_FILE, &wren2)]),
+            of_account(&out2, wren, &[(0, &service_file(wren), &wren2)]),
         ],
     );
     wrong.accounts.0.last_mut().unwrap().code.0[0].hash = deployed(b"other code");
@@ -3409,7 +3432,10 @@ fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<()
     let folder_of = |account: AccountNumber, n: u8| {
         let code = marked(&module, format!("{account} {n}").as_bytes());
         let page = format!("<p>{account} {n}</p>");
-        (app_folder(account, &[(SERVICE_FILE, &code)], &page), code)
+        (
+            app_folder(account, &[(&service_file(account), &code)], &page),
+            code,
+        )
     };
     let mut releases = Vec::new();
     for (n, accounts) in [
@@ -3427,7 +3453,9 @@ fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<()
         let out = publish(&chain, X, &format!("/release-{n}"), &tree);
         let says: Vec<AccountRelease> = code
             .iter()
-            .map(|(account, module)| of_account(&out, *account, &[(0, SERVICE_FILE, module)]))
+            .map(|(account, module)| {
+                of_account(&out, *account, &[(0, &service_file(*account), module)])
+            })
             .collect();
         releases.push(release_of(&out, &n.to_string(), says));
     }
@@ -3660,14 +3688,21 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
     let folder = |account: AccountNumber, mark: &str, module: &[u8]| {
         let code = marked(module, mark.as_bytes());
         let page = format!("<p>{mark}</p>");
-        (app_folder(account, &[(SERVICE_FILE, &code)], &page), code)
+        (
+            app_folder(account, &[(&service_file(account), &code)], &page),
+            code,
+        )
     };
     let (tree, verify1) = folder(verify, "verify 1", &checker);
     let out = publish(&chain, X, "/release-1", &tree);
     let first = release_of(
         &out,
         "1",
-        vec![of_account(&out, verify, &[(0, SERVICE_FILE, &verify1)])],
+        vec![of_account(
+            &out,
+            verify,
+            &[(0, &service_file(verify), &verify1)],
+        )],
     );
     let (mut tree, verify2) = folder(verify, "verify 2", &checker);
     let (more, wren2) = folder(wren, "wren 2", &other);
@@ -3677,8 +3712,8 @@ fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
         &out,
         "2",
         vec![
-            of_account(&out, verify, &[(0, SERVICE_FILE, &verify2)]),
-            of_account(&out, wren, &[(0, SERVICE_FILE, &wren2)]),
+            of_account(&out, verify, &[(0, &service_file(verify), &verify2)]),
+            of_account(&out, wren, &[(0, &service_file(wren), &wren2)]),
         ],
     );
 
@@ -3785,12 +3820,7 @@ fn listed(accounts: &[AccountNumber]) -> String {
 /// The code files of an account whose release names the most: the
 /// account's own service, its query service, an index service and its
 /// validator, each by the sub-account that runs it.
-const MOST_CODE: [(u8, &str); 4] = [
-    (0, "server/service.wasm"),
-    (1, "server/query.wasm"),
-    (2, "server/index1.wasm"),
-    (255, "server/validate.wasm"),
-];
+const MOST_CODE: [(u8, &str); 4] = [(0, ""), (1, "-query"), (2, "-index1"), (255, "-validate")];
 
 /// S35. THE LARGEST UPGRADE IS MADE WITH THE CHAIN'S LIMITS AT THE
 /// FLOORS. A release names 32 accounts at most and four code files for
@@ -3851,16 +3881,19 @@ fn the_largest_upgrade_is_made_at_the_floors(chain: psibase::Chain) -> Result<()
         let mut tree = Vec::new();
         let mut code = Vec::new();
         for account in &accounts {
-            let files: Vec<(u8, &str, Vec<u8>)> = MOST_CODE
+            // (Each named as a project names its files:
+            // `server/<project><what it is>.wasm`.)
+            let files: Vec<(u8, String, Vec<u8>)> = MOST_CODE
                 .iter()
-                .map(|(sub, name)| {
+                .map(|(sub, what)| {
                     let mark = format!("{account} {sub} {n}");
-                    (*sub, *name, marked(&module, mark.as_bytes()))
+                    let name = format!("server/{account}{what}.wasm");
+                    (*sub, name, marked(&module, mark.as_bytes()))
                 })
                 .collect();
             let named: Vec<(&str, &[u8])> = files
                 .iter()
-                .map(|(_, name, module)| (*name, module.as_slice()))
+                .map(|(_, name, module)| (name.as_str(), module.as_slice()))
                 .collect();
             tree.extend(app_folder(
                 *account,
@@ -3875,7 +3908,7 @@ fn the_largest_upgrade_is_made_at_the_floors(chain: psibase::Chain) -> Result<()
             .map(|(account, files)| {
                 let files: Vec<(u8, &str, &[u8])> = files
                     .iter()
-                    .map(|(sub, name, module)| (*sub, *name, module.as_slice()))
+                    .map(|(sub, name, module)| (*sub, name.as_str(), module.as_slice()))
                     .collect();
                 of_account(&out, *account, &files)
             })

@@ -590,9 +590,12 @@ mod tests {
         let mut accounts = vec![
             of(
                 account!("accounts"),
-                vec![code(0, "server/service.wasm"), code(1, "server/query.wasm")],
+                vec![
+                    code(0, "server/accounts.wasm"),
+                    code(1, "server/accounts-query.wasm"),
+                ],
             ),
-            of(account!("tokens"), vec![code(0, "server/service.wasm")]),
+            of(account!("tokens"), vec![code(0, "server/tokens.wasm")]),
             of(account!("homepage"), vec![]),
         ];
         accounts.sort_by_key(|of| of.account.value);
@@ -674,9 +677,9 @@ mod tests {
             with(&|release| coded(release, &|files| files[1].sub = 0)),
             Some("an account is given one code file")
         );
-        // (a code file named for its project, whichever account's code
-        // the release says it is, and one named for another kind)
-        for name in ["server/tokens-rs.wasm", "server/query.wasm"] {
+        // (a code file named for another project, whichever account's
+        // code the release says it is, and one named for no project)
+        for name in ["server/tokens-rs.wasm", "server/service.wasm"] {
             assert_eq!(
                 with(&|release| coded(release, &|files| files[0].name.0 = name.into())),
                 None,
@@ -690,8 +693,8 @@ mod tests {
         // An index service and a validator are code of the account too.
         assert_eq!(
             with(&|release| coded(release, &|files| {
-                files.push(code(2, "server/index1.wasm"));
-                files.push(code(255, "server/validate.wasm"))
+                files.push(code(2, "server/accounts-index1.wasm"));
+                files.push(code(255, "server/accounts-validate.wasm"))
             })),
             None
         );
