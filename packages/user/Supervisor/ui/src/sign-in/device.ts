@@ -373,13 +373,20 @@ export const choiceFor = (app: string): string | undefined => {
 
 /**
  * The apps that are entered without asking which account: the network's
- * own pages, which are its wallet and its home page (`www`, which shows
- * the user's apps). With no account of its own
+ * own pages, which are its wallet, the app of its front page (`www`) and
+ * the dock. With no account of its own
  * yet, one of them is entered as the current user: someone signed in on
  * this browser who opens it is not asked who they are. (The wallet is
- * also shown by the home page without having been opened:
- * live/home-page.ts KNOWS_EVERY_USER.) Any other app is entered as an
- * account only after the visitor chose one for it.
+ * also one of those the supervisor's live feed asks as the user without
+ * its having been opened: live/home-page.ts KNOWS_EVERY_USER.) Any other
+ * app is entered as an account only after the visitor chose one for it.
+ *
+ * `www` TODAY (gofractally/psibase#3405): the front page is one static page (Www ui src/main.ts). It frames no
+ * supervisor, starts no round of its own, and its links are the sign-in page FOR THE DOCK. So this entry is read
+ * for it only by a page of this host whose address names `www` as the app (the sign-in page, the switching page),
+ * or by a frame under a page of that origin, and the front page offers neither. THIS SET SAYS WHO IS ENTERED
+ * WITHOUT THE CHOOSER, NOT WHO MAY ASK whether the browser is signed in: that is ./probe-askers.ts `ASKERS`, which
+ * `www` has left and which never read this set.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
     "tokens",
