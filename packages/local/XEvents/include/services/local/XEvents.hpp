@@ -119,7 +119,8 @@ namespace LocalService
    ///    keys change, the token is given up, or it expires). A kept token
    ///    that is no session any more closes the socket as in 4
    ///    (`tokenNotTakenCode`, `tokenNotTakenReason`), and nothing of the
-   ///    message is applied.
+   ///    message is applied. (A socket that holds a filter is as a rule
+   ///    closed before it gets this far: 8.)
    /// 6. A message without a token that carries an `unsubscribe` and
    ///    neither of those is applied, with no look at the kept token.
    /// 7. WHAT THE SOCKET HAD, WHERE A TOKEN CHANGES WHO IT IS. A filter
@@ -152,25 +153,53 @@ namespace LocalService
    /// socket as it did: a message that is not this record, and a query
    /// over the sizes above.
    ///
-   /// WHAT IS NOT LOOKED AT (gofractally/psibase#3381). A filter that the
-   /// socket keeps reads as the account it was made under, and the token
-   /// it was made under is never looked at again for its sake. So what a
-   /// socket subscribed to while its token was a session goes on being
-   /// sent to it, what is for that account alone too, after that token
-   /// has ended, for as long as no message drops it (7). It stays where
-   /// the socket afterwards:
-   /// - sends nothing that asks a subscribe or a query;
-   /// - brings its tokens only WITH a query, a subscribe or an
-   ///   unsubscribe (7): what such a message asks is read as its token's
-   ///   account, and the filters the socket had stay the old account's;
-   /// - sends each query with a token of its own that has ended (4: the
-   ///   query is answered `tokenNotTakenStatus` and the socket stays
-   ///   open);
-   /// - only unsubscribes, from other services (6).
-   /// None of these makes anything new in the old account's name: the
-   /// kept token is looked at before that (5). It ends where a token
-   /// comes alone and makes the socket somebody else (7): the empty
-   /// token, and another account's.
+   /// 8. A SOCKET'S SIGN-IN ENDS WHEN ITS TOKEN ENDS
+   ///    (gofractally/psibase#3381). The socket is held to ONE token: the
+   ///    one of its last `token` message that the node took (3). A token
+   ///    the node refuses (4) leaves it in place, and the token the
+   ///    socket has, said again, changes nothing. When that token ends
+   ///    while the socket is open the node closes the socket as in 4
+   ///    (`tokenNotTakenCode`, `tokenNotTakenReason`), and does not wait
+   ///    for the socket to ask something:
+   ///    - GIVEN UP (`POST /logout`, from anywhere): r-transact, which
+   ///      retires the token, tells this service (`tokenRetired`), and
+   ///      every socket held to that token is closed, with or without a
+   ///      filter;
+   ///    - THE ACCOUNT'S SIGN-IN NUMBER MOVED (its keys were replaced, it
+   ///      was paused or frozen, its auth service was set): the accounts
+   ///      service says so in a UI event (`AuthSeqMoved`). This service
+   ///      is not run when an event is delivered, so it gives the node,
+   ///      with the socket's filters, the end of the socket's sign-in
+   ///      (XEvents.cpp, `given`), and the node closes the socket when
+   ///      the block that carries the event is the head, before anything
+   ///      of that block is sent to it;
+   ///    - EXPIRED: the bound is kept with the socket when the token is
+   ///      taken. The node closes a socket past it when it next has
+   ///      something to send it, and does not send it; and at the
+   ///      socket's next subscribe or query (5) the bound is enough.
+   ///    Nothing is looked up for the last two, nothing is done per
+   ///    event, and no timer runs. A close speaks of the token the socket
+   ///    is held to at that moment: a socket that was given a renewed
+   ///    token (alone, of the same account: 7) is held to the renewed
+   ///    one from then on.
+   ///
+   /// WHAT 8 DOES NOT REACH.
+   /// - A filter made under ANOTHER token than the socket's last: the
+   ///   socket of a page of many apps, each app's messages with that
+   ///   app's own token (7). Such a filter reads as the account it was
+   ///   made under, and goes on after ITS token has ended for as long as
+   ///   the socket's own token is a session and no token comes alone and
+   ///   makes the socket somebody else (7). A socket that was made nobody
+   ///   WITH a subscribe (the empty token, 2) holds no token at all and
+   ///   keeps the filters it had.
+   /// - A socket without a filter, where the number moves or the token
+   ///   expires: it is sent nothing, and 5 closes it when it next asks.
+   /// - A block the node's event hub never saw (dropped under load, or
+   ///   of a fork it did not follow): the sockets are told to read again
+   ///   (`EventsReset`), and 5 closes the one that then asks.
+   /// - A node of the C++ program, until its hub follows
+   ///   (doc/consensus/cpp-follows.md): there only a token that is given
+   ///   up closes its sockets.
    inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
    inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
    inline constexpr std::uint16_t    tokenNotTakenStatus = 401;

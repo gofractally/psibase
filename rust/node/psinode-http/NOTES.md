@@ -1012,14 +1012,23 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   every filter the socket has: the node is given the empty set. A token
   that comes with a query or a subscribe drops nothing, one that comes with
   an unsubscribe removes what the message names and nothing more, and one
-  of the same account drops nothing. **Open** (gofractally/psibase#3381):
-  a filter the socket keeps reads as the account it was made under and its
-  token is not looked at again for its sake. The filters made for a token
-  that has ended go on being served, until the socket closes or such a
-  token-alone message comes, where the socket afterwards only listens,
-  brings its tokens only with a query, a subscribe or an unsubscribe,
-  sends each query with a token of its own that has ended (answered 401,
-  the socket stays open), or only unsubscribes from other services.
+  of the same account drops nothing. **A socket's sign-in ends when its
+  token ends** (gofractally/psibase#3381): the socket is held to the token
+  of its last `token` message that the node took, and is closed, `4401`
+  `invalid_token`, when that one ends. Given up (`POST /logout`):
+  r-transact tells x-events, which closes the sockets held to it. The
+  account's number moved, or the token expired: x-events is not run when
+  an event is delivered, so it gives the hub, with the socket's filters,
+  the END FILTER (`ui_events.rs`, `SignInEnd`: the accounts service's
+  event `AuthSeqMoved` for the account, the block after the look, the
+  token's expiry), and the hub closes the socket when a head block
+  carries that event, before the block is sent to it, or when it has
+  something to send and the clock is past the expiry. No look and no
+  timer. What stays: filters made under another token than the socket's
+  last (the socket of a page of many apps) end with the socket's own
+  token, not with theirs; a socket without a filter is closed at its
+  next subscribe or query; a block the hub never saw (dropped, or
+  another fork) ends nothing, and its sockets are told to read again.
 * **Who writes, and when an event becomes visible: per transaction.** The
   chain thread is the only writer of one ring (`EventStream`: one mapping,
   records of 16-byte multiples, positions are 64-bit byte counts). An emit
