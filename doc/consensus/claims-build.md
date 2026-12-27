@@ -9764,7 +9764,7 @@ the call makes it (5.6). The decision of 27 December answers the ask that stood 
 | How that code accepts | anything it returns without an abort | the one byte `01`, as the code of a transaction's claim (V5) |
 | By which rules it runs | those of the version its row was stored under; a tail call is refused | those of code named by its hash (3.2), on the engines that count (5.3) |
 | What it may call | an account the auth state has | listed code, by hash (5.4) |
-| Counted and billed | not counted; not billed | counted, under one fixed ceiling; held to no budget; billed to nobody (5.3) |
+| Counted and billed | not counted; not billed | counted, under one fixed ceiling; held to no budget; billed to nobody (5.3). TURNED BY THE OWNER'S WORD (24 December 2026: "a white listed set has no gas limit"; applied here on 27 December 2026): listed code is NOT counted and has NO ceiling. This cell, P3 and the ceiling of P4 (5.3) and step 5c of 5.12 as far as they count listed code are rewritten when that step is taken up; none of it is to be built from the text as it stands |
 | `Producers` proves a candidate's key by | the account the claim names, whose flag it asks | the hash the claim names, which the list must have (5.5) |
 | The relay's claim names | the account `verify-rly` | the hash of the code that account holds on the receiving chain (5.6) |
 | The checkers of a sending chain's producers | account and hash, compared with the receiving chain's own list | the hash in the sending chain's record, by which the relay's checker calls. Nothing is compared (5.6) |
@@ -10968,7 +10968,8 @@ account (3.3), and which are OUT OF THE BUILD from Hc until that half brings the
   code by its hash; native table 31 and the binding leave.
 - **Step 5.** Written out above ("Step 5"), read again on the whole hash, not built but
   for 5a and 5i: a producer's claim names listed code by its hash; listed code calls listed
-  code only and runs counted, under one ceiling; the relay's four places, with the call by
+  code only and runs counted, under one ceiling (TURNED BY THE OWNER'S WORD: listed code is
+  not counted and has no ceiling; 5.1 has the mark); the relay's four places, with the call by
   hash as the tie between chains; the need of a relay proof; what a signer is told on each
   refusal. Both node programs in one network, the whole test set and the browser walks are
   its last tests (5.10, 41 to 43).
