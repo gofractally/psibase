@@ -8712,7 +8712,10 @@ written before what it tests and seen to fail for the reason given.
    entered: `sender` 0, `service` 0, the data beginning with the hash; and what the code
    is handed: the same without the 32 bytes); `checkers.json` at 40 bytes an entry, its
    members named `codeHash`; `candidate-key.json`. Fails first in the library's
-   `claims_vectors`: the library packs 8 bytes.
+   `claims_vectors`: the library packs 8 bytes. (Of the four, the first three are
+   `claim_vectors.py`'s and are made again by it in the held pair, H.9.
+   `candidate-key.json` is written by a test when it is told to write, H.10, and is made
+   again in Hc with the code under that test.)
 2. (L) `a_claim_packs_its_32_bytes`: the packed form of H.2, and back. BYTES OF THE OLD
    FORM ARE NO CLAIM: a claim packed with a fixed part of 12 is refused where a
    transaction is read, in the reader's words `pssz: header cuts a known field`. The
@@ -8880,13 +8883,40 @@ vector tests of the libraries, the node's tests (`native_functions.rs`,
 of the plugins of `AuthSig`, `MultiAuth`, `Transact`, `AuthRecover` and `Credentials`,
 two Python tests of the node, `rust/clpsi`, AND THE BROWSER'S TESTS in `Supervisor`,
 `Vault`, `Invite`, `common-lib` and `x-admin` (which of the 56 read a file and which
-only name it was not read). Every one that reads is red from the commit that changes
-the file until its own side is moved, which is Hc. So Hb is two parts. THE CHECK, with
+only name it was not read). Every one that reads a file WHEN IT RUNS is red from the
+commit that changes the file until its own side is moved, which is Hc. TWO DO NOT BUILD,
+which is more than red (second reading of the build): `native_functions.rs` and
+`state_deltas.rs` of the node take `code-id.json` WHEN THEY ARE COMPILED (`include_str!`),
+so from the commit that removes the file neither program compiles and not one of their
+tests runs, and `native_functions.rs` is the node's largest test program. Seen by runs,
+of the library's two programs that read the files when they run: `claims_vectors` (27
+tests) and `claim_ids` (14) pass with the files as they are before the makers' change,
+and fail in 5 and in 7 tests with the files as made. So Hb is two parts. THE CHECK, with
 its list and its unit, is green by itself and lands at once: from then no new file can
 name code by an id unseen. THE MAKERS AND THE THREE FILES are built next, as the tests
 Hc fails first on (H.8, 1), and are held as Hc's first commits: they land with it, and
 no landing leaves another keeper's tests red (H.11, 16 and 19). (Ours to settle. The other
 way, the files landed in Hb, has about 50 readers red on next for as long as Hc takes.)
+
+THE SHAPE OF THE HELD PAIR INSIDE Hc (second reading of the build; ORDERED, and built with
+Hc, not before it). The pair as it was first made removes `code-id.json` in the commit
+that makes the three files. Landed commit by commit, every commit from that one to the one
+that moves the two programs above would leave all of `native_functions.rs` and
+`state_deltas.rs` unbuilt, and the library's commits of Hc could not be tried against the
+node's tests. So:
+
+1. `code-id.json` IS REMOVED IN THE COMMIT THAT MOVES ITS LAST COMPILE-TIME READER (the two
+   `include_str!` lines), and in no earlier one. Until then the file stands as it was,
+   written by no program any more and still on the check's list. No commit of Hc leaves a
+   test program of the node unbuilt.
+2. `doc/consensus/claims.md` CHANGES IN THE SAME COMMIT AS THE VECTOR FILES where it shows
+   their bytes or names them: its worked example (lines 79 to 98: "the first case of
+   `vectors/signed-transaction.json`", 142 bytes, the claim `0c000000 93a44bbb96c75121
+   0c000000`), where the file as made has 166 bytes and the claim `24000000`, 32 bytes,
+   `24000000`; and line 149, which names the removed file. No commit stands with a public
+   text that shows bytes the file beside it no longer holds.
+3. THE WORDS. A commit's message says "does not build" of a program that does not compile,
+   and "red" only of a test that ran and failed; and it names the commit a red begins at.
 
 HOW Hc WAS SIZED, AND COUNTED AGAIN. By search, 777 lines in 126 files name an id, and 441
 lines in 148 files read a claim's first member, enter a checker or name
