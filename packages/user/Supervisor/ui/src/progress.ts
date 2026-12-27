@@ -5,9 +5,7 @@
 // made, the vault being asked. A page shows it if it likes (common-lib
 // draws a strip by default).
 //
-// Only what a page waits for is reported, to that page. What is fetched
-// ahead in the background (warm.ts) loads its plugins in a set of its own,
-// which reports nothing: nobody is waiting for it.
+// Only what a page waits for is reported, to that page.
 //
 // It costs a message each; nothing is sent when no call is under way.
 import { type SupervisorProgress, buildSupervisorProgress } from "@psibase/common-lib/messaging";
