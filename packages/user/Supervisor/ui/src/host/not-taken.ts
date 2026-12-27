@@ -12,8 +12,11 @@
  * A REQUEST THAT CARRIED NO TOKEN (`carried` false: it left with no `Authorization`) can get no sign: there the
  * node's 401 says "sign in", and a 403 is the answerer's own word there too.
  *
- * What the caller does with a 2xx that carries the sign is the caller's: a query's answer was made for nobody and
- * is not handed on; a file is the same for everyone and is the file.
+ * WHAT A CALLER DOES WITH AN ANSWER THAT CARRIES THE SIGN IS ONE THING AT EVERY PLACE, a query's answer and a file's
+ * alike, whatever its status: under an account's token it was made for nobody and is not handed on (it is not the
+ * answer, it is not the file, and it is not "there is none"). Where nobody is signed in the asker is nobody, and the
+ * legacy frame takes a 2xx as theirs (../utils.ts); the host makes no such case, and reads every token's answers
+ * alike (deps.ts).
  */
 import { PASSED_OVER_HEADER, passedOver } from "./passed-over";
 

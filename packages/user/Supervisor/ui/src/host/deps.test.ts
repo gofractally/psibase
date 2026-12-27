@@ -1,6 +1,11 @@
 // @vitest-environment node
-// What the host is given (deps.ts): how an app's `/client/client-plugin.wasm` is
-// asked for, and what each answer of the node means.
+// What the host is given (deps.ts): how an app's `/client/client-plugin.wasm` and
+// its `/cli/cli.wasm` are asked for, and what each answer of the node means.
+//
+// AN ANSWER THAT CARRIES THE NODE'S SIGN IS NO ANSWER ABOUT THE FILE, WHATEVER ITS STATUS (host/not-taken.ts): it is
+// not the file (2xx) and it is not "the app has none" (404). A site's stored file never carries the sign; an answer
+// at a file's path that does came from a server that is told who asks, and it was told "nobody". The token is asked
+// for again and the asking fails, as a query's does (`send`).
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type Environment, makeDeps } from "./deps";
@@ -8,6 +13,8 @@ import { type Environment, makeDeps } from "./deps";
 /** The node's sign that the request's token was passed over (packages/local/XHttp/src/XHttp.cpp `passedOverValue`), in the answer's `WWW-Authenticate`. */
 const SIGN = 'Bearer error="invalid_token"';
 const NOT_SIGNED_IN = "not-signed-in: the network no longer takes this sign-in";
+/** What a file's answer holds, where it is read. */
+const FILE = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
 
 /** What an asking for the file failed with, in words, and how often the token was asked for again. */
 const failed = async (asking: Promise<unknown>, refused: ReturnType<typeof vi.fn>) => ({
@@ -26,7 +33,7 @@ const made = async (status: number, challenges: string | null = null, token: str
         "fetch",
         vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
             asked.push({ url, authorization: init?.headers?.Authorization });
-            return { ok: status >= 200 && status < 300, status, headers: new Headers(challenges === null ? {} : { "WWW-Authenticate": challenges }), text: async () => "" };
+            return { ok: status >= 200 && status < 300, status, headers: new Headers(challenges === null ? {} : { "WWW-Authenticate": challenges }), text: async () => "", arrayBuffer: async () => FILE.slice().buffer };
         }),
     );
     const deps = await makeDeps({
@@ -79,6 +86,20 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
     it.each([401, 403])("THE NODE'S SIGN ON A %i (the token is not taken) is a refusal, not `no plugin`: the load fails as not signed in (the next page that asks tries again) and the token is asked for again", async (status) => {
         const { deps, refused } = await made(status, SIGN);
         expect(await failed(deps.loadPlugin("shop"), refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+    });
+    it.each([
+        [200, "it is NOT THE FILE"],
+        [404, "it is NOT `the app has none`"],
+    ])("THE NODE'S SIGN ON A %i says nothing about the file, %s: the load fails as not signed in, and the token is asked for again, once", async (status) => {
+        const { deps, refused } = await made(status, SIGN);
+        expect(await failed(deps.loadPlugin("shop"), refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+    });
+    it("UNDER NO TOKEN (such a request can get no sign) a 200 is the file and a 404 is `the app has none`, and nobody is asked", async () => {
+        const there = await made(200, null, null);
+        expect(((await there.deps.loadPlugin("shop")) as unknown as { status: number }).status).toBe(200);
+        const none = await made(404, null, null);
+        expect(await none.deps.loadPlugin("shop")).toBeUndefined();
+        expect([there.asked[0].authorization, none.asked[0].authorization, there.refused.mock.calls.length, none.refused.mock.calls.length]).toEqual([undefined, undefined, 0, 0]);
     });
     it.each([401, 403])("A %i WITH NO SIGN, under a token, is the answerer's own word: the load fails and says the status, and the token is NOT asked for again", async (status) => {
         const { deps, refused } = await made(status);
@@ -171,6 +192,19 @@ describe("an app's client plugin is asked for AGAIN (`pluginAgain`, gofractally/
         const { deps, refused } = await node(status, { "WWW-Authenticate": SIGN });
         expect(await failed(deps.pluginAgain("shop", '"abc"', 12), refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
     });
+    it.each([
+        [200, "it is NOT ANOTHER FILE", '"abc"'],
+        [404, "it is NOT `none now` for an app whose plugin runs", '"abc"'],
+        [404, "it is NOT `none still` for an app the node said has none", undefined],
+    ])("THE NODE'S SIGN ON A %i says NOTHING about the file, %s: the asking fails as not signed in, and the token is asked for again, once", async (status, _what, tag) => {
+        const { deps, refused } = await node(status, { "WWW-Authenticate": SIGN, "Psibase-Block": "14" });
+        expect(await failed(deps.pluginAgain("shop", tag, 12), refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+    });
+    it("A 304 IS `the same`, whatever else the answer carries: the node puts its sign on no 304, and nobody is asked", async () => {
+        const { deps, refused } = await node(304, { "WWW-Authenticate": SIGN });
+        expect(await deps.pluginAgain("shop", '"abc"', 12)).toEqual({ file: "same", block: 0 });
+        expect(refused).not.toHaveBeenCalled();
+    });
     it.each([401, 403])("A %i WITH NO SIGN, under a token, says nothing about the file either: the asking fails with the status, and the token is NOT asked for again", async (status) => {
         const { deps, refused } = await node(status);
         expect(await failed(deps.pluginAgain("shop", '"abc"', 12), refused)).toEqual({ words: `refused: the node did not give shop's client plugin (${status})`, asked: 0 });
@@ -184,6 +218,49 @@ describe("an app's client plugin is asked for AGAIN (`pluginAgain`, gofractally/
             const { deps, refused } = await node(status);
             await expect(deps.pluginAgain("shop", '"abc"', 12)).rejects.toThrow(new RegExp(`^refused: the node did not give shop's client plugin \\(${status}\\)`));
             expect(refused).not.toHaveBeenCalled();
+        }
+    });
+});
+
+describe("an app's terminal view is asked for (`loadView`)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("with the user's token, at the app's own host; what is there is handed on, as its bytes", async () => {
+        const { deps, asked, refused } = await made(200);
+        expect(await deps.loadView!("shop")).toEqual(FILE);
+        expect(asked).toEqual([{ url: "https://shop.example/cli/cli.wasm", authorization: "Bearer a-token" }]);
+        expect(refused).not.toHaveBeenCalled();
+    });
+    it("ONLY `404` says the app has none", async () => {
+        const { deps, refused } = await made(404);
+        expect(await deps.loadView!("shop")).toBeUndefined();
+        expect(refused).not.toHaveBeenCalled();
+    });
+    it.each([
+        [200, "it is NOT THE FILE"],
+        [404, "it is NOT `the app has none`"],
+        [401, "the token is not taken"],
+        [403, "the token is not taken"],
+    ])("THE NODE'S SIGN ON A %i says nothing about the file, %s: the asking fails as not signed in, and the token is asked for again, once", async (status) => {
+        const { deps, refused } = await made(status, SIGN);
+        expect(await failed(deps.loadView!("shop"), refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+    });
+    it.each([401, 403])("A %i WITH NO SIGN, under a token, is the answerer's own word: the asking fails and says the status, and the token is NOT asked for again", async (status) => {
+        const { deps, refused } = await made(status);
+        expect(await failed(deps.loadView!("shop"), refused)).toEqual({ words: `refused: the node did not give shop's terminal view (${status})`, asked: 0 });
+    });
+    it("UNDER NO TOKEN the node's 401 says `sign in` (such a request can get no sign): the asking fails as not signed in, and the token is asked for", async () => {
+        const { deps, refused } = await made(401, null, null);
+        expect(await failed(deps.loadView!("shop"), refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+    });
+    it("UNDER NO TOKEN a 403 is the answerer's own word too: the asking fails and says the status, and nothing is asked", async () => {
+        const { deps, refused } = await made(403, null, null);
+        expect(await failed(deps.loadView!("shop"), refused)).toEqual({ words: "refused: the node did not give shop's terminal view (403)", asked: 0 });
+    });
+    it("any other answer fails the asking and says the status: what could not be asked is not `there is none`", async () => {
+        for (const status of [429, 500, 503]) {
+            const { deps, refused } = await made(status);
+            expect(await failed(deps.loadView!("shop"), refused)).toEqual({ words: `refused: the node did not give shop's terminal view (${status})`, asked: 0 });
         }
     });
 });

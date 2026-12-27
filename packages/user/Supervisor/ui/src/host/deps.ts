@@ -169,16 +169,23 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     });
     const post = pql.post;
     /**
-     * Why an app's client plugin file was not had, for every answer that is neither the file nor "not there".
-     * `under`: the headers the request left with. ONLY WHERE THE SIGN-IN IS NOT TAKEN (`notTaken`) is the token
-     * asked for again; a 401 or a 403 with no sign, to a request that carried a token, is the answerer's own word
-     * about the file, said with its status like any other.
+     * THE SIGN-IN IS NOT TAKEN (`notTaken`), AT A FILE OF AN APP'S SITE (its client plugin, its terminal view): the
+     * answer is NO ANSWER ABOUT THE FILE, WHATEVER ITS STATUS. It is not the file (a 2xx), and it is not "the app has
+     * none" (a 404). A site's stored file is the same for everyone and never carries the node's sign; an answer at a
+     * file's path that does came from a server that is told who asks, and it was told "nobody". So this is read
+     * FIRST, before the status, as at a query (`send`): the frames are asked for the token again, and the asking
+     * FAILS, so that the next page that asks tries again.
      */
-    const notGiven = (app: string, res: Response, under: Record<string, string>) => {
-        if (!notTaken(res, under)) return new Error(failure("refused", `the node did not give ${app}'s client plugin (${res.status})`));
+    const signInNotTaken = () => {
         env.refused?.();
         return new Error(SIGN_IN_REFUSED);
     };
+    /**
+     * Why a file of an app's site (`what`) was not had, for an answer that is neither the file nor "not there" and
+     * says nothing of the sign-in: a 401 or a 403 with no sign, to a request that carried a token, is the answerer's
+     * own word about the file, said with its status like any other.
+     */
+    const notGiven = (app: string, what: string, res: Response) => new Error(failure("refused", `the node did not give ${app}'s ${what} (${res.status})`));
     return {
         user,
         ...(env.told ? { told: env.told } : {}),
@@ -194,16 +201,18 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             // for an app's files too.
             const under = authorized();
             const res = await fetch(env.sibling(app, PLUGIN_PATH), { headers: under });
+            // A token the node no longer takes (the user signed out of an app a moment ago: the token
+            // was retired, and this host has not been told the new one yet; the node's sign is on the
+            // answer, `notTaken`) is a REFUSAL, as for a query, whatever the answer's status
+            // (`signInNotTaken`): this load FAILS, so that the next page that asks tries again.
+            if (notTaken(res, under)) throw signInNotTaken();
             if (res.ok) return res;
             // ONLY "not there" says the app has no client plugin (the host keeps that answer until
-            // it asks again: host.ts `fresh`). A token the node no longer takes (the user signed out
-            // of an app a moment ago: the token was retired, and this host has not been told the new
-            // one yet; the node's sign is on the answer, `notTaken`) is a REFUSAL, as for a query: the
-            // frames are asked for the token again, and this load FAILS, so that the next page that
-            // asks tries again. So does any other answer (the node is busy, or cannot say, or the
-            // answerer refuses in words of its own): what could not be asked is not "there is none".
+            // it asks again: host.ts `fresh`). Any other answer fails the load too (the node is busy,
+            // or cannot say, or the answerer refuses in words of its own): what could not be asked is
+            // not "there is none".
             if (res.status === 404) return undefined;
-            throw notGiven(app, res, under);
+            throw notGiven(app, "client plugin", res);
         },
         pluginAgain: async (app, tag, atLeast) => {
             // CONDITIONALLY: "not if it is still the file of this content id". A request that states
@@ -216,6 +225,8 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             // (The node stamps no 304: it stands for an answer that may be of long before.)
             const block = blockNumber(Number(res.headers.get("Psibase-Block") ?? 0));
             if (res.status === 304) return { file: "same", block };
+            // (The node puts its sign on no 304. An answer that carries it says nothing about the file: `signInNotTaken`.)
+            if (notTaken(res, under)) throw signInNotTaken();
             if (res.ok) {
                 // A node that answers a conditional request with the whole file: the content id says whether it is the same.
                 if (tag === undefined || res.headers.get("ETag") !== tag) return { file: res, block };
@@ -223,15 +234,18 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
                 return { file: "same", block };
             }
             if (res.status === 404) return { file: "none", block };
-            throw notGiven(app, res, under);
+            throw notGiven(app, "client plugin", res);
         },
         loadView: async (app) => {
             // The app's terminal view, for the network's terminal page: the app's own site's file, asked
-            // for as the user, as its client plugin is above. "Not there" is the only "it has none".
-            const res = await fetch(env.sibling(app, "/cli/cli.wasm"), { headers: authorized() });
+            // for as the user and read as its client plugin is above: the sign-in's refusal first
+            // (`signInNotTaken`), and "not there" is the only "it has none".
+            const under = authorized();
+            const res = await fetch(env.sibling(app, "/cli/cli.wasm"), { headers: under });
+            if (notTaken(res, under)) throw signInNotTaken();
             if (res.ok) return new Uint8Array(await res.arrayBuffer());
             if (res.status === 404) return undefined;
-            throw new Error(failure("refused", `the node did not give ${app}'s terminal view (${res.status})`));
+            throw notGiven(app, "terminal view", res);
         },
         // WHOSE PART OF THE ACCOUNT NAMES an answer is read with (pql.ts, `namesOf`): `read` is a plugin's
         // read of its own service, and uses that app's; `query` and `stamped` are the host's own questions

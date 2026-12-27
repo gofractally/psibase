@@ -13,7 +13,12 @@
 // A 401 or a 403 with no sign, to a request that carried a token, is THE ANSWERER'S OWN WORD about the file. Read by
 // its status, an app's service that answers 401 at its plugin's file would have every page that reaches that plugin
 // taken to the sign-in page, under a token the node took.
-// A 2xx IS THE FILE, whatever else the answer carries.
+//
+// WHICH ANSWER IS THE FILE: a 2xx, but for one case. UNDER AN ACCOUNT'S TOKEN an answer that carries the sign is no
+// answer about the file, whatever its status: a site's stored file never carries the sign, so an answer at a file's
+// path that does came from a server that is told who asks, and it was told "nobody". It is not handed on and not
+// kept, and the page above is asked. WHERE NOBODY IS SIGNED IN (the guest's token, or none) the asker is nobody, and
+// a 2xx is the file whatever else it carries.
 //
 // THE LIMIT, held here under its own name: a node's own second gate (x-proxy's, for a host an operator routes
 // through it on a node that requires identity) refuses a visitor who has no account with a 401 that carries no sign,
@@ -28,6 +33,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const SIGN = 'Bearer error="invalid_token"';
 /** A plugin's file at its service's own host on this network. */
 const FILE = "https://chess.psibase.localhost/plugin.wasm";
+/** The component parser's file, at the supervisor's own host (utils.ts `parser`). */
+const PARSER = "https://supervisor.psibase.localhost/common/component_parser.wasm";
 const BYTES = new Uint8Array([0, 97, 115, 109, 13, 0, 1, 0]);
 /** What the frame posts to the page above it, once, where it asks. */
 const ASKED = [[{ type: "PSIBASE_SIGN_IN_REQUIRED" }, "*"]];
@@ -43,6 +50,11 @@ const played = vi.hoisted(() => ({
 vi.mock("./plugin/file-cache", async (actual) => ({
     ...(await actual<typeof import("./plugin/file-cache")>()),
     keepFile: async (...args: unknown[]) => void played.kept.push(args),
+}));
+// (What the component parser's bytes are made into is not this test's: whatever bytes are had load.)
+vi.mock("./component-loading", async (actual) => ({
+    ...(await actual<typeof import("./component-loading")>()),
+    loadBasic: async () => ({ exports: "the parser" }),
 }));
 
 /** The browser's request, played. (What the frame's modules ask as they load, the chain's id and the network's name, is answered so that they load.) */
@@ -158,12 +170,42 @@ describe("a plugin's file that was not given (utils.ts `wasmFromUrl`)", () => {
         expect(posted.mock.calls).toEqual(ASKED);
     });
 
-    it("A 2xx IS THE FILE, WHATEVER THE SIGN: its bytes are handed on, nobody is asked, and it is kept under its version only where the caller says so", async () => {
+    it("UNDER AN ACCOUNT'S TOKEN A 2xx THAT CARRIES THE NODE'S SIGN IS NOT THE FILE (it was made for nobody): the file is not had, nothing is kept though the caller said to keep it, and the page above is asked", async () => {
         frame.setQueryToken("account-token");
-        expect(await fetched(200, SIGN, false, '"v1"')).toEqual({ bytes: [...BYTES] });
+        expect(await fetched(200, SIGN, true, '"v1"')).toEqual(NOT_HAD);
+        expect(played.left).toEqual([{ url: FILE, authorization: "Bearer account-token" }]);
+        expect(played.kept).toEqual([]);
+        expect(posted.mock.calls).toEqual(ASKED);
+    });
+
+    it("UNDER AN ACCOUNT'S TOKEN A 2xx WITH NO SIGN IS THE FILE: its bytes are handed on, nobody is asked, and it is kept under its version only where the caller says so", async () => {
+        frame.setQueryToken("account-token");
+        expect(await fetched(200, null, false, '"v1"')).toEqual({ bytes: [...BYTES] });
         expect(played.kept).toEqual([]);
         await fetched(200, null, true, '"v2"');
         expect(played.kept).toEqual([[FILE, '"v2"', BYTES]]);
         expect(posted.mock.calls).toEqual([]);
+    });
+
+    it.each([
+        { under: "the guest's token", authorization: "Bearer guest-token" },
+        { under: "no token", authorization: null },
+    ])("WHERE NOBODY IS SIGNED IN (under $under) A 2xx IS THE FILE, WHATEVER THE SIGN: its bytes are handed on, and nobody is asked", async ({ under, authorization }) => {
+        if (under === "the guest's token") guest();
+        expect(await fetched(200, SIGN)).toEqual({ bytes: [...BYTES] });
+        expect(played.left).toEqual([{ url: FILE, authorization }]);
+        expect(posted.mock.calls).toEqual([]);
+    });
+
+    it("THE COMPONENT PARSER'S FILE COMES BY THE SAME ROAD (`parser`), so the same holds of it: under an account's token a 2xx with the sign is not it, and the page above is asked", async () => {
+        frame.setQueryToken("account-token");
+        played.node = { status: 200, challenges: SIGN, etag: null };
+        const came = await frame.parser().then(
+            () => "the parser was had",
+            (failure: { name?: string; url?: string }) => ({ failed: failure.name, url: failure.url }),
+        );
+        expect(came).toEqual({ failed: "DownloadFailed", url: PARSER });
+        expect(played.left).toEqual([{ url: PARSER, authorization: "Bearer account-token" }]);
+        expect(posted.mock.calls).toEqual(ASKED);
     });
 });
