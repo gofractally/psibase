@@ -244,6 +244,16 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
 | `rust-node-ui-events`, `rust-node-ui-events-<case>` | `rust_node_ci.py node-test`: `programs/psinode/tests/test_ui_events.py` with `psinode-rs` as the node. The first entry is the cases the node passes, with `test_block_without_room` (a transaction the block has no room for the events of is deferred, gofractally/psibase#2423). The two others are one case each that the node is known to fail (`test_first_subscriber_reads_again_once`, `test_slowest_is_shed`): `WILL_FAIL`, with what each needs beside the entry in `rust/CMakeLists.txt`. |
 
+**Without `-DPSIBASE_BUILD_CPP_NODE=ON`** (the default: the build holds no
+program written in C++) these entries are not registered:
+`rust-node-build-cpp-tester`; `rust-node-build-admission-reference` and
+`rust-node-admission-live`; `rust-node-build-vm-reference` and
+`rust-node-vm-live`; `rust-node-psitest-compare` (its `-selftest` stays);
+and the eleven `rust-node-live-<phase>` of `sync_live.py`, every one of
+which starts the node program written in C++. Every other entry stays and
+needs no C++ program. `rust-node-crates` then runs with
+`PSINODE_NO_CPP_PROGRAMS=1` (the table above).
+
 Cargo runs with `--locked`, release profile, and one target directory below
 the build directory (`<build>/rust/rust-node-target`), so the source tree
 stays as it was.

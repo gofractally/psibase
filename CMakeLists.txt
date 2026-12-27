@@ -91,6 +91,25 @@ if(NOT PSIBASE_TESTER MATCHES "^(rust|cpp)$")
     message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitest-rs) or cpp (psitest)")
 endif()
 
+# The programs written in C++ that run natively: the node (programs/psinode,
+# with psibase-precompile and psibase-delta-merge), its tester
+# (programs/psitest), the two snapshot tools the tester runs
+# (programs/snapshot, built as wasm) and the native libraries only they link
+# (libraries/net, libraries/psibase_http, the native build of
+# libraries/psibase), with their tests.
+#
+# OFF, the default: none of them is configured, built, tested, installed or
+# packaged. The node program is the Rust one (rust/node) and the tester is
+# psitest-rs. Services written in C++, the C++ service library and its wasm
+# tests are built by the wasm compilers either way. The option is passed to
+# the wasm project as PSIBASE_TESTER is.
+option(PSIBASE_BUILD_CPP_NODE
+    "Build the node program written in C++, its tester, its snapshot tools and their tests. On this branch these programs are not maintained and may not compile with it ON."
+    OFF)
+if(PSIBASE_TESTER STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
+    message(FATAL_ERROR "PSIBASE_TESTER=cpp asks for the tester written in C++, which is built only with -DPSIBASE_BUILD_CPP_NODE=ON.")
+endif()
+
 # The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
 # built by one cargo command into one target directory. The ctest entry
 # rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
@@ -569,6 +588,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
             -DPSIBASE_TESTER=${PSIBASE_TESTER}
             -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
+            -DPSIBASE_BUILD_CPP_NODE=${PSIBASE_BUILD_CPP_NODE}
             -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
@@ -647,10 +667,16 @@ function(add_manpage name)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/doc/${name}.1 TYPE MAN COMPONENT Client)
 endfunction()
 
-add_manpage(psinode)
+# (psinode and the two snapshot tools are built only with
+# PSIBASE_BUILD_CPP_NODE, and their pages with them.)
+if(PSIBASE_BUILD_CPP_NODE)
+    add_manpage(psinode)
+endif()
 add_manpage(psibase)
-add_manpage(psibase-create-snapshot)
-add_manpage(psibase-load-snapshot)
+if(PSIBASE_BUILD_CPP_NODE)
+    add_manpage(psibase-create-snapshot)
+    add_manpage(psibase-load-snapshot)
+endif()
 
 include(web-apps.cmake)
 
@@ -2581,7 +2607,9 @@ psibase_package(
 # and a node compiles it when it is first installed. Compile every packaged
 # service into the native artifact cache here instead, so that the nodes and
 # tests this build runs load artifacts rather than compile during a boot.
-if(PSIBASE_VM_BACKEND STREQUAL "LLVM_AOT")
+# (psibase-precompile is a program of the node written in C++, and the
+# backend is chosen where that node is configured.)
+if(PSIBASE_BUILD_CPP_NODE AND PSIBASE_VM_BACKEND STREQUAL "LLVM_AOT")
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/native-aot-cache.stamp
         DEPENDS ${SERVICE_DIR}/index.json psibase-precompile
@@ -2855,7 +2883,10 @@ endif()
 
 include(CPackComponent)
 cpack_add_component_group(Server DESCRIPTION "The psinode server")
-cpack_add_component(ServerBin GROUP Server HIDDEN)
+# (ServerBin holds the node program written in C++ and nothing else.)
+if(PSIBASE_BUILD_CPP_NODE)
+    cpack_add_component(ServerBin GROUP Server HIDDEN)
+endif()
 cpack_add_component(ServerData GROUP Server HIDDEN)
 cpack_add_component(Client DESCRIPTION "The psibase client")
 cpack_add_component_group(SDK DESCRIPTION "SDK for developing psibase services")

@@ -1,51 +1,59 @@
-if(ENABLE_SSL)
-    if (BUILD_STATIC)
-        set(OPENSSL_USE_STATIC_LIBS TRUE)
+# The node program written in C++, its two tools, the tests that start it
+# and what is installed for it are configured only with
+# PSIBASE_BUILD_CPP_NODE (the top CMakeLists.txt). Without it this directory
+# registers the tests of the Python helpers that start no node, and nothing
+# else; the Rust node's entries (rust/CMakeLists.txt) run the node tests of
+# tests/ on psinode-rs.
+if(PSIBASE_BUILD_CPP_NODE)
+    if(ENABLE_SSL)
+        if (BUILD_STATIC)
+            set(OPENSSL_USE_STATIC_LIBS TRUE)
+        endif()
+        find_package(OpenSSL REQUIRED SSL)
     endif()
-    find_package(OpenSSL REQUIRED SSL)
-endif()
 
-add_executable(psinode main.cpp init.cpp)
+    add_executable(psinode main.cpp init.cpp)
 
-target_link_libraries(psinode
-    services_system
-    psibase_http
-    psibase_net
-)
-target_link_directories( psinode PUBLIC ${ICU_LIBRARY_DIR} )
+    target_link_libraries(psinode
+        services_system
+        psibase_http
+        psibase_net
+    )
+    target_link_directories( psinode PUBLIC ${ICU_LIBRARY_DIR} )
 
-if(ENABLE_SSL)
-    target_compile_definitions(psinode PUBLIC PSIBASE_ENABLE_SSL)
-    target_link_libraries(psinode OpenSSL::SSL)
-endif()
+    if(ENABLE_SSL)
+        target_compile_definitions(psinode PUBLIC PSIBASE_ENABLE_SSL)
+        target_link_libraries(psinode OpenSSL::SSL)
+    endif()
 
-if(BUILD_STATIC AND UNIX AND NOT APPLE)
-    target_link_libraries(psinode -static-libgcc -static-libstdc++)
-endif()
+    if(BUILD_STATIC AND UNIX AND NOT APPLE)
+        target_link_libraries(psinode -static-libgcc -static-libstdc++)
+    endif()
 
-target_include_directories(psinode PUBLIC
-    ../../libraries/psibase/service/include
-    ../../packages/psibase_tests)
-set_target_properties(psinode PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    target_include_directories(psinode PUBLIC
+        ../../libraries/psibase/service/include
+        ../../packages/psibase_tests)
+    set_target_properties(psinode PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
-# Fills the native artifact cache from package files; see precompile.cpp.
-add_executable(psibase-precompile precompile.cpp)
-target_link_libraries(psibase-precompile psibase)
-target_link_directories(psibase-precompile PUBLIC ${ICU_LIBRARY_DIR})
-set_target_properties(psibase-precompile PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    # Fills the native artifact cache from package files; see precompile.cpp.
+    add_executable(psibase-precompile precompile.cpp)
+    target_link_libraries(psibase-precompile psibase)
+    target_link_directories(psibase-precompile PUBLIC ${ICU_LIBRARY_DIR})
+    set_target_properties(psibase-precompile PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
-# The merges and delta sets of a chain's state deltas, from a directory of
-# block-delta files; see delta_merge.cpp.
-add_executable(psibase-delta-merge delta_merge.cpp)
-target_link_libraries(psibase-delta-merge psibase)
-target_link_directories(psibase-delta-merge PUBLIC ${ICU_LIBRARY_DIR})
-set_target_properties(psibase-delta-merge PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    # The merges and delta sets of a chain's state deltas, from a directory of
+    # block-delta files; see delta_merge.cpp.
+    add_executable(psibase-delta-merge delta_merge.cpp)
+    target_link_libraries(psibase-delta-merge psibase)
+    target_link_directories(psibase-delta-merge PUBLIC ${ICU_LIBRARY_DIR})
+    set_target_properties(psibase-delta-merge PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
-# The process statistics of /native/admin/perf on macOS (MachPerf.hpp),
-# checked against a process that knows what it holds.
-if(APPLE)
-    add_executable(psinode-mach-perf tests/mach_perf_main.cpp)
-    add_test(NAME psinode_mach_perf COMMAND psinode-mach-perf)
+    # The process statistics of /native/admin/perf on macOS (MachPerf.hpp),
+    # checked against a process that knows what it holds.
+    if(APPLE)
+        add_executable(psinode-mach-perf tests/mach_perf_main.cpp)
+        add_test(NAME psinode_mach_perf COMMAND psinode-mach-perf)
+    endif()
 endif()
 
 find_package(Python COMPONENTS Interpreter)
@@ -62,20 +70,22 @@ if(Python_Interpreter_FOUND)
             "  ${Python_EXECUTABLE} -m pip install -r ${CMAKE_CURRENT_SOURCE_DIR}/tests/requirements.txt\n"
             "or configure with -DPython_EXECUTABLE=<a python that has them>.")
     endif()
-    if(NOT LIBSOFTHSM2)
+    if(PSIBASE_BUILD_CPP_NODE)
+        if(NOT LIBSOFTHSM2)
+            find_library(LIBSOFTHSM2 libsofthsm2.so PATH_SUFFIXES softhsm)
+        endif()
+        find_program(SOFTHSM2_UTIL softhsm2-util)
+        if(NOT LIBSOFTHSM2 OR NOT SOFTHSM2_UTIL)
+            message(WARNING
+                "SoftHSM 2 was not found (softhsm2-util and libsofthsm2.so): the psinode tests that "
+                "sign with a hardware key (test_crash, test_psibase) will fail.")
+        endif()
         find_library(LIBSOFTHSM2 libsofthsm2.so PATH_SUFFIXES softhsm)
-    endif()
-    find_program(SOFTHSM2_UTIL softhsm2-util)
-    if(NOT LIBSOFTHSM2 OR NOT SOFTHSM2_UTIL)
-        message(WARNING
-            "SoftHSM 2 was not found (softhsm2-util and libsofthsm2.so): the psinode tests that "
-            "sign with a hardware key (test_crash, test_psibase) will fail.")
-    endif()
-    find_library(LIBSOFTHSM2 libsofthsm2.so PATH_SUFFIXES softhsm)
-    if(LIBSOFTHSM2)
-        set(LIBSOFTHSM2_ARG --libsofthsm2=${LIBSOFTHSM2})
-    else()
-        set(LIBSOFTHSM2_ARG)
+        if(LIBSOFTHSM2)
+            set(LIBSOFTHSM2_ARG --libsofthsm2=${LIBSOFTHSM2})
+        else()
+            set(LIBSOFTHSM2_ARG)
+        endif()
     endif()
     # The tests pack and read with PSIO's Python package, from the pinned checkout.
     set(PSINODE_TEST_PYTHONPATH ${PSIBASE_PSIO_SOURCE_DIR}/python/src)
@@ -123,63 +133,67 @@ if(Python_Interpreter_FOUND)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     set_tests_properties(py_test_signer_claims PROPERTIES
         ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH})
-    add_psinode_test(test_connect)
-    add_psinode_test(test_routing)
-    set_tests_properties(psinode_test_routing PROPERTIES PROCESSORS 7)
-    add_psinode_test(test_crash ${LIBSOFTHSM2_ARG})
-    set_tests_properties(psinode_test_crash PROPERTIES PROCESSORS 4)
-    add_psinode_test(test_consensus_record)
-    set_tests_properties(psinode_test_consensus_record PROPERTIES PROCESSORS 4)
-    add_psinode_test(test_psibase ${LIBSOFTHSM2_ARG})
-    add_psinode_test(test_subjective)
-    set_tests_properties(psinode_test_subjective PROPERTIES PROCESSORS 4)
-    add_psinode_test(test_txqueue)
-    add_psinode_test(test_query)
-    add_psinode_test(test_file_store)
-    add_psinode_test(test_block_stamp)
-    add_psinode_test(test_wait_ended)
-    add_psinode_test(test_block_reply)
-    add_psinode_test(test_sites)
-    add_psinode_test(test_signup)
-    add_psinode_test(test_proxy)
-    add_psinode_test(test_shutdown)
-    add_psinode_test(test_disconnect)
-    add_psinode_test(test_at_least_block)
-    add_psinode_test(test_snapshot)
-    set_tests_properties(psinode_test_snapshot PROPERTIES PROCESSORS 4)
-    add_psinode_test(test_block_signing)
-    set_tests_properties(psinode_test_block_signing PROPERTIES PROCESSORS 4)
-    add_psinode_test(test_config)
-    add_psinode_test(test_admin_login)
-    add_psinode_test(test_fetch)
-    add_psinode_test(test_websocket)
-    add_psinode_test(test_ui_events)
-    add_psinode_test(test_call_limits)
-    set_tests_properties(psinode_test_call_limits PROPERTIES PROCESSORS 2)
-    add_psinode_test(test_tokens_live)
-    add_psinode_test(test_timer)
-    # The host function `vault` as a node-local service calls it
-    add_psinode_test(test_vault_ask)
-    add_psinode_test(test_usage)
-    # Database health (gofractally/psibase#2396): the recorder, a range and
-    # the stream of a running node. It waits for real seconds.
-    add_psinode_test(test_health)
-    set_tests_properties(psinode_test_health PROPERTIES TIMEOUT 300)
-    set_tests_properties(psinode_test_usage PROPERTIES PROCESSORS 4)
-    # The log at the default filter (gofractally/psibase#2401): blocks,
-    # transactions and requests are counted, not told; one line an interval
-    # says what the node did.
-    add_psinode_test(test_quiet_log)
-    # A producer that is told to stop finishes its open block and sends it
-    # before it closes its connections.
-    add_psinode_test(test_clean_stop)
-    # One execution's share of sequence numbers (gofractally/psibase#2655),
-    # with a real transaction on a running node.
-    add_psinode_test(test_sequence_share)
+    if(PSIBASE_BUILD_CPP_NODE)
+        add_psinode_test(test_connect)
+        add_psinode_test(test_routing)
+        set_tests_properties(psinode_test_routing PROPERTIES PROCESSORS 7)
+        add_psinode_test(test_crash ${LIBSOFTHSM2_ARG})
+        set_tests_properties(psinode_test_crash PROPERTIES PROCESSORS 4)
+        add_psinode_test(test_consensus_record)
+        set_tests_properties(psinode_test_consensus_record PROPERTIES PROCESSORS 4)
+        add_psinode_test(test_psibase ${LIBSOFTHSM2_ARG})
+        add_psinode_test(test_subjective)
+        set_tests_properties(psinode_test_subjective PROPERTIES PROCESSORS 4)
+        add_psinode_test(test_txqueue)
+        add_psinode_test(test_query)
+        add_psinode_test(test_file_store)
+        add_psinode_test(test_block_stamp)
+        add_psinode_test(test_wait_ended)
+        add_psinode_test(test_block_reply)
+        add_psinode_test(test_sites)
+        add_psinode_test(test_signup)
+        add_psinode_test(test_proxy)
+        add_psinode_test(test_shutdown)
+        add_psinode_test(test_disconnect)
+        add_psinode_test(test_at_least_block)
+        add_psinode_test(test_snapshot)
+        set_tests_properties(psinode_test_snapshot PROPERTIES PROCESSORS 4)
+        add_psinode_test(test_block_signing)
+        set_tests_properties(psinode_test_block_signing PROPERTIES PROCESSORS 4)
+        add_psinode_test(test_config)
+        add_psinode_test(test_admin_login)
+        add_psinode_test(test_fetch)
+        add_psinode_test(test_websocket)
+        add_psinode_test(test_ui_events)
+        add_psinode_test(test_call_limits)
+        set_tests_properties(psinode_test_call_limits PROPERTIES PROCESSORS 2)
+        add_psinode_test(test_tokens_live)
+        add_psinode_test(test_timer)
+        # The host function `vault` as a node-local service calls it
+        add_psinode_test(test_vault_ask)
+        add_psinode_test(test_usage)
+        # Database health (gofractally/psibase#2396): the recorder, a range and
+        # the stream of a running node. It waits for real seconds.
+        add_psinode_test(test_health)
+        set_tests_properties(psinode_test_health PROPERTIES TIMEOUT 300)
+        set_tests_properties(psinode_test_usage PROPERTIES PROCESSORS 4)
+        # The log at the default filter (gofractally/psibase#2401): blocks,
+        # transactions and requests are counted, not told; one line an interval
+        # says what the node did.
+        add_psinode_test(test_quiet_log)
+        # A producer that is told to stop finishes its open block and sends it
+        # before it closes its connections.
+        add_psinode_test(test_clean_stop)
+        # One execution's share of sequence numbers (gofractally/psibase#2655),
+        # with a real transaction on a running node.
+        add_psinode_test(test_sequence_share)
+    endif()
 endif()
 
-configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)
+if(PSIBASE_BUILD_CPP_NODE)
+    configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)
 
-include(GNUInstallDirs)
-install(FILES config.in DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase COMPONENT ServerData)
-install(TARGETS psinode RUNTIME COMPONENT ServerBin)
+    include(GNUInstallDirs)
+    install(FILES config.in DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase COMPONENT ServerData)
+    install(TARGETS psinode RUNTIME COMPONENT ServerBin)
+endif()

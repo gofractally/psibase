@@ -805,6 +805,16 @@ set(rust_node_env
     PSINODE_ADMISSION_MODULES=${rust_node_fixtures}/modules
     PSINODE_RS_TEST_ARTIFACTS=${rust_node_fixtures}/rust-artifacts
 )
+# Without PSIBASE_BUILD_CPP_NODE (the top CMakeLists.txt) the build holds no
+# program written in C++. The entries below that start one, or that build
+# against the native C++ side, are then not registered; every entry that
+# tests the Rust node by itself stays. The crate tests are told, so that the
+# parts of two of them that run the C++ tester are not run, each with a
+# line that says so (psinode-native/tests/cpp_database.rs,
+# psinode/tests/create_snapshot.rs).
+if(NOT PSIBASE_BUILD_CPP_NODE)
+    list(APPEND rust_node_env PSINODE_NO_CPP_PROGRAMS=1)
+endif()
 
 # SoftHSM is optional (not every machine has it): with it the PKCS #11
 # prover is tested against a token, without it that one test is not built.
@@ -839,11 +849,17 @@ add_test(
 # days older than the tree: its host functions are then not the tree's, and
 # what it runs is refused ("native WASM imports env.kvPut with a signature
 # that is not the host function's"). Built here, it is the tree's.
-add_test(
-    NAME rust-node-build-cpp-tester
-    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target psitest
-)
-set_tests_properties(rust-node-build-node rust-node-build-difftest-tools rust-node-build-cpp-tester PROPERTIES
+# Only with PSIBASE_BUILD_CPP_NODE: without it there is no such target, and
+# the fixture is the two entries above.
+set(rust_node_tool_entries rust-node-build-node rust-node-build-difftest-tools)
+if(PSIBASE_BUILD_CPP_NODE)
+    add_test(
+        NAME rust-node-build-cpp-tester
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target psitest
+    )
+    list(APPEND rust_node_tool_entries rust-node-build-cpp-tester)
+endif()
+set_tests_properties(${rust_node_tool_entries} PROPERTIES
     FIXTURES_SETUP rust-node-tools
     RESOURCE_LOCK rust-node-target
     LABELS rust-node
@@ -916,30 +932,40 @@ set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-c
 # pinned dependencies from external/ of this checkout, where the configure
 # step put them, and simdjson, the shim library and the boost and openssl
 # include directories from this build directory. They need clang.
-set(rust_node_reference_cxx)
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    set(rust_node_reference_cxx CXX=${CMAKE_CXX_COMPILER})
+#
+# Only with PSIBASE_BUILD_CPP_NODE. Both are made from what the native C++
+# side's configure and build leave: the checkouts of the wasm engine and of
+# the store in external/, the openssl include directory in the cache, and
+# (the engine) the shim library the native build links. Without the option
+# those are not there, so neither tool is built and the two entries that
+# run them (rust-node-admission-live, rust-node-vm-live) are not
+# registered.
+if(PSIBASE_BUILD_CPP_NODE)
+    set(rust_node_reference_cxx)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(rust_node_reference_cxx CXX=${CMAKE_CXX_COMPILER})
+    endif()
+    add_test(
+        NAME rust-node-build-admission-reference
+        COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/admission-reference ${rust_node_reference_cxx}
+                bash ${rust_node_dir}/psizam/cpp-reference/admission/build.sh
+    )
+    set_tests_properties(rust-node-build-admission-reference PROPERTIES
+        FIXTURES_SETUP rust-node-admission-reference
+        LABELS rust-node
+        TIMEOUT 1800
+    )
+    add_test(
+        NAME rust-node-build-vm-reference
+        COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/vm-reference ${rust_node_reference_cxx}
+                bash ${rust_node_dir}/psizam/cpp-reference/engine/build.sh
+    )
+    set_tests_properties(rust-node-build-vm-reference PROPERTIES
+        FIXTURES_SETUP rust-node-vm-reference
+        LABELS rust-node
+        TIMEOUT 1800
+    )
 endif()
-add_test(
-    NAME rust-node-build-admission-reference
-    COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/admission-reference ${rust_node_reference_cxx}
-            bash ${rust_node_dir}/psizam/cpp-reference/admission/build.sh
-)
-set_tests_properties(rust-node-build-admission-reference PROPERTIES
-    FIXTURES_SETUP rust-node-admission-reference
-    LABELS rust-node
-    TIMEOUT 1800
-)
-add_test(
-    NAME rust-node-build-vm-reference
-    COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/vm-reference ${rust_node_reference_cxx}
-            bash ${rust_node_dir}/psizam/cpp-reference/engine/build.sh
-)
-set_tests_properties(rust-node-build-vm-reference PROPERTIES
-    FIXTURES_SETUP rust-node-vm-reference
-    LABELS rust-node
-    TIMEOUT 1800
-)
 
 # ---- the cleanup -----------------------------------------------------------
 
@@ -1024,51 +1050,55 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
     TIMEOUT 3600
 )
 
-# The ignored tests named live_* of psizam's admission: the C++ admission run
-# on every input, line against line.
-add_test(
-    NAME rust-node-admission-live
-    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_ADMISSION_REFERENCE=${rust_node_fixtures}/admission-reference/admission-reference
-            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
-            -p psizam --test admission_differential -- --ignored live_
-)
-set_tests_properties(rust-node-admission-live PROPERTIES
-    FIXTURES_REQUIRED "rust-node-capture;rust-node-admission-reference"
-    RESOURCE_LOCK rust-node-target
-    LABELS rust-node
-    TIMEOUT 7200
-)
-# The ignored test live_reference of psizam's engine (the feature has to be
-# named: -p psizam alone is admission only): the C++ engine stack run on
-# every case of the corpus and on every service module of the build.
-add_test(
-    NAME rust-node-vm-live
-    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_VM_REFERENCE=${rust_node_fixtures}/vm-reference/vm-reference
-            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
-            -p psizam --features engine --test engine_differential -- --ignored live_reference
-)
-set_tests_properties(rust-node-vm-live PROPERTIES
-    FIXTURES_REQUIRED "rust-node-vm-reference"
-    RESOURCE_LOCK rust-node-target
-    LABELS rust-node
-    TIMEOUT 7200
-)
+# The three entries below compare the Rust side with a program written in
+# C++: registered only with PSIBASE_BUILD_CPP_NODE.
+if(PSIBASE_BUILD_CPP_NODE)
+    # The ignored tests named live_* of psizam's admission: the C++ admission run
+    # on every input, line against line.
+    add_test(
+        NAME rust-node-admission-live
+        COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_ADMISSION_REFERENCE=${rust_node_fixtures}/admission-reference/admission-reference
+                cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+                -p psizam --test admission_differential -- --ignored live_
+    )
+    set_tests_properties(rust-node-admission-live PROPERTIES
+        FIXTURES_REQUIRED "rust-node-capture;rust-node-admission-reference"
+        RESOURCE_LOCK rust-node-target
+        LABELS rust-node
+        TIMEOUT 7200
+    )
+    # The ignored test live_reference of psizam's engine (the feature has to be
+    # named: -p psizam alone is admission only): the C++ engine stack run on
+    # every case of the corpus and on every service module of the build.
+    add_test(
+        NAME rust-node-vm-live
+        COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_VM_REFERENCE=${rust_node_fixtures}/vm-reference/vm-reference
+                cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+                -p psizam --features engine --test engine_differential -- --ignored live_reference
+    )
+    set_tests_properties(rust-node-vm-live PROPERTIES
+        FIXTURES_REQUIRED "rust-node-vm-reference"
+        RESOURCE_LOCK rust-node-target
+        LABELS rust-node
+        TIMEOUT 7200
+    )
 
-# psitest-rs against the C++ psitest: every *-test.wasm of the build under
-# both, case by case (rust/node/psitest/NOTES.md). The reports stay in
-# ${CMAKE_BINARY_DIR}/rust-node-psitest-compare.
-add_test(
-    NAME rust-node-psitest-compare
-    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare.py --build ${CMAKE_BINARY_DIR}
-            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
-)
-set_tests_properties(rust-node-psitest-compare PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
-    LABELS rust-node
-    TIMEOUT 14400
-)
-if(NPROC)
-    set_tests_properties(rust-node-psitest-compare PROPERTIES PROCESSORS ${NPROC})
+    # psitest-rs against the C++ psitest: every *-test.wasm of the build under
+    # both, case by case (rust/node/psitest/NOTES.md). The reports stay in
+    # ${CMAKE_BINARY_DIR}/rust-node-psitest-compare.
+    add_test(
+        NAME rust-node-psitest-compare
+        COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare.py --build ${CMAKE_BINARY_DIR}
+                --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
+    )
+    set_tests_properties(rust-node-psitest-compare PROPERTIES
+        FIXTURES_REQUIRED "rust-node-tools"
+        LABELS rust-node
+        TIMEOUT 14400
+    )
+    if(NPROC)
+        set_tests_properties(rust-node-psitest-compare PROPERTIES PROCESSORS ${NPROC})
+    endif()
 endif()
 
 # compare.py's own rule for a case whose report holds the size of a stored
@@ -1128,19 +1158,23 @@ set_tests_properties(rust-node-handle-mode PROPERTIES
 # kept when it fails.
 # (snapshot-make and storage-full: the snapshot program, block-log truncation
 # and the storage-full stop: psinode/SNAPSHOT-AND-BLOCKLOG.md.)
-foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count ui-events snapshot-make storage-full)
-    add_test(
-        NAME rust-node-live-${phase}
-        COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
-                --phase ${phase} --out ${CMAKE_BINARY_DIR}/rust-node-live/${phase} --time-limit 1450
-    )
-    set_tests_properties(rust-node-live-${phase} PROPERTIES
-        FIXTURES_REQUIRED "rust-node-tools;rust-node-state-dump"
-        RUN_SERIAL TRUE
-        LABELS rust-node
-        TIMEOUT 1800
-    )
-endforeach()
+# Every phase starts the node program written in C++: registered only with
+# PSIBASE_BUILD_CPP_NODE.
+if(PSIBASE_BUILD_CPP_NODE)
+    foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count ui-events snapshot-make storage-full)
+        add_test(
+            NAME rust-node-live-${phase}
+            COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+                    --phase ${phase} --out ${CMAKE_BINARY_DIR}/rust-node-live/${phase} --time-limit 1450
+        )
+        set_tests_properties(rust-node-live-${phase} PROPERTIES
+            FIXTURES_REQUIRED "rust-node-tools;rust-node-state-dump"
+            RUN_SERIAL TRUE
+            LABELS rust-node
+            TIMEOUT 1800
+        )
+    endforeach()
+endif()
 
 # The C++ node's Python tests of UI events (programs/psinode/tests/
 # test_ui_events.py) with psinode-rs as the node: the cases it passes, and
