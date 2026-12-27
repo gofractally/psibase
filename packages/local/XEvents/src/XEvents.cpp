@@ -225,6 +225,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // ... and whether it changed who the socket is
    const auto wasUser  = row->user;
    const bool wasGuest = row->guest;
+   // ... and whether it brought a token the socket was not held to
+   bool newToken = false;
 
    if (request.token && request.token->empty())
    {
@@ -238,6 +240,11 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    }
    else if (request.token)
    {
+      // The head is read BEFORE the look (gofractally/psibase#3381): a
+      // block that moves the account's number after this one ends the
+      // socket, also where the look below should have seen a later state
+      // than this read.
+      const auto head = headBlock();
       // Checked as the same token on a request to this host would be
       auto  bound   = sessionOf(row->host, *request.token);
       auto& session = bound.session;
@@ -262,11 +269,12 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       // again, leaves what was kept of it as it is.
       if (row->token != *request.token)
       {
+         newToken     = true;
          row->token   = *request.token;
          row->tokenId = std::move(bound.id);
          row->until   = static_cast<std::uint32_t>(
              std::clamp<std::int64_t>(bound.exp, 0, std::numeric_limits<std::uint32_t>::max()));
-         row->from = headBlock() + 1;
+         row->from = head + 1;
       }
    }
    else if ((request.subscribe || request.query) && !row->token.empty())
@@ -295,18 +303,31 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
          return;
       }
    }
+   // A FILTER LIVES ONLY AS LONG AS THE SOCKET IS THE ACCOUNT THAT MADE IT
+   // (XEvents.hpp, 7; gofractally/psibase#3381). A filter reads as the
+   // account it was made under. The moment a message makes the socket stop
+   // being that account (the empty token, a token of another account, a
+   // guest's), every filter made as it is dropped, WHATEVER ELSE THE
+   // MESSAGE CARRIES: what the message asks is applied below, as whom its
+   // token said. Were they kept where the token comes with something (as
+   // they were: an unsubscribe that names nothing was enough), a socket
+   // would go on reading as an account whose token it no longer holds, and
+   // nothing that ends that account's sign-in would close it.
+   //
+   // What the socket made as nobody stays where it becomes an account: it
+   // reads what is public. (The feed of a page of many apps opens as
+   // nobody or as a guest, and then sends each app's query with the
+   // person's token for that app: one account.) And a token of the same
+   // account changes nothing here.
+   if (wasUser != AccountNumber{} && row->user != wasUser)
+      std::erase_if(row->filters, [&](const auto& f) { return f.user == wasUser; });
    // A TOKEN THAT COMES ALONE AND MAKES THE SOCKET SOMEBODY ELSE DROPS
-   // WHAT THE SOCKET HAD (XEvents.hpp, 7). A filter reads as the account
-   // it was made under. A client that says a new token, or an empty one,
-   // and nothing else is one whose user changed: what it was sent as the
-   // last user ends here, whatever it asks next. A token that comes with
-   // anything else is the other road (one socket for every app of a
-   // page, each app's messages with that app's own token): with a query
-   // or a subscribe it says whom this message's own filters read as, with
-   // an unsubscribe the message removes what it names, and what the
-   // earlier messages asked for goes on. So ALONE is a message with a
-   // token and no other member, not an unsubscribe either. The node is
-   // told of the empty set below, as of every change.
+   // EVERYTHING THE SOCKET HAD, what it made as nobody too. A client that
+   // says a new token, or an empty one, and nothing else is one whose user
+   // changed (a page's own events): what it was sent before ends here,
+   // whatever it asks next. ALONE is a message with a token and no other
+   // member, not an unsubscribe either. The node is told of the empty set
+   // below, as of every change.
    if (request.token && !request.unsubscribe && !request.subscribe && !request.query &&
        (row->user != wasUser || row->guest != wasGuest))
       row->filters.clear();
@@ -316,8 +337,14 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // so "public" means public to those the node serves, as it does for a
    // query. A guest, who is on the way to an account and nowhere else, is
    // told of blocks and nothing more (`mask` is narrowed to that).
-   const bool gated   = to<XHttp>().identityRequired();
-   auto       mayRead = [&](AccountNumber service, std::uint64_t& mask) -> bool
+   const bool gated = to<XHttp>().identityRequired();
+   // Such a node tells nobody nothing: a socket that is nobody there keeps
+   // no filter, whoever it was when it made one (a guest, who was told of
+   // blocks, made nobody with a message that is not a token alone;
+   // gofractally/psibase#3381).
+   if (gated && row->user == AccountNumber{} && !row->guest)
+      row->filters.clear();
+   auto mayRead = [&](AccountNumber service, std::uint64_t& mask) -> bool
    {
       if (!gated || row->user != AccountNumber{})
          return true;
@@ -391,6 +418,19 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    PSIBASE_SUBJECTIVE_TX
    {
       table.put(*row);
+   }
+   // A TOKEN GIVEN UP BETWEEN THE LOOK AND THIS ROW
+   // (gofractally/psibase#3381). r-transact tells this service of a token
+   // that is given up, and its sockets are found by the row just written
+   // (tokenRetired). A token given up after the look above and before
+   // that write found no row, and the row would hold a token that is no
+   // session, with nothing left to say so. So a token the socket was not
+   // held to is looked at once more, now that the row is there: one that
+   // is given up from here on finds it.
+   if (newToken && !sessionOf(row->host, row->token).session.identified())
+   {
+      closeTokenNotTaken(socket);
+      return;
    }
    // A message that leaves what the node is given for the socket as it
    // was changes nothing on the node. (A renewed token does change it:
