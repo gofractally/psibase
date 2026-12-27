@@ -1,0 +1,485 @@
+/* The dock (gofractally/psibase#2444): ONE BAR across the top, the stage under it, and what the bar opens dropping
+   down from under it. `data-width` on <body> says which of the two layouts (desk.ts `widthClass`): "wide", names
+   beside the icons and a panel as a menu under its button; "narrow", a phone, in Apple's sizes: 17 pt text, a 44 pt
+   bar, every control at least 44 x 44 pt, rows at least 44 pt, the safe areas left clear. */
+:root {
+    /* TWO PALETTES, and the person's choice between them (their Settings here: dark, light, or the device's). The
+       dark one is the approved design's; it is what stands, and the light one is the rule under this one. The
+       question is put the ordinary way, to the device: the shared library answers it with the person's choice
+       (common-lib `preferences.ts`), for this page as for every app's page under the bar, so the bar and the page
+       under it are always one shell. */
+    --bg: #0b0d12;
+    --bar: #151923;
+    --line: #262c3a;
+    --text: #e8eaf0;
+    --dim: #8b93a7;
+    --hi: #1e2433;
+    --acc: #7c8cff;
+    --on-acc: #0b0d12;
+    --ok: #57c98a;
+    --warn: #e9b44c;
+    --track: #2a3142;
+    --shadow: 0 18px 50px rgba(0, 0, 0, .66);
+    /* (Names the stage's own pages were written with.) */
+    --page: var(--bg);
+    --soft: var(--dim);
+    --card: var(--bar);
+    --go: var(--acc);
+    /* The bar: 44 pt, under whatever the device keeps at the top. */
+    --bar-h: 44px;
+    --top: calc(var(--bar-h) + env(safe-area-inset-top, 0px));
+}
+@media (prefers-color-scheme: light) {
+    :root {
+        --bg: #f4f5f8;
+        --bar: #ffffff;
+        --line: #d5d9e3;
+        --text: #14171f;
+        --dim: #566074;
+        --hi: #e8ebf3;
+        --acc: #3a4bd1;
+        --on-acc: #ffffff;
+        --ok: #17713f;
+        --warn: #855600;
+        --track: #d3d8e2;
+        --shadow: 0 18px 50px rgba(20, 26, 40, .22);
+    }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+/* (The strip under the stage, where a phone keeps its home indicator, is the bar's colour.) */
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Inter, sans-serif; background: var(--bar); color: var(--text); -webkit-text-size-adjust: 100%; }
+body[data-width="narrow"] { font-size: 17px; line-height: 1.3; }
+button { font: inherit; cursor: pointer; color: inherit; }
+[hidden] { display: none !important; }
+.grow { flex: 1; min-width: 8px; }
+.dim { color: var(--dim); }
+
+/* ---- marks: an app's icon or letter, an account's letter ---- */
+.mark, .avatar { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
+.avatar { border-radius: 50%; }
+.mark.plain, .avatar.plain { background: var(--track); color: var(--text); font-weight: 400; }
+img.mark.icon { background: none; object-fit: cover; padding: 0; }
+.big { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
+.avatar.big { border-radius: 50%; }
+/* An account's name, wherever the dock says one: the mark in front, one weight, never broken. */
+.acct { white-space: nowrap; }
+
+/* ---- THE BAR ---- */
+#top { position: fixed; z-index: 30; top: 0; left: 0; right: 0; height: var(--top); padding: env(safe-area-inset-top, 0px) calc(10px + env(safe-area-inset-right, 0px)) 0 calc(10px + env(safe-area-inset-left, 0px));
+    display: flex; align-items: center; gap: 6px; background: var(--bar); border-bottom: 1px solid var(--line); }
+#top .l, #top .r, #here { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.btn { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border-radius: 8px; border: 0; background: none; color: var(--text); white-space: nowrap; min-width: 0; }
+.btn:hover, .btn[aria-expanded="true"] { background: var(--hi); }
+.btn:focus-visible, .item:focus-visible, .cell:focus-visible, .link:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.btn b, #here b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.caret { color: var(--dim); font-size: 14px; }
+.slash { color: var(--dim); }
+#here { padding: 0 9px; white-space: nowrap; }
+/* The account's name with its fuel as a thin underline; on a phone the same line under the picture. */
+.who, .ava { position: relative; display: inline-grid; padding-bottom: 5px; line-height: 1.2; }
+.fuel { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.fuel i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
+.fuel.low i { background: var(--warn); }
+/* NO NETWORK HAS ONE SIGN, and no new shape: the fuel bar loses its green, on the bar's button and in the account's
+   panel. Nothing else changes: every value stays as last seen. Its tip: "No network". */
+.fuel.off i { background: var(--dim); }
+.who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
+#me .ava { display: none; }
+
+/* (Nobody signed in: the bar is laid out as for an account, so the call to sign in stands where the account's control does. The network's button opens no list.) */
+body[data-signed="out"] #net .caret { display: none; }
+
+/* A phone: the network's icon, the open app CENTRED on the screen, the account's picture. */
+body[data-width="narrow"] #top { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0; padding-left: calc(4px + env(safe-area-inset-left, 0px)); padding-right: calc(4px + env(safe-area-inset-right, 0px)); }
+body[data-width="narrow"] #top .r { justify-content: flex-end; }
+/* (Nobody signed in: the call to sign in is whole, at the right end; the app's name between takes what is left.) */
+body[data-width="narrow"][data-signed="out"] #top { grid-template-columns: auto minmax(0, 1fr) auto; }
+#me[data-call] { flex: none; }
+/* (The words fill the button's height, so that the whole of what is pressed is the words' own box: 44px on a phone.) */
+#me[data-call] b { overflow: visible; display: flex; align-items: center; align-self: stretch; }
+body[data-width="narrow"] .slash, body[data-width="narrow"] #top > .grow { display: none; }
+body[data-width="narrow"] .caret { font-size: 16px; }
+body[data-width="narrow"] .btn { height: 44px; min-width: 44px; justify-content: center; padding: 0 6px; }
+body[data-width="narrow"] #top .mark, body[data-width="narrow"] #top .avatar { width: 28px; height: 28px; border-radius: 8px; font-size: 14px; }
+body[data-width="narrow"] #top .avatar { border-radius: 50%; }
+body[data-width="narrow"] #here { gap: 7px; padding: 0 4px; }
+body[data-width="narrow"] #here b { font-size: 17px; }
+body[data-width="narrow"] #net b { display: none; }
+body[data-width="narrow"][data-signed="in"] #me .who, body[data-width="narrow"][data-signed="in"] #me .caret, body[data-width="narrow"][data-signed="in"] #me > .avatar { display: none; }
+body[data-width="narrow"][data-signed="in"] #me .ava { display: inline-grid; }
+
+/* ---- WHAT THE BAR OPENS: it drops down from under the bar ---- */
+#scrim { position: fixed; z-index: 24; inset: var(--top) 0 0 0; display: none; }
+body[data-panel] #scrim { display: block; }
+body[data-width="narrow"] #scrim { background: rgba(0, 0, 0, .5); }
+.panel { position: fixed; z-index: 26; top: calc(var(--top) + 4px); width: 270px; max-width: calc(100vw - 16px); max-height: calc(100% - var(--top) - 12px); overflow: auto; overscroll-behavior: contain; padding: 6px;
+    background: var(--bar); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+    transform: translateY(-10px); opacity: 0; visibility: hidden; transition: transform .16s ease-out, opacity .16s ease-out, visibility 0s .16s; }
+.panel.open { transform: none; opacity: 1; visibility: visible; transition: transform .16s ease-out, opacity .16s ease-out; }
+#panel-net { left: calc(8px + env(safe-area-inset-left, 0px)); }
+#panel-me, #panel-intro { right: calc(8px + env(safe-area-inset-right, 0px)); width: 290px; }
+/* (A role's row holds its account, "as yourself", what waits and its level on one line: ten more pixels.) */
+#panel-me { width: 300px; }
+body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me, body[data-width="narrow"] #panel-intro { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
+    border: 0; border-bottom: 1px solid var(--line); border-radius: 0 0 16px 16px; transform: translateY(-105%); opacity: 1; transition: transform .18s ease-out, visibility 0s .18s; }
+body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open, body[data-width="narrow"] #panel-intro.open { transform: none; transition: transform .18s ease-out; }
+@media (prefers-reduced-motion: reduce) { .panel, .panel.open, #note, #ask > header, #ask-body, #bar { transition: none !important; animation: none !important; } }
+
+/* (One height for every row of both panels on a wide screen, 36: a row with a mark in it was 36 and one of text alone 34. A phone's rows are 44, below.) */
+.item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 9px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; text-decoration: none; min-width: 0; }
+button.item:hover, a.item:hover { background: var(--hi); }
+.item.on { background: var(--hi); }
+/* (A row that makes an account: a finger's height at any width.) */
+.item.make { min-height: 44px; }
+.item small { display: block; color: var(--dim); font-size: 12px; }
+.item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CANNOT START: the app's own short reason and the one press, in the value's own place. The dot is the dock's notice
+   dot, here on the row, and on the bar's button where the row is in the panel that button opens. */
+.dot.notice { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.item.cant { cursor: pointer; }
+.item.cant .why { flex: 1; min-width: 0; color: var(--dim); }
+.item.cant .again { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
+body[data-width="narrow"] .item.cant .again { font-size: 15px; }
+/* (In a list of the landing page: the first row of the list's own card.) */
+#tiles .item.cant, .rows-card .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
+#stray .dot.notice { margin-right: 8px; vertical-align: 1px; }
+#stray b { color: var(--text); font-weight: 600; }
+.item.dim { color: var(--dim); }
+.head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 4px 2px 9px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; min-height: 28px; }
+.link { border: 0; background: none; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 4px 6px; border-radius: 6px; }
+.link:hover { color: var(--text); background: var(--hi); }
+.rule { height: 1px; background: var(--line); margin: 6px 0; }
+.said { padding: 4px 9px 8px; margin: 0; color: var(--dim); }
+.said b { color: var(--text); }
+/* A CHOICE OF A FEW (Settings: the appearance): the choices side by side, the one that holds marked. */
+.choice { padding: 6px 9px 8px; }
+.choice > span { display: block; margin-bottom: 6px; }
+.choice small { display: block; margin-top: 6px; color: var(--dim); }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.seg button { flex: 1; min-height: 32px; padding: 4px 10px; border: 0; border-left: 1px solid var(--line); background: transparent; }
+.seg button:first-child { border-left: 0; }
+.seg button:hover { background: var(--hi); }
+.seg button[aria-checked="true"] { background: var(--acc); color: var(--on-acc); font-weight: 600; }
+body[data-width="narrow"] .choice { padding: 6px 10px 10px; }
+body[data-width="narrow"] .seg button { min-height: 44px; }
+body[data-width="narrow"] .choice small { font-size: 15px; }
+/* THE OPEN APPS (net-panel.ts): an app's row and, at its end, its close. The close is always drawn: a phone has no hover. */
+.open-row { display: flex; align-items: center; }
+.open-row .item { flex: 1; }
+.close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; line-height: 1; }
+.close:hover { background: var(--hi); color: var(--text); }
+.close:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+/* The fuel section: one link. */
+.fuel-row { display: block; }
+.fuel-row .line { display: flex; justify-content: space-between; gap: 8px; }
+.fuel-row .fuel { margin-top: 6px; }
+/* The open apps as a grid (a phone). */
+.grid { display: none; }
+
+body[data-width="narrow"] .item { min-height: 44px; padding: 6px 10px; }
+body[data-width="narrow"] .item small { font-size: 13px; }
+body[data-width="narrow"] .panel .mark, body[data-width="narrow"] .panel .avatar { width: 28px; height: 28px; font-size: 14px; border-radius: 8px; }
+body[data-width="narrow"] .panel .avatar { border-radius: 50%; }
+body[data-width="narrow"] .panel .big { width: 38px; height: 38px; font-size: 17px; }
+body[data-width="narrow"] .head { font-size: 13px; min-height: 44px; padding-left: 10px; }
+body[data-width="narrow"] .link { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--acc); min-height: 44px; min-width: 44px; padding: 0 10px; }
+body[data-width="narrow"] .said { padding: 4px 10px 10px; font-size: 15px; }
+/* (Three across: a cell is wide enough for its close to stand in its corner, 44 x 44, clear of most of the icon.) */
+body[data-width="narrow"] .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 4px; padding: 4px; }
+body[data-width="narrow"] .cell { display: grid; justify-items: center; align-content: start; gap: 5px; width: 100%; min-height: 92px; min-width: 44px; padding: 14px 2px 6px; border: 0; border-radius: 12px; background: none; color: var(--dim); font-size: 12px; line-height: 1.2; text-decoration: none; }
+body[data-width="narrow"] .cell.on { background: var(--hi); color: var(--text); }
+body[data-width="narrow"] .cell .mark { width: 56px; height: 56px; border-radius: 14px; font-size: 22px; }
+body[data-width="narrow"] .cell span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-width="narrow"] .rows { display: none; }
+/* A cell's close: the whole corner takes the press, and what is drawn in it is a small round ×. */
+body[data-width="narrow"] .open-cell { position: relative; min-width: 0; }
+body[data-width="narrow"] .close { width: 44px; height: 44px; font-size: 22px; }
+body[data-width="narrow"] .open-cell .close { position: absolute; top: 0; right: 0; border-radius: 12px; background: none; }
+body[data-width="narrow"] .open-cell .close span { display: grid; place-items: center; width: 22px; height: 22px; padding: 0 0 1px; border: 1px solid var(--line); border-radius: 50%; background: var(--bar); color: var(--text); font-size: 15px; line-height: 1; box-shadow: 0 1px 5px rgba(0, 0, 0, .28); }
+
+/* ---- the stage ----
+   As large as the window less the bar (and, on a phone, less the strip the device keeps at the bottom: an app's
+   frame ends above the home indicator). An app's frame fills it and the app scrolls inside its frame, as it does
+   in a tab of its own (main.ts, "height", says why the frame is not made as tall as the app's page). */
+#stage { position: fixed; inset: var(--top) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); overflow: auto; background: var(--bg); }
+body[data-view="app"] #stage { overflow: hidden; }
+#stage iframe { display: none; width: 100%; height: 100%; border: 0; background: var(--bg); }
+/* A frame whose page has not said hello yet: the dock's own ground shows, not the page before it took the dock's scheme (main.ts `frameFor`). */
+#stage > iframe[data-waiting] { visibility: hidden; }
+#stage iframe.on { display: block; }
+#welcome { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
+body[data-width="narrow"] #welcome { padding: 20px 16px; }
+#welcome { text-align: center; padding-top: 18vh !important; }
+#unreached { text-align: center; padding: 18vh 24px 0; margin: 0; color: var(--dim); }
+h1 { font-size: 26px; margin: 0 0 18px; }
+/* ---- the landing page: the dock's own page, when no app is in front. It fills the stage: the account's apps as a
+   home screen, or the App Store's list behind the store's icon (launcher.css); or, alone, the line of an address
+   that led nowhere (#lead) or the reason the apps could not be read (#tiles). ---- */
+#desktop { display: flex; flex-direction: column; height: 100%; }
+#find-row, #store-find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
+#find-row:focus-within, #store-find-row:focus-within { border-color: var(--acc); }
+#find, #store-find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+#find::placeholder, #store-find::placeholder { color: var(--dim); }
+#tiles { flex: none; display: flex; flex-direction: column; width: min(640px, calc(100% - 48px)); margin: 40px auto 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
+#tiles:empty { display: none; }
+.app-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; color: inherit; text-decoration: none; border-top: 1px solid var(--line); }
+.app-row:first-child { border-top: 0; }
+.app-row:hover { background: var(--hi); }
+.app-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.app-row .mark { width: 40px; height: 40px; border-radius: 11px; font-size: 18px; }
+.app-words { flex: 1; min-width: 0; display: grid; }
+.app-words b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-words small { color: var(--dim); font-size: 12.5px; }
+.app-open { flex: none; padding: 5px 14px; border-radius: 999px; background: var(--hi); color: var(--acc); font-weight: 600; }
+.app-row:hover .app-open { background: var(--track); }
+/* The store's list (main.ts, "the store"). */
+.list-head { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); letter-spacing: 0.02em; text-transform: uppercase; }
+.list-sub { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
+.list-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#store-all { color: var(--acc); text-decoration: none; font-weight: 600; padding: 4px 2px; }
+#store-cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+#store-cats:empty { display: none; }
+.chip { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; }
+.chip:hover { background: var(--hi); }
+.chip.on { background: var(--acc); border-color: var(--acc); color: #fff; }
+.chip:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.rows-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; margin-bottom: 14px; }
+.rows-card:empty { display: none; }
+.store-row { padding: 0 12px 0 0; }
+.store-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0 8px 12px; color: inherit; text-decoration: none; }
+.store-about:focus-visible, .store-row .app-open:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.store-row .app-open { border: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.app-add { background: var(--acc); color: #fff; }
+.store-row:hover .app-add { background: var(--acc); }
+.app-add[disabled] { opacity: 0.6; cursor: default; }
+#store-said { color: var(--dim); margin: 4px 2px 14px; }
+body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font-size: 13px; }
+body[data-width="narrow"] .chip { min-height: 44px; padding: 0 16px; font-size: 15px; }
+body[data-width="narrow"] .store-about { min-height: 64px; }
+body[data-width="narrow"] #store-all { min-height: 44px; display: inline-grid; place-items: center; }
+body[data-width="narrow"] #find-row, body[data-width="narrow"] #store-find-row { min-height: 44px; }
+body[data-width="narrow"] #find, body[data-width="narrow"] #store-find { height: 44px; font-size: 17px; }
+/* A touch screen wider than the narrow rule (a phone on its side): a phone's browser zooms the whole page in when a
+   field whose text is under 16 px takes the caret, so the two fields have the narrow rule's size there too. A desk
+   with a mouse keeps the body's size. */
+@media (pointer: coarse) { #find, #store-find { font-size: 17px; } }
+body[data-width="narrow"] .app-row { min-height: 64px; }
+body[data-width="narrow"] .app-words small { font-size: 14px; }
+/* (The whole row is the link, 64 pt high. Its "Open" marks where to press, itself 44 pt.) */
+body[data-width="narrow"] .app-open { min-width: 64px; min-height: 44px; display: grid; place-items: center; padding: 0 14px; }
+.sub, .hint, small { color: var(--soft); }
+.sub { margin: 0; font-size: 12px; }
+#lead { flex: none; width: min(640px, calc(100% - 48px)); margin: 40px auto 18px; color: var(--soft); }
+body[data-width="narrow"] #lead { width: calc(100% - 32px); margin-top: 20px; }
+#lead:empty { display: none; }
+
+.press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: var(--on-acc); font-weight: 600; text-decoration: none; text-align: center; }
+.press.quiet { background: none; border-color: var(--line); color: inherit; font-weight: 400; }
+body[data-width="narrow"] .press { min-height: 44px; padding: 10px 16px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.hint { font-size: 12.5px; margin: 12px 0 0; }
+body[data-width="narrow"] .hint { font-size: 14px; }
+
+/* ---- the dock's notes over the stage: each hangs from under the bar ---- */
+@keyframes drop { from { transform: translateY(-100%); } to { transform: none; } }
+#cover { position: absolute; inset: 0; z-index: 4; background: var(--bg); }
+#note { position: absolute; left: 50%; top: 0; z-index: 5; width: min(520px, 100%); margin-left: max(-260px, -50%); padding: 14px 16px; border-radius: 0 0 14px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0;
+    box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; animation: drop .18s ease-out; }
+#note p { margin: 0; font-weight: 600; }
+#note p.hint { font-weight: 400; }
+#note .row { margin-top: 0; }
+/* (What the dock knows of why, behind "Details": never on the main line.) */
+#note details { color: var(--soft); font-size: 13.5px; }
+#note summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
+#note summary::-webkit-details-marker { display: none; }
+#note details[open] summary { display: block; margin-bottom: 2px; }
+/* "ACCOUNT & KEYS" IS OPENING, or could not be opened here (main.ts `drawKeysLine`): the dock's own line, hung as
+   its notes are, with the browser's own bar that moves while there is nothing to press. */
+#opening { position: absolute; left: 50%; top: 0; z-index: 5; width: min(520px, 100%); margin-left: max(-260px, -50%); padding: 14px 16px; border-radius: 0 0 14px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0;
+    box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+#opening[hidden] { display: none; }
+#opening p { margin: 0; font-weight: 600; }
+#opening .row { margin-top: 0; }
+#opening progress { width: 100%; accent-color: var(--acc); }
+#stray-again[disabled] { opacity: 0.6; cursor: default; }
+
+/* ---- a small (i): a plain sentence on hover or focus ---- */
+.info { position: relative; flex: none; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--soft); font-size: 12px; line-height: 18px; text-align: center; }
+.info::before { content: "i"; font-style: italic; font-weight: 600; font-family: Georgia, "Times New Roman", serif; }
+.info::after { content: attr(data-tip); display: none; position: absolute; z-index: 60; top: 26px; right: 0; width: 260px; max-width: 70vw; padding: 10px 12px; border-radius: 10px;
+    background: #1c232c; color: #e9edf2; font-size: 12.5px; line-height: 1.4; font-style: normal; text-align: left; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
+.info:hover::after, .info:focus::after { display: block; }
+/* (On a phone the (i) is as large as a finger; the letter stays small.) */
+body[data-width="narrow"] .info { width: 44px; height: 44px; border: 0; line-height: 44px; }
+body[data-width="narrow"] .info::after { top: 44px; }
+
+/* ---- another app's own page, in A SHEET OF THE DOCK'S over the app that asked ----
+   The app in front stays as it was, dimmed a little; the dimmed part takes the press and does nothing with it. The
+   sheet comes down from under the bar: its title bar (the dock's: who wants to act through whom) lies directly under
+   the bar, with no gap, and under it is the owning app's page. On a wide window the sheet is --ask-w wide, in the
+   middle; at 700 px and under it is as wide as the screen. ITS HEIGHT IS THE PAGE'S OWN (--ask-h, set from what the
+   page says of its height: ask-sheet.ts), so that nothing scrolls; it is never taller than the stage, and only a
+   page taller than that scrolls, inside. */
+#ask { --ask-w: 520px; --ask-h: 160px; position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
+#ask > header { position: relative; z-index: 1; flex: none; width: min(var(--ask-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar, var(--card)); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; }
+#ask > header b { display: block; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+#ask > header small { display: block; color: var(--soft); font-size: 12px; line-height: 1.35; }
+#ask .mark { width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
+#ask .ask-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 20px; line-height: 30px; }
+#ask .ask-x:hover, #ask .ask-x:focus-visible { background: var(--line); color: var(--ink, inherit); }
+/* (The body's own bottom line is not the page's: one pixel more than the page asks for.) */
+#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px); width: min(var(--ask-w), 100%); min-height: 0; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; overflow: hidden; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; transition: flex-basis .12s ease-out; }
+#ask-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
+/* The approval page before its hello is taken (slot.ts): not drawn. */
+#ask-body iframe[data-waiting] { visibility: hidden; }
+/* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
+@keyframes sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
+body[data-width="narrow"] #ask { padding: 0; }
+body[data-width="narrow"] #ask > header { width: 100%; border-left: 0; border-right: 0; }
+body[data-width="narrow"] #ask-body { width: 100%; border-left: 0; border-right: 0; border-radius: 0 0 16px 16px; }
+body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
+.waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
+.waiting p { margin: 0; font-weight: 600; }
+.waiting p.hint { font-weight: 400; }
+/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
+#ask.hold iframe { pointer-events: none; }
+#ask.hold #ask-body { cursor: progress; }
+
+/* ---- the dock's own question before a page of another network is opened: under the bar ---- */
+#bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
+    background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
+
+/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
+#bar #block-offer b { font-weight: 600; }
+/* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
+#bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
+/* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */
+body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }
+body[data-width="narrow"] #bar #host-ask ~ .press { flex: 1; }
+#bar .bar-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 22px; line-height: 42px; }
+#bar .bar-x:hover, #bar .bar-x:focus-visible { background: var(--line); color: var(--text); }
+/* (Settings: an app the account blocked, and the press that lets it ask again.) */
+.item.ask-row .act { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
+
+/* ---- "a window of another network is open": in the bar, for as long as it is ---- */
+#win { display: flex; align-items: center; gap: 4px; max-width: 46vw; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; color: var(--soft); }
+#win .win-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#win b { color: var(--text); font-weight: 600; }
+#win .win-close { flex: none; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; color: var(--soft); font-size: 15px; line-height: 20px; }
+#win .win-close:hover { background: var(--line); color: var(--text); }
+/* (A phone's bar has no room for it: a line of its own under the bar, the stage moved down by it.) */
+body[data-width="narrow"] #win { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; max-width: none; min-height: 44px; padding: 0 0 0 14px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--bar); font-size: 15px; }
+body[data-width="narrow"] #win .win-text { flex: 1; }
+body[data-width="narrow"] #win .win-close { width: 44px; height: 44px; font-size: 22px; }
+body[data-width="narrow"][data-win] #stage { top: calc(var(--top) + 44px); }
+
+/* THE INTRODUCER (peer.ts). In the bar: how many are trying to reach the account in apps that are not open; the
+   dock's own word. Under it: who and which app, and the row opens the app. In Settings: which apps may. */
+#intro { gap: 6px; color: var(--text); }
+#intro[hidden] { display: none; }
+#intro .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); }
+/* A published key of the account's is not this device's (main.ts `drawTop`): one dot on the account's button. */
+#me .dot.notice { width: 8px; height: 8px; border-radius: 50%; background: var(--warn, #c77700); flex: none; }
+@media (prefers-reduced-motion: no-preference) { #intro .dot { animation: intro-dot 1.6s ease-in-out infinite; } }
+@keyframes intro-dot { 50% { opacity: .35; } }
+.intro-row { display: flex; align-items: center; gap: 4px; }
+.intro-row .item { flex: 1; }
+.intro-row .link { flex: none; min-height: 36px; padding: 0 9px; }
+.switch-row > div { flex: 1; min-width: 0; }
+.switch { flex: none; position: relative; width: 36px; height: 22px; border-radius: 11px; background: var(--line); transition: background .15s; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--bar); box-shadow: 0 0 0 1px var(--line); transition: transform .15s; }
+.switch.on { background: var(--acc); }
+.switch.on::after { transform: translateX(14px); }
+body[data-width="narrow"] .intro-row .link { min-height: 44px; min-width: 44px; font-size: 15px; }
+body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16px; }
+body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
+body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
+@media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+/* ---- "you were going to an app that is not installed": the dock's own line under the bar, over the store's page
+   of that app (main.ts `drawCarried`; README, decision 45). The stage starts under it, whatever its height. ---- */
+#carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));
+    background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--dim); }
+#carried p { margin: 0; min-width: 0; }
+#unpublished { position: fixed; z-index: 22; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: min(380px, calc(100% - 24px)); display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+    background: var(--bar); border: 1px solid var(--line); border-radius: 12px; font-size: 13px; color: var(--dim); }
+#unpublished[hidden] { display: none; }
+#unpublished p { margin: 0; min-width: 0; }
+#unpublished b { color: var(--text); font-weight: 600; }
+#unpublished .press { flex: none; min-height: 32px; padding: 5px 12px; }
+/* (On a phone an app's own tabs are at the foot of its page: the word is under the dock's bar there, and over none of them.) */
+body[data-width="narrow"] #unpublished { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
+body[data-width="narrow"] #unpublished .press { min-height: 44px; }
+#carried b { color: var(--text); font-weight: 600; }
+#carried details { display: inline; }
+#carried details[open] { display: block; margin-top: 4px; }
+#carried summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
+#carried summary::-webkit-details-marker { display: none; }
+#carried details[open] summary { display: block; margin-bottom: 2px; }
+#carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
+#carried .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
+body[data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px)); }
+/* ---- "<A> opened <B>": the dock's own row under the bar while an app that another app's page brought forward is in
+   front (main.ts `drawOpened`, opened.ts). A row of its own: the stage starts under it, whatever its height. ---- */
+#opened { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 6px calc(8px + env(safe-area-inset-right, 0px)) 6px calc(14px + env(safe-area-inset-left, 0px));
+    background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text); }
+#opened[hidden] { display: none; }
+#opened p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#opened .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
+#opened .opened-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 20px; line-height: 30px; }
+#opened .opened-x:hover, #opened .opened-x:focus-visible { background: var(--line); color: var(--text); }
+body[data-opened] #stage { top: calc(var(--top) + var(--opened-h, 0px)); }
+/* (Under the other rows that stand under the bar, where one is up too: the store's line; on a phone, the open window's.) */
+body[data-carried] #opened { top: calc(var(--top) + var(--carried-h, 0px)); }
+body[data-opened][data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px) + var(--opened-h, 0px)); }
+body[data-width="narrow"][data-win] #opened { top: calc(var(--top) + 44px); }
+body[data-width="narrow"][data-win][data-opened] #stage { top: calc(var(--top) + 44px + var(--opened-h, 0px)); }
+body[data-width="narrow"] #opened { font-size: 15px; }
+body[data-width="narrow"] #opened .press { min-height: 44px; min-width: 44px; }
+body[data-width="narrow"] #opened .opened-x { width: 44px; height: 44px; }
+/* (The store's page, brought up at a link's or another app's bidding, takes no press for a moment: main.ts `holdCarried`.) */
+body[data-carried-hold] #stage iframe { pointer-events: none; }
+body[data-width="narrow"] #carried { flex-direction: column; align-items: stretch; font-size: 15px; padding-top: 10px; padding-bottom: 10px; }
+body[data-width="narrow"] #carried code { font-size: 14px; }
+body[data-width="narrow"] #carried .press { min-height: 44px; }
+#welcome .row { justify-content: center; }
+
+/* ---- Settings: the dock's own page for the account's settings (settings.ts), where an app's page would be. Wide:
+   the sections down the side, one open beside. Narrow: the list, then a section with the row back. The colours are
+   the dock's own, so the person's Dark / Auto / Light holds here as in the bar. Every press is 44 px high. ---- */
+#settings { min-height: 100%; }
+#settings.st-two { display: grid; grid-template-columns: 264px minmax(0, 1fr); }
+#settings .st-list { padding: 28px 12px; border-right: 1px solid var(--line); }
+#settings.st-only-list .st-list { max-width: 640px; margin: 0 auto; padding: 20px 16px 40px; border-right: 0; }
+#settings .st-list h1 { margin: 0 8px 14px; font-size: 22px; outline: 0; }
+#settings.st-only-list .st-list h1 { margin: 8px 2px 16px; font-size: 28px; }
+#settings .st-side { display: grid; gap: 2px; }
+#settings .st-side .item { min-height: 44px; padding: 8px 12px; border-radius: 10px; }
+#settings .st-side .item.on { font-weight: 600; }
+#settings .st-main { width: 100%; max-width: 680px; min-width: 0; margin: 0 auto; padding: 28px 32px 64px; }
+#settings .st-head { margin: 0 2px 20px; }
+#settings .st-head h2 { margin: 0 0 4px; font-size: 22px; outline: 0; overflow-wrap: anywhere; }
+#settings .st-head p { margin: 0; color: var(--dim); }
+#settings .st-pane { display: flex; flex-direction: column; gap: 8px; }
+#settings .st-card { border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+#settings .st-card > * + * { border-top: 1px solid var(--line); }
+#settings .st-card .item { min-height: 44px; padding: 8px 14px; border-radius: 0; }
+#settings .st-card + .st-card { margin-top: 8px; }
+#settings .item > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#settings .item .chev { flex: none; color: var(--dim); }
+#settings .st-group { margin: 16px 14px 0; font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+#settings .st-group:first-child { margin-top: 0; }
+#settings .st-pane > .said { margin: 0 14px; padding: 0; }
+#settings .choice { padding: 12px 14px; }
+#settings .seg button { min-height: 44px; }
+/* "Erase what this browser kept" (erase-settings.ts): the one press; in its place the question with its two presses.
+   A press that is not taken looks it. While the erasing runs the browser's own bar moves in "Erase" itself. */
+#settings #erase-kept[disabled] { opacity: 0.6; cursor: default; background: none; }
+#settings #erase-confirm .row { margin-top: 0; }
+#settings #erase-confirm .press { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+#settings #erase-confirm .press[disabled] { opacity: 0.6; cursor: default; }
+#settings #erase-confirm progress { width: 48px; accent-color: var(--on-acc); }
+#settings .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 0 0 4px -6px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
+#settings .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+body[data-width="narrow"] #settings .st-main { padding: 8px 16px 40px; }

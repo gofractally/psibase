@@ -1,0 +1,21 @@
+/* THE DESKTOP APP'S DOWNLOAD (downloads.ts): in the dock's sheet and on the page of ways, which share one style
+   sheet, so every class here is its own (`d-…`). The colours are the page's own, named alike by both palettes. */
+.d { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.d p { margin: 0; }
+.d .d-quiet, .d .d-fact, .d .d-sha { color: var(--dim); font-size: 13px; line-height: 1.4; }
+.d .d-sha code { display: block; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); overflow-wrap: anywhere; }
+.d .d-warn { color: var(--warn); font-size: 13px; line-height: 1.4; font-weight: 600; }
+.d .d-none { color: var(--text); font-weight: 600; }
+.d-others summary { min-height: 32px; display: flex; align-items: center; color: var(--acc); font-size: 14px; cursor: pointer; }
+.d-others ul { margin: 4px 0; padding: 0 0 0 18px; list-style: disc; }
+.d-others li { margin: 3px 0; padding: 0; color: var(--dim); font-size: 14px; }
+.d-others li::before { content: none; }
+.d-others a { color: var(--acc); }
+.d-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.d-get, .d-how { flex: 1 1 160px; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border-radius: 10px; font-weight: 600; text-decoration: none; text-align: center; }
+.d a.d-get { border: 1px solid var(--acc); background: var(--acc); color: var(--on-acc); }
+.d a.d-how { border: 1px solid var(--line); color: var(--text); }
+.d a.d-how:hover { background: var(--hi); }
+.d-get:focus-visible, .d-how:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+body[data-width="narrow"] .d .d-quiet, body[data-width="narrow"] .d .d-fact, body[data-width="narrow"] .d .d-sha, body[data-width="narrow"] .d .d-warn { font-size: 15px; }
+@media (max-width: 700px) { html.ways .d .d-quiet, html.ways .d .d-fact, html.ways .d .d-sha, html.ways .d .d-warn { font-size: 15px; } }

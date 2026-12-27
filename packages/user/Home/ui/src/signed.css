@@ -1,0 +1,53 @@
+/* HOME · THE RECORD OF WHAT THIS BROWSER SENT, THE QUESTION (src/signed.tsx): a sheet of Home's own over the stage, in
+   the shape of the sheet that asks about background transactions (background.css `#bg-ask`), drawn by rules of its
+   own so that neither sheet's look depends on the other's. What is under it is dimmed a little; the sheet comes down
+   from under the bar. Wide: 520 px, in the middle; at 700 px and under, as wide as the screen. It is as tall as what
+   it says, and never taller than the stage (then its body scrolls). Home's own colours, so the person's Dark / Auto /
+   Light holds here as in the bar.
+   ITS ROOT IS A CHILD OF THE STAGE, takes no room, and sticks to the stage's top edge; the dimmed ground is as tall
+   as the stage (`--signed-stage-h`, told by signed.tsx). */
+.signed-ask-root { position: sticky; z-index: 9; top: 0; height: 0; }
+#signed-ask { --signed-w: 520px; position: absolute; top: 0; left: 0; right: 0; height: var(--signed-stage-h, 100%); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
+#signed-ask > header { position: relative; z-index: 1; flex: none; width: min(var(--signed-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: signed-sheet-down .2s ease-out; }
+#signed-ask > header .grow { min-width: 0; }
+/* (The question itself is the title: an account's name is one word of up to eighteen characters, and is never cut.) */
+#signed-ask > header b { display: block; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+#signed-ask .mark { width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
+#signed-ask .ask-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 20px; line-height: 30px; }
+#signed-ask .ask-x:hover, #signed-ask .ask-x:focus-visible { background: var(--line); color: var(--text); }
+#signed-ask-body { flex: 0 1 auto; width: min(var(--signed-w), 100%); min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 16px 14px 0; background: var(--bar); color: var(--text); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: signed-sheet-down .2s ease-out; }
+/* HOME'S OWN SENTENCES, and nothing else: no block of an app's words is in this sheet. */
+#signed-ask-body p { margin: 0; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+#signed-ask-all { padding-top: 10px; }
+#signed-ask-change { padding: 10px 0 6px; }
+#signed-ask-refused { padding-bottom: 6px; }
+/* (The two presses stay at the sheet's foot, in sight, where its words are taller than the stage and scroll.) */
+#signed-ask .row { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 10px; padding: 10px 0 14px; background: var(--bar); }
+#signed-ask .press:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+/* FOR A MOMENT AFTER THE QUESTION COMES INTO VIEW its two answers take no press (signed-core.ts `SIGNED_HOLD_MS`), and
+   are drawn so: dim, then whole at one step. The moment drawn is a little longer than the moment kept, so that a
+   button that looks ready is. */
+@keyframes signed-held { from { opacity: .4; } to { opacity: 1; } }
+#signed-ask .row .press { animation: signed-held 1.25s steps(1, end); }
+#signed-ask .row.done .press { animation: none; }
+/* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
+@keyframes signed-sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
+body[data-width="narrow"] #signed-ask { padding: 0; }
+body[data-width="narrow"] #signed-ask > header { width: 100%; border-left: 0; border-right: 0; }
+body[data-width="narrow"] #signed-ask-body { width: 100%; border-left: 0; border-right: 0; border-radius: 0 0 16px 16px; }
+body[data-width="narrow"] #signed-ask .ask-x { width: 44px; height: 44px; }
+body[data-width="narrow"] #signed-ask > header b, body[data-width="narrow"] #signed-ask-body p { font-size: 17px; }
+/* (Narrow, a press is 44 px tall by Home's own rule for every press: dock.css.) */
+body[data-width="narrow"] #signed-ask .row .press { flex: 1; }
+@media (prefers-reduced-motion: reduce) { #signed-ask > header, #signed-ask-body { animation: none; } }
+/* THE NOTICE of a transaction this browser did not send: a line in the list of Home's notices (background.css
+   `.bg-notice`). Where an app may read the record the line's words are one press, drawn as words, with what it opens
+   under them in the colour of a press. */
+.signed-notice .signed-open { min-width: 0; display: grid; gap: 4px; margin: -4px 0 -4px -6px; padding: 4px 6px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.signed-notice .signed-open:hover, .signed-notice .signed-open:focus-visible { background: var(--line); }
+.signed-notice .signed-open:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+.signed-notice .signed-open-app { color: var(--acc); font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.signed-notice .grow { flex: 1; }
+/* THE SWITCH "Can see your activity" under an app's other switch (signed-settings.ts): the mark's place is kept, empty,
+   so that its words stand under the app's name. */
+.signed-row .mark.none { visibility: hidden; }

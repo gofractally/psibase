@@ -26,6 +26,7 @@
             "packages/user/Bridge/ui",
             "packages/user/Relay/ui",
             "packages/user/Profiles/ui",
+            "packages/user/Home/ui",
             "packages/user/Vault/ui",
             "packages/psio-pql-runtime",
             "tools/page-queries-example/ui",

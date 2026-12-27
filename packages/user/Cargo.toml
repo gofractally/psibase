@@ -98,6 +98,8 @@ members = [
     "Profiles/client-plugin",
     "Profiles/client-plugin/api",
     "Profiles/cli-view",
+    "Home/client-plugin",
+    "Home/client-plugin/api",
     "Ipfs",
     "Ipfs/core",
     "Ipfs/service",

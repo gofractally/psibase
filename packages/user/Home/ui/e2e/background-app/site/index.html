@@ -1,0 +1,45 @@
+<!doctype html>
+<!--
+    Stamp Card: the page of the app of Home's node walk of "Background transactions" (../../background.mjs), drawn in
+    Home's frame. A test app, and it says so. One button has its plugin ask the person whether it may submit
+    transactions in the background; the page shows what the host says of the switch, and what became of the one
+    stamp its plugin tried to add by itself at each visit. Plain files: no bundler.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host, asked through Home's frame. -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Stamp Card</title>
+        <link rel="stylesheet" href="style.css" />
+        <!-- The person's appearance (dark, auto, light), before the first picture. The network serves it. -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <main id="app">
+            <h1>Stamp Card</h1>
+            <p class="sub">A test app. Each time you come to this page it tries to add one stamp to your card by itself, without asking you first.</p>
+
+            <section aria-labelledby="visit-title">
+                <h2 id="visit-title">This visit</h2>
+                <p id="sent" data-state="starting" data-turn="0" role="status">Starting…</p>
+                <p id="sent-words" class="said" hidden></p>
+            </section>
+
+            <section aria-labelledby="switch-title">
+                <h2 id="switch-title">Background transactions</h2>
+                <p id="switch" data-on="">…</p>
+                <div>
+                    <button id="ask" class="primary" type="button" disabled>Ask to add stamps in the background</button>
+                </div>
+                <p id="asked" data-answer="" data-asks="0" role="status"></p>
+                <p id="asked-words" class="said" hidden></p>
+            </section>
+        </main>
+        <script type="module" src="page.js"></script>
+    </body>
+</html>

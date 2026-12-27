@@ -116,6 +116,7 @@ set(UI_PROJECTS
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
+    user/Home/ui:Home_js
     user/Vault/ui:Vault_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
     user/Explorer/ui:Explorer_js

@@ -1,0 +1,79 @@
+/* The dock as an installed app (pwa.ts). Everything here is the dock's own, under its bar. */
+
+/* NOTHING IS PULLED TO REFRESH. The dock's page does not scroll (the stage and each app's frame scroll inside
+   themselves), and a pull at the top of an app must not load the whole dock, and every open app, again. The
+   installed app has "Reload" in Settings instead. */
+html, body { overscroll-behavior: none; }
+
+/* THE LEVEL'S ONE OFFER (pwa.ts; README, decisions 38 and 39), in a tab of a browser only.
+   ON A WIDE WINDOW: one quiet item at the bar's centre, a small triangle in lines and "Improve your experience", in
+   the bar's muted colour with no ground of its own. Where it stands is pwa.ts's (`fitUp`): it never touches what the
+   bar holds, and with too little room the words go and the glyph stays (its name stays, for a reader and as a tip). */
+#up { position: absolute; top: calc(env(safe-area-inset-top, 0px) + (var(--bar-h) - 32px) / 2); left: 50%; gap: 6px; color: var(--dim); font-size: 13px; }
+#up:hover { color: var(--text); }
+#up[data-mode="glyph"] { width: 32px; padding: 0; justify-content: center; }
+#up[data-mode="glyph"] span { display: none; }
+body[data-width="narrow"] #up { display: none; }
+.tri { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--warn); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* ON A NARROW ONE: the first row of the network's panel, a row like any other (the glyph where a row's mark is). */
+.tri-box { flex: none; display: grid; place-items: center; width: 28px; height: 28px; }
+.tri-box .tri { width: 20px; height: 20px; }
+#pwa-improve .dim { font-size: 20px; line-height: 1; }
+
+/* THE SHEET "Improve your experience": the dock's own, over everything, and IT DROPS FROM UNDER THE BAR as all the
+   bar opens does. The bar stays in sight above it: the dialog is the whole window (a press on the bar is a press
+   beside the sheet, and closes it), its ground dims the page from the bar down, and the room the sheet is in begins
+   under the bar, so the sheet comes into sight from there. */
+#improve { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: var(--top) 0 0; border: 0; background: linear-gradient(transparent 0 var(--top), rgba(0, 0, 0, .5) var(--top)); color: var(--text); overflow: hidden; }
+#improve:not([open]) { display: none; }
+#improve::backdrop { background: none; }
+.up-room { height: 100%; overflow: auto; overscroll-behavior: contain; padding: 8px calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+.up { max-width: 860px; margin: 0 auto; padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); box-shadow: var(--shadow); animation: drop .18s ease-out; }
+.up-top { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.up-top h2 { flex: 1; min-width: 0; margin: 0; font-size: 20px; line-height: 1.25; }
+.up-done { flex: none; min-width: 44px; min-height: 44px; margin: -6px -8px -6px 0; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; font-weight: 600; }
+.up-done:hover { background: var(--hi); }
+.up-done:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.up-here { margin: 0 0 14px; color: var(--dim); }
+/* The network, by its own name and logo (brand.ts). */
+.up-net { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
+.up-logo { flex: none; width: 22px; height: 22px; border-radius: 6px; }
+/* THE TWO CARDS ARE OF ONE HEIGHT wherever they stand side by side (the grid stretches both to the taller), and
+   what a card ends with (the example with its button; the download with its presses) grows to the card's foot,
+   so the presses of the two are on one line. */
+.up-cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.up-card > .x, .up-card > .d { flex: 1 0 auto; }
+.up-card > .d > .d-acts { margin-top: auto; }
+/* (The example beside it is a box with a 1 px line and 12 px inside it: the two cards' presses then end on one line.) */
+.up-card > .d { padding: 10px 0 13px; border-top: 1px solid var(--line); }
+/* The card's title, and the technical name small and quiet beside it. */
+.up-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.up-note { color: var(--dim); font-size: 13px; font-weight: 400; }
+.up-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.up-card.first { border-color: var(--acc); }
+.up-card h3 { margin: 0; font-size: 17px; line-height: 1.3; }
+.up-card p { margin: 0; color: var(--dim); }
+.up-card p b { color: var(--text); }
+.up-card ul { margin: 0; padding-left: 18px; }
+.up-card li { margin: 3px 0; }
+.up-card li.up-lead { margin-bottom: 7px; }
+.up-card li.up-lesser { color: var(--dim); font-size: .94em; }
+.up-card li.up-lead b { display: block; font-size: 1.04em; }
+.up-tag { color: var(--acc); font-size: 13px; font-weight: 600; }
+.up-mode { display: grid; gap: 2px; padding-top: 8px; border-top: 1px solid var(--line); }
+.up-mode span { color: var(--dim); }
+.up-mode i { color: var(--warn); font-size: 13px; font-style: normal; font-weight: 600; }
+/* A phone: the sheet is the whole width under the bar, one card under the other. */
+body[data-width="narrow"] .up-room { padding: 0; }
+body[data-width="narrow"] .up { max-width: none; min-height: 100%; border: 0; border-radius: 0; box-shadow: none; padding: 16px calc(16px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+body[data-width="narrow"] .up-top h2 { font-size: 22px; }
+body[data-width="narrow"] .up-cards { grid-template-columns: minmax(0, 1fr); }
+body[data-width="narrow"] .up-card h3 { font-size: 20px; }
+body[data-width="narrow"] .up-tag, body[data-width="narrow"] .up-mode i, body[data-width="narrow"] .up-note { font-size: 15px; }
+@media (prefers-reduced-motion: reduce) { .up { animation: none; } }
+
+/* NO NETWORK. As the dock starts: over the whole stage, in place of everything. Later: one line under the bar. */
+#pwa-offline[data-when="boot"] { position: fixed; z-index: 28; inset: var(--top) 0 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px calc(24px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px)); background: var(--bg); color: var(--text); text-align: center; }
+#pwa-offline[data-when="boot"] h1 { margin: 0; font-size: 22px; }
+#pwa-offline[data-when="boot"] p { margin: 0 0 8px; max-width: 34em; color: var(--dim); }
+body[data-width="narrow"] #pwa-offline { font-size: 17px; }

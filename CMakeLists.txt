@@ -716,7 +716,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -1682,6 +1682,32 @@ psibase_package(
     DEPENDS wasm
 )
 
+# The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
+# one top-level page that carries the account and the apps and runs each
+# app's page in a frame. Static files only. Development networks only
+# (DevDefault): the name is provisional, and an app's page may be framed by
+# this host only where the app's own content policy names it.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Home.psi
+    NAME Home
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "The dock: your account and your apps on one page, each app in a frame"
+    SERVICE home
+        # The site is kept in Files (the folder `site` of home's files; packages/user/Ipfs/SITES.md), so that
+        # what the dock is made of is under a root the chain proves. Its settings are files of that folder:
+        # the policy (`_csp`), the one page that has another (`_csp-paths`: /opener.html), single-page (`_spa`).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
+        # The dock's client plugin: its settings file in the user's own files, through the Files app's plugin.
+        SITE ${ClientPlugin_FILE_home} /client/client-plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp-paths /_csp-paths
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_spa /_spa
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_routes /_routes
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    DEPENDS ${Home_js_DEP} ClientPlugins
+)
+
 # The key vault, served at vault.<root> (gofractally/psibase#2334): the
 # passkey and every private key live on this origin, apart from Supervisor.
 # Static files only; apps reach it through host:vault and Supervisor.
@@ -2224,7 +2250,7 @@ psibase_package(
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db Merkle Relay
                     Docs Events Explorer Host HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer AppStore Roles MultiAuth
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
 
@@ -2248,7 +2274,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
                     Docs Events Explorer Host HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer AppStore Roles MultiAuth
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
 
@@ -2260,7 +2286,7 @@ psibase_package(
     # KeyRoots, and Ipfs for its site, as in ProdDefault, and no AuthAny.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
                     Docs Events Explorer Host HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore
 )
 
 psibase_package(
@@ -2333,7 +2359,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Vault Config
+    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2372,6 +2398,7 @@ install(
           ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HttpServer.psi
+          ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
           ${SERVICE_DIR}/Kdf.psi
           ${SERVICE_DIR}/Kvtests.psi

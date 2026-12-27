@@ -519,6 +519,15 @@ add_test(
 )
 set_tests_properties(Supervisor-ui-tests PROPERTIES TIMEOUT 600)
 
+# Home's page (packages/user/Home/ui): its whole unit-test suite, in the same form. It had no entry, so no
+# gate, train or nightly ran it; it ran by hand only.
+add_test(
+    NAME Home-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Home/ui
+)
+set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
+
 # Every other page's unit tests (23 folders): rust/page-unit-tests.cmake.
 set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
 include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
@@ -623,6 +632,7 @@ add_client_plugin_tests(AppStore appstore-client-plugin)
 add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Hosts hosts-client-plugin)
+add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 add_client_plugin_tests(Relay relay-client-plugin)
 if(RUST_HOST_TRIPLE)

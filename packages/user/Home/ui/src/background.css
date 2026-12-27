@@ -1,0 +1,61 @@
+/* HOME · ACTING IN THE BACKGROUND, THE QUESTION (src/background.tsx): a sheet of Home's own over the stage, in the
+   shape of the sheet another app's approval page stands in (dock.css `#ask`). What is under it is dimmed a little;
+   the sheet comes down from under the bar, its title bar directly under it. Wide: 520 px, in the middle; at 700 px
+   and under, as wide as the screen. It is as tall as what it says, and never taller than the stage (then its body
+   scrolls). Home's own colours, so the person's Dark / Auto / Light holds here as in the bar.
+   ITS ROOT IS THE STAGE'S FIRST CHILD, takes no room, and sticks to the stage's top edge: the stage may be scrolled
+   (Settings, the store's list), and the sheet is over what is in sight all the same. The dimmed ground is as tall
+   as the stage (`--bg-stage-h`, told by background.tsx). */
+.bg-ask-root { position: sticky; z-index: 9; top: 0; height: 0; }
+#bg-ask { --bg-w: 520px; position: absolute; top: 0; left: 0; right: 0; height: var(--bg-stage-h, 100%); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
+#bg-ask > header { position: relative; z-index: 1; flex: none; width: min(var(--bg-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: bg-sheet-down .2s ease-out; }
+#bg-ask > header .grow { min-width: 0; }
+#bg-ask > header b { display: block; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+#bg-ask > header small { display: block; color: var(--dim); font-size: 12px; line-height: 1.35; }
+#bg-ask .mark { width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
+#bg-ask .ask-x, .bg-notice .ask-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 20px; line-height: 30px; }
+#bg-ask .ask-x:hover, #bg-ask .ask-x:focus-visible, .bg-notice .ask-x:hover, .bg-notice .ask-x:focus-visible { background: var(--line); color: var(--text); }
+#bg-ask-body { flex: 0 1 auto; width: min(var(--bg-w), 100%); min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 16px 14px 0; background: var(--bar); color: var(--text); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: bg-sheet-down .2s ease-out; }
+/* HOME'S OWN SENTENCES in the sheet: the question before the app's words, and what allowing means after them. */
+#bg-ask-body p { margin: 0; font-size: 15px; line-height: 1.45; }
+#bg-ask-asks { padding-bottom: 10px; }
+#bg-ask-fuel { padding-top: 12px; }
+#bg-ask-change { padding-bottom: 6px; }
+/* (The supervisor did not take the answer: Home's own words for it, where the question stood.) */
+#bg-ask-refused { padding-bottom: 6px; }
+#bg-ask .row.done .press { animation: none; }
+/* WHAT AN APP WROTE, wherever Home shows it (the sheet, a switch's row, a notice): SET APART AS THE APP'S OWN WORDS, a
+   block with a ground of its own and a rule at its side, never among Home's sentences. Its line breaks are not kept
+   (they could push Home's presses out of sight), and nothing of it runs past its block. */
+.app-said { display: block; margin: 0; padding: 8px 12px; border-left: 3px solid var(--dim); border-radius: 0 8px 8px 0; background: var(--bg); color: var(--text); font-style: normal; white-space: normal; overflow-wrap: anywhere; }
+#bg-ask-reason { font-size: 15px; line-height: 1.45; }
+.switch-row .app-said { margin-top: 4px; padding: 4px 8px; }
+/* THE NOTICE: a list that hangs under the bar at the stage's top, at the side on a wide screen. Its root takes no
+   room and sticks to the stage's top edge, as the sheet's does; the sheet, when one is up, is over it. */
+.bg-notice-root { position: sticky; z-index: 8; top: 0; height: 0; }
+#bg-notices { position: absolute; top: 8px; right: 12px; width: min(400px, calc(100% - 24px)); display: grid; gap: 8px; }
+.bg-notice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text); box-shadow: var(--shadow); }
+.bg-notice .grow { min-width: 0; display: grid; gap: 4px; }
+.bg-notice b { font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+.bg-notice small { color: var(--dim); font-size: 12px; line-height: 1.35; }
+.bg-notice .mark { flex: none; width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
+.bg-notice .app-said { padding: 5px 9px; font-size: 13px; line-height: 1.4; }
+/* (The two presses stay at the sheet's foot, in sight, where its words are taller than the stage and scroll.) */
+#bg-ask .row { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 10px; padding: 10px 0 14px; background: var(--bar); }
+#bg-ask .press:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+/* FOR A MOMENT AFTER A QUESTION COMES UP its two answers take no press (background-core.ts `BACKGROUND_HOLD_MS`), and
+   are drawn so: dim, then whole at one step. The moment drawn is a little longer than the moment kept, so that a
+   button that looks ready is. */
+@keyframes bg-held { from { opacity: .4; } to { opacity: 1; } }
+#bg-ask .row .press { animation: bg-held 1.25s steps(1, end); }
+/* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
+@keyframes bg-sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
+body[data-width="narrow"] #bg-ask { padding: 0; }
+body[data-width="narrow"] #bg-ask > header { width: 100%; border-left: 0; border-right: 0; }
+body[data-width="narrow"] #bg-ask-body { width: 100%; border-left: 0; border-right: 0; border-radius: 0 0 16px 16px; }
+body[data-width="narrow"] #bg-ask .ask-x, body[data-width="narrow"] .bg-notice .ask-x { width: 44px; height: 44px; }
+body[data-width="narrow"] #bg-ask-body p, body[data-width="narrow"] #bg-ask-reason { font-size: 17px; }
+body[data-width="narrow"] #bg-notices { left: 8px; right: 8px; width: auto; }
+/* (Narrow, a press is 44 px tall by Home's own rule for every press: dock.css.) */
+body[data-width="narrow"] #bg-ask .row .press { flex: 1; }
+@media (prefers-reduced-motion: reduce) { #bg-ask > header, #bg-ask-body { animation: none; } }

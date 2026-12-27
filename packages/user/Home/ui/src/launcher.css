@@ -1,0 +1,124 @@
+/* HOME · THE LAUNCHER (src/launcher.tsx): the person's apps as a home screen of icons: screens that are swiped,
+   folders, and a mode in which the icons wiggle and are moved. Home's own colours and marks (dock.css); one colour is
+   added, `--bad`, for "Remove". Sizes: --mark is the icon, --cw and --rh the cell it stands in (the view sets them to
+   what fits this device), --fcw and --frh a cell of an open folder. Everything is under `#launcher`, or under
+   `.lx-air` (the icon in the air and the tip, which lie over the bar too), so that no rule here meets another page's. */
+:root { --bad: #ff8a7a; --on-bad: #0b0d12; }
+@media (prefers-color-scheme: light) {
+    :root { --bad: #a3261a; --on-bad: #ffffff; }
+}
+#launcher, .lx-air { --mark: 68px; --cw: 120px; --rh: 112px; --fcw: 112px; --frh: 112px; --cols: 8; --fcols: 4; }
+body[data-width="narrow"] :is(#launcher, .lx-air) { --mark: 60px; --fcw: 92px; --frh: 100px; --fcols: 3; }
+
+#launcher { position: absolute; inset: 0; display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#launcher input { -webkit-user-select: text; user-select: text; }
+#launcher #find-bar { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; max-width: 688px; margin: 0 auto; padding: 20px 24px 10px; }
+body[data-width="narrow"] #launcher #find-bar { padding: 12px 16px 6px; }
+#launcher #find-row { flex: 1; min-width: 0; margin: 0; }
+/* (The one press of edit mode. It stays above the dimmed ground of an open folder. As high as the search field, so that nothing moves when it comes and goes.) */
+#launcher #done { flex: none; position: relative; z-index: 12; display: grid; place-items: center; height: 40px; min-height: 0; padding: 0 16px; }
+body[data-width="narrow"] #launcher #done { height: 46px; }
+#launcher .press:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* The screens: one scroller that snaps, a stop per screen; the icons lie over the stops. */
+#launcher #screens { position: relative; flex: 1; min-height: 0; }
+#launcher #pager { position: absolute; inset: 0; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; touch-action: pan-x; outline: 0; }
+#launcher #pager::-webkit-scrollbar { display: none; }
+#launcher #track { position: relative; display: flex; width: calc(var(--screens, 1) * 100%); height: 100%; }
+#launcher .snap { flex: none; width: calc(100% / var(--screens, 1)); scroll-snap-align: start; scroll-snap-stop: always; }
+#launcher[data-find] #pager, #launcher[data-find] #dots { visibility: hidden; }
+#launcher #found { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; display: grid; grid-template-columns: repeat(var(--cols), var(--cw)); grid-auto-rows: var(--rh); justify-content: center; align-content: start; padding-top: 8px; touch-action: pan-y; }
+#launcher #found .slot { position: static; }
+
+/* An icon in its cell. The cell is moved (a transform, eased, so the others are seen to make room); what is in it wiggles. */
+#launcher .slot { position: absolute; left: 0; top: 0; width: var(--cw); height: var(--rh); transition: transform .24s cubic-bezier(.2, .7, .2, 1); }
+#launcher.still .slot { transition: none; }
+#launcher #folder-grid .slot { width: var(--fcw); height: var(--frh); }
+:is(#launcher, .lx-air) .wig { position: relative; width: 100%; height: 100%; }
+:is(#launcher, .lx-air) .launch { display: grid; justify-items: center; align-content: start; gap: 6px; width: 100%; height: 100%; padding: 8px 2px 0; border: 0; border-radius: 16px; background: none; color: var(--text); font-size: 13px; line-height: 1.25; -webkit-tap-highlight-color: transparent; }
+body[data-width="narrow"] :is(#launcher, .lx-air) .launch { font-size: 12px; }
+#launcher .launch:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+:is(#launcher, .lx-air) .launch > .mark, :is(#launcher, .lx-air) .tile { width: var(--mark); height: var(--mark); border-radius: calc(var(--mark) * .25); font-size: calc(var(--mark) * .4); transition: transform .12s ease-out, box-shadow .12s ease-out; }
+:is(#launcher, .lx-air) .launch .name { max-width: 100%; padding: 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) { #launcher[data-mode="normal"]:not([data-drag]) .launch:hover > .mark, #launcher[data-mode="normal"]:not([data-drag]) .launch:hover > .tile { transform: scale(1.05); } }
+#launcher[data-mode="normal"] .launch:active > .mark, #launcher[data-mode="normal"] .launch:active > .tile { transform: scale(.94); }
+/* A folder: a tile holding the first four of its apps, each Home's own small mark. */
+:is(#launcher, .lx-air) .tile { flex: none; display: grid; grid-template: repeat(2, 1fr) / repeat(2, 1fr); gap: calc(var(--mark) * .07); padding: calc(var(--mark) * .12); background: var(--hi); border: 1px solid var(--line); }
+:is(#launcher, .lx-air) .tile .mark { width: 100%; height: 100%; border-radius: 28%; font-size: calc(var(--mark) * .19); }
+/* What an app in the air would go into, were it let go now. */
+#launcher .slot.onto .launch > .mark, #launcher .slot.onto .launch > .tile { box-shadow: 0 0 0 11px var(--hi), 0 0 0 13px var(--acc); }
+#launcher .slot.onto .name { visibility: hidden; }
+.lx-air[data-onto] .ghost .wig { transform: scale(.8); opacity: .78; }
+.lx-air[data-onto] .ghost .name { visibility: hidden; }
+
+/* EDIT MODE: the icons wiggle, neighbours out of step, and each app has its badge. */
+@keyframes lx-wiggle-a { from { transform: rotate(-1.5deg); } to { transform: rotate(1.7deg); } }
+@keyframes lx-wiggle-b { from { transform: rotate(1.6deg); } to { transform: rotate(-1.4deg); } }
+#launcher[data-mode="edit"] .wig { animation: lx-wiggle-a .14s ease-in-out infinite alternate; transform-origin: 50% 38%; }
+#launcher[data-mode="edit"] .slot:nth-child(2n) .wig { animation-name: lx-wiggle-b; animation-duration: .155s; }
+#launcher[data-mode="edit"] .slot:nth-child(3n) .wig { animation-delay: -.06s; }
+#launcher[data-mode="edit"] .slot { touch-action: none; }
+#launcher[data-mode="edit"] .launch { cursor: grab; }
+#launcher[data-drag] * { cursor: grabbing !important; }
+#launcher .badge { position: absolute; z-index: 1; top: 0; left: calc(50% - var(--mark) / 2 - 8px); display: none; place-items: center; width: 24px; height: 24px; padding: 0 0 1px; border: 1px solid var(--line); border-radius: 50%; background: var(--bar); color: var(--text); font-size: 16px; line-height: 1; box-shadow: 0 1px 5px rgba(0, 0, 0, .28); }
+#launcher .badge::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }
+#launcher .badge:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+#launcher[data-mode="edit"] .badge { display: grid; }
+#launcher #found .wig { animation: none; }
+/* The place an icon in the air has left, and one picked up by the keyboard. */
+#launcher .slot.lifted { visibility: hidden; }
+#launcher .slot.held { z-index: 3; }
+#launcher .slot.held .wig { animation: none; transform: scale(1.1); }
+#launcher .slot.held .launch > .mark, #launcher .slot.held .launch > .tile { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--acc), 0 12px 22px rgba(0, 0, 0, .35); }
+/* The icon in the air: a copy that follows the pointer, over everything (the bar too). */
+.lx-air { position: fixed; inset: 0; z-index: 50; overflow: hidden; pointer-events: none; color: var(--text); -webkit-user-select: none; user-select: none; }
+.lx-air .ghost { position: absolute; left: 0; top: 0; will-change: transform; }
+.lx-air .ghost.landing { transition: transform .18s ease-out, opacity .18s ease-out; }
+.lx-air .ghost .wig { animation: none !important; transform: scale(1.1); filter: drop-shadow(0 10px 14px rgba(0, 0, 0, .38)); transition: transform .12s ease-out; }
+.lx-air .ghost .badge { display: none !important; }
+
+/* The dots: which screen, and a press to go to one. Hidden while there is one screen (their room stays). */
+#launcher #dots { flex: none; display: flex; justify-content: center; align-items: stretch; height: 36px; }
+body[data-width="narrow"] #launcher #dots { height: 44px; }
+#launcher #dots[data-n="1"] { visibility: hidden; }
+#launcher .dot { display: grid; place-items: center; width: 24px; padding: 0; border: 0; border-radius: 8px; background: none; }
+#launcher .dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: color-mix(in srgb, var(--dim) 45%, transparent); transition: background .15s; }
+#launcher .dot[aria-current="true"]::before { background: var(--text); }
+#launcher .dot:focus-visible { outline: 2px solid var(--acc); outline-offset: -6px; }
+
+/* An open folder: over the screen, the screen dimmed behind it. Its name is a field. */
+#launcher #folder { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; }
+#launcher #folder[data-gone] { visibility: hidden; pointer-events: none; }
+#launcher #folder-scrim { position: absolute; inset: 0; background: rgba(8, 10, 16, .5); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+@keyframes lx-folder-in { from { transform: scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
+#launcher #folder-panel { position: relative; display: flex; flex-direction: column; width: min(100%, calc(var(--fcols, 4) * var(--fcw) + 34px)); max-height: 100%; padding: 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--bar); box-shadow: var(--shadow); animation: lx-folder-in .16s ease-out; }
+#launcher #folder-name { flex: none; width: 100%; height: 44px; margin: 0 0 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; outline: 0; background: var(--bg); color: var(--text); font: inherit; font-size: 17px; font-weight: 600; text-align: center; }
+#launcher #folder-name:focus { border-color: var(--acc); }
+#launcher #folder-grid { position: relative; flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; touch-action: pan-y; }
+
+/* "Remove": asked at the icon, one press; a press anywhere else is "no". */
+#launcher #confirm { position: absolute; z-index: 20; padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--bar); box-shadow: var(--shadow); }
+#launcher .press.bad { display: block; background: var(--bad); color: var(--on-bad); white-space: nowrap; }
+#launcher .press.bad:focus-visible { outline-color: var(--bad); }
+
+/* A tip: one line about the app the pointer is over (as Home's `.info` tip). */
+.lx-air #lx-tip { position: absolute; z-index: 60; max-width: min(470px, calc(100% - 16px)); padding: 8px 11px; border-radius: 10px; background: #1c232c; color: #e9edf2; font-size: 12.5px; line-height: 1.4; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+    :is(#launcher, .lx-air) .wig { animation: none !important; }
+    #launcher .slot, .lx-air .ghost.landing, .lx-air .ghost .wig, :is(#launcher, .lx-air) .launch > .mark, :is(#launcher, .lx-air) .tile, #launcher .dot::before { transition: none !important; }
+    #launcher #folder-panel { animation: none; }
+}
+
+/* ---- THE LANDING PAGE holds the launcher, which fills the stage; the App Store's list is a screen of its own behind
+   the store's icon, with the way back. ---- */
+#launcher-root { position: relative; flex: 1; min-height: 0; }
+:is(#launcher, .lx-air) img.mark { -webkit-user-drag: none; pointer-events: none; }
+#store-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* (The way back stays where it is; the list scrolls under it.) */
+#store-screen .st-back { flex: none; display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 44px; min-width: 44px; margin: 8px auto 4px max(18px, calc(50% - 326px)); padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
+#store-screen .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+body[data-width="narrow"] #store-screen .st-back { margin-left: 10px; }
+#store-screen #store { flex: 1; min-height: 0; overflow: auto; margin-top: 0; padding: 4px 24px 32px; }
+body[data-width="narrow"] #store-screen #store { padding: 4px 16px 24px; }
+#store-screen #store > * { max-width: 640px; margin-left: auto; margin-right: auto; }

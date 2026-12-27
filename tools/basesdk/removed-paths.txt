@@ -110,7 +110,7 @@ packages/user/Cli/
 
 ## psinet: what a launched network adds to the smallest boot
 # The smallest boot is 40 packages: what the set Minimal needs, without billing, the token
-# service and NFTs, and with all seven signature checkers. These eleven package folders,
+# service and NFTs, and with all seven signature checkers. These ten package folders,
 # and the login prompt inside Host's folder, hold none of the 40, and no crate that stays
 # depends on them. Those not yet sorted (BrotliCodec, Identity, SimpleService, WebCrypto)
 # go to psinet with the rest.
@@ -119,7 +119,6 @@ packages/system/AuthRecover/
 packages/system/WsAuth/
 packages/user/BrotliCodec/
 packages/user/Genesis/
-packages/user/Home/
 # The login prompt is a package of its own inside Host's folder (HostLoginPrompt, not one
 # of the 40). Its plugin is built against the invite plugin's interface and goes with it.
 packages/user/Host/LoginPrompt/
@@ -129,8 +128,7 @@ packages/user/SimpleService/
 packages/user/SingleProd/
 packages/user/WebCrypto/
 packages/user/Www/
-# The accounts page's status list cites two of these folders' files as text.
-#~ packages/system/Accounts/ui/src/spec-status.ts packages/user/Home/
+# The accounts page's status list cites one of these folders' files as text.
 #~ packages/system/Accounts/ui/src/spec-status.ts packages/user/Invite/
 
 ## own repository: the apps outside the smallest boot
