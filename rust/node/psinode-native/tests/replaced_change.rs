@@ -79,6 +79,8 @@ enum Put {
     CodeByHash(CodeByHashRow),
     /// The removal of an account's code row.
     RemoveCode(AccountNumber),
+    /// The removal of a row of stored code.
+    RemoveStored(CodeByHashRow),
 }
 
 impl Producing {
@@ -236,6 +238,12 @@ impl Producing {
                     data.extend_from_slice(&u32le(17));
                     data.extend_from_slice(&u32le(self.handle));
                     bytes(&mut data, &psio::to_key(&psibase::code_key(*account)));
+                    continue;
+                }
+                Put::RemoveStored(row) => {
+                    data.extend_from_slice(&u32le(17));
+                    data.extend_from_slice(&u32le(self.handle));
+                    bytes(&mut data, &psio::to_key(&row.key()));
                     continue;
                 }
             };
@@ -1834,4 +1842,318 @@ fn stored_code_that_is_not_listed_checks_no_block() {
              {refusal:?}"
         );
     }
+}
+
+/// A privileged service that is not `producers` writes the status row
+/// with the producers `data` as the set asked for (the node's rule is
+/// reached, where `producers` would refuse first in words of its own).
+fn asks_for(
+    node: &mut Producing,
+    bc: &Rc<BlockContext>,
+    data: ConsensusData,
+) -> Result<(), String> {
+    let row = Producing::ask(bc, |consensus| consensus.data = data);
+    node.try_put(bc, &[row])
+}
+
+/// Test 13 of 5.10 (doc/consensus/claims-build.md, 5.2). THE CODE UNDER A
+/// PRODUCER'S CLAIM STAYS. One rule, stated by its result: after every
+/// write a service makes, each hash a claim names, of the record in
+/// office and of a pending one, is held by an entry of that record's own
+/// list: the entry has the hash, its account's code row carries the flag,
+/// that hash and `vmType` 0, and the code is stored. Five writes can take
+/// that away, and each is tried by a write of the row itself: the code
+/// replaced, the flag taken off, the code row removed, `vmType` changed,
+/// the stored code removed.
+///
+/// (Through `setcode`, which refuses some of them first in words of its
+/// own, the rule is held by the tests that run the built services.)
+///
+/// The chain, block by block:
+/// - 5: no claim names the code. Each of the five is taken.
+/// - 6: A PENDING CLAIM, WITH THE SET AND THE WRITE ASKED IN ONE BLOCK.
+///   Each of the five is refused.
+/// - 7: the same a block later, the change still pending.
+/// - 8: the claim is in office: the same. THE FIRST CASE OF 5.2: another
+///   account is flagged with the same code in this block, and then the
+///   five are tried on the first: refused, the other is no entry of the
+///   list yet.
+/// - 10: THE SECOND CASE: both are entries. The first account's code is
+///   replaced: taken, the other's row holds the hash. Then the five on
+///   the other: refused, though the list shows the first with the hash
+///   until the block ends.
+/// - 12: the producers are asked for again under the new code of the
+///   first account (the three steps of 5.2). Until that is in office the
+///   five are refused on the second account, and from now on the first
+///   account's new code stays too.
+/// - 14: TAKEN ONCE THE PRODUCERS HAVE MOVED: the five on the second
+///   account, whose code no claim names now.
+#[test]
+fn the_code_under_a_producers_claim_stays() {
+    use psinode_native::header_validation::SERVICE_OF_A_CLAIM;
+    let (x, y) = ("verify-x", "verify-y");
+    let (old, new, other) = (accepting(1), accepting(2), accepting(3));
+    let (old_hash, new_hash) = (stored_hash(&old), stored_hash(&new));
+    let row = |name: &str, flags: u64, hash: psibase::Checksum256| CodeRow {
+        codeNum: account(name),
+        flags,
+        codeHash: hash,
+        vmType: 0,
+        vmVersion: 1,
+    };
+    // The five writes that take the code `code` from the account `name`,
+    // which holds it with the flag
+    let five = |name: &str, code: &[u8]| -> Vec<(&'static str, Vec<Put>)> {
+        let hash = stored_hash(code);
+        vec![
+            (
+                "the code replaced",
+                Vec::from(Producing::verify_service(name, &other)),
+            ),
+            ("the flag taken off", vec![Put::Code(row(name, 0, hash))]),
+            ("the code row removed", vec![Put::RemoveCode(account(name))]),
+            (
+                "vmType changed",
+                vec![Put::Code(CodeRow {
+                    vmType: 1,
+                    ..row(name, CodeRow::IS_VERIFY, hash)
+                })],
+            ),
+            (
+                "the stored code removed",
+                vec![Put::RemoveStored(CodeByHashRow::of_module(code, 0, 1))],
+            ),
+        ]
+    };
+    let refused =
+        |node: &mut Producing, bc: &Rc<BlockContext>, name: &str, code: &[u8], when: &str| {
+            for (what, rows) in five(name, code) {
+                assert_eq!(
+                    node.try_put(bc, &rows),
+                    Err(SERVICE_OF_A_CLAIM.to_string()),
+                    "{what}, of {name}, {when}"
+                );
+            }
+        };
+    let entries = |node: &Producing| -> Vec<(AccountNumber, psibase::Checksum256)> {
+        // (of the newest record: the block that ends a change still has
+        // the two)
+        let state = node.chain.get_head_state();
+        let newest = state.next_producers.as_ref().unwrap_or(&state.producers);
+        newest
+            .consensus
+            .services
+            .iter()
+            .map(|entry| (entry.codeNum, entry.codeHash))
+            .collect()
+    };
+
+    let mut node = Producing::new("claimed-code-stays");
+    node.chain.set_prover(Rc::new(KeysUnder {
+        codes: vec![old_hash, new_hash],
+        signature: b"signed".to_vec(),
+    }));
+    // Block 3 flags X with the code; block 4 ends that change.
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service(x, &old));
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    assert!(node.finish(bc).1.is_some());
+
+    // Block 5: no claim names the code, and each of the five is taken.
+    // (After each the account is given the code and the flag again.)
+    let bc = node.start_with(4);
+    for (what, rows) in five(x, &old) {
+        assert_eq!(
+            node.try_put(&bc, &rows),
+            Ok(()),
+            "{what}, while no claim names the code"
+        );
+        node.put(&bc, &Producing::verify_service(x, &old));
+    }
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some());
+    assert_eq!(header5.newConsensus, None, "the list is as it was");
+    assert_eq!(entries(&node), [(account(x), old_hash)]);
+
+    // Block 6: the set is asked for, and the five in the same block
+    let bc = node.start_with(5);
+    assert_eq!(
+        asks_for(&mut node, &bc, producers(&["a"], Some(&old_hash))),
+        Ok(())
+    );
+    refused(
+        &mut node,
+        &bc,
+        x,
+        &old,
+        "in the block that asks for the set",
+    );
+    let (header6, state6) = node.finish(bc);
+    assert!(state6.is_some());
+    assert_eq!(
+        header6.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a"], Some(&old_hash)))
+    );
+    // Block 7: the change is pending still
+    let bc = node.start_with(6);
+    refused(&mut node, &bc, x, &old, "while the set is pending");
+    assert!(node.finish(bc).1.is_some());
+
+    // Block 8: the claim is in office. And Y is flagged with the same
+    // code in this block: no entry of the list yet.
+    let bc = node.start_with(7);
+    refused(&mut node, &bc, x, &old, "under the claim in office");
+    node.put(&bc, &[Put::Code(row(y, CodeRow::IS_VERIFY, old_hash))]);
+    refused(
+        &mut node,
+        &bc,
+        x,
+        &old,
+        "with another account flagged with the code in the same block",
+    );
+    assert!(
+        node.finish(bc).1.is_some(),
+        "block 8, signed under the claim"
+    );
+    let bc = node.start_with(8);
+    assert!(node.finish(bc).1.is_some());
+    let mut both = [(account(x), old_hash), (account(y), old_hash)];
+    both.sort_unstable();
+    assert_eq!(entries(&node), both, "X and Y are entries, with one hash");
+
+    // Block 10: X's code is replaced, since Y's row holds the hash. Then
+    // the five on Y.
+    let bc = node.start_with(9);
+    node.put(&bc, &Producing::verify_service(x, &new));
+    refused(
+        &mut node,
+        &bc,
+        y,
+        &old,
+        "the one row left that holds the code",
+    );
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(10);
+    assert!(node.finish(bc).1.is_some());
+    let mut moved = [(account(x), new_hash), (account(y), old_hash)];
+    moved.sort_unstable();
+    assert_eq!(entries(&node), moved);
+
+    // Block 12: the producer is asked for again, under the new code
+    let bc = node.start_with(11);
+    assert_eq!(
+        asks_for(&mut node, &bc, producers(&["a"], Some(&new_hash))),
+        Ok(())
+    );
+    refused(&mut node, &bc, y, &old, "under the claim still in office");
+    refused(&mut node, &bc, x, &new, "under the pending claim");
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(12);
+    assert!(node.finish(bc).1.is_some());
+
+    // Block 14: the producers have moved. The old code is under no claim.
+    let bc = node.start_with(13);
+    refused(&mut node, &bc, x, &new, "under the new claim in office");
+    for (what, rows) in five(y, &old) {
+        assert_eq!(
+            node.try_put(&bc, &rows),
+            Ok(()),
+            "{what}, of {y}, once the producers have moved"
+        );
+        // (the account is given the code and the flag again, but for the
+        // last: the old code leaves the chain)
+        if what != "the stored code removed" {
+            node.put(&bc, &Producing::verify_service(y, &old));
+        }
+    }
+    assert!(
+        node.finish(bc).1.is_some(),
+        "block 14, signed under the new claim"
+    );
+}
+
+/// Test 14 of 5.10 (doc/consensus/claims-build.md, 5.2). A CHANGE OF THE
+/// SET NAMES LISTED CODE. A privileged service that is not `producers`
+/// writes the status row with a new set. A claim that names a hash the
+/// list lacks is refused: the hash of code the chain holds, a hash of
+/// nothing, and hashes that begin as the listed one does, in 8 bytes and
+/// in 31. So is a producer's `finality` that names one. And a claim that
+/// names the listed hash is refused where its entry's account lost the
+/// flag earlier in the same block: the list has the entry until the
+/// block ends, and the entry holds nothing. With the flag back it is
+/// taken.
+#[test]
+fn a_change_of_the_set_names_listed_code() {
+    use psinode_native::header_validation::CLAIM_WITHOUT_SERVICE;
+    let refused: Result<(), String> = Err(CLAIM_WITHOUT_SERVICE.to_string());
+    let listed = accepting(1);
+    let hash = stored_hash(&listed);
+    let held = CodeByHashRow::of_module(&accepting(2), 0, 1);
+    let held_hash = held.codeHash;
+    let mut node = Producing::new("set-names-listed");
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service("verify-x", &listed));
+    node.put(&bc, &[Put::CodeByHash(held)]);
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    assert!(node.finish(bc).1.is_some());
+
+    let bc = node.start_with(4);
+    let mut first_8 = [0xEE; 32];
+    first_8[..8].copy_from_slice(&hash[..8]);
+    let mut first_31 = hash;
+    first_31[31] ^= 1;
+    for (what, code) in [
+        ("the hash of code the chain holds", held_hash),
+        ("a hash of nothing", [9; 32]),
+        ("the listed hash in its first 8 bytes", first_8),
+        ("the listed hash in its first 31 bytes", first_31),
+    ] {
+        assert_eq!(
+            asks_for(&mut node, &bc, producers(&["a"], Some(&code))),
+            refused,
+            "a claim that names {what}"
+        );
+        let with_finality = ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer {
+                name: account("a"),
+                auth: Claim::default(),
+                finality: Some(Claim {
+                    verifier: code,
+                    rawData: b"a key".to_vec(),
+                }),
+            }],
+        });
+        assert_eq!(
+            asks_for(&mut node, &bc, with_finality),
+            refused,
+            "a producer's finality that names {what}"
+        );
+    }
+    // The entry's account without its flag
+    let row = |flags: u64| CodeRow {
+        codeNum: account("verify-x"),
+        flags,
+        codeHash: hash,
+        vmType: 0,
+        vmVersion: 1,
+    };
+    node.put(&bc, &[Put::Code(row(0))]);
+    assert_eq!(
+        asks_for(&mut node, &bc, producers(&["a"], Some(&hash))),
+        refused,
+        "a claim that names an entry whose account lost the flag in this block"
+    );
+    node.put(&bc, &[Put::Code(row(CodeRow::IS_VERIFY))]);
+    assert_eq!(
+        asks_for(&mut node, &bc, producers(&["a"], Some(&hash))),
+        Ok(())
+    );
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some());
+    assert_eq!(
+        header5.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a"], Some(&hash)))
+    );
 }
