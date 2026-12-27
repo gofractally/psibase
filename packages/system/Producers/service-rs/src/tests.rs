@@ -3511,3 +3511,341 @@ fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), p
     assert_eq!(upgraded(&chain, third), None);
     Ok(())
 }
+
+/// The place of a release folder in its account's files.
+fn place(folder: &[u8; 32]) -> String {
+    let signs = producers_core::fingerprint(folder);
+    format!("/r-{}", core::str::from_utf8(&signs).unwrap())
+}
+
+/// Whether `account`'s own files have the release folder `folder` at its
+/// place: asked of the file store by an action that changes nothing
+/// where the folder is there (a deploy of no code file) and is refused
+/// where it is not. Sent as the account, which the chain takes from the
+/// one producer of these chains through `root`.
+fn keeps(chain: &Chain, account: AccountNumber, folder: &[u8; 32]) -> bool {
+    let trace = ipfs::Wrapper::push_from(chain, account)
+        .deploy(place(folder), vec![], false)
+        .trace;
+    chain.start_block();
+    match trace.error_text() {
+        None => true,
+        Some(why) => {
+            assert!(why.contains("there is no folder"), "{why}");
+            false
+        }
+    }
+}
+
+/// One decision of the one producer: proposed, and so made.
+fn decide(chain: &Chain, change: Change) -> Result<u32, psibase::Error> {
+    let id = propose(chain, A, change).get()?;
+    assert_eq!(ended(chain, id), Some((APPLIED, 1, 0)));
+    Ok(id)
+}
+
+/// S33. GOING BACK RETURNS EVERY ACCOUNT OF AN UPGRADE TOGETHER, to what
+/// each ran before it, by one decision (`GoBack` of the upgrade's
+/// number) and with no upload: an account keeps in its own files the
+/// folder it runs and the one it ran before. A going back is itself kept
+/// as an upgrade is, so going forward again is one more.
+///
+/// AN ACCOUNT KEEPS TWO RELEASE FOLDERS AND NO MORE: the upgrade that
+/// brings a third takes the oldest out of the account's files, in the
+/// same act.
+///
+/// Refused, with the reason: going back from an upgrade that was an
+/// account's first by a decision (it has nothing to go back to, and no
+/// account of that upgrade returns alone); to a folder an account no
+/// longer keeps; and from an upgrade whose result has left the last 32,
+/// with which what it kept goes too.
+///
+/// Faults it catches: one account left upgraded; the oldest folder left
+/// in the account's files (they grow by one folder an upgrade, for
+/// ever); a going back to a folder the account's files no longer hold;
+/// the way back kept after its result left.
+#[psibase::test_case(packages("Producers"))]
+fn going_back_returns_every_account_together(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    let (wren, robin) = (account!("wren"), account!("robin"));
+    owned_by_root(&chain, wren)?;
+    owned_by_root(&chain, robin)?;
+    let module = module_of(&chain, PRODUCERS);
+
+    // Three releases: the first two of both accounts, the third of wren
+    // alone.
+    let folder_of = |account: AccountNumber, n: u8| {
+        let code = marked(&module, format!("{account} {n}").as_bytes());
+        let page = format!("<p>{account} {n}</p>");
+        (app_folder(account, &[(SERVICE_FILE, &code)], &page), code)
+    };
+    let mut releases = Vec::new();
+    for (n, accounts) in [
+        (1u8, vec![wren, robin]),
+        (2, vec![wren, robin]),
+        (3, vec![wren]),
+    ] {
+        let mut tree = Vec::new();
+        let mut code = Vec::new();
+        for account in &accounts {
+            let (files, module) = folder_of(*account, n);
+            tree.extend(files);
+            code.push((*account, module));
+        }
+        let out = publish(&chain, X, &format!("/release-{n}"), &tree);
+        let says: Vec<AccountRelease> = code
+            .iter()
+            .map(|(account, module)| of_account(&out, *account, &[(0, SERVICE_FILE, module)]))
+            .collect();
+        releases.push(release_of(&out, &n.to_string(), says));
+    }
+    // What release `n` says of `account`, and the code it names for it.
+    let says = |n: usize, account: AccountNumber| -> AccountRelease {
+        let of = &releases[n - 1].accounts.0;
+        of.iter().find(|of| of.account == account).cloned().unwrap()
+    };
+    let upgrade_to = |n: usize| -> Result<u32, psibase::Error> {
+        let id = name_release(&chain, A, &releases[n - 1]).get()?;
+        decide(&chain, Change::Upgrade { release: id })
+    };
+    // What `account` runs: the release it is of, by its code and by its
+    // pages, which move together.
+    let runs = |account: AccountNumber| -> usize {
+        let code = code_of(&chain, account).expect("it runs code");
+        let n = (1..=3)
+            .find(|n| {
+                let of = &releases[n - 1].accounts.0;
+                of.iter()
+                    .any(|of| of.account == account && of.code.0[0].hash == code)
+            })
+            .expect("the code of one of the releases");
+        assert_eq!(pages_of(&chain, account), Some(says(n, account).folder));
+        assert_eq!(
+            front_page(&chain, account),
+            (200, format!("<p>{account} {n}</p>"))
+        );
+        n
+    };
+    let row = |account: AccountNumber, n: usize, before: Option<usize>| {
+        let of = says(n, account);
+        Some(Running {
+            account,
+            folder: of.folder,
+            code: of.code,
+            before: before.map(|n| says(n, account).folder),
+        })
+    };
+    let was = |ns: [Option<usize>; 2]| -> Vec<Before> {
+        // (in the order of the accounts' numbers, as a release has them)
+        let mut before: Vec<Before> = [wren, robin]
+            .into_iter()
+            .zip(ns)
+            .map(|(account, n)| Before {
+                account,
+                was: n.map(|n| says(n, account)),
+            })
+            .collect();
+        before.sort_by_key(|before| before.account.value);
+        before
+    };
+
+    // THE FIRST UPGRADE: there is nothing to go back to.
+    let first = upgrade_to(1)?;
+    assert_eq!((runs(wren), runs(robin)), (1, 1));
+    assert_eq!(
+        upgraded(&chain, first).map(|u| u.before),
+        Some(was([None, None]))
+    );
+    propose(&chain, A, Change::GoBack(first)).match_error("has nothing to go back to")?;
+    // And from what was no upgrade, there is no going back.
+    propose(&chain, A, Change::GoBack(first + 20))
+        .match_error("no upgrade of this number is kept")?;
+
+    // THE SECOND: each account keeps both folders.
+    let second = upgrade_to(2)?;
+    assert_eq!((runs(wren), runs(robin)), (2, 2));
+    assert_eq!(running(&chain, wren), row(wren, 2, Some(1)));
+    assert_eq!(running(&chain, robin), row(robin, 2, Some(1)));
+    assert_eq!(
+        upgraded(&chain, second).map(|u| u.before),
+        Some(was([Some(1), Some(1)]))
+    );
+    let kept = |account: AccountNumber| -> [bool; 3] {
+        [1usize, 2, 3].map(|n| {
+            let of = &releases[n - 1].accounts.0;
+            of.iter()
+                .find(|of| of.account == account)
+                .is_some_and(|of| keeps(&chain, account, &of.folder))
+        })
+    };
+    assert_eq!(kept(wren), [true, true, false]);
+    assert_eq!(kept(robin), [true, true, false]);
+
+    // GOING BACK from the second: both run the first again, by one
+    // decision. It is kept as an upgrade is: of no release, and what
+    // each ran before it is the second.
+    said(&chain);
+    let (block, at) = here(&chain);
+    let back = decide(&chain, Change::GoBack(second))?;
+    assert_eq!((runs(wren), runs(robin)), (1, 1));
+    assert_eq!(running(&chain, wren), row(wren, 1, Some(2)));
+    assert_eq!(running(&chain, robin), row(robin, 1, Some(2)));
+    assert_eq!(
+        upgraded(&chain, back),
+        Some(Upgraded {
+            result: back,
+            release: None,
+            label: BoundedString(String::new()),
+            before: was([Some(2), Some(2)]),
+        })
+    );
+    assert_eq!(kept(wren), [true, true, false]);
+    let events = said(&chain);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[1],
+        to_anybody(
+            block,
+            decided(back, &Change::GoBack(second), (APPLIED, 1, 0), block, at)
+        )
+    );
+
+    // AND FORWARD AGAIN: one more going back, from that one.
+    let forward = decide(&chain, Change::GoBack(back))?;
+    assert_eq!((runs(wren), runs(robin)), (2, 2));
+    assert_eq!(running(&chain, wren), row(wren, 2, Some(1)));
+
+    // THE THIRD, of wren alone: wren keeps the third and the second, and
+    // the first is taken out of its files. Robin's are as they were.
+    let third = upgrade_to(3)?;
+    assert_eq!((runs(wren), runs(robin)), (3, 2));
+    assert_eq!(running(&chain, wren), row(wren, 3, Some(2)));
+    assert_eq!(kept(wren), [false, true, true]);
+    assert_eq!(kept(robin), [true, true, false]);
+    assert_eq!(running(&chain, robin), row(robin, 2, Some(1)));
+
+    // So there is no going back from the second any more: wren does not
+    // keep the folder it ran before it, and robin does not return alone.
+    propose(&chain, A, Change::GoBack(second))
+        .match_error("wren no longer keeps the folder it ran before")?;
+    assert_eq!((runs(wren), runs(robin)), (3, 2));
+    // From the third there is: wren runs the second again.
+    decide(&chain, Change::GoBack(third))?;
+    assert_eq!((runs(wren), runs(robin)), (2, 2));
+    assert_eq!(running(&chain, wren), row(wren, 2, Some(3)));
+    assert_eq!(kept(wren), [false, true, true]);
+
+    // WHAT AN UPGRADE KEPT GOES WITH ITS RESULT. Six decisions ended so
+    // far; the 33rd takes the first out of the 32 that are kept.
+    assert_eq!((forward, third), (first + 3, first + 4));
+    for n in 0..26u8 {
+        decide(&chain, Change::MaxProducers(20 + n % 2))?;
+    }
+    assert!(upgraded(&chain, first).is_some());
+    assert_eq!(ended(&chain, first), Some((APPLIED, 1, 0)));
+    let last = decide(&chain, Change::MaxProducers(30))?;
+    assert_eq!(last, first + 32);
+    assert_eq!(ended(&chain, first), None);
+    assert_eq!(upgraded(&chain, first), None);
+    assert!(upgraded(&chain, second).is_some());
+    propose(&chain, A, Change::GoBack(first)).match_error("no upgrade of this number is kept")?;
+    Ok(())
+}
+
+/// S34. A SERVICE THAT CHECKS SIGNATURES IS NOT GIVEN OTHER CODE WHILE A
+/// CHANGE OF THE PRODUCERS WAITS. SetCode refuses that, whoever asks; a
+/// release that holds such a service is refused meanwhile by the vote
+/// that would decide it, in this service's words and before any account
+/// of the release is touched, and is decided after: the decision stays
+/// open and the release named. While nothing waits such a service is
+/// upgraded as any account is, and signatures are checked by its new
+/// code.
+///
+/// Fault it catches: the check not made here (the first accounts of the
+/// release are made, then SetCode refuses the one that checks
+/// signatures: the producers read "Cannot update verify services while
+/// a consensus update is pending" with no account named).
+#[psibase::test_case(packages("Producers"))]
+fn a_checker_of_signatures_is_not_upgraded_while_a_set_waits(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    candidate(&chain, B)?;
+    let signer = key(7);
+    let verify = verifier_for(&public(&signer)).unwrap();
+    let wren = account!("wren");
+    owned_by_root(&chain, wren)?;
+    let (checker, other) = (module_of(&chain, verify), module_of(&chain, PRODUCERS));
+
+    // Two releases of the service that checks signatures, the second
+    // with wren beside it.
+    let folder = |account: AccountNumber, mark: &str, module: &[u8]| {
+        let code = marked(module, mark.as_bytes());
+        let page = format!("<p>{mark}</p>");
+        (app_folder(account, &[(SERVICE_FILE, &code)], &page), code)
+    };
+    let (tree, verify1) = folder(verify, "verify 1", &checker);
+    let out = publish(&chain, X, "/release-1", &tree);
+    let first = release_of(
+        &out,
+        "1",
+        vec![of_account(&out, verify, &[(0, SERVICE_FILE, &verify1)])],
+    );
+    let (mut tree, verify2) = folder(verify, "verify 2", &checker);
+    let (more, wren2) = folder(wren, "wren 2", &other);
+    tree.extend(more);
+    let out = publish(&chain, X, "/release-2", &tree);
+    let second = release_of(
+        &out,
+        "2",
+        vec![
+            of_account(&out, verify, &[(0, SERVICE_FILE, &verify2)]),
+            of_account(&out, wren, &[(0, SERVICE_FILE, &wren2)]),
+        ],
+    );
+
+    // WHILE NOTHING WAITS it is upgraded, and checks signatures.
+    let id = name_release(&chain, A, &first).get()?;
+    decide(&chain, Change::Upgrade { release: id })?;
+    assert_eq!(code_of(&chain, verify), Some(deployed(&verify1)));
+    chain.new_account(Y)?;
+    keyed(&chain, Y, &signer);
+    let signed = |key: &SigningKey| {
+        push_signed(
+            &chain,
+            vec![registering(Y, "y", &Claim::default(), &[])],
+            &[key],
+        )
+    };
+    signed(&key(8)).match_error(NOT_THE_SENDERS)?;
+    signed(&signer).ok()?;
+
+    // A SET IS DECIDED AND WAITS.
+    decide(&chain, set_of(false, &[A, B]))?;
+    assert_eq!(pending(&chain), Some(vec![A, B]));
+    let id = name_release(&chain, A, &second).get()?;
+    let change = Change::Upgrade { release: id };
+    let refused = format!(
+        "{verify} checks signatures: its code is not changed while a change of the producers waits"
+    );
+    propose(&chain, A, change.clone()).match_error(&refused)?;
+    assert_eq!(pending(&chain), Some(vec![A, B]));
+    assert_eq!(code_of(&chain, verify), Some(deployed(&verify1)));
+    assert_eq!(code_of(&chain, wren), None);
+    assert_eq!(running(&chain, wren), None);
+    assert!(named(&chain, &id).is_some());
+
+    // ONCE IT HAS TAKEN OVER the same release is decided, by the two
+    // producers now in force.
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B]);
+    let open = propose(&chain, A, change).get()?;
+    vote(&chain, B, open, YES).get()?;
+    assert_eq!(ended(&chain, open), Some((APPLIED, 2, 0)));
+    assert_eq!(code_of(&chain, verify), Some(deployed(&verify2)));
+    assert_eq!(code_of(&chain, wren), Some(deployed(&wren2)));
+    signed(&signer).ok()?;
+    Ok(())
+}
