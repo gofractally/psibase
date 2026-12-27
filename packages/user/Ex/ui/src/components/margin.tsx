@@ -42,7 +42,7 @@ import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayo
 
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Profit, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
-import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, units } from "../lib/num";
+import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, share, shortStamp, stamp, totalOf, totalText, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive, useNarrow, useShort } from "../lib/use";
@@ -192,14 +192,20 @@ function LevelGuide({ ppm, needed, st, at, px, close }: { ppm: number; needed: n
         </dialog>
     ); // prettier-ignore
 }
+/**
+ * WHY AN ORDER THAT WAITS CAN READ LESS SAFE THAN ONE THAT TRADES: what a pointer resting on the form's "Margin level
+ * after" is told where part of the order rests (the exchange counts the margin account alone: a loan is made when the
+ * order is posted, and what the order holds until it trades is out of the account).
+ */
+const WAITS_TIP = "While the order waits, what is set aside for it does not count as collateral.";
 /** WHAT THE PROFIT FIGURE COUNTS: what a pointer resting on it is told, and its guide's first line. */
 const PROFIT_COUNTS = "Interest so far counted in, the closing fee left out";
-/** A share for reading, to hundredths of a percent, CUT and never rounded up (the plugin's millionths: 224,557 is 22.45%). */
-const share = (ppm: number) => (Math.floor(ppm / 100) / 100).toFixed(2) + "%";
 /**
  * WHAT THE LOAN HAS WON OR LOST, the plugin's figure (`Owes.profit`: quote atoms, a loss where it says so, and the
  * share in millionths; null: nothing of the loan has traded yet, and a dash stands). The page writes it and works
- * nothing out: a shape and a sign beside the colour, the amount, the share cut. IT IS A BUTTON, as the margin level's
+ * nothing out: a shape and a sign beside the colour, the amount, and the share to the nearest hundredth of a percent
+ * (`share`, lib/num.ts: a share that rounds to nothing has no sign and is dim, in no colour of a gain or a loss). IT
+ * IS A BUTTON, as the margin level's
  * row is (a small sign beside its name says so): a pointer resting on it is told what the figure counts, and pressed,
  * or Enter or Space on it, it opens its guide. Closed, the guide leaves the keys where they were, on the figure.
  */
@@ -209,12 +215,12 @@ function ProfitFigure({ pl, owes, m, px, price }: { pl: Profit | null; owes: Owe
         if (was.current && !open) at.current?.focus();
         was.current = open;
     }, [open]);
-    const sign = pl?.loss ? "−" : "+";
+    const sign = pl?.loss ? "−" : "+", of = pl && share(pl.ppm, pl.loss); // prettier-ignore
     return (
         <>
             <button type="button" ref={at} className="ppl" data-profit aria-haspopup="dialog" aria-expanded={open} title={PROFIT_COUNTS} onClick={() => setOpen(true)}>
                 <small>Profit / loss<GuideSign /></small>
-                <b data-pl className={!pl ? "" : pl.loss ? "down" : "up"}>{!pl ? "—" : <>{pl.loss ? "▼ " : "▲ "}{sign}{about(units(pl.amount, m.quote.precision), m.quote.precision, 2)} <Tok t={m.quote} m={m} /> <i>{sign}{share(pl.ppm)}</i></>}</b>
+                <b data-pl className={!pl ? "" : pl.loss ? "down" : "up"}>{!pl || !of ? "—" : <>{pl.loss ? "▼ " : "▲ "}{sign}{about(units(pl.amount, m.quote.precision), m.quote.precision, 2)} <Tok t={m.quote} m={m} /> <i className={of.nothing ? "dim" : undefined}>{of.says}</i></>}</b>
             </button>
             {open && <ProfitGuide pl={pl} owes={owes} m={m} px={px} price={price} close={() => setOpen(false)} />}
         </>
@@ -279,12 +285,15 @@ function Balance({ label, held, market: m, known, only }: { label: string; held:
  * `rate_ppm`; null or left out: not said here), the rate it runs at: "4,000 USD @ 2.17% APR". The "@" is read; what
  * is told to one who hears the page is that it is the interest. No money a day is drawn. `stack`: the loan is a line
  * of its own in its place, and the rate goes under it only where the two do not fit beside each other. (In the
- * form's head it is never stacked: there the token's name gives way, margin.css.)
+ * form's head it is never stacked: there the token's name gives way, margin.css.) `whole`: THE LOAN AN ORDER TAKES, an
+ * exact amount of that order as what it pays is: written to the token's last unit, as "You pay" beside it is (one sum,
+ * one writing: 639.8438, not 639.8 over a line that says 639.8438). A loan that stands, and every figure with "≈",
+ * keeps `read`'s four digits.
  */
-function Loan({ owed, token, m, ppm, stack, id, mark, near }: { owed: Quantity; token: TokenInfo; m: Market; ppm?: number | null; stack?: boolean; id?: string; mark?: Record<string, string>; near?: boolean }) {
+function Loan({ owed, token, m, ppm, stack, id, mark, near, whole }: { owed: Quantity; token: TokenInfo; m: Market; ppm?: number | null; stack?: boolean; id?: string; mark?: Record<string, string>; near?: boolean; whole?: boolean }) {
     return (
         <b id={id} className={"loan" + (stack ? " stack" : "")} {...mark}>
-            <span data-owed>{near ? "≈ " : ""}{read(owed, token)} <Tok t={token} m={m} /></span>
+            <span data-owed>{near ? "≈ " : ""}{whole ? exact(owed, token.precision) : read(owed, token)} <Tok t={token} m={m} /></span>
             {ppm != null && owed > 0n && <>{" "}<span className="cost" data-apr role="img" title="Interest rate" aria-label={`interest ${pct(ppm)} APR`}>@ <Rate ppm={ppm} /></span></>}
         </b>
     ); // prettier-ignore
@@ -1050,9 +1059,9 @@ export function MarginForm(props: {
                         {repaid && owedToken && <div id="r-repay"><span>Repays</span><b id="repays">≈ {coin(does.repays, owedToken)} <span className="tail">of your loan</span></b></div>}
                         {/* (a limit order's loan is taken when it is posted, not when it fills: "now"; the rate is said where it is paid, ONCE:
                             at the loan that stands, in the head, and here only of a token the head says no rate of) */}
-                        {(borrowed || !repaid) && <div id="r-borrow" data-extra={repaid ? "" : undefined}><span id="l-borrow">{borrowed && does.borrows_now ? "Borrows now" : "Borrows"}</span>{borrowed ? <Loan id="borrows" owed={does.borrows} token={paid} m={market} ppm={owes?.token === paid.id ? null : rate} /> : <NoFigure />}</div>}
+                        {(borrowed || !repaid) && <div id="r-borrow" data-extra={repaid ? "" : undefined}><span id="l-borrow">{borrowed && does.borrows_now ? "Borrows now" : "Borrows"}</span>{borrowed ? <Loan id="borrows" whole owed={does.borrows} token={paid} m={market} ppm={owes?.token === paid.id ? null : rate} /> : <NoFigure />}</div>}
                         <div id="r-owed"><span>Owed after</span>{does && after && does.owes_after > 0n ? <Loan id="owedafter" near owed={does.owes_after} token={after} m={market} /> : <NoFigure />}</div>
-                        <div id="r-after"><span>Margin level after</span>{(does && (features.margin_level ? does.level_after != null : !does.holds_after) ? level(does.level_after, does.holds_after, "mafter") : null) ?? <NoFigure />}</div>
+                        <div id="r-after" title={does && q && q.rests > 0n ? WAITS_TIP : undefined}><span>Margin level after</span>{(does && (features.margin_level ? does.level_after != null : !does.holds_after) ? level(does.level_after, does.holds_after, "mafter") : null) ?? <NoFigure />}</div>
                         <div id="r-liq"><span>Liq. price</span>{does?.at_after ? <b id="mliq">≈ {px.text(px.ratio(does.at_after))}</b> : <NoFigure />}</div>
                         {/* (a limit order: where it fills to, or where it rests: the one place of the two; an order that does both, seldom, and where it rests is a line more) */}
                         {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{fillsSays}</b></div>}
