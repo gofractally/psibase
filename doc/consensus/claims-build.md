@@ -6206,7 +6206,7 @@ list):
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
       both for every code, under each of its four rules. It is what the rule rests on
       where it says neither, and it fails if admission ever admits one.
-    - `admission_for_a_claim_follows_the_vectors`: the 62 modules of
+    - `admission_for_a_claim_follows_the_vectors`: the 63 modules of
       `vectors/claim-code.json`, each admitted as code, and accepted for a claim or
       refused in the file's words as the file says of it. The file is not this test's:
       `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
@@ -6218,9 +6218,12 @@ list):
       module, and the module holds no operator of the rule); the operator at each end
       of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
       (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
-      number is written in two bytes; 0xFE 3 and 0xFE 16; and a module of integers alone
-      with a value type in each of the five places. The test names every case that
-      differs, and fails on a line of the file that it cannot read.
+      number is written in two bytes; 0xFE 3 and 0xFE 16; a module of integers alone
+      with a value type in each of the five places; and a module whose custom section
+      `target_features` names `simd128` and that holds no vector operator and no vector
+      type, which is accepted (`claims.md`, section 7: the section is not read). The
+      test names every case that differs, and fails on a line of the file that it
+      cannot read.
 
     (Seen failing: the first five with the rule not built, each finding nothing. With
     one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
@@ -6230,7 +6233,8 @@ list):
     and with the verdict of another turned round: it named those cases, four of them,
     the module of integers alone being one, which holds 0xA7. And with the rule made to
     see no type: it named all 27 cases of a type, the 12 of the four places that were
-    added later among them.)
+    added later among them. And with admission made to refuse a module whose
+    `target_features` names `simd128`: it named that one case and no other.)
 31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
     of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
     of floats by the rule's numbers exactly where the table generated from psizam's
@@ -6335,7 +6339,7 @@ step, from this text and the vector files:
   Rust node program and taken by the other. Where it belongs: where that program admits a
   module to run it by its id, after its admission and before a compiler is given the
   module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`), and
-  `vectors/claim-code.json` has 62 of them by their bytes, for that program's test to
+  `vectors/claim-code.json` has 63 of them by their bytes, for that program's test to
   read as the Rust one does: every module of the file is admitted as code, and is then
   accepted or refused as the file says. The rule's numbers are in `claims.md`. The words
   of the refusal are the Rust node program's own, and no rule between nodes: the file has

@@ -569,7 +569,10 @@ fn vector_cases() -> Vec<Case> {
 /// function type that no function has; the operators at each end of each
 /// range of the rule's numbers, and the operator just outside each end
 /// (0xA7 among them); two operators of the prefix 0xFD and two of the
-/// prefix 0xFE; and a module of integers alone. Every case that differs is
+/// prefix 0xFE; a module of integers alone; and a module whose custom
+/// section `target_features` names `simd128` and that holds no vector
+/// operator and no vector type, which is accepted: the rule goes by what a
+/// module holds, and reads no custom section. Every case that differs is
 /// named, not the first alone.
 #[test]
 fn admission_for_a_claim_follows_the_vectors() {

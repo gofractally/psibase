@@ -133,6 +133,17 @@ def module(*sections):
     return b"\x00asm" + bytes([1, 0, 0, 0]) + b"".join(sections)
 
 
+def name(text):
+    """A name: its length and its bytes."""
+    return leb(len(text)) + text.encode("ascii")
+
+
+def features_section(*features):
+    """The custom section `target_features`, in which a toolchain lists the features the
+    module was built to use: each as `+` and its name."""
+    return section(0, name("target_features") + vector([b"+" + name(f) for f in features]))
+
+
 def types_section(*types):
     """Function types, each given as its parameters and its results."""
     return section(1, vector([b"\x60" + vector([bytes([t]) for t in parameters])
@@ -349,6 +360,16 @@ def cases():
          [("type", I32), ("type", I64), ("type", I64), ("type", I64),
           ("operator", ZERO[I64]), ("type", I32), ("type", I64)]
          + [("operator", operator) for operator in operators])
+
+    # THE RULE GOES BY WHAT A MODULE HOLDS, NOT BY WHAT IT SAYS IT MAY USE. A module whose
+    # custom section `target_features` names `simd128`, and that holds no vector operator
+    # and no vector type anywhere: one function of no parameter, no result, no local and no
+    # operator. (A toolchain writes the name where any part it linked was built with the
+    # feature on, whether or not an instruction of it is left.) The section is not read.
+    case("a feature list that names simd128 and no vector operator or type anywhere",
+         module(type_section([], []), ONE_FUNCTION, code_section([], b""),
+                features_section("simd128")),
+         [])
     return out
 
 
@@ -365,7 +386,8 @@ WHAT = (
     "and under code version 0, so a refusal is this rule's. The text says the first thing found "
     "in the order a module is read (its types, its globals, the locals of every function, then "
     "the operators of every function); it is the Rust node program's and no rule between "
-    "nodes, the refusal is. One value, with every case on a line of its own."
+    "nodes, the refusal is. A custom section is not read: what a module's `target_features` "
+    "names refuses nothing. One value, with every case on a line of its own."
 )
 
 

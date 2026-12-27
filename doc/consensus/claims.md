@@ -762,6 +762,15 @@ these, reachable or not:
 - any operator of the prefix 0xFD (the vectors, the relaxed ones among them) or of the
   prefix 0xFE (the atomic ones).
 
+THE RULE GOES BY THE OPERATORS AND THE TYPES A MODULE HOLDS. What a module says of itself
+is not read: the custom section `target_features`, in which a toolchain lists the
+features a module was built to use, refuses nothing, like every custom section but the
+branch hints (which admission reads for their form, and this rule not at all). So a
+module whose list names `simd128` and that holds no vector operator and no vector type
+is admitted. A linker writes the name where any part it linked was built with the
+feature on, whether or not an instruction of it is left, and an implementation that
+went by the list would part from this one on such a module.
+
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
 may store such code and run it as a service; what is refused is running it by its id. The
@@ -770,16 +779,17 @@ module those refuse is refused in their words. Its own refusal says the first th
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
 claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
 `the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
-between nodes, the refusal is. (`vectors/claim-code.json`: 62 modules by their bytes, each
+between nodes, the refusal is. (`vectors/claim-code.json`: 63 modules by their bytes, each
 admitted as code, and what the rule says of each: the three types in each of nine places
 (a parameter, a result, a local, a global, the result of a block, of a loop and of an
 `if`, the type of a `select` that states one, a parameter of a function type that no
 function has), the operators at the ends of each range above and those just outside them,
-two of each prefix, and a module of integers alone.) With this rule nothing that code
-named by its id may hold can tell the engine's float profiles apart (section 6). A shared
-memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
-global or a memory that a module imports; admission refuses them wherever code is stored
-or loaded.
+two of each prefix, a module of integers alone, and a module whose feature list names
+`simd128` and that holds no vector operator and no vector type, which is admitted.) With
+this rule nothing that code named by its id may hold can tell the engine's float profiles
+apart (section 6). A shared memory needs no word here: it is in no code at all, a claim's
+or another's, and nor is a global or a memory that a module imports; admission refuses
+them wherever code is stored or loaded.
 The table is of every operator the engine knows, so it has entries that no counted run
 reaches: the loads and the stores of floats and of vectors and the 7 atomic loads and
 the 7 atomic stores at 16, the tail calls and the calls through a reference at 64 (code
