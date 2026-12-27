@@ -239,9 +239,10 @@ needs no session.
 
 Whatever the token, those three doors also look at the HOST they are asked at, before they set
 a session there. A host of the node's own services other than `x-admin`'s takes none (`403`,
-"No session is set at a host of the node's own services"), and neither does a host whose name
-no account holds (`403`, "No account holds this host's name"; see
-[common-api](common-api.md#account-exists)).
+"No session is set at a host of the node's own services"), and neither does a host that
+reaches the doors and whose name no account holds (`404`, "No account holds this host's name";
+see [common-api](common-api.md#account-exists), which also names the hosts that do not reach
+them).
 
 **What moves the number.** The rule of thumb: whatever makes a NEW sign-in under the old keys
 refused also ends the sign-ins made before.
