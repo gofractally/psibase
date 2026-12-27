@@ -27,19 +27,60 @@ use errors::ErrorType::*;
 
 struct ProducersPlugin;
 
+/// The producers in force, as the query side answers them in text.
+/// That service's own test holds this text to its answer
+/// (query-service/src/tests.rs, Q18): when it changes here it changes
+/// there.
+const PRODUCERS: &str = "{ network { producers { account } } }";
+
 #[derive(Deserialize)]
-struct ProducerName {
-    name: String,
+struct Seat {
+    account: String,
+}
+
+#[derive(Deserialize)]
+struct Network {
+    producers: Vec<Seat>,
 }
 
 #[derive(Deserialize)]
 struct ProducersData {
-    producers: Vec<ProducerName>,
+    network: Option<Network>,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    message: String,
 }
 
 #[derive(Deserialize)]
 struct ProducersResponse {
-    data: ProducersData,
+    data: Option<ProducersData>,
+    #[serde(default)]
+    errors: Vec<Refusal>,
+}
+
+/// The accounts of the producers in force, out of the query side's
+/// answer. A refusal (the service answers an account that is signed in,
+/// and nobody else) is the service's own words, never an empty set: with
+/// an empty set every name wanted would be proposed as new, those that
+/// produce already among them, and nobody would be proposed for removal.
+fn producers_in(response: &str) -> Result<Vec<String>, String> {
+    let response: ProducersResponse =
+        serde_json::from_str(response).map_err(|error| error.to_string())?;
+    match response.data.and_then(|data| data.network) {
+        Some(network) => Ok(network
+            .producers
+            .into_iter()
+            .map(|seat| seat.account)
+            .collect()),
+        None => Err(response
+            .errors
+            .into_iter()
+            .next()
+            .map(|refusal| refusal.message)
+            .unwrap_or_else(|| "the producers were not answered".to_string())),
+    }
 }
 
 /// What `change-producers` proposes: the names to add, in the order
@@ -70,15 +111,8 @@ fn parse_account(name: &str) -> Result<psibase::AccountNumber, Error> {
 impl ProducersPlugin {
     /// The names of the producers of the current consensus
     fn current_producers() -> Result<Vec<String>, Error> {
-        let response = post_graphql_get_json("query { producers { name } }")?;
-        let response: ProducersResponse =
-            serde_json::from_str(&response).map_err(|e| InvalidResponse(e.to_string()))?;
-        Ok(response
-            .data
-            .producers
-            .into_iter()
-            .map(|p| p.name)
-            .collect())
+        let response = post_graphql_get_json(PRODUCERS)?;
+        producers_in(&response).map_err(|why| InvalidResponse(why).into())
     }
 
     /// Adds to the transaction the sender's proposal of `change`
