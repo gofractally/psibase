@@ -866,6 +866,20 @@ mod taken_descriptions {
         assert_eq!(app.units[0].own_headers, None);
     }
 
+    /// A C++ part is given the project's own `include/` without asking,
+    /// where the project has one.
+    #[test]
+    fn a_cpp_part_is_given_the_projects_own_headers() {
+        let app = taken(
+            "cpp-own-headers",
+            "account = \"x\"\n[service]\n",
+            &[("service/a.cpp", ""), ("include/x/a.hpp", "")],
+        );
+        assert_eq!(app.units[0].own_headers.as_deref(), Some("include"));
+        assert!(app_build::plan(&app)
+            .contains("given unasked: psibase's library and the app's own include/\n"));
+    }
+
     /// A folder that holds a `Cargo.toml` is a crate, whatever else is in it.
     #[test]
     fn a_crate_with_cpp_in_it_is_a_crate() {
