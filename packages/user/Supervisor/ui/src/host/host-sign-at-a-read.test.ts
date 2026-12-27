@@ -17,6 +17,11 @@
 //   - A REQUEST THAT CARRIED NO TOKEN can get no sign. The node's 401 there says "sign in", as before; a 403 is the
 //     service's word there too.
 //
+// AN APP'S FILE IS READ BY THE SAME RULE (deps.ts `loadPlugin`): an answer at the file's path that carries the sign is
+// no answer about the file, whatever its status. It is not started as the plugin (a 200), and it is not kept as "the
+// app has no client plugin" (a 404): the road is the sign-in's, as for a query. That is held in the second part, at
+// the host, which is where an answer about the file is kept.
+//
 // Two parts, each with the least that stands in: deps.ts alone; then a real host, deps.ts and the frames' end
 // (remote.ts) together, with a faked clock. THE NODE IS WRITTEN INTO THE TEST: each answer is the status, the body
 // and the `WWW-Authenticate` a page is handed. Every query here goes to a host of the network (`sibling`). An outside
@@ -217,8 +222,12 @@ const answeredAs = (method: string) => `ok ${JSON.stringify(method === "query" ?
  * ITS READS AND WHO TO TELL AS THE WORKER AND THE FRAME GIVE THEM (worker.ts, frame.ts): made by deps.ts (`makeDeps`)
  * from the frames' end's services (remote.ts `serveHost`), not handed over here. The frame said hello with the token
  * "old"; `store`: what its key store answers when the frames' end asks for the token again (`renew`).
+ *
+ * `file`: where the wallet's client plugin comes from. "made here": a smallest one, with no request, and the plugin
+ * then follows its service, so the page is live. "asked of the node": by deps.ts's own `loadPlugin`, of the app's site
+ * as the test plays it (`site`); the page is as those answers leave it, and nothing follows anything.
  */
-const tab = async (store: () => string | undefined) => {
+const tab = async (store: () => string | undefined, file: "made here" | "asked of the node" = "made here") => {
     const time = faked();
     const asked = { renew: 0 };
     const connections: Fake[] = [];
@@ -247,7 +256,7 @@ const tab = async (store: () => string | undefined) => {
                 ...(told ? { refused: () => told() } : {}),
                 read: given.read,
                 subscribed: memorySubscribed([]),
-                loadPlugin: async () => new WebAssembly.Module(smallest() as BufferSource),
+                loadPlugin: file === "asked of the node" ? given.loadPlugin : async () => new WebAssembly.Module(smallest() as BufferSource),
                 // (The host's one request when a socket that was not live speaks again: the chain's id and head.)
                 headStamp: async () => 0,
                 socket: {
@@ -291,12 +300,15 @@ const tab = async (store: () => string | undefined) => {
     await turns();
     const call = (method: string, id: number) =>
         host.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: false, confirm: false, method, json: JSON.stringify({ request }) } as unknown as HostCall);
-    // The plugin follows its service, and the node says the socket is subscribed: the page is live.
-    call("subscribe", 1);
-    connections[0].onopen({});
-    connections[0].onmessage({ data: new ArrayBuffer(1) });
-    await turns();
-    const live = states().length;
+    let live = 0;
+    if (file === "made here") {
+        // The plugin follows its service, and the node says the socket is subscribed: the page is live.
+        call("subscribe", 1);
+        connections[0].onopen({});
+        connections[0].onmessage({ data: new ArrayBuffer(1) });
+        await turns();
+        live = states().length;
+    }
     return {
         time,
         asked,
@@ -388,5 +400,82 @@ describe("a plugin's query whose answer carries the node's sign: the token is no
             next: [answeredAs("read")],
             signedOut: [],
         });
+    });
+});
+
+// ------------------------------------------------- an app's file, at the host
+
+/** One answer at an app's client plugin's file: the status, the `WWW-Authenticate` (none: no such header), and whether what it holds is a client plugin. */
+type Filed = { status: number; challenges?: string; plugin?: true };
+/** The site's stored file, and its "there is none": the same for everyone, and never with the sign. */
+const THE_FILE: Filed = { status: 200, plugin: true };
+const NO_FILE: Filed = { status: 404 };
+/** What comes with the sign at a file's path: the answer of a server that is told who asks, and was told "nobody". */
+const SIGNED_FILE: Filed = { status: 200, plugin: true, challenges: SIGN };
+const SIGNED_NO_FILE: Filed = { status: 404, challenges: SIGN };
+
+/**
+ * THE APP'S SITE: each asking for its client plugin's file is answered with the next of `script` (the last one again
+ * when they run out). The `Authorization` each asking came under is kept.
+ */
+const site = (...script: Filed[]) => {
+    const under: (string | undefined)[] = [];
+    let next = 0;
+    vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+            if (!url.endsWith("/client/client-plugin.wasm")) return new Response("", { status: 404 });
+            under.push(init?.headers?.Authorization);
+            const said = script[Math.min(next++, script.length - 1)];
+            return new Response(said.plugin ? (smallest() as BodyInit) : "", {
+                status: said.status,
+                headers: { "Content-Type": said.plugin ? "application/wasm" : "text/plain", ...(said.challenges === undefined ? {} : { "WWW-Authenticate": said.challenges }) },
+            });
+        }),
+    );
+    return { under };
+};
+
+/** How long a test waits for what it names to have happened. */
+const SOON = { timeout: 3000, interval: 10 };
+
+describe("an app's client plugin file whose answer carries the node's sign (deps.ts `loadPlugin`): no answer about the file, and the host keeps none", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([
+        ["A 404 WITH THE SIGN IS NOT KEPT AS `has no client plugin`", SIGNED_NO_FILE],
+        ["A 200 WITH THE SIGN IS NOT STARTED AS THE PLUGIN", SIGNED_FILE],
+    ])("%s: the frames are asked for the token, once; THEIR KEY STORE HAS ANOTHER, and the page is served again under it: the file is asked for again, and the plugin that answer brings runs", async (_what, said) => {
+        const sent = site(said, THE_FILE);
+        const t = await tab(() => "new", "asked of the node");
+        await vi.waitFor(() => expect(t.since().at(-1)).toBe("live"), SOON);
+        expect({ under: sent.under, renew: t.asked.renew, told: t.since() }).toEqual({ under: ["Bearer old", "Bearer new"], renew: 1, told: ["starting", "starting", "live"] });
+    });
+
+    it.each([
+        ["A 404 WITH THE SIGN", SIGNED_NO_FILE],
+        ["A 200 WITH THE SIGN", SIGNED_FILE],
+    ])("%s, and THEIR KEY STORE HAS NO OTHER TOKEN: the file is asked for once and the frames once, and three seconds on the session is over and the page is told to sign in again", async (_what, said) => {
+        const sent = site(said);
+        const t = await tab(() => "old", "asked of the node");
+        await vi.waitFor(() => expect(t.asked.renew).toBe(1), SOON);
+        const before = t.since();
+        t.time.pass(TOKEN_WAIT_MS);
+        await vi.waitFor(() => expect(t.since().at(-1)).toMatch(/^stale: signed-out: .*sign in again$/), SOON);
+        expect({ under: sent.under, renew: t.asked.renew, before }).toEqual({ under: ["Bearer old"], renew: 1, before: ["starting"] });
+    });
+
+    it("A 404 WITH NO SIGN is the node's word that the app has none: the host keeps it (the page is told so), and nobody is asked for a token", async () => {
+        const sent = site(NO_FILE, THE_FILE);
+        const t = await tab(() => "new", "asked of the node");
+        await vi.waitFor(() => expect(t.since().at(-1)).toBe("stale: tokens has no client plugin"), SOON);
+        expect({ under: sent.under, renew: t.asked.renew }).toEqual({ under: ["Bearer old"], renew: 0 });
+    });
+
+    it("A 200 WITH NO SIGN is the file: the plugin runs, and nobody is asked for a token", async () => {
+        const sent = site(THE_FILE);
+        const t = await tab(() => "new", "asked of the node");
+        await vi.waitFor(() => expect(t.since().at(-1)).toBe("live"), SOON);
+        expect({ under: sent.under, renew: t.asked.renew, told: t.since() }).toEqual({ under: ["Bearer old"], renew: 0, told: ["starting", "live"] });
     });
 });
