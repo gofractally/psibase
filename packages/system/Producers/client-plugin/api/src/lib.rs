@@ -21,11 +21,14 @@
 //! All of them are for the Producers app's own view: no other app's
 //! plugin can have an account register, propose or vote.
 //!
-//! What the service types crosses this interface as the bytes the service
-//! packs: a change (`producers_core::Change`), what an account says of
-//! its node (`Card`), a release (`Release`), a key's claim
-//! (`psibase::Claim`). This crate names none of those types: a terminal
-//! view links it, and the chain crate is not built for one.
+//! A VIEW PACKS NOTHING. It gives accounts by their names, numbers as
+//! numbers, bytes it was answered as bytes, and what a person typed as
+//! text; the plugin makes the service's types of them (a change, the
+//! card of a node, a key's claim) and refuses, in words and before
+//! anything is sent, what cannot be one. This crate names none of the
+//! service's types: a terminal view links it, and the chain crate is not
+//! built for one. (The one exception is a release that is named,
+//! `name_release`, which is still given as the bytes the service packs.)
 
 pub mod live;
 
@@ -40,6 +43,86 @@ pub const NONE: u8 = 0;
 pub const YES: u8 = 1;
 /// A vote: no.
 pub const NO: u8 = 2;
+
+/// THE KINDS OF CHANGE the producers decide, by the service's own
+/// numbers (the plugin's tests hold each to the service's). None is
+/// used again for something else, and more may come: a view that meets
+/// a kind it has no name for says so and shows the rest.
+pub mod kind {
+    /// An account that offers a node becomes a producer.
+    pub const ADMIT: u8 = 0;
+    /// A producer stops being one.
+    pub const REMOVE: u8 = 1;
+    /// The whole set, and CFT or BFT.
+    pub const SET: u8 = 2;
+    /// The most producers a set may name.
+    pub const MAX_PRODUCERS: u8 = 3;
+    /// Seconds between the snapshots the producers sign; 0 for none.
+    pub const SNAPSHOT_INTERVAL: u8 = 4;
+    /// The accounts of a named release run its code.
+    pub const UPGRADE: u8 = 5;
+    /// An upgrade that was made is undone: the number of its result.
+    pub const GO_BACK: u8 = 6;
+    /// The most bytes of a block.
+    pub const MAX_BLOCK_SIZE: u8 = 7;
+    /// How deep services may call one another.
+    pub const MAX_CALL_DEPTH: u8 = 8;
+    /// The most services one transaction may run.
+    pub const MAX_SERVICES: u8 = 9;
+    /// The most bytes of UI events of one transaction.
+    pub const MAX_UI_EVENTS: u8 = 10;
+    /// Nobody can act as an account.
+    pub const FREEZE: u8 = 11;
+    /// A frozen account is given back.
+    pub const UNFREEZE: u8 = 12;
+}
+
+/// What the plugin read of the key in a node's text (`offer`).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
+pub struct KeyRead {
+    /// The service that checks a signature of the key.
+    pub key_service: String,
+    /// The key's id, 32 bytes: what a fingerprint is made of.
+    pub key_id: Vec<u8>,
+}
+
+/// What an account says of the node it offers or runs, as a person
+/// types it (`keep`). Each may be empty: it then says nothing of that.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
+pub struct Says {
+    /// The address other nodes reach the node at.
+    pub peer: String,
+    /// Who runs it.
+    pub operator: String,
+    /// The country it is run from: two capital letters ("DE").
+    pub country: String,
+    /// The operator's own site.
+    pub site: String,
+    /// How to reach the operator.
+    pub contact: String,
+    /// The node software's version, as three numbers ("0.30.1").
+    pub software: String,
+}
 
 interface! {
     pub trait Api = "producers" {
@@ -58,12 +141,27 @@ interface! {
         /// ask: as `live`.
         fn read(query: Vec<u8>) -> Vec<u8>;
 
-        /// The signed-in account offers to produce blocks, or changes
-        /// its offer: `endpoint` is the address of its node, `claim` the
-        /// packed claim of the key its node signs with, `proof` the
-        /// node's signature that shows it holds the key (`regCandidate`).
-        /// For the Producers app's own view only.
-        fn register(endpoint: String, claim: Vec<u8>, proof: Vec<u8>);
+        /// The signed-in account offers to produce blocks, or gives its
+        /// offer another key: `endpoint` is the address its node answers
+        /// at, and `text` the one text the node gives for a key it
+        /// holds (`psibase prove-key`: the account, the key's claim and
+        /// the node's signature that shows it holds the key), pasted
+        /// whole (`regCandidate`). A text made for another account, or
+        /// one that does not hold together, is refused here. With `peer`
+        /// not empty the same transaction says it as the account's card
+        /// (`setCard`): for a first offer, whose account has said
+        /// nothing yet. What was read of the key. For the Producers
+        /// app's own view only.
+        fn offer(endpoint: String, peer: String, text: String) -> KeyRead;
+
+        /// The signed-in account, which has offered a node, keeps its
+        /// offer with what it now says: the node's address (`endpoint`),
+        /// under the key it has registered (`key_service` and `key`, as
+        /// the account's own registration was answered: the same key
+        /// needs no proof; both empty for an offer without a key), and
+        /// its card (`regCandidate`, then `setCard`, in one
+        /// transaction). For the Producers app's own view only.
+        fn keep(endpoint: String, key_service: String, key: Vec<u8>, says: Says);
 
         /// The signed-in account withdraws its offer (`unregCand`). For
         /// the Producers app's own view only.
@@ -74,16 +172,28 @@ interface! {
         /// the Producers app's own view only.
         fn take_key();
 
-        /// What the signed-in account says of its node: `card` is the
-        /// packed card (`setCard`). For the Producers app's own view
-        /// only.
-        fn set_card(card: Vec<u8>);
-
         /// The signed-in account, a producer in force, opens a decision
-        /// for `change`, the packed change, with its yes (`propose`). The
-        /// decision's number; none where the host did not say what the
-        /// action answered. For the Producers app's own view only.
-        fn propose(change: Vec<u8>) -> Option<u32>;
+        /// for a change of one account, with its yes (`propose`):
+        /// [`kind::ADMIT`], [`kind::REMOVE`], [`kind::FREEZE`] or
+        /// [`kind::UNFREEZE`] of `account`. The decision's number; none
+        /// where the host did not say what the action answered. For the
+        /// Producers app's own view only.
+        fn propose_account(kind: u8, account: String) -> Option<u32>;
+
+        /// The same for a change that is one number:
+        /// [`kind::MAX_PRODUCERS`], [`kind::SNAPSHOT_INTERVAL`],
+        /// [`kind::GO_BACK`], [`kind::MAX_BLOCK_SIZE`],
+        /// [`kind::MAX_CALL_DEPTH`], [`kind::MAX_SERVICES`] or
+        /// [`kind::MAX_UI_EVENTS`] of `value`.
+        fn propose_number(kind: u8, value: u32) -> Option<u32>;
+
+        /// The same for the whole set: `producers` in their order, under
+        /// BFT or else CFT.
+        fn propose_set(bft: bool, producers: Vec<String>) -> Option<u32>;
+
+        /// The same for an upgrade to a named release: `release` is its
+        /// id, 32 bytes, as a query answered it.
+        fn propose_upgrade(release: Vec<u8>) -> Option<u32>;
 
         /// The signed-in account's vote on decision `id`: [`YES`],
         /// [`NO`], or [`NONE`] to take it back (`vote`). For the
