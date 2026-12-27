@@ -49,9 +49,21 @@ A file that holds a pattern and is not listed fails. So does a listed file
 that holds none any more, and one listed under a keeper its folder is not
 of: the list only shrinks, and it is always the truth.
 
-usage: check-code-by-hash.py --self-test   the patterns' and the list's own cases
+usage: check-code-by-hash.py SOURCE_DIR            fails where the tree and the list differ
+       check-code-by-hash.py --landing SOURCE_DIR  the same, and fails while the list holds a file
+                                                   that forms or signs a claim, whoever keeps it,
+                                                   or any entry of this set but those that may stay
+       check-code-by-hash.py --self-test           the patterns' and the list's own cases
+
+Looked at: every file git tracks under SOURCE_DIR that git judges to be
+text, as it is in the working tree. Not looked at: this script, which
+holds every pattern.
+
+Exit 3: SOURCE_DIR is not a git checkout, or git is not installed (nothing
+was checked: ctest shows the entry as skipped, never as passed).
 """
 import re
+import subprocess
 import sys
 
 # The names an id of code had: the search the list began with, and the
@@ -478,11 +490,81 @@ def self_test():
     return 0
 
 
+# ---- the tree ----
+
+def tracked_text_files(source):
+    """Every tracked file git judges to be text, or None with the exit code."""
+    try:
+        inside = subprocess.run(['git', '-C', source, 'rev-parse', '--is-inside-work-tree'],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        print('check-code-by-hash: git is not installed; nothing was checked')
+        return None, 3
+    if inside.returncode != 0:
+        print('check-code-by-hash: %s is not a git checkout; nothing was checked' % source)
+        return None, 3
+    # -I: a file git judges binary is left out. -z: names are divided by NUL.
+    # An empty pattern matches every line, so every text file with a line is named.
+    names = subprocess.run(['git', '-C', source, 'grep', '-I', '-l', '-z', '-e', '', '--', '.'],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if names.returncode not in (0, 1):
+        sys.stderr.write(names.stderr.decode('utf-8', 'replace'))
+        print('check-code-by-hash: git grep failed (%d); nothing was checked' % names.returncode)
+        return None, 2
+    return [name for name in names.stdout.decode('utf-8', 'replace').split('\0') if name], 0
+
+
+def found_in_tree(source):
+    names, code = tracked_text_files(source)
+    if names is None:
+        return None, code
+    found = {}
+    for name in names:
+        if name == THIS_SCRIPT:
+            continue
+        try:
+            with open(source.rstrip('/') + '/' + name, encoding='utf-8', errors='replace') as file:
+                text = file.read()
+        except OSError:
+            continue  # tracked and not in the working tree: nothing to read
+        if not may_hold(name, text):
+            continue
+        counts = found_in(name, text.split('\n'))
+        if counts:
+            found[name] = counts
+    return found, 0
+
+
 def main(argv):
     if len(argv) == 2 and argv[1] == '--self-test':
         return self_test()
-    sys.stderr.write(__doc__)
-    return 2
+    landing = len(argv) == 3 and argv[1] == '--landing'
+    if not landing and (len(argv) != 2 or argv[1].startswith('-')):
+        sys.stderr.write(__doc__)
+        return 2
+    found, code = found_in_tree(argv[-1])
+    if found is None:
+        return code
+    wrong = judge(found, LISTED, landing)
+    for line in wrong:
+        print(line)
+    summary = '%d file(s) hold a short name for code; the list has %d' % (len(found), len(LISTED))
+    for keeper in (SET, BROWSER):
+        kinds = [entry[2] for entry in LISTED.values() if entry[0] == keeper]
+        if kinds:
+            summary += '; %s %d (%s)' % (keeper, len(kinds), ', '.join(
+                '%d: %s' % (kinds.count(kind), kind) for kind in KINDS if kind in kinds))
+    if wrong:
+        print()
+        print('check-code-by-hash: %d wrong. %s.' % (len(wrong), summary))
+        print('A file that is not listed names code by an id: name it by its hash, or give it an entry')
+        print('with its keeper, step and kind. A listed file that holds nothing any more loses its entry.')
+        if landing:
+            print('The landing waits for every file that forms or signs a claim, whoever keeps it, and for')
+            print('every entry of this set that is to be mended.')
+        return 1
+    print('check-code-by-hash: %s' % summary)
+    return 0
 
 
 if __name__ == '__main__':
