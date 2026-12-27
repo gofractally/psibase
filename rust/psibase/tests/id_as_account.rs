@@ -2,9 +2,12 @@
 //! (doc/consensus/claims-build.md, 3.3, "It is NOT safe in a mixed state";
 //! gofractally/psibase#3275).
 //!
-//! A claim's 8 bytes are the id of code: the first 8 bytes of the SHA-256
-//! of the stored code. A reader that still takes them for an account's
-//! number asks whatever account has that number. This test says, from the
+//! A claim's 8 bytes WERE the id of code, while a claim named its code by
+//! an id: the first 8 bytes of the SHA-256 of the stored code. (A claim
+//! names its code by all 32 bytes now; the id, `code_id`, stays in the
+//! library until the table that binds ids leaves, and this test with it.)
+//! A reader that still took the 8 bytes for an account's number asked
+//! whatever account has that number. This test says, from the
 //! name coding (`psibase_names`) and the rule of the accounts service
 //! (`create_account`: the registrant gives a NAME whose number is the
 //! account's primary; a subaccount is made by its primary alone), who can
