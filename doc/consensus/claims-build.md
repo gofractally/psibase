@@ -775,11 +775,11 @@ at the end ("Before it joins").
 service returns `true` where it returned, and every refusal stays an abort with its text.
 Moved: `verify-k1`, `verify-r1`, `verify-bls`, `verify-384`, the Falcon and ML-DSA
 checkers. Written to return `true` and not built or run yet: `verify-br1` and the C++
-builds of `verify-k1`, `verify-r1` and `verify-bls` (`verifySys`, and `verifyPop` of
-the last). Not moved: the relay's `verify-rly`, which returns nothing.
+builds of `verify-k1`, `verify-r1` and `verify-bls` (`verifySys`, and `verifyPop` and
+`verifyAgg` of the last). Not moved: the relay's `verify-rly`, which returns nothing.
 `verify-bls` has two more actions. `verifyPop` (the proof that a key is held, asked by
 `producers`) returns `true` the same way. `verifyAgg` (a sum of keys) has no caller among
-the services and still accepts by returning; it moves with step 5.
+the services. It accepted by returning until step 5b, and returns `true` since (5.5).
 
 **A caller by account takes `true` and nothing else.** A service that has a checker's
 account check something (not a transaction's claim: the node checks those) declares the
@@ -9544,7 +9544,11 @@ blocks and nothing else.
 `aggregateFinality` names listed code by hash. Nothing in the Rust node program runs a
 check of a sum of keys: a search of `psinode-native` and of `psinode` finds the member
 only where a record is compared and copied. So `verify-bls`'s `verifyAgg` has no caller
-here. It returns `true` with this step (3.3 left it), and what runs it is not this set's.
+here, and what runs it is not this set's. It returns `true` (3.3 left it): BUILT, ahead of
+5c where this text first put it and before 5b's rule, which needs it. The node's test of
+the service enters each of its actions as a node enters code, `verifyAgg` in the listed
+mode (`verify_bls_accepts_and_refuses`, `system_services.rs`), and from 5b a run in that
+mode that does not end in `01` is a refusal.
 
 WHAT FORMS A PRODUCER'S CLAIM reads the hash from the chain the claim is for, as a signer
 does for a key (3.4): the hash of the code the key type's standard checker account holds
@@ -10253,7 +10257,7 @@ the narrow reading after it, more again: it is about 4,800 inside the width and 
 | 5a | The library: `Consensus::listed`. No caller yet. BUILT by id (`rust/psibase/src/block.rs`, with test 1 beside it); taken to the whole hash, and to a bare list, by Ha of H.9 | 1 | built: about 100 lines. Ha: about 60 | nothing after Hc: its library's claims rule asks by hash there, with `listed` inside it (H.9) |
 | 5b | A listed checker accepts by `01` only; the tests' verify services return `true`. The five modules of the node's tests that return nothing (second reading, the last two bodies not read): `consensus_sim`'s `routing.rs`, `joint.rs` and `attest.rs`; `replaced_change.rs`; `light_records.rs` | 6 | about 300 lines | the same in its listed mode; its builds of the checkers return `true` (3.3, owed already) |
 | Hb, Hc | THE WIDTH, AND THE FLIP IN IT (H.9). Of this step: the record's three members; P0, P1, P2 and the entry of P4, with the list handed to the check by every caller and a state signature checked on an auth state (5.3); listed code under version 0 (5.3); C1 of 5.4 and its words; the library's claims rule in the node and in `Producers`; the rule of 5.2 at every write; `Producers` by hash; the provers and the node's call for its keys; the boot; EVERY former of a producer's claim (H.9's table: none is left for 5m); `programs/snapshot` as far as the library forces; and every line of the relay that reads a claim's first member (places 1 to 3; place 4's call; `listed` in its core) | 1a, 3, 5, 13 to 16, 19 to 22, 25, 26; 11a and 11b of H.8 | Hc is about 14,200 lines, where the first count was 10,500 and the second 13,000 (H.9 has what changed); about 4,800 of them are this step's | all of it but the rules it shares (H.9). Its claim and record are widened in Hc; its claims rule and its two checks at a write ask by hash there; the lines its compiler forces change; its C++ builds of `Producers` and `AuthSig` are out of the build from Hc. Owed: every whole feature, and the rest of 5.2's rule at a write. Until its twin lands the two node programs make no network together |
-| 5c | WHAT THE FLIP LEAVES. Listed code on the engines that count, under the ceiling (P3, P4); the compile step, at V4 and at P3; C2 and C3 of 5.4 (C1 and its words are in the width; test 9 holds them here on the engines that count); the auth state without its rows by account; the list made in one place; the node's two loaders hold a loaded record to the claims rule, and the file's loader asks who signed before it runs a check; the third loader, `programs/snapshot`, asks the node's one place through a door of the tester, and its own copy of P0 goes; `verifyAgg` returns `true`; the second `VerifyProver` | 7, 7a, 7b, 8, 9, 9a, 10, 11, 12, 12a, 18 | about 1,850 lines, more than half of them tests (it was 1,600 before the third loader) | the same rules in its listed mode; the ceiling's number; the constant 14; its loaders |
+| 5c | WHAT THE FLIP LEAVES. Listed code on the engines that count, under the ceiling (P3, P4); the compile step, at V4 and at P3; C2 and C3 of 5.4 (C1 and its words are in the width; test 9 holds them here on the engines that count); the auth state without its rows by account; the list made in one place; the node's two loaders hold a loaded record to the claims rule, and the file's loader asks who signed before it runs a check; the third loader, `programs/snapshot`, asks the node's one place through a door of the tester, and its own copy of P0 goes; the second `VerifyProver`. (`verifyAgg` returns `true`: BUILT ahead of this step, before 5b, 5.5) | 7, 7a, 7b, 8, 9, 9a, 10, 11, 12, 12a, 18 | about 1,850 lines, more than half of them tests (it was 1,600 before the third loader) | the same rules in its listed mode; the ceiling's number; the constant 14; its loaders |
 | 5d | The first block held to the claims rule | 17 | about 200 lines | the same check at its first block |
 | 5e | A refusal at V5 carries the block, as bytes: the trace's member, the refusal's member and `RTransact`'s writer, the library, the vector; the Rust signers read the member | 23, 24, 24a | about 800 lines; the least certain of these sizes, since the writer was not read | the same member, from the vector; its signers read it |
 | 5f | The relay's answers: `verify-rly` returns `true`, and takes `true` only from a producer's checker (place 4). `rs-test-Relay` and `rs-test-Bridge` GREEN | 29, 34, 35, 40 | about 500 lines | nothing in the node. The relay has a Rust build only |

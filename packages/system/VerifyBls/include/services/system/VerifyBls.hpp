@@ -66,7 +66,10 @@ namespace SystemService
       /// `keys` has at least one key. Each is checked as `verifySys` checks
       /// its key. A key listed twice counts twice: the caller lists each
       /// signer once.
-      void verifyAgg(psibase::Checksum256           hash,
+      ///
+      /// Answers `true` where the proof is that sum, and aborts with its
+      /// reason otherwise, as `verifySys` does.
+      bool verifyAgg(psibase::Checksum256           hash,
                      std::vector<std::vector<char>> keys,
                      std::vector<char>              proof);
 
