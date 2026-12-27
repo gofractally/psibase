@@ -20,7 +20,10 @@
 //
 // A STORE THAT FAILS: the stand-in can be made to fail at one operation on one kind of id (`failing`), as a browser's
 // store ends a transaction with an error and leaves the row as it was. Each of the sign-out's three steps is tried
-// whatever became of the others (the last section but one).
+// whatever became of the others, each vault under the name among them; and what the sign-in page's sign-out does
+// after the three (the waiting key request dropped, the account's epoch raised, the node asked to end the host's
+// session) is tried whatever became of them (the two sections before the last). For the epoch, the browser can be
+// made not to keep a cookie a script writes, or to refuse the write with an error (`jar`).
 //
 // HELD ELSEWHERE, and not said twice here: an open vault takes a new passkey at that passkey's first use, and a locked
 // one refuses it (portable.test.ts, "more than one passkey"); the holder's own Lock (own-keys.test.ts, "use nothing of
@@ -113,6 +116,10 @@ interface Place {
 
 /** What one host's documents share: the cookies. */
 let cookies: Map<string, string>;
+/** What the browser does with a cookie a script writes: keeps it; leaves it unwritten and says nothing; or refuses the write with an error. */
+let jar: "keeps" | "drops" | "throws";
+/** What a browser that refuses a cookie's write with an error says. */
+const JAR_THREW = "the browser refused the cookie's write";
 /** The chain the node says this is, to a document that asks it. */
 let node: Uint8Array;
 /** The node cannot be reached: every request fails as a browser's does off-line. */
@@ -157,11 +164,14 @@ beforeEach(() => {
     offline = false;
     asked = [];
     failing = [];
+    jar = "keeps";
     vi.stubGlobal("document", {
         get cookie() {
             return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
         },
         set cookie(text: string) {
+            if (jar === "throws") throw new Error(JAR_THREW);
+            if (jar === "drops") return;
             const [name, value] = text.split(";")[0].split("=");
             cookies.set(name.trim(), value);
         },
@@ -245,6 +255,26 @@ const vault = (place: Place, account = ACCOUNT) => at(place).session.stateOf(acc
 const record = (place: Place) => place.kept.get(VAULT_DB)?.get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
 /** A page of the vault starts in `place` (own-page.ts): the accounts whose kept key it took. */
 const pageStarts = (place: Place) => at(place).keystore.forgetStaleKeys(place.epoch.epochs());
+/**
+ * THE SAME NAME'S VAULT FOR ANOTHER CHAIN, open, in `own`'s storage (the host was moved to a new chain and what the
+ * browser kept for the old one is still in it): made in a document of this storage that the node told the other id.
+ * That document, which goes on asking after that chain's vault.
+ */
+const vaultOfOtherChain = async (own: Place): Promise<Place> => {
+    node = OTHER_CHAIN;
+    const moved = await open("own", own.kept);
+    const n = accountNumber(ACCOUNT);
+    const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
+    await moved.session.openWith(ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), false, false, false, vaultSecretOf(OTHER_CHAIN, root, n));
+    node = CHAIN;
+    return moved;
+};
+/** What `run` ended with: "answered", or the failure's words. */
+const ending = (run: Promise<unknown>): Promise<string> =>
+    run.then(
+        () => "answered",
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    );
 
 /** "Sign out" in the dock, told to a frame of the vault's under the dock's pages, as that frame's page does it (frame.ts): the account's epoch is raised, then its worker is told (`ks/left`). */
 const dockSignOut = (told: Place) => {
@@ -336,13 +366,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
         it(`${name}, WITH NO NETWORK AT ALL, told to a frame that was loaded without it: the account's vault is locked, and so is one kept under the account's name for ANOTHER CHAIN (the host was moved to a new one). The node is not asked which chain this is`, async () => {
             const own = await open("own");
             await signIn(await open("frame", own.kept), PASSKEY);
-            // (The same name's vault for another chain, open too: made in a document of this storage that the node told the other id.)
-            node = OTHER_CHAIN;
-            const moved = await open("own", own.kept);
-            const n = accountNumber(ACCOUNT);
-            const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
-            await moved.session.openWith(ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), false, false, false, vaultSecretOf(OTHER_CHAIN, root, n));
-            node = CHAIN;
+            const moved = await vaultOfOtherChain(own);
             expect([await vault(own), await vault(moved)], "before the sign-out").toEqual(["unlocked", "unlocked"]);
             offline = true;
             asked = [];
@@ -414,10 +438,7 @@ describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (ke
         expect(await holds(), "before the sign-out").toEqual({ key: true, grant: true, vault: "unlocked" });
         const told = await open("frame", own.kept);
         failing = [...where];
-        const ended = await out(told).then(
-            () => "answered",
-            (e: unknown) => (e instanceof Error ? e.message : String(e)),
-        );
+        const ended = await ending(out(told));
         failing = [];
         return { under, said: { ended, ...(await holds()) } };
     };
@@ -439,7 +460,83 @@ describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (ke
         it(`${name}, THE KEY'S DELETION AND THE LOCK'S SAVE BOTH FAIL: the grant is gone all the same, and the sign-out fails with the FIRST of the two failures`, async () => {
             expect((await signedOutWhile(out, [KEY, LOCK])).said).toEqual({ ended: storeFailed(KEY), key: true, grant: false, vault: "unlocked" });
         });
+
+        it(`${name}, THE LOCK'S SAVE OF ONE VAULT FAILS, and the same name has a vault for ANOTHER CHAIN here: that one is locked all the same, and the sign-out fails with that failure`, async () => {
+            const own = await open("own");
+            await signIn(await open("frame", own.kept), PASSKEY);
+            const moved = await vaultOfOtherChain(own);
+            // (This chain's vault is the first of the two under the name: the one whose lock fails.)
+            expect(await own.store.vaultIdsOf(ACCOUNT), "the two vaults under the name, in the order they are locked").toEqual([`${bytesToHex(CHAIN)}:${ACCOUNT}`, `${bytesToHex(OTHER_CHAIN)}:${ACCOUNT}`]);
+            expect([await vault(own), await vault(moved)], "before the sign-out").toEqual(["unlocked", "unlocked"]);
+            const told = await open("frame", own.kept);
+            failing = [LOCK];
+            const ended = await ending(out(told));
+            failing = [];
+            expect({ ended, thisChains: await vault(own), otherChains: await vault(moved) }).toEqual({ ended: storeFailed(LOCK), thisChains: "unlocked", otherChains: "locked" });
+        });
     }
+});
+
+describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): after the three, the waiting key request is dropped, the account's epoch raised and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails with the first failure once all were tried", () => {
+    const KEY = { op: "delete", id: "key:" } as const;
+    const REQUEST = { op: "delete", id: "signer-key" } as const;
+    /** What the browser says where it did not keep the raised epoch (passkey/ops.ts). */
+    const NOT_RAISED = `This browser did not keep what the vault has to remember about ${ACCOUNT}: copies of its keys under other pages still stand.`;
+    /**
+     * A FRAME OF THE VAULT'S UNDER THE SIGN-IN PAGE WHOSE STORAGE IS ITS OWN (the browser keeps it apart). The account
+     * signed in there with its passkey, so its signing key is kept in the frame's storage; and a request for the
+     * account's key waits there, made as the frame makes one where the sign-in page says the account's login was just
+     * refused for want of the key (`pk/key-begin`). The sign-in page's sign-out is told to it WHILE THE STORE FAILS at
+     * `where` and the browser does with the epoch's cookie what `cookie` says. What the sign-out ended with (the
+     * failure's words), what the frame's storage holds of the account after it, the account's epoch as the browser
+     * reads, and what was asked of the node.
+     */
+    const signedOutWhile = async (where: readonly Failing[], cookie: typeof jar = "keeps") => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: ACCOUNT, refused: true });
+        const holds = () => {
+            const ids = [...rows(frame).keys()];
+            return { key: ids.some((id) => id.startsWith("key:")), request: ids.includes("signer-key"), epoch: frame.epoch.epochs()[ACCOUNT] };
+        };
+        expect(holds(), "before the sign-out").toEqual({ key: true, request: true, epoch: 1 });
+        failing = [...where];
+        jar = cookie;
+        asked = [];
+        const ended = await ending(pageSignOut(frame));
+        failing = [];
+        jar = "keeps";
+        return { ended, ...holds(), asked };
+    };
+    const ENDS_SESSION = ["POST /common/end-session"];
+
+    it("ONE OF THE THREE FAILS (the key's deletion): the waiting request is dropped, the account's epoch is raised and the node is asked to end the host's session all the same, and the sign-out fails with that failure", async () => {
+        expect(await signedOutWhile([KEY])).toEqual({ ended: storeFailed(KEY), key: true, request: false, epoch: 2, asked: ENDS_SESSION });
+    });
+
+    it("THE WAITING REQUEST'S DELETION FAILS: the key is gone, the account's epoch is raised and the node is asked all the same, and the sign-out fails with that failure", async () => {
+        expect(await signedOutWhile([REQUEST])).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 2, asked: ENDS_SESSION });
+    });
+
+    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails with that failure", async () => {
+        expect(await signedOutWhile([], "throws")).toEqual({ ended: JAR_THREW, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+    });
+
+    it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the FIRST of the three failures", async () => {
+        expect(await signedOutWhile([KEY, REQUEST], "drops")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
+    });
+
+    it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two, and not with the sentence about the epoch", async () => {
+        expect(await signedOutWhile([REQUEST], "drops")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
+    });
+
+    it("ONLY THE EPOCH IS NOT RAISED: all the rest is done, and the sign-out fails with the sentence that says copies of the account's keys under other pages still stand", async () => {
+        expect(await signedOutWhile([], "drops")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+    });
+
+    it("NOTHING FAILS: the key and the request are gone, the epoch is raised by one, the node is asked once, and the sign-out is answered", async () => {
+        expect(await signedOutWhile([])).toEqual({ ended: "answered", key: false, request: false, epoch: 2, asked: ENDS_SESSION });
+    });
 });
 
 // WHAT IS SO TODAY, AND NO RULE (gofractally/psibase#3454). A frame whose storage the browser keeps apart cannot reach
