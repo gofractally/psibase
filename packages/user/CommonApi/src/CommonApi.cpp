@@ -687,11 +687,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // "x-admin" as written.
       //
       // TWO REFUSALS, IN THIS ORDER (sessionRefusal, which the three
-      // doors ask): this one, by the host's name alone; then a name no
-      // account holds (gofractally/psibase#3443, heldByNoAccount below),
-      // which asks the chain. A name of the node's services is never put
-      // to the second: the chain holds no account so named, and x-admin's
-      // host, the one such host that takes a session, would fail it.
+      // doors ask): this one, by the host's name alone (403); then a name
+      // no account holds (404; gofractally/psibase#3443, heldByNoAccount
+      // below), which asks the chain. A name of the node's services is
+      // never put to the second: the chain holds no account so named, and
+      // x-admin's host, the one such host that takes a session, would
+      // fail it.
       constexpr std::string_view noSessionWords =
           "No session is set at a host of the node's own services";
 
@@ -714,15 +715,15 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          return label.size() >= 2 && (label[0] == 'x' || label[0] == 'X') && label[1] == '-';
       }
 
-      bool takesNoSession(const HttpRequest& request)
+      // (of a host's label: hostLabel)
+      bool takesNoSession(std::string_view label)
       {
-         auto label = hostLabel(request);
          return namesNodeService(label) && label != "x-admin";
       }
 
       // WHETHER AN ACCOUNT HOLDS A NAME (gofractally/psibase#3443): the
-      // one place in this service that says so, for the answer a page asks
-      // (/common/account-exists) and for the doors (heldByNoAccount).
+      // one place in this service that says so, for the answer that
+      // /common/account-exists gives and for the doors (heldByNoAccount).
       //
       // An account's name AS IT IS WRITTEN is `text`. It is the sign-up
       // service's rule (XSignup.cpp, serveCheckName): a text that can be
@@ -743,13 +744,37 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       }
 
       // NO SESSION AT A NAME NO ACCOUNT HOLDS (gofractally/psibase#3443).
-      // The chain's copy of the doors answers at any well-formed name
-      // under the network's, held or not. A session set at a name nobody
-      // holds would wait there for whoever makes an account of that name
-      // later: their pages would find browsers already entered, as other
-      // people's accounts, by a choice made before the name was anybody's.
-      // So no door sets one there. What stays answered is what stays
-      // answered at a host of the node's services, above.
+      // A host under the network's name reaches the doors whether or not
+      // an account holds its label (where it does not is below). A
+      // session set at a name nobody holds would wait there for whoever
+      // makes an account of that name later: their pages would find
+      // browsers already entered, as other people's accounts, by a choice
+      // made before the name was anybody's. So no door sets one at a host
+      // that reaches it and whose label no account holds. What stays
+      // answered is what stays answered at a host of the node's services,
+      // above.
+      //
+      // THE STATUS IS 404, NOT 403: the refusal is a statement about the
+      // host. 403 is what /common/set-host-cookie answers for a token
+      // that is no session of this network, and the code that signs a
+      // browser in reads that status so: it deletes the token it kept and
+      // signs a log-in anew (packages/user/Host/plugin/auth/src/
+      // cookie.rs). Any other status is to it an error that changes
+      // nothing.
+      //
+      // WHERE A HOST DOES NOT REACH THE DOORS. No session is set there
+      // either: what answers sets no cookie, and a request that is sent
+      // on is answered by the door of the host it arrives at, by that
+      // host's own name.
+      //  - A name too long for an account's number that nobody holds:
+      //    the chain's HTTP service finds no account of that spelling
+      //    behind the number and sends the request on to the front
+      //    page's host (307).
+      //  - A label that can be no account's name: x-http sends the
+      //    request on to the network's own name (302).
+      //  - A host whose account has a redirect set (setRedirect): the
+      //    chain's HTTP service sends the request on (307) before
+      //    /common/ is routed.
       //
       // Not asked of the network's own name (no label), which is as it
       // was; nor of a name of the node's services, which is ruled above
@@ -757,22 +782,30 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // account so named, and that host's session is the node's matter.
       constexpr std::string_view noAccountWords = "No account holds this host's name";
 
-      bool heldByNoAccount(const HttpRequest& request)
+      // (of a host's label: hostLabel)
+      bool heldByNoAccount(std::string_view label)
       {
-         auto label = hostLabel(request);
          return !label.empty() && !namesNodeService(label) && !accountExists(label);
       }
 
       // What a door that is asked to set this host's session refuses with,
       // or nothing where it may be set: a host of the node's services
-      // first, as before, then a name no account holds.
-      std::string_view sessionRefusal(const HttpRequest& request)
+      // first, as before, then a name no account holds. Each refusal has
+      // its own status and its own words.
+      struct DoorRefusal
       {
-         if (takesNoSession(request))
-            return noSessionWords;
-         if (heldByNoAccount(request))
-            return noAccountWords;
-         return {};
+         HttpStatus       status;
+         std::string_view words;
+      };
+
+      std::optional<DoorRefusal> sessionRefusal(const HttpRequest& request)
+      {
+         auto label = hostLabel(request);
+         if (takesNoSession(label))
+            return DoorRefusal{HttpStatus::forbidden, noSessionWords};
+         if (heldByNoAccount(label))
+            return DoorRefusal{HttpStatus::notFound, noAccountWords};
+         return std::nullopt;
       }
 
       // How much may be in transit on one host at once, in characters of
@@ -1039,8 +1072,8 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                return plain(HttpStatus::badRequest, "Bad sign-in request");
             if (setsSession(body))
             {
-               if (auto words = sessionRefusal(request); !words.empty())
-                  return plain(HttpStatus::forbidden, words);
+               if (auto refusal = sessionRefusal(request))
+                  return plain(refusal->status, refusal->words);
             }
             // Switching in place (gofractally/psibase#2390), `mode=switch`:
             // the visitor pressed another account in the supervisor's
@@ -1149,15 +1182,18 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          // WHETHER AN ACCOUNT HOLDS A NAME (gofractally/psibase#3443):
          // `/common/account-exists?name=<name>`, the bare JSON `true` or
          // `false` (accountExists: the name as it is written; a text that
-         // cannot be an account's name is nobody's). A page asks before it
-         // offers to enter an app of that name, and the doors below refuse
-         // by the same function. No name, or an empty one, is no question.
+         // cannot be an account's name is nobody's). It is there for a
+         // page to ask before it offers to enter an app of that name, and
+         // the doors below refuse by the same function. (No page asks it
+         // yet: the pages' half of the same issue follows.) No name, or
+         // an empty one, is no question.
          //
-         // Answered at every host, to anybody: whether a name is taken is
-         // what the sign-up service tells whoever picks one. Never out of
-         // a cache: a name is free until the block that makes its account.
-         // And no page is named as a reader of the answer: each page asks
-         // at its own host.
+         // Answered at every host that reaches /common/ (not where a host
+         // does not reach the doors: heldByNoAccount), to anybody: whether
+         // a name is taken is what the sign-up service tells whoever picks
+         // one. Never out of a cache: a name is free until the block that
+         // makes its account. And no page is named as a reader of the
+         // answer: a page is to ask at its own host.
          if (std::string_view target{request.target};
              target.substr(0, target.find('?')) == "/common/account-exists")
          {
@@ -1271,8 +1307,8 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                return plain(HttpStatus::badRequest, "Bad sign-in request");
             if (setsSession(body))
             {
-               if (auto words = sessionRefusal(request); !words.empty())
-                  return plain(HttpStatus::forbidden, words);
+               if (auto refusal = sessionRefusal(request))
+                  return plain(refusal->status, refusal->words);
             }
 
             // Not a redirect: the cookie is SameSite=Strict, so it is only
@@ -1404,12 +1440,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // any request's token. Removing it (maxAge 0) needs none.
             if (data.name == "SESSION" && data.maxAge > 0)
             {
-               if (auto words = sessionRefusal(request); !words.empty())
+               if (auto refusal = sessionRefusal(request))
                {
                   headers.push_back({"Cache-Control", "no-store"});
-                  return HttpReply{.status      = HttpStatus::forbidden,
+                  return HttpReply{.status      = refusal->status,
                                    .contentType = "text/plain",
-                                   .body        = {words.begin(), words.end()},
+                                   .body        = {refusal->words.begin(), refusal->words.end()},
                                    .headers     = headers};
                }
                auto session = to<SystemService::RTransact>().getSession(
