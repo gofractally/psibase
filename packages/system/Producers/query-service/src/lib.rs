@@ -40,9 +40,10 @@
 
 #[psibase::service(name = "producers+1", query = "Query")]
 mod service {
-    use producers_core::Change;
+    use producers_core::{Change, OWN_KEY_INTERVAL};
     use producers_service::tables::{
-        CandidateInfo, CandidateInfoTable, DecisionTable, ProdsConfigTable, ResultTable,
+        CandidateInfo, CandidateInfoTable, DecisionTable, OwnKeyTable, ProdsConfigTable,
+        ResultTable,
     };
     use producers_service::{key_id, most_producers, needed, tally};
     use psibase::services::http_server;
@@ -271,6 +272,11 @@ mod service {
         producer: bool,
         /// It is a registered candidate.
         candidate: bool,
+        /// The time, in seconds, before which the service refuses it
+        /// another key of its own (`takeKey`): the block time of the
+        /// last one it took and the interval after it. Nothing while
+        /// it has taken none.
+        ownKeyNotBefore: Option<u32>,
     }
 
     fn status() -> StatusRow {
@@ -504,6 +510,10 @@ mod service {
                     .get_index_pk()
                     .get(&asker)
                     .is_some(),
+                ownKeyNotBefore: OwnKeyTable::with_service(PRODUCERS)
+                    .get_index_pk()
+                    .get(&asker)
+                    .map(|last| last.at.saturating_add(OWN_KEY_INTERVAL)),
             })
         }
     }
