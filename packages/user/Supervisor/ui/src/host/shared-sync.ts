@@ -1,8 +1,8 @@
-import { toHex } from "../../../../../../external/psio/js/src/hex";
 import { boundedList, fixedBytes, optional, record, u8, u32 } from "../../../../../../external/psio/js/src/types";
 
 import { isSharedTable, maxInlineValue, maxSharedValue } from "./device-policy";
 import { createSharedStore, nameType, pageSize, Row, type Changes, type SharedRow, type SharedTableOptions } from "./shared-store";
+import { BytesMap, equalBytes } from "./tables";
 
 export type { SharedTableOptions };
 export type SharedStatus = "syncing" | "synced" | "error";
@@ -36,7 +36,7 @@ export function createSharedTables(options: SharedTableOptions) {
         let digest: Uint8Array | null = null, compared = false;
         let names: { app: string; table: string }[] = [];
         let sent = 0, received = 0, busy = false, applying = false;
-        const pending = new Map<string, { app: string; table: string; keys: Set<string> }>();
+        const pending = new Map<string, { app: string; table: string; keys: BytesMap<true> }>();
         let incoming: Incoming | undefined;
         let reply: ((want: number[]) => void) | undefined;
         let status: SharedStatus | undefined;
@@ -90,7 +90,7 @@ export function createSharedTables(options: SharedTableOptions) {
                 throw new Error("invalid sync acknowledgment");
             return want;
         };
-        async function pushRows(app: string, table: string, keys: string[]) {
+        async function pushRows(app: string, table: string, keys: Uint8Array[]) {
             if (!keys.length || closed) return;
             let bytes = 0, batch: SharedRow[] = [];
             const readSize = isSharedTable(app, table) ? 4 : pageSize;
@@ -122,12 +122,12 @@ export function createSharedTables(options: SharedTableOptions) {
             update();
             while (pending.size && !closed) {
                 const [name, { app, table, keys }] = pending.entries().next().value!;
-                const next: string[] = [];
-                for (const key of keys) {
+                const next: Uint8Array[] = [];
+                for (const key of keys.keys()) {
                     next.push(key);
-                    keys.delete(key);
                     if (next.length === pageSize) break;
                 }
+                for (const key of next) keys.delete(key);
                 if (!keys.size) pending.delete(name);
                 await pushRows(app, table, next);
             }
@@ -151,7 +151,7 @@ export function createSharedTables(options: SharedTableOptions) {
                 for await (const rows of store.inventory(app, table)) {
                     if (closed) return;
                     const want = await request(OFFER, app, table, rows);
-                    await pushRows(app, table, want.map((i) => toHex(rows[i].key).toUpperCase()));
+                    await pushRows(app, table, want.map((i) => rows[i].key));
                 }
             }
             names = [];
@@ -214,8 +214,8 @@ export function createSharedTables(options: SharedTableOptions) {
                 }
                 const first = incoming.row;
                 if (app !== incoming.app || table !== incoming.table || total !== incoming.data.length ||
-                    offset !== incoming.next || toHex(row.key) !== toHex(first.key) ||
-                    row.stamp.clock !== first.stamp.clock || toHex(row.stamp.writer) !== toHex(first.stamp.writer))
+                    offset !== incoming.next || !equalBytes(row.key, first.key) ||
+                    row.stamp.clock !== first.stamp.clock || !equalBytes(row.stamp.writer, first.stamp.writer))
                     throw new Error("inconsistent sync fragment");
                 incoming.data.set(row.value, offset);
                 incoming.next += row.value.length;
@@ -248,9 +248,9 @@ export function createSharedTables(options: SharedTableOptions) {
             },
             push({ app, table, keys }) {
                 const name = app + "\0" + table;
-                if (!pending.has(name)) pending.set(name, { app, table, keys: new Set() });
+                if (!pending.has(name)) pending.set(name, { app, table, keys: new BytesMap() });
                 const queued = pending.get(name)!.keys;
-                for (const key of keys) queued.add(key);
+                for (const key of keys) queued.set(key, true);
                 void flush().catch(fail);
             },
         };

@@ -144,7 +144,7 @@ try {
         await page.addScriptTag({ content: js });
         await page.evaluate(
             async ([user, secret, wasm]) => (window.dev = await fixture.start(user, secret, wasm)),
-            [user, secret, install ? reducer : undefined],
+            [user, secret, install ? Array.from(Buffer.from(reducer, "hex")) : undefined],
         );
         return page;
     }
@@ -156,7 +156,7 @@ try {
     assert.equal(await mac.evaluate(() => dev.write(true)), true);
     assert.equal(await mac.evaluate(() => dev.write(true, "Setting")), true);
     assert.equal(await mac.evaluate(() => dev.archive()), true);
-    assert.equal(await mac.evaluate(() => dev.score("09")), true);
+    assert.equal(await mac.evaluate(() => dev.score(9)), true);
     const phone = await device("alice", 42, undefined, true, true);
     await Promise.all([wait(mac, "synced"), wait(phone, "synced")]);
     assert.equal(await phone.evaluate(() => dev.read()), true);
@@ -179,9 +179,9 @@ try {
             { timeout: 6000 },
         );
     await best(1, 9);
-    await mac.evaluate(() => dev.score("04"));
+    await mac.evaluate(() => dev.score(4));
     await best(2, 9);
-    await mac.evaluate(() => dev.score("0B"));
+    await mac.evaluate(() => dev.score(11));
     await best(3, 11);
     assert.equal(await mac.evaluate(() => dev.best()), null);
     assert.equal(await carol.evaluate(() => dev.best()), null);

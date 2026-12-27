@@ -1,11 +1,10 @@
 // Optional, per-device application merge logic. Registered only in the
 // app's *private* namespace. A sync message can never supply a handler.
-import { fromHex, toHex } from "../../../../../../external/psio/js/src/hex";
 import { boundedBytes, fixedBytes, optional, record, u64 } from "../../../../../../external/psio/js/src/types";
 import { handlerPrefix as prefix, isLocalHandler, isSharedTable, sharedPrefix } from "./device-policy";
 import type { Invocation } from "./device-reducer";
 import { meta, dataTable, type SharedTableOptions } from "./shared-store";
-import { createTableStore, webLocks } from "./tables";
+import { BytesMap, createTableStore, equalBytes, webLocks } from "./tables";
 
 const data = boundedBytes(65536);
 export const Handler = record("DeviceHandler", { version: u64, wasm: data });
@@ -43,7 +42,7 @@ export function deviceProjections(user: string, backend: SharedTableOptions["bac
     const raw = createTableStore(user, backend, webLocks, "host");
     const paused = new Set<string>();
     let controller: AbortController | undefined;
-    type Job = { app: string; name: string; keys: Set<string>; scan: boolean };
+    type Job = { app: string; name: string; keys: BytesMap<true>; scan: boolean };
     const pending = new Map<string, Job>();
     const installed = new Set<string>();
     let draining = false;
@@ -54,25 +53,24 @@ export function deviceProjections(user: string, backend: SharedTableOptions["bac
         const program = prefix + name;
         const view = "device-view/v1/" + name;
         const stamp = meta(table);
-        const definition = await raw.get(app, program, "00");
-        if (!definition || definition.length > 132000) return;
-        const bytes = fromHex(definition);
-        if (!Handler.validate(bytes).ok) throw Error("invalid handler");
-        const { version, wasm } = Handler.decode(bytes);
+        const definition = await raw.get(app, program, Uint8Array.of(0));
+        if (!definition || definition.length > 66000) return;
+        if (!Handler.validate(definition).ok) throw Error("invalid handler");
+        const { version, wasm } = Handler.decode(definition);
         if (!version || !wasm.length) return;
-        const apply = async (key: string) => {
+        const apply = async (key: Uint8Array) => {
             if (signal.aborted) return;
             const [source, old] = await Promise.all([raw.get(app, stamp, key), raw.get(app, view, key)]);
             if (!source || signal.aborted) return;
-            const prev = old && Projected.validate(fromHex(old)).ok ? Projected.decode(fromHex(old)) : undefined;
-            if (prev?.version === version && toHex(prev.source).toUpperCase() === source.toUpperCase()) return;
+            const prev = old && Projected.validate(old).ok ? Projected.decode(old) : undefined;
+            if (prev?.version === version && equalBytes(prev.source, source)) return;
             const row = await raw.get(app, dataTable(app, table), key);
             const value = await run(
                 {
                     code: wasm.slice(),
-                    key: fromHex(key),
+                    key,
                     current: prev?.version === version ? prev.value : null,
-                    incoming: row === null ? null : fromHex(row),
+                    incoming: row,
                 },
                 signal,
             );
@@ -80,26 +78,26 @@ export function deviceProjections(user: string, backend: SharedTableOptions["bac
             // If another tab edited the row, the view or the registration
             // during execution, discard this result. A later pass catches up.
             await raw.apply(app, [
-                { table: program, key: "00", check: true, expect: definition, value: definition },
+                { table: program, key: Uint8Array.of(0), check: true, expect: definition, value: definition },
                 { table: stamp, key, check: true, expect: source, value: source },
                 {
                     table: view,
                     key,
                     check: true,
                     expect: old,
-                    value: toHex(Projected.encodeChecked({ version, source: fromHex(source), value })).toUpperCase(),
+                    value: Projected.encodeChecked({ version, source, value }),
                 },
             ]);
         };
         if (job.scan) {
-            let after: string | null = null;
+            let after: Uint8Array | null = null;
             while (!signal.aborted) {
                 const page = await raw.range(app, stamp, { after, before: null, first: 64, last: null });
                 for (const { cursor } of page.edges) await apply(cursor);
                 if (!page.pageInfo.hasNextPage) break;
                 after = page.pageInfo.endCursor;
             }
-        } else for (const key of keys) await apply(key);
+        } else for (const key of keys.keys()) await apply(key);
     }
 
     async function drain() {
@@ -120,16 +118,16 @@ export function deviceProjections(user: string, backend: SharedTableOptions["bac
         }
         draining = false;
     }
-    function queue(app: string, table: string, keys?: string[]) {
+    function queue(app: string, table: string, keys?: Uint8Array[]) {
         if (!controller || !isSharedTable(app, table)) return;
         const name = table.slice(sharedPrefix.length);
         const id = app + "/" + name;
         if (!installed.has(id) || paused.has(id)) return;
-        const job = pending.get(id) ?? { app, name, keys: new Set<string>(), scan: false };
+        const job = pending.get(id) ?? { app, name, keys: new BytesMap<true>(), scan: false };
         if (!keys || job.keys.size + keys.length > 1024) {
             job.scan = true;
             job.keys.clear();
-        } else if (!job.scan) for (const k of keys) job.keys.add(k);
+        } else if (!job.scan) for (const k of keys) job.keys.set(k, true);
         pending.set(id, job);
         void drain();
     }
@@ -160,7 +158,7 @@ export function deviceProjections(user: string, backend: SharedTableOptions["bac
                 if (!signal.aborted) stop();
             }
         },
-        changed(app: string, tables: string[], keys: ReadonlyMap<string, string[]>) {
+        changed(app: string, tables: string[], keys: ReadonlyMap<string, Uint8Array[]>) {
             for (const table of tables) {
                 if (isLocalHandler(app, table)) activate(app, table);
                 else queue(app, table, keys.get(table));
