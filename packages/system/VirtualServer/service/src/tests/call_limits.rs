@@ -301,6 +301,14 @@ fn the_producers_set_the_call_limits_with_billing_on(
 /// leaves one its size, and nothing is called below it. (Before, a write
 /// that made a row needed three levels below the service that wrote.)
 /// That is the same with billing on and off.
+///
+/// The bottom opens its table before it writes, and that is no call
+/// either: the service library answers the open of a service's own rows
+/// from the handle the service starts with (gofractally/psibase#3406), the
+/// C++ library as the Rust one. So nest(13) is the deepest applied, with
+/// its bottom at call depth 14, the limit itself. (It was nest(12) while
+/// the C++ library asked the database service for that open, one level
+/// below the bottom.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
@@ -385,19 +393,19 @@ fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Err
         );
     };
 
-    assert_eq!(deepest(&chain), 12);
-    let (bottom, applied, below) = first_write(&chain, fresh[0], 12);
-    assert_eq!((bottom, applied), (13, true), "{below:?}");
+    assert_eq!(deepest(&chain), 13);
+    let (bottom, applied, below) = first_write(&chain, fresh[0], 13);
+    assert_eq!((bottom, applied), (14, true), "{below:?}");
     no_billing_below(&below);
-    assert_eq!(first_write(&chain, fresh[1], 13).1, false);
+    assert_eq!(first_write(&chain, fresh[1], 14).1, false);
 
     billing_on(&chain, token);
     chain.finish_block();
     // The same with billing on.
-    assert_eq!(deepest(&chain), 12);
-    let (bottom, applied, below) = first_write(&chain, fresh[3], 12);
-    assert_eq!((bottom, applied), (13, true), "{below:?}");
+    assert_eq!(deepest(&chain), 13);
+    let (bottom, applied, below) = first_write(&chain, fresh[3], 13);
+    assert_eq!((bottom, applied), (14, true), "{below:?}");
     no_billing_below(&below);
-    assert_eq!(first_write(&chain, fresh[4], 13).1, false);
+    assert_eq!(first_write(&chain, fresh[4], 14).1, false);
     Ok(())
 }

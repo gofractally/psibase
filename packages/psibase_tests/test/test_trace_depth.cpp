@@ -110,9 +110,11 @@ namespace
       auto asTransact() { return t.from(Transact::service).to<Transact>(); }
       // The deepest nest(n) that is applied, found by trying: how deep the
       // first action of a transaction already is depends on the chain (the
-      // transaction service, and what authorizes and bills), and the
-      // bottom opens its table, which is a call (db::open); its write is
-      // not. Each one applied is a run.
+      // transaction service, and what authorizes and bills). The bottom
+      // opens its table and writes, and neither is a call: the library
+      // answers the open of a service's own rows from the handle the
+      // service starts with (gofractally/psibase#3406). Each one applied is
+      // a run.
       std::uint32_t most()
       {
          std::uint32_t n = 0;
@@ -131,7 +133,7 @@ TEST_CASE("a service that recurses until stopped fails its transaction, not the 
 
    // Whatever the depth asked for, what comes back is a trace: a failed
    // transaction that says which limit it reached.
-   for (std::uint32_t n : {13u, 14u, 100u, 100000u})
+   for (std::uint32_t n : {14u, 15u, 100u, 100000u})
    {
       INFO("nest(" << n << ")");
       auto trace = c.push(n);
@@ -232,8 +234,8 @@ TEST_CASE("the producers set the call depth")
 
 TEST_CASE("a transaction opens no more services than the producers allow")
 {
-   // 12 copies, the most this shape can use: nest(12) is the deepest the
-   // call depth allows (the case below holds that number). The first
+   // 12 copies, one fewer than this shape can use: nest(13) is the deepest
+   // the call depth allows (the case below holds that number). The first
    // refused under the least limit and the first under one more must both
    // be among them, and which they are follows from how many names the
    // chain's own services take. With 10 copies there was room for both
@@ -310,18 +312,23 @@ TEST_CASE("a transaction opens no more services than the producers allow")
 // The numbers, held: on the tester's default chain the service's first
 // action runs at call depth 1 (the transaction service calls it), so
 // nest(n)'s bottom runs at depth n + 1. The bottom opens its table, which
-// is a call to the database service one level below it, so it runs down
-// to depth 13 and nest(12) is the deepest applied. A write is not a call:
-// the node counts what it stores (gofractally/psibase#2437) and calls no
-// service for it, so a write that makes a row is applied wherever the
-// bottom runs. (When the node billed a write by calling the transaction
-// service, such a write went three levels below the service that wrote
-// and was applied at depth 11 and not at 12.) If these change, a
-// transaction that was applied may no longer be, which is a consensus
-// change to announce, not to absorb.
+// is no call: the library answers the open of a service's own rows from
+// the handle the service starts with (gofractally/psibase#3406). So the
+// bottom runs down to depth 14, the limit itself, and nest(13) is the
+// deepest applied. (While the library asked the database service for that
+// open, a call one level below the bottom, it ran down to depth 13 and
+// nest(12) was the deepest.) A write is not a call either: the node
+// counts what it stores (gofractally/psibase#2437) and calls no service
+// for it, so a write that makes a row is applied wherever the bottom
+// runs. (When the node billed a write by calling the transaction service,
+// such a write went three levels below the service that wrote and was
+// applied at depth 11 and not at 12.) If these change, a transaction that
+// was applied may no longer be, which is a consensus change to announce,
+// not to absorb.
 TEST_CASE("how deep a service's own calls go is a number")
 {
-   // Where nest(0) ran, as a call depth
+   // The service's deepest action, as a call depth: where nest(0) ran, if
+   // it did
    auto bottom = [](const TransactionTrace& t)
    {
       std::size_t result = 0;
@@ -338,12 +345,15 @@ TEST_CASE("how deep a service's own calls go is a number")
       return result;
    };
    {
-      // A write that makes a row, at depths 11 to 14
+      // A write that makes a row, at depths 12 to 14. And nest(14), whose
+      // bottom would run at depth 15: the call that would enter it is
+      // refused in its caller, which runs at depth 14 and is then the
+      // deepest of the service in the trace.
       for (auto [n, depth, applied] :
-           {std::tuple{10u, 11u, true}, std::tuple{11u, 12u, true}, std::tuple{12u, 13u, true},
-            std::tuple{13u, 14u, false}})
+           {std::tuple{11u, 12u, true}, std::tuple{12u, 13u, true}, std::tuple{13u, 14u, true},
+            std::tuple{14u, 14u, false}})
       {
-         INFO("a write at call depth " << depth);
+         INFO("nest(" << n << "): the service's deepest action at call depth " << depth);
          NestChain c;
          auto      trace = c.push(n);
          CHECK(bottom(trace) == depth);
@@ -355,25 +365,25 @@ TEST_CASE("how deep a service's own calls go is a number")
       }
    }
    NestChain c;
-   CHECK(c.most() == 12);
-   auto atLimit = c.push(12);
+   CHECK(c.most() == 13);
+   auto atLimit = c.push(13);
    REQUIRE(!atLimit.error);
-   CHECK(bottom(atLimit) == 13);
+   CHECK(bottom(atLimit) == 14);
    CHECK(actionDepth(atLimit) == deepest);
-   CHECK(c.runs() == 13);
+   CHECK(c.runs() == 14);
 
    // Calls that have returned do not count: two actions in one
    // transaction, each as deep as the limit, and the second is not
    // refused for what the first did.
    c.t.startBlock();
    auto both = c.t.pushTransaction(c.t.makeTransaction(
-       {c.nest.nest(12, false, false, 0), c.nest.nest(12, true, false, 0)}));
+       {c.nest.nest(13, false, false, 0), c.nest.nest(13, true, false, 0)}));
    REQUIRE(!both.error);
    CHECK(actionDepth(both) == deepest);
-   CHECK(c.runs() == 15);
+   CHECK(c.runs() == 16);
    // And a transaction after one that was refused starts from nothing.
-   REQUIRE(c.push(13).error);
-   CHECK(!c.push(12).error);
+   REQUIRE(c.push(14).error);
+   CHECK(!c.push(13).error);
    // (A caller cannot catch the refusal and go on: it is the node's
    // failure, like running out of stack, not a service's abort, and ends
    // the transaction whatever the callers above would do.)
