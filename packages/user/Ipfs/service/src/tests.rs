@@ -2920,5 +2920,6 @@ mod install;
 mod published;
 mod put_stat;
 mod site;
+mod site_changed;
 mod store_listings;
 mod write_if;

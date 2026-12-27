@@ -1288,10 +1288,20 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         "subaccount alice+2 can only be created by alice",
     );
-    assert_eq!(
+    // (no account has this by its name: gofractally/psibase#3441)
+    no_refusal(
         acc(
             &mut chain,
             "namemarket",
+            "preapproveAcc",
+            psio::to_pssz(&(account("carolina"),)),
+        ),
+        "unauthorized",
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "accounts",
             "preapproveAcc",
             psio::to_pssz(&(account("carolina"),))
         ),
@@ -1468,6 +1478,65 @@ fn accounts_its_rows_checks_and_texts() {
         get_account(&mut chain, "longname1"),
         Some((account("longname1"), account("auth-any"), 2, 0))
     );
+}
+
+// A NAME GIVES NO RIGHT TO PREAPPROVE (gofractally/psibase#3441).
+// `preapproveAcc` frees a name from the rules `newAccount` holds an
+// ordinary name to (eight characters at least). FAULT: it took the call
+// from a sender NAMED `namemarket` as well as from the service itself, and
+// nothing makes that account: it has ten characters, so `newAccount` gives
+// it to whoever asks first, and its holder made any ordinary name of any
+// length in two actions of one transaction (a preapproval stands until the
+// transaction ends). The whole road here, each action as its sender, with
+// the Rust Transact checking the authority.
+#[test]
+fn accounts_gives_no_short_name_through_an_account_named_namemarket() {
+    let mut chain = chain_of_alice("accounts-namemarket");
+    let new = |sender: &str, name: &str| {
+        action(
+            sender,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(
+                account(name),
+                account("auth-any"),
+                NewAccountMode::RequireNew,
+            )),
+        )
+    };
+    let preapprove = |sender: &str, name: &str| {
+        action(
+            sender,
+            "accounts",
+            "preapproveAcc",
+            psio::to_pssz(&(account(name),)),
+        )
+    };
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    // An ordinary account is refused a name of three characters
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![new("alice", "qzx")]),
+        Err("account name must be at least 8 characters: qzx".to_string())
+    );
+    // and is given `namemarket`, as it is given any free name of ten
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![new("alice", "namemarket")]),
+        Ok(vec![psio::to_pssz(&true)])
+    );
+    // The holder of that name preapproves nothing, so the short name is
+    // not made by the action after it either. (The transaction is refused
+    // whole: nothing of it is left to look for.)
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![preapprove("namemarket", "qzx"), new("namemarket", "qzx")]
+        ),
+        Err("unauthorized".to_string()),
+        "preapproveAcc and newAccount of a short name, as the account `namemarket`"
+    );
+    chain.finish(bc);
 }
 
 // ONE ACTION THAT ASKS ABOUT MANY ACCOUNTS (gofractally/psibase#2725): a
