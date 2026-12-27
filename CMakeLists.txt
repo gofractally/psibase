@@ -2324,7 +2324,10 @@ psibase_package(
 # through it, and a name here needs no line in rust/reserved-names/generic-names.txt.
 # Above each name: who answers to it, as file:line.
 # NOT HERE: a name beginning `x-` (the accounts service gives that prefix to nobody who asks),
-# and `namemarket` (gofractally/psibase#3441; a line of generic-names.txt).
+# and `namemarket` (gofractally/psibase#3441; a line of generic-names.txt). Nor a name that
+# nothing in the tree answers to and that a network built on this one will want for an app
+# of its own (`contacts`): that is a line of generic-names.txt too. This list stays exact,
+# so that a finding of the rule means something.
 # HELD BY tools/basesdk/check-tree.py, both ways. caller-apart: a name by which a plugin lets
 # a caller through is made by a package that the plugin's own package reaches, or is on this
 # list. held-unused: a name on this list is answered to, by a plugin or by a file that the
@@ -2359,7 +2362,7 @@ psibase_package(
         #   packages/system/VirtualServer/plugin/src/lib.rs:181
         explorer
         # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
-        #   packages/user/Home/ui/src/asks.ts:25
+        #   packages/user/Home/ui/src/asks.ts:24
         profiles
         # Let through by packages/user/Sites/plugin/src/lib.rs:68
         branding
@@ -2379,21 +2382,13 @@ psibase_package(
         # (made by Supervisor, which this set reaches through two dependency lines only)
         supervisor
         # The landing page's name, rust/psibase_client_plugin/src/card.rs:38, which client
-        # plugins compare the caller with and pages name:
+        # plugins compare the caller with:
         #   packages/user/Tokens/client-plugin/src/plugin.rs:2604
         #   packages/user/Hosts/client-plugin/src/lib.rs:328
-        #   packages/user/Supervisor/ui/src/supervisor.ts:125
-        #   packages/user/Home/ui/src/desk.ts:631
         www
-        # Pages only:
+        # Pages only: the vault's page opens a channel to the page at this name,
         #   packages/user/Vault/ui/src/passkey/invite.ts:30
-        #   packages/user/Home/ui/src/asks.ts:28
-        #   packages/user/Supervisor/ui/src/host/view-accounts.ts:18
         invite
-        # Pages only:
-        #   packages/user/Home/ui/src/asks.ts:24
-        #   packages/user/Supervisor/ui/src/host/view-accounts.ts:15
-        contacts
         # Pages only. The terminal page: a page at this account may say which app it is the
         # view of.
         #   packages/user/Home/ui/src/carry.ts:193

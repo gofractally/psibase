@@ -1631,7 +1631,7 @@ def check_held(accounts, graph, cmake, written, text_of):
             cited += CITED.findall(lines[at])
             kept = kept or bool(KEPT.match(lines[at].lstrip()))
             at -= 1
-        quoted = re.compile('["\'`]%s["\'`]' % re.escape(name))
+        quoted = re.compile('(["\'])%s\\1' % re.escape(name))     # not `name`: a comment's
         holding = [c for c in cited if quoted.search(text_of(c) or '')]
         reading = set(use[0] for (_, _, other), uses in written.items() if other == name
                       for use in uses)             # a plugin's file may name it by a constant
@@ -2484,9 +2484,9 @@ SELF_CASES = [
      'fn add() {\n    if host::sender() == "apart" {}\n}\n',
      'fn add() {\n    if host::sender() == "other" {}\n}\n'),
     # A name the package BaseNames holds that nothing answers to: no plugin names it, and
-    # the file its lines name does not hold it (`paged` is held by a page, `held` by a
-    # plugin of the made-up tree). Passed: such a name under a line that says it is kept
-    # by decision (`stays`).
+    # the file its lines name does not hold it between quotes: a comment there names it
+    # (`paged` is held by a page, `held` by a plugin of the made-up tree). Passed: such a
+    # name under a line that says it is kept by decision (`stays`).
     ('held-unused', 'CMakeLists.txt',
      'psibase_package(\n    NAME BaseNames\n    PACKAGE_DEPENDS Kept\n    ACCOUNTS\n'
      '        # Let through by a plugin\n        held\n'
@@ -2615,7 +2615,8 @@ SELF_CALLER_FILES = {
     'packages/user/Kept/plugin/Cargo.toml': '[package]\nname = "kept-plugin"\n',
     'packages/user/Kept/plugin/src/held.rs':
         'assert_authorized_with_whitelist(FunctionName::set, vec!["held".into()])?;\n',
-    'packages/user/Kept/ui/src/page.ts': 'export const PAGED_APP = "paged";\n',
+    'packages/user/Kept/ui/src/page.ts':
+        '// (`unused` was named here once)\nexport const PAGED_APP = "paged";\n',
     'examples/stated/Cargo.toml':
         '[package]\nname = "stated-pkg"\n\n[package.metadata.psibase]\n'
         'package-name = "Stated"\n\n[package.metadata.psibase.dependencies]\n'

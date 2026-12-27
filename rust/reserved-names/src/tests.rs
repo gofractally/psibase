@@ -201,7 +201,27 @@ fn the_names_a_boot_gives_the_producer_are_never_reserved() {
 /// entering it, while the code that answers to the name stays.
 #[test]
 fn names_answered_to_without_a_package_are_reserved() {
-    // The names file of this tree, as the build gives it to the tool
+    // `narnemarket`: the look-alike spellings are taken with the name
+    let missing = not_reserved_by_the_names_file(&["namemarket", "narnemarket", "namernarket"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// A name that nothing in this tree answers to, and that a network built
+/// on this one will want for an app of its own: `contacts`. No package of
+/// the tree makes the account, so the names file is its only seed, and the
+/// sets that have the reserved names hold it for the network. (The package
+/// BaseNames is not its place: that list is of names code answers to.)
+/// The fault this catches: the line leaving generic-names.txt, or never
+/// entering it.
+#[test]
+fn names_held_for_an_app_of_a_network_on_top_are_reserved() {
+    let missing = not_reserved_by_the_names_file(&["contacts", "c0ntacts"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// Those of `names` that the tool does not reserve when its only seeds are
+/// the names file of this tree, as the build gives it to the tool.
+fn not_reserved_by_the_names_file<'a>(names: &[&'a str]) -> Vec<&'a str> {
     let seeds: BTreeSet<String> = include_str!("../generic-names.txt")
         .lines()
         .map(str::trim)
@@ -209,13 +229,11 @@ fn names_answered_to_without_a_package_are_reserved() {
         .map(str::to_string)
         .collect();
     let generated = generate(&seeds).unwrap();
-    // `narnemarket`: the look-alike spellings are taken with the name
-    let answered_to = ["namemarket", "narnemarket", "namernarket"];
-    let missing: Vec<&str> = answered_to
-        .into_iter()
+    names
+        .iter()
+        .copied()
         .filter(|name| !generated.reserved.iter().any(|r| r == name))
-        .collect();
-    assert!(missing.is_empty(), "not reserved: {missing:?}");
+        .collect()
 }
 
 #[test]
