@@ -11,7 +11,7 @@ import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { nodeOwn } from "./node-own";
 import { forgetSignedOut, notedSignedOut } from "../left-list";
 import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
-import { markSigned } from "../signed-mark";
+import { markSigned, seesOwnPage } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
@@ -164,11 +164,22 @@ export const loadDevice = (): DeviceAccounts => {
     return device.current === undefined && device.accounts.length ? { ...device, current: device.accounts[0]?.name } : device;
 };
 
+/**
+ * THE BROWSER'S MARK FOLLOWS THE SIGN-IN PAGES' RECORD, AND NO COPY OF IT (../signed-mark.ts, its header;
+ * gofractally/psibase#3415). `listed`: the record just written lists an account. Only a document that sees the
+ * sign-in pages' own storage says so to the browser (`seesOwnPage`: a page at the top, or a frame that finds their
+ * mark). A frame kept apart has written a copy of its own under the record's name, which says nothing of what the
+ * pages know: after a return it lists no account, and the mark was deleted by it. The one rule for both writers below.
+ */
+const markByRecord = (listed: boolean): void => {
+    if (seesOwnPage()) markSigned(listed);
+};
+
 /** Writes the record. Handed what `storedDevice` answered with the writer's own change, never what `loadDevice` did. */
 const saveDevice = (device: DeviceAccounts) => {
     window.localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
     // What a frame of this origin can see under any app's page (signed-mark.ts).
-    markSigned(device.accounts.length > 0);
+    markByRecord(device.accounts.length > 0);
 };
 
 /**
@@ -429,7 +440,7 @@ export const dropFromDevice = (name: string) => {
 
 export const clearDevice = () => {
     window.localStorage.removeItem(DEVICE_KEY);
-    markSigned(false);
+    markByRecord(false);
 };
 
 /**
