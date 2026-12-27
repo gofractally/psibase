@@ -9351,6 +9351,37 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `packages/user/Home/test/vectors/standing.json`. Which program makes each of these
   five was not read: Hc finds the maker or writes one, and the check of the vector
   files' makers (`tools/check-vector-makers.py`) gains each.
+  READ AT Hc, AND RULED on 27 December 2026 (no test of the Rust side stays red waiting
+  for a C++ program):
+  - `inclusion-proof.json` was written by the C++ test
+    `libraries/psibase/common/tests/inclusion_proof.cpp`. It has a Rust maker now,
+    `rust/psibase/tests/inclusion_proof_vectors.rs`, told to write as the others; the C++
+    test becomes a reader (`cpp-follows.md`).
+  - `block-header-v2.json` holds a producer's claim too, inside the packed record of four
+    of its headers, and was on no list: no pattern of words sees a claim in hex. Its maker
+    is `rust/node/psinode-net/tests/block_header_v2.rs`. It gains a 23rd form of
+    `refused`: a header whose producer's claim has a fixed part of 40. A CLAIM IN A HEADER
+    AND IN A PROOF'S RECORD IS EXACT with the bytes around it (`header-v2.md`, L3); the
+    longer shape of H.2 is a transaction's alone.
+  - `leaving.json` is written by `rust/node/psinode-net/tests/golden.rs`, and
+    `block-sections.json` by `tests/block_sections.rs` beside it: with the node's commit.
+  - `rust-twins.json` is written by the C++ test `rust_twins.cpp`. Its 18 lines with a
+    claim are written BY HAND as the C++ side must then write them, and the C++ `[twins]`
+    case on the Linux build machine confirms them (`cpp-follows.md`).
+  - `candidate-key.json` is written by a test of the node
+    (`rust/node/psinode/tests/consensus_sim/candidate_key.rs`) and copied to
+    `packages/system/Producers/test/`: with the node's commit.
+  - `standing.json` of `Home`: not read; the browser side's.
+  - `packages/system/AuthSig/test/vectors/record-pql.json` and
+    `packages/system/AuthSig/schema.bin` are written by ONE run of the C++ test
+    `AuthSig-pql-test.cpp` on the running service, and the pages' prepared queries are
+    compiled from `schema.bin`. THE TWO TURN TOGETHER, in one commit made from the files
+    of the Linux build of this branch, and in no commit before it.
+  A maker that is a test of a Rust crate is held to its file by that test, which fails
+  where the file is not what it writes; `tools/check-vector-makers.py` runs the makers
+  written in Python and has no compiler. What sees a claim packed in hex is the check of
+  code named by hash (`tools/check-code-by-hash.py`: the 8 bytes of a `verify-` account,
+  or 8 zero bytes, before one member of bytes).
 - THE PROVERS' FIXTURES: TAKEN AGAIN AT Hc BY THEIR MAKER, ON THE RUST NODE PROGRAM.
   `rust/node/psinode-prover/fixtures/keys.json`, `prover-check.json` and, found by no
   search of text, the recording `tap-a.reduced.p2pcap.gz`. This text had the first two
