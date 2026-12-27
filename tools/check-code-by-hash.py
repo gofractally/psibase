@@ -744,11 +744,11 @@ LISTED = together(
         rust/clpsi/tests/checkers_on_node.mjs
         rust/clpsi/tests/new_form_walk.py
     '''),
-    # Listed at first for step 5m, as files that only show a claim or say
-    # an id in a text. Each holds the width of a checker IN CODE: it refuses
-    # or throws at a checker that is not 8 bytes, or not 16 hex digits. From
-    # the width on it stops where it seemed only to show, so the landing
-    # waits for these three as for a file that forms a claim.
+    # For a file of the browser side that holds the width of a checker IN
+    # CODE: it refuses or throws at a checker that is not 8 bytes, or not
+    # 16 hex digits. Such a file does more than show a claim or say an id
+    # in a text, so the landing waits for it as for a file that forms a
+    # claim. The entry holds none today.
     listed(BROWSER, 'Hc', FORMS, '''
     '''),
     # These two keep their entry on purpose. Each is the test of a reader
