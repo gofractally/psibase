@@ -672,6 +672,18 @@ pub struct Consensus {
     pub aggregateFinality: Option<AccountNumber>,
 }
 
+impl Consensus {
+    /// LISTED CODE, BY ITS ID (doc/consensus/claims-build.md, 5.2): the
+    /// entry of `services` of `vmType` 0 whose `codeHash` begins with
+    /// `id`, if the record has one.
+    ///
+    /// NOT BUILT: this answers none for every id, and the test beside it
+    /// is red until it is built.
+    pub fn listed(&self, _id: crate::CodeId) -> Option<&BlockHeaderAuthAccount> {
+        None
+    }
+}
+
 #[derive(
     Debug,
     Clone,
@@ -1096,6 +1108,89 @@ pub struct BlockInfo {
 pub struct ClaimKey {
     pub service: AccountNumber,
     pub rawData: Vec<u8>,
+}
+
+#[cfg(test)]
+mod listed_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn account(name: &str) -> AccountNumber {
+        AccountNumber::from_str(name).unwrap()
+    }
+
+    /// A hash that begins with `id` and goes on with `rest` 24 times.
+    fn hash(id: crate::CodeId, rest: u8) -> Checksum256 {
+        let mut hash = [rest; 32];
+        hash[..8].copy_from_slice(&id);
+        hash
+    }
+
+    fn entry(name: &str, code_hash: Checksum256, vm_type: u8) -> BlockHeaderAuthAccount {
+        BlockHeaderAuthAccount {
+            codeNum: account(name),
+            codeHash: code_hash,
+            vmType: vm_type,
+            vmVersion: 0,
+        }
+    }
+
+    fn record(services: Vec<BlockHeaderAuthAccount>) -> Consensus {
+        Consensus {
+            services,
+            ..Consensus::default()
+        }
+    }
+
+    /// doc/consensus/claims-build.md, 5.10, test 1.
+    #[test]
+    fn listed_finds_an_entry_by_its_id() {
+        let k1: crate::CodeId = [1, 2, 3, 4, 5, 6, 7, 8];
+        let r1: crate::CodeId = [8, 7, 6, 5, 4, 3, 2, 1];
+        let other_vm: crate::CodeId = [5; 8];
+        let both_vms: crate::CodeId = [6; 8];
+        let record = record(vec![
+            entry("verify-k1", hash(k1, 0xAA), 0),
+            entry("verify-r1", hash(r1, 0xBB), 0),
+            // Code of another kind of machine is not listed code
+            entry("verify-vm1", hash(other_vm, 0xCC), 1),
+            // One hash under both kinds, the other kind first: the entry
+            // of vmType 0 is the listed one
+            entry("verify-two", hash(both_vms, 0xDD), 1),
+            entry("verify-two", hash(both_vms, 0xDD), 0),
+            // A hash that begins with 8 zero bytes: its id names no code
+            entry("verify-zero", hash([0; 8], 0xEE), 0),
+        ]);
+
+        // The entry whose hash begins with the id, and not only the first
+        assert_eq!(record.listed(k1), Some(&record.services[0]));
+        assert_eq!(record.listed(r1), Some(&record.services[1]));
+        assert_eq!(
+            crate::code_id(&record.listed(k1).unwrap().codeHash),
+            k1,
+            "the id of an entry is the first 8 bytes of its hash"
+        );
+
+        // The 8 bytes are of the code's hash: an account's number, which
+        // is what a producer's claim held before, finds nothing
+        assert_eq!(record.listed(account("verify-k1").value.to_le_bytes()), None);
+        // An id no entry has
+        assert_eq!(record.listed([9; 8]), None);
+        // The bytes after the first 8 are no part of an id
+        assert_eq!(
+            record.listed(k1).map(|entry| entry.codeHash),
+            Some(hash(k1, 0xAA))
+        );
+        // 8 zero bytes name no code, though an entry's hash begins so
+        assert_eq!(record.listed([0; 8]), None);
+        // An entry of another vmType is not listed code
+        assert_eq!(record.listed(other_vm), None);
+        // ... and does not hide one of vmType 0 that stands after it
+        assert_eq!(record.listed(both_vms), Some(&record.services[4]));
+
+        // A record with no entry lists nothing
+        assert_eq!(Consensus::default().listed(k1), None);
+    }
 }
 
 #[cfg(test)]
