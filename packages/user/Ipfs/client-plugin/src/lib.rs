@@ -300,10 +300,20 @@ async fn reload(at_least: Option<u32>) -> Result<Opened> {
 /// account's site changed" (`ipfs::UI_SITE_CHANGED`) is told to everybody,
 /// of every account's site: a read for it would be a read any account
 /// could make every open Files app do. It is none for the user's own site
-/// either: every action that changes a site changes the account's files
-/// and emits the files event in the same transaction, and nothing the
-/// page shows comes from the site event (the open folder's entries and
-/// its id are read with the folder).
+/// either, and nothing the page shows comes from the site event (the
+/// open folder's entries and its id, and what the account's address
+/// shows, are read with the folder).
+///
+/// WHAT THAT LEAVES (gofractally/psibase#3447). A change of what is
+/// published that also changes the account's files (an upload to `/site`
+/// or a deploy, published in the same transaction; a take-down that
+/// unpins `/site`) emits the files event too, and the folder is read
+/// again for that. A PUBLISH BY ENTRY AND A ROLL-BACK change no file: the
+/// site's event is made where the store takes up the account's entry
+/// (gofractally/psibase#3435), and no files event comes with it. Sent
+/// from elsewhere (another device, the command line), such a change
+/// leaves what this page says of the account's website as it was until
+/// the folder is read again.
 fn concerns_open_folder(body: &[u8]) -> bool {
     let Some((service, index, data)) = event_wire::unpack_body(body) else {
         return false;

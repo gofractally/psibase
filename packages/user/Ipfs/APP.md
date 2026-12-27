@@ -350,12 +350,26 @@ producers' attestation. Two merkle events (through the `merkle` service,
 | | emitter | key | value: the account (u64 little-endian), the hash (32 bytes), and for code the VM type and version (a byte each): 42 and 40 bytes | when |
 |---|---|---|---|---|
 | code | `setcode` | the account, 8 bytes little-endian | `CodeSet { account: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8 }` | every time the code an account runs changes: `setCode` (direct, or with `authCode` as `deploy` calls it) and `setCodeStaged`. `codeHash` all zeros: the code was removed |
-| site | `ipfs` | the account, 8 bytes little-endian | `SiteSet { account: AccountNumber, folder: Checksum256 }` | every time the folder `/site` of the account's files becomes another folder: `deploy`, `setPath`, `mkdir`, `mv`, `cp`, `unpin`, whether they name `/site`, something under it, or the whole files. `folder` all zeros: there is no `/site` folder |
+| site | `ipfs` | the account, 8 bytes little-endian | `SiteSet { account: AccountNumber, folder: Checksum256 }` | every time the folder the store holds as the account's published one becomes another folder, which is in `followEntry` and nowhere else: a publish, a roll-back to an earlier folder, a take-down (SITES.md, "What is published"). `folder` all zeros: nothing is published for the account |
 
 Both are kept 30 days (the most `merkle` keeps a proof). What does not
-change emits nothing: code that is skipped, a site that is already that
-folder. The latest event under (emitter, key) and its proof:
-`merkle+1`'s `proof(emitter, key)` (key in hex).
+change emits nothing: code that is skipped, a `followEntry` that finds
+the store holding the folder the entry names already. The latest event
+under (emitter, key) and its proof: `merkle+1`'s `proof(emitter, key)`
+(key in hex).
+
+**A change of an account's files is no change of its site**
+(gofractally/psibase#3435). `deploy`, `setPath`, `mkdir`, `mv`, `cp` and
+`unpin` change what is KEPT at a path, also at `/site` and under it, and
+what is served is the folder the account's code entry names, where the
+store holds it as published. So none of them emits `SiteSet` or tells
+anybody of a site: an upload under `/site` is told to the account alone,
+as a change of its files. A tool that deploys sends the entry and
+`followEntry` in the same transaction, and the one SITE event of that
+transaction comes from the follow. The entry's own change is proven and
+told by `setcode` where it is written (`EntrySet`, `EntryChanged`); the
+site's, here, where the store takes the entry up: only from there on are
+the pages of the new folder answered.
 
 `setcode` emits where nothing that sets code can go round it: in the
 service itself, after the code row and the code are written. It is a
@@ -364,15 +378,20 @@ no package dependency: `setcode` emits when `merkle` and `events` have
 code and `events` has opened the tree of the block's merkle events (its
 new action `merkleOpen`: true from its `init` or its first block on).
 `ipfs` depends on `Merkle` and asks `merkleOpen` too. **Not covered: the
-code and the sites a boot sets** before that (the chain's first services
-and the packages of the boot: an emit there fails, so none is made), and
-code on a chain without `merkle`. What a chain starts with has to be
-attested some other way. **Nor the code of `merkle` and `events`
-themselves**: the emit runs through both, so it would run the code being
-set, and a faulty one could never be replaced
-(`Merkle/service/src/tests.rs` sets a `merkle` that fails every call). A
-`merkle` that fails stops every other change of code and of a site until
-it is set right.
+code a boot sets** before that (the chain's first services and the
+packages of the boot: an emit there fails, so none is made), and code on
+a chain without `merkle`. What a chain starts with has to be attested
+some other way. **Nor the code of `merkle` and `events` themselves**: the
+emit runs through both, so it would run the code being set, and a faulty
+one could never be replaced (`Merkle/service/src/tests.rs` sets a `merkle`
+that fails every call). A `merkle` that fails stops every other change of
+code and of a site until it is set right.
+
+The SITES of a boot are covered. A boot stores and publishes every site
+after every package's postinstall (`create_boot_transactions` in
+`rust/psibase/src/boot.rs`), and the `init` of `events` is one of those:
+each site is proven as any other publish
+(`service/src/tests/site_changed.rs`, the test of a boot).
 
 A UI event for each, so that a page and the dock can show that a new
 version is live:
@@ -380,7 +399,7 @@ version is live:
 | | service | event | audience | data |
 |---|---|---|---|---|
 | code | `setcode` | `CodeChanged` (bit 1; it was there before) | public | PSSZ `{ service, codeHash, vmType, vmVersion }` |
-| site | `ipfs` | `UI_SITE_CHANGED` (index 1) | public, for every account, so that a host that runs the app's plugin hears that it is stale (#2705): it says what Files answers about any account's site to whoever asks, and `sites`' `SiteFileChanged` is public too. (Files' other event, index 0, "this account's files changed", stays the account's alone) | the account (u64 little-endian), then the 32 bytes of `folder` |
+| site | `ipfs` | `UI_SITE_CHANGED` (index 1), sent beside `SiteSet`: once for each change of what is published, from `followEntry` | public, for every account, so that a host that runs the app's plugin hears that it is stale (#2705): it says what Files answers about any account's site to whoever asks, and `sites`' `SiteFileChanged` is public too. (Files' other event, index 0, "this account's files changed", stays the account's alone, and is the only one a write under `/site` sends) | the account (u64 little-endian), then the 32 bytes of `folder` |
 
 ### Checking what is served against a proven event
 

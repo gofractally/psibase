@@ -330,6 +330,64 @@ fn the_pages_query_of_the_apps_trusted_to_publish_is_the_answer_its_tests_read()
     kept("trusted-pages.one.answer", &answer);
 }
 
+/// THE APPROVAL PAGE'S ONE QUERY (`ui/src/queries/request.graphql`): one
+/// request by its id, whichever of the two tables it is a row of. Its bytes
+/// for one id, and the answers that page's tests read: a request to publish
+/// pages, one to take them down, one about a program, an id nothing waits
+/// under, and nobody signed in.
+#[test]
+fn the_approval_pages_query_of_one_request_by_its_id_is_the_answers_its_tests_read() {
+    use accounts_client_plugin::query::{Decisions, Root};
+    let one = Prepared::new(include_str!("../../ui/src/queries/request.graphql"));
+    let limits = psio::graphql::Limits::default();
+    let asked = |id: &str| one.request(&json!({ "id": id }).to_string());
+    let root = known();
+    kept("request.request", &asked("p1"));
+    // An id is of one table: the field of the other table is null.
+    let answer = psio::graphql::service::answer(&root, &asked("p1"), &limits);
+    let said = one.read(&answer);
+    assert_eq!(said["data"]["request"], json!(null));
+    assert_eq!(
+        said["data"]["pageRequest"]["question"],
+        "Allow workshop to publish the pages of alice?"
+    );
+    kept("request.pages.answer", &answer);
+    // (Taking pages down: no words for a choice that is remembered, and no folder.)
+    let answer = psio::graphql::service::answer(&root, &asked("p2"), &limits);
+    let said = one.read(&answer);
+    assert_eq!(
+        (
+            &said["data"]["pageRequest"]["always"],
+            &said["data"]["pageRequest"]["folderId"]
+        ),
+        (&json!(""), &json!(""))
+    );
+    kept("request.take-down.answer", &answer);
+    let answer = psio::graphql::service::answer(&root, &asked("r2"), &limits);
+    let said = one.read(&answer);
+    assert_eq!(said["data"]["pageRequest"], json!(null));
+    assert_eq!(
+        said["data"]["request"]["question"],
+        "Allow shop to replace the program of alice?"
+    );
+    kept("request.program.answer", &answer);
+    // An id nothing waits under: neither field has a row, and nothing failed.
+    let answer = psio::graphql::service::answer(&root, &asked("gone"), &limits);
+    assert_eq!(
+        one.read(&answer),
+        json!({"data": {"request": null, "pageRequest": null}})
+    );
+    kept("request.none.answer", &answer);
+    // Nobody signed in: the fields fail, in the schema's word.
+    let nobody = Root {
+        user: String::new(),
+        decisions: Decisions::default(),
+    };
+    let answer = psio::graphql::service::answer(&nobody, &asked("p1"), &limits);
+    assert_eq!(one.read(&answer)["errors"][0]["message"], "not-signed-in");
+    kept("request.nobody.answer", &answer);
+}
+
 #[test]
 fn an_approval_for_one_use_and_a_refusal_leave_the_list_and_trust_nobody() {
     let mut host = Host::start();

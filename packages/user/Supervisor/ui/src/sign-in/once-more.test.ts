@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isQuietRound } from "./quiet";
-import { TRY_AGAIN_MS, keyKeptNow, noteTryAgain, onceMore, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
+import { TRY_AGAIN_MS, keyKeptNow, noteTryAgain, onceMore, pressedAddress, pressedLogIn, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 
 const storage = () => {
     const kept = new Map<string, string>();
@@ -47,6 +47,14 @@ describe("what the screen says where the page stops", () => {
     it("an account of which this browser does not know how it signs in, a key kept: the passkey's sentence, as ever", () => {
         expect(refusedWords("tokens.example.org", true, "unknown")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your passkey is not needed again.");
     });
+    // (gofractally/psibase#3409: an account whose key was brought in from a key file has no passkey here, and is
+    // told of none.)
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE, a key kept: the sentence names the key file", () => {
+        expect(refusedWords("tokens.example.org", true, "key-file")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your key file is not needed again.");
+    });
+    it("such an account, no key kept: nothing in that sentence's place, as for any other", () => {
+        expect(refusedWords("tokens.example.org", false, "key-file")).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+    });
 });
 
 describe("the screen that says an account's keys were replaced, in words: it names what the log-in under it asks for", () => {
@@ -58,6 +66,10 @@ describe("the screen that says an account's keys were replaced, in words: it nam
     });
     it("an account of which this browser does not know how it signs in: the passkey's sentence, as ever", () => {
         expect(replacedWords("bobby2", "unknown")).toBe("The keys of bobby2 were replaced on another device, so this browser can no longer sign as bobby2. Log in with bobby2's passkey to use it here again.");
+    });
+    // (gofractally/psibase#3409: the log-in under it opens the form for the account's key file, main.ts `toKeyFile`.)
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE: the way back in is its key file", () => {
+        expect(replacedWords("alice", "key-file")).toBe("The keys of alice were replaced on another device, so this browser can no longer sign as alice. Log in with alice's key file to use it here again.");
     });
 });
 
@@ -129,6 +141,28 @@ describe("the log-in pressed on the screen that says the keys were replaced: the
     });
     it("the word is exactly `true`: anything else kept in its place is none", () => {
         for (const word of ["1", "true", 1, {}, null]) expect(renewedLogIn("alice", undefined, { kind: "signin", renewed: word }), JSON.stringify(word)).toBe(false);
+    });
+});
+
+describe("the log-in a person pressed for on this page: the only one after which the vault's own page is told that the account is their choice for the app", () => {
+    it("IN THE DOCUMENT THE PRESS WAS MADE IN: a log-in the press itself asked for", () => {
+        expect(pressedLogIn(true)).toBe(true);
+    });
+    it("NOT one the page asks for by itself (a key round, an arrival nobody pressed for)", () => {
+        expect(pressedLogIn(false)).toBe(false);
+    });
+    it("AFTER THE WAY TO THE VAULT'S PAGE AND BACK: the word the tab kept for that way, in a document nobody pressed anything in", () => {
+        expect(pressedLogIn(false, { kind: "signin", pressed: true })).toBe(true);
+    });
+    it("AND NOTHING ELSE: what the tab kept has no such word, whatever is said in this document", () => {
+        expect(pressedLogIn(true, { kind: "signin" })).toBe(false);
+    });
+    it("the word is exactly `true`: anything else kept in its place is none", () => {
+        for (const word of ["1", "true", 1, {}, [true], null]) expect(pressedLogIn(false, { kind: "signin", pressed: word }), JSON.stringify(word)).toBe(false);
+    });
+    it("it is a word of its own: the word of the replaced-keys screen (`renewed`) is not it, nor the other way about", () => {
+        expect(pressedLogIn(false, { kind: "signin", renewed: true } as { kind: string })).toBe(false);
+        expect(renewedLogIn("alice", undefined, { kind: "signin", pressed: true } as { kind: string })).toBe(false);
     });
 });
 

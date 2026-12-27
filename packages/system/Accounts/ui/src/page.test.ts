@@ -305,7 +305,7 @@ describe("another app asks about an account's pages", () => {
     it("its Details say when it was asked and the folder's id as the plugin's row carries it, and nothing of a program", async () => {
         await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
         expect([...at("details")!.querySelectorAll("dt")].map((name) => [name.textContent, name.nextElementSibling!.textContent])).toEqual([
-            ["Asked", day(1_780_000_000)],
+            ["Asked", new Date(1_780_000_000 * 1000).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })],
             ["Folder id", FOLDER_ID],
         ]);
     });

@@ -28,6 +28,15 @@ describe("the sign-in page and its vault frame, where the frame has no key of th
         expect(asked).toEqual([{ service: "supervisor", account: "supervisor", request: { op: "pk/key-begin", account: "4you" } }]);
     });
 
+    it("TOLD THAT THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY, the page says so to the frame WITH the request, as `refused: true` and in no other form; where it is not told so (the hand-over on the way to the vault's own page), the request says nothing of it", async () => {
+        const { vaultKeyRequest } = await import("./passkey");
+        answer = () => ({ ok: true, value: { request: REQUEST } });
+        expect(await vaultKeyRequest("alice", true)).toBe(REQUEST);
+        expect(await vaultKeyRequest("alice")).toBe(REQUEST);
+        expect(await vaultKeyRequest("alice", false)).toBe(REQUEST);
+        expect(asked.map((a) => a.request)).toStrictEqual([{ op: "pk/key-begin", account: "alice", refused: true }, { op: "pk/key-begin", account: "alice" }, { op: "pk/key-begin", account: "alice" }]);
+    });
+
     it("NO REQUEST where the frame gives none (it keeps a key, or shares the vault's storage), gives something that is no text, or could not be asked: the visit is then as it always was", async () => {
         const { vaultKeyRequest } = await import("./passkey");
         for (const said of [{ ok: true, value: {} }, { ok: true, value: { request: 7 } }, { ok: false, code: "failed", message: "the vault did not answer" }]) {

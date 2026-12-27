@@ -777,15 +777,21 @@ fn the_words_are_the_pages() {
     // What both views say in the same words: read from the page's source. (Replacing the program from a file
     // is the terminal's alone now: the page's design has it in the App Store, ui/SPEC.md `services.replace`.
     // The page explains nothing in sentences any more; the terminal's two explaining lines are its own.)
-    let page =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/page.ts")).unwrap();
+    // Each wording is read from the file that draws it (request-sheet.ts: the sheet both pages draw).
+    let source = |file: &str| {
+        std::fs::read_to_string(format!("{}/../ui/src/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
     // (Why the person may act as the account: the page's word for "signed in as it", as its table has it.)
     assert!(
-        page.contains("    self: \"Signed in\",\n"),
-        "the page's ACCESS_WORDS does not say: Signed in"
+        source("page.ts").contains("    self: \"Signed in\",\n"),
+        "page.ts's ACCESS_WORDS does not say: Signed in"
     );
-    for words in ["Apps you always trust", "No app is trusted.", "Don't allow"] {
-        assert!(page.contains(words), "the page does not say: {words}");
+    for (file, words) in [
+        ("page.ts", "Apps you always trust"),
+        ("page.ts", "No app is trusted."),
+        ("request-sheet.ts", "Don't allow"),
+    ] {
+        assert!(source(file).contains(words), "{file} does not say: {words}");
     }
     let mut open = Open::new(
         "alice",
