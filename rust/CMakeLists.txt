@@ -854,12 +854,16 @@ add_test(
 # host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
 # the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
 # once), where it refuses the new one too, and where the app's cookie door answers otherwise or
-# is not reached. sign_out.rs: a log-out, a disconnect, the forgetting of an account and the
-# login prompt's `remove-account` where the app's cookie could not be taken away (an error in
-# words, nothing changed; the several-app calls stop at the first such app). They include
-# `src/kept_token.rs`, `src/sign_out.rs`, host:auth's `src/cookie.rs` and the login prompt's
-# `src/remove_account.rs` and link nothing of the components' bindings, so the two test targets
-# are named, as for the login prompt above. No entry ran either plugin before.
+# is not reached; and the giving up of a kept token that the node passed over in a call the
+# supervisor made (gofractally/psibase#3440). sign_out.rs: a log-out, a disconnect, the
+# forgetting of an account and the login prompt's `remove-account` where the app's cookie could
+# not be taken away (an error in words, nothing changed; the several-app calls stop at the first
+# such app). adopt.rs: an adoption of an account for an app and the log-in of a known account,
+# and that neither is done for one of the node's own services. They include `src/adopt.rs`,
+# `src/kept_token.rs`, `src/node_own.rs`, `src/passed_over.rs`, `src/sign_out.rs`, host:auth's
+# `src/cookie.rs` and the login prompt's `src/remove_account.rs` and link nothing of the
+# components' bindings, so the test targets are named, as for the login prompt above. No entry
+# ran either plugin before.
 add_test(
     NAME plugin-host-login-tests
     COMMAND cargo test -r
