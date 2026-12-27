@@ -559,8 +559,8 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     let shared = &node.system.shared_database;
     // (A row in the mode `verify` names code by its hash: here a hash that
     // no stored code has, one for each name. Its action has `service` 0,
-    // so the node's report of the run names no service; the two rows are
-    // told apart by their methods.)
+    // so the node's report of the run names the code by its whole hash,
+    // written as the node's other lines write a code's hash.)
     let row = |id: u64, mode: RunMode, service: &str, micros: i64| RunRow {
         id,
         mode,
@@ -806,7 +806,9 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         *reports.borrow(),
         vec![
             (
-                "async ::xloop failed".to_string(),
+                // (the SHA-256 of the name `x-loop`)
+                "async A03AB078A28705145EF7254AD3383E2F36067CFFDBDE50F46900F9B6622F4741::xloop failed"
+                    .to_string(),
                 Some("the claim names code this chain does not hold".to_string())
             ),
             (
@@ -814,7 +816,9 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
                 None
             ),
             (
-                "async ::xcont failed".to_string(),
+                // (the SHA-256 of the name `x-cont`)
+                "async 4B3984967C49F496D9E7917B86381439DA1B9AE1D564B33E54E4BD6EB673A171::xcont failed"
+                    .to_string(),
                 Some("the claim names code this chain does not hold".to_string())
             ),
             (
