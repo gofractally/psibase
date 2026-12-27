@@ -437,19 +437,60 @@ the first that fails refusing the transaction:
 - **A node's own shortcut.** A node that has run a claim before the block (its pre-check of
   a transaction it was sent) keeps a token of that run and need not run the claim again
   where the token still stands for the run. It stands for it only where everything the
-  outcome hangs on is the same: the action (the claim, the proof, the hash that was
-  signed), the code the id is bound to, the limits for proofs, and nothing else. So:
+  outcome hangs on is the same. What that is differs with whether the run MADE A CALL:
+  - **A run that made no call** hangs on the action (the claim, the proof, the hash that
+    was signed), the code the id is bound to, the limits for proofs, and nothing else.
+    Its token is the bytes it has always been.
+  - **A run that made a call** hangs on two things more. THE CODES IT CALLED: each has to
+    be held here as the code it was there, which is what V2 and V3 ask of the claim's
+    own code, asked of each called id by the same lookup (the id is bound, table 31, to
+    the same hash, AND a row of stored code of that hash which the chain runs is there,
+    table 3). And THE CHAIN'S LIMIT OF CALLS OPEN ONE INSIDE ANOTHER (`maxCallDepth` of
+    table 7, 14 where it is not set), which a run that makes no call cannot meet and a
+    run that makes one can. Its token is made over these too (4.5).
+
+  Nothing else is read by the run of a claim's code and of the codes it calls: no
+  database, no clock, no other row. The version a called code's row was stored under is
+  not among them: code named by its id runs strict whatever its row says (above).
+
+  So:
   - V1 to V3 are made whatever token there is, and what a token must equal is made from
-    what they find in THIS state: the hash the id is bound to here, and this state's row of
-    the limits;
-  - a run that called other code leaves a token that stands for nothing. Its outcome hangs
-    on the codes it called being held, which only running it again finds out. Such a claim
-    is run where it is checked, by every node.
+    what THIS state gives, every time: the hash the claim's id is bound to here, this
+    state's row of the limits, and, for a run that made a call, this state's limit of
+    open calls and, for each id the run called, the hash that id names here where the
+    code is held here. The node remembers WHICH ids the run called (4.5) so that the
+    check knows which rows to ask. It takes no hash from what it remembers.
+  - Where a called id names nothing here, names other code here (another fork: 3.1), or
+    names code of which no copy is left here, the token stands for nothing here and the
+    claim is RUN. It is not refused by the lookup and not accepted by the memory: the
+    run says what the claim is worth, with the run's own text (`verify code calls code
+    this chain does not hold` where the code is gone), as on a node that holds no token.
+    The same where the limit of open calls or the limits for proofs differ, where the
+    node was started again, and where its memory has dropped the run.
+  - MADE A CALL IS ASKED OF THE RUN, NOT OF ITS COUNT OF CALLED CODES. A code that calls
+    its own id enters no other code: nothing is counted for it and no `setup` is drawn
+    ("The count", above), so the run's `called` is 0. Its outcome hangs on the limit of
+    open calls all the same: nine calls to itself one inside another are accepted under
+    a limit of 14 and refused under a limit of 8. Such a run is a run that made a call,
+    with no called code. (Found by a test before this was built: with such a run
+    taken for one that made no call, a node holding its token accepted, under a limit
+    lowered to 8, the claim the other node refused with `call depth exceeded: at most 8
+    nested calls`.)
+  - HELD IS ASKED, NOT BOUND. The binding of an id is for good (3.1): it stays when the
+    last copy of the code is removed. A check that asked only whether each called id is
+    still bound to the same hash would take a claim whose checker calls code that is
+    gone, which is the fault the second reading found, by another door.
+  - Only a pre-check that ACCEPTED is remembered. One that did not leaves a token no
+    check makes, and its claim is run.
 
   This is a rule of safety, not of bytes: a token never leaves its node, and each node may
   make its own as it likes, as long as two honest nodes cannot come to disagree about a
   block by it. (Found by the second reading: the token had stood for a run whatever it had
-  called, so a node holding one took a claim whose checker called code that was gone.)
+  called, so a node holding one took a claim whose checker called code that was gone. From
+  then until this form the token of a run that called other code stood for nothing, and
+  such a claim was run again wherever it was checked.) BUILT in the Rust node
+  (gofractally/psibase#3275): 4.5 has the token, what the node remembers and the steps of
+  the check.
 - **What bounds a claim's run until it is metered (step 4).** Any stored code can be named
   by anyone's claim. Today its run is bounded by: the count and the depth above; the memory
   and stack of the limits for proofs; the time limit of a node's pre-check, and a producer's
@@ -485,8 +526,9 @@ by the id of its code). 1 to 9 are one test of the node,
 before the change (the node took the 8 bytes for an account) and fails again with each of
 these faults put into the change: any return accepted; the row's version deciding the
 profile; the stored row not looked for; the flag `isVerify` asked for; a token standing
-for a run that called other code; the limits for proofs left out of what a token stands
-for; and a value set before `called` wiped when `called` is entered. The case of another
+for a run that called other code whatever has become of that code; the limits for proofs
+left out of what a token stands for; and a value set before `called` wiped when `called`
+is entered. The case of another
 sender (in 5) cannot fail by a fault of this part: the refusal is the one any code without
 the privilege gets. It is there for its text.
 
@@ -509,10 +551,10 @@ the privilege gets. It is there for its text.
    the other profile.)
 7. The other entry (`exec_verify_proof`) makes V1 to V3 with the same texts.
 8. The node's shortcut, with tokens the node's own pre-check made (a posted verify run):
-   taken without a run; run again with no token, with the token of another proof, after
-   the limits for proofs changed, and always where the run called other code; refused,
-   token or not, when the called code is gone, when the claim's code is gone, and for the
-   zero id.
+   taken without a run, also where the run called other code; run again with no token,
+   with the token of another proof, after the limits for proofs changed, and after the
+   node forgot its runs; refused, token or not, when the called code is gone, when the
+   claim's code is gone, and for the zero id.
 9. The count (room for one code: a checker that calls another is refused, and so is one
    that calls an id the chain does not hold, because an id is counted before it is looked
    for; room for two: the first is taken and the second refused for the id). V4 (a module
@@ -536,7 +578,110 @@ the privilege gets. It is there for its text.
     (`sha256_is_the_same_in_every_kind_of_run`, `index_threads`).
 12. A producer's claim goes by account as before, in the mode for listed verify services.
 
-Not tested by id: the call depth (the same counter as for any call, tested there). The
+**The shortcut for a run that made a call** has tests of its own, written before it was
+built (`nested_check_reuse`, `nested_check_reuse_doors`; gofractally/psibase#3275). Each
+case is on TWO NODES ON THE SAME BLOCKS that differ in one thing, the token: one made the
+pre-check and is handed its token by its own callback, the other holds nothing and runs
+every claim. They have to say the same of every block, in the same words, in a block a
+node makes and in one it is given.
+
+- Taken with no run: through one called code and through two, and after code the check
+  never enters was added and removed. What the claim used is to the unit what a run made
+  there uses (the count, a `setup` for each called code, the pages of every instance): a
+  proof that makes the run the whole of what the budget leaves is accepted by both, one
+  unit more is refused by both as a run over the budget, and the node with the token
+  makes no run for either.
+- A CHECKER THAT GROWS ITS MEMORY. A pre-check draws nothing for a page, and its grows
+  are asked the price 0; a run at a block draws the chain's price and is held, at each
+  grow, to what it has left (4.1, "Memory"). Two things have to be so for the two to
+  agree, and both are held here: a grow a run cannot pay for ENDS THE RUN and is never
+  answered to the code as a grow that failed, and what a run counts does not hang on
+  the price of a page or of a setup. The same price to the unit, and one unit over,
+  where the claim's code grows before its call and after it and where a called code
+  does; and a grow of six pages under the smallest budget that covers the same check
+  with a grow of one, refused by both as a run over the budget, the node with the token
+  by what the pre-check kept (where the claim's code grows and calls nothing, where it
+  grows after its call, and where a called code grows).
+- Among several claims: a transaction of three claims whose runs use what the budget
+  leaves them to the unit, all three taken and the second run at the block between two
+  taken; with one unit more in the first, the third is refused by both as runs together
+  over the budget, whether it is run after two taken or taken.
+- The chain's pair changed (the `setup` from 1,000,000 to 3,000,000): transactions that
+  named a block before the change and were pre-checked before it are priced, after it,
+  under the pair before; transactions named after it under the changed pair; each to the
+  unit and one unit over; and a run at a block leaves the same count under both pairs.
+- A called code removed and stored again: run and refused by both while it is gone,
+  taken once it is back. And where the copy of another version is left of a called code,
+  the run is taken.
+- Run by both nodes, with the same verdict and text: a called code of which the last
+  copy is gone (the id still bound); a called id bound to nothing on the block's fork;
+  the same id naming other code on another fork; the limit of open calls lowered between
+  the pre-check and the block, for ten codes of which each calls the next and for one
+  code that calls its own id nine deep; the limits for proofs changed (where the token
+  of a checker that calls nothing stops being taken too), and with room for one code
+  only; a node started again; a run the memory dropped; a pre-check that did not accept,
+  of which nothing is remembered.
+- What a pre-check remembers of a run is what a run of the same claim at a block leaves,
+  with the codes it called
+  (`what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves`): through one
+  code, through two, one code called three times, a code that calls only its own id (a
+  run that made a call, with no called code), a code that makes no call, and three that
+  grow their memory (the claim's code before its call and after it, a called code, and
+  a code that calls nothing).
+- The token of a checker that calls nothing is the bytes it was (the rule made again
+  from its parts, and one token pinned), and it is taken after the limit of open calls
+  changed.
+- The relay's shape, with the stored checker of secp256k1 signatures behind a checker
+  that calls it once for each of 3 signatures, and of 15: one run, on a worker; none
+  where the transaction is checked for a block by the node that made it, one by the
+  other, and the same left by both. A signature that is not the key's is refused by the
+  pre-check and by both nodes (4.5 has what was counted).
+- Through the doors of the memory: the three counts, each thread's own and summed for a
+  reader; and the memory bounded in bytes as well as in count (filled with the largest
+  runs it starts over by the bound in bytes, before the bound in count, and the claim
+  whose run it dropped is run again).
+
+Seen failing with each of these faults put into the build by itself and taken out again
+(the tests named are those that failed): the limit of open calls left out of what the
+token is made over (the lowered limit: the node with the token accepted what the other
+refused); a called code looked for by the binding of its id alone (the last copy gone;
+and the test of 1 to 9 above); whether a run made a call decided by its count of called
+codes (the lowered limit, at the code that calls its own id, accepted by the node with
+the token; what a pre-check remembers); the called codes not recorded where
+a called code is entered (the last copy gone, the id bound to nothing, the other fork,
+the relay's shape, what a pre-check remembers, the bound in bytes, and 1 to 9); a
+remembered run taken without the token made again from the state (the lowered limit,
+the changed limits for proofs, and 1 to 9); a run remembered without its called codes
+in what it used (thirteen of the tests, those of the price among them); the state not
+asked for a called code, the remembered hash taken as held (the last copy gone, the id
+bound to nothing, the other fork, and 1 to 9); a pre-check that did not accept
+remembered too (its own test, by what the memory holds: no verdict hangs on it, the
+token of a failure being one no check makes); and each of the three counts left out
+(the test of the counts, and the relay's shape). And with these, for the tests added
+after the second reading: a grow that cannot be paid answered -1 to the code and the
+run not ended, in the engine (the grow the budget cannot pay: the node that ran the
+claim accepted it); the pages a run has paid for counted against its later grows once
+more, in the engine (the price to the unit where a code grows: the node that ran the
+claim refused it); a pre-check keeping of an instance the pages it had when the node
+first looked (the same, the grow the budget cannot pay, and what a pre-check
+remembers); the count one unit more for each page that has a price (every test, the
+pair's own first check among them); a taken run held to the whole of what the budget
+leaves, nothing taken off what is left for a taken run, and a taken run that is over
+refused in the words of a single run (each: the several claims); a taken run priced
+under the default pair (the changed pair, named after) and under the pair in force now
+(the changed pair, named before); a check that finds a called code not held dropping
+the remembered run (stored again); a called code asked for under version 0 only (the
+copy of another version).
+
+NOT HELD BY A TEST, of what the second reading named: the amount G6 is asked with
+(4.2) for a transaction whose calling claim was taken (the tests ask that the runs the
+check leaves are the same on both nodes, and G6 is asked with those runs; no test has
+such a transaction change the pair); and the claim's OWN id naming other code on
+another fork, for a run that made a call (the test of another fork is of a called id;
+that the token of a calling run commits to the claim's own code is asked of
+`calling_context` alone, by a unit test).
+
+The call depth by id is asked in those tests (the same counter as for any call). The
 entry's bytes are a vector for both languages: `code-id.json`, member `entry` (the
 method's 8 bytes, least significant byte first, and four cases, each with the hash a key
 signs, the claim, the proof, the packed arguments and the packed action; each case's
@@ -4662,8 +4807,9 @@ hold theirs, to `table.default` of `vectors/claim-gas.json`.)
     before the transaction ran, and are not asked again): `n * P'.setup` is at most `gas'`; no
     `used'` is over `R'`; the `used'` added up are at most `R'` (products and sums in more
     than 64 bits). The first that fails refuses the put, with the second text of G6 and
-    its own. A claim that a node's own shortcut stood for (4.5) called nothing: its
-    `counted` and its `pages` are those of the run the node remembers.
+    its own. A claim that a node's own shortcut stood for (4.5) has the `counted`, the
+    `called` and the `pages` of the run the node remembers. They are those of a run made
+    here: all three hang on nothing but what the token names (4.5).
   - **Under the pair in force** the transaction was accepted before any of it ran, or it
     did not run. Which pair that is, is not in doubt here: where G4 lets the pair change,
     every block a transaction can name is held to `before`'s pair.
@@ -5335,6 +5481,8 @@ node asks them is below ("What a check costs a node").
   | 1 | `verify_proofs`: the library makes the claim's action (`make_verify_of`) | `proofs and claims must have same size` | the transaction | NEVER: the checked reader took these bytes and B0a asked the count ("One reader for the check's own reads") |
   | 2 | `remembered_run`, where this node's pre-check left a token for the claim: V1 to V3 | 3.2's texts | the rows an id is bound by | (i): V1 to V3, asked by every kind (`check_claimed_code`) |
   | 3 | the same: the check's context has applied a transaction | `Internal error: a block context used to verify signatures should not have any transactions applied.` | the context | NEVER on a context at the state of the start of the block, which every caller makes the check on |
+  | 3a | the same, where the remembered run made a call: each code that run called is looked for on this state, before any code runs (`claim_memory::held_copy`, the lookup of line 11) | nothing of its own. A called code that is not held here: the claim is RUN, and line 11 refuses that run. Other code under its id here: the claim is RUN, with that code. A row of the lookup that does not decode: `row does not decode:` and the reader's words | for each called id the row it is bound by (native table 31) and the first key of its stored code (table 3) | (i) by what it reads, and asked only by a node that holds a token for the claim (4.5). It decides nothing the run does not: a run made here reads the same rows by the same lookup where it enters each code |
+  | 3b | the same, where the remembered run made a call: the chain's settings are read for the limit of open calls (native table 7, `ConfigRow`) | `row does not decode:` and the reader's words | a row | NEVER, as line 5: the check's context was started on this state, which read that row by the same call |
   | 4 | the same: a remembered run used more than is left | `a run is over the budget`, `the runs together are over the budget` | what a run of this process used | (iii) |
   | 5 | `prepare`: the chain's settings (native table 7, `ConfigRow`) do not decode | `row does not decode:` and the reader's words | a row | NEVER: the check's context was started on this state (`check_active` asks that it was), and starting it reads that row by the same call. On such a state both kinds of node refuse the block there, before any transaction is looked at |
   | 6 | `prepare`: the limits for proofs do not decode | the same | a row | (i): the read of B2a to B2d, in `before_runs` |
@@ -5862,7 +6010,7 @@ with what the caller has left, and the caller with what the callee left, whether
 callee is another instance or the caller's own (a code that calls its own id, or is
 called back).
 
-### 4.5 A node's own shortcut under the budget (BUILT in the Rust node, in a simpler form than was written here)
+### 4.5 A node's own shortcut under the budget (BUILT in the Rust node)
 
 3.2's token stands for a run only where everything the outcome hangs on is the same.
 With a budget the outcome hangs on what the run USED. So:
@@ -5872,43 +6020,142 @@ With a budget the outcome hangs on what the run USED. So:
   claim's action in hand and no transaction, so no budget and no pair. It is given the
   larger `limit` of the record's two pairs, as a bound of its own: no transaction can
   give one run more. The node draws nothing from it for a code it calls or for a page,
-  whose price hangs on the pair, and keeps how many pages its instance held. A pre-check
-  that ends with nothing left is refused with `a run is over the budget`, and its token
-  stands for a run that failed. Its time limit stays: it is the node's own and decides
-  no block. THE PRE-CHECKS OF ONE TRANSACTION'S CLAIMS ARE NOT HELD TO ITS BUDGET
-  TOGETHER: each is a run of its own, bounded by that limit and that time. It is the one
-  path the bound of 4.3 ("What a check costs a node") does not reach.
-- THE TOKEN IS AS IT WAS: the 32 bytes of 3.2's hash. What the run left (what it counted
-  and the pages its instance held) THE NODE REMEMBERS BESIDE IT, in the process that made
-  the run and nowhere else, for a run that accepted and called no other code
-  (`remember_claim_run`: from the token to the run; it starts over when it holds 65,536).
-- A check that is handed a token makes V1 to V3 as before. It takes the token where the
-  token is the hash of what this state gives AND this process remembers the run. The
-  claim is then held to what the runs before it left of `R` by what the remembered run
-  used under the pair the transaction is held to (`counted + pages * PAGE`; over: refused
-  as a run made here would be, 4.3), and what it used is taken from what is left for the
-  claims after it and goes into what G6 is asked with, exactly as if the run had been
-  made here. It costs the check no run. A token whose run the process does not remember
-  (the node was
-  started again, the memory started over) stands for nothing, and the claim is run.
-- As before, a run that called other code leaves a token that stands for nothing.
+  whose price hangs on the pair, and keeps how many codes it called and how many pages
+  its instances held, its own and those of the codes it called; and, where a called code
+  is entered the first time, the code's id with the hash the id named
+  (`ExecutionContext::new`, into `claim_called_codes`). A pre-check that ends with
+  nothing left is refused with `a run is over the budget`, and its token stands for a
+  run that failed. Its time limit stays: it is the node's own and decides no block.
+  THE PRE-CHECKS OF ONE TRANSACTION'S CLAIMS ARE NOT HELD TO ITS BUDGET TOGETHER: each is
+  a run of its own, bounded by that limit and that time. It is the one path the bound of
+  4.3 ("What a check costs a node") does not reach.
+- THE TOKEN IS 32 BYTES, AS IT WAS: the hash of the outcome, the run mode, the action
+  and a context, which is itself a hash of what the run hangs on in the chain's state
+  (`run_queue::run_action`, which asks the run whether it made a call:
+  `verify_made_call`, set where the node's `call` is entered, before the node looks at
+  the call; what ends the run earlier leaves no run to remember: the charge for entering
+  the function, the charge for the copy of the arguments, and the read of them):
+
+  ```
+  a run that made no call          sha256 of ( codeHash, limits, false )           the bytes it was
+  a run that made a call
+    and accepted                   sha256 of { codeHash, limits, depthLimit,
+                                               called: (id, hash) (id, hash) ... }
+  a run that made a call
+    and did not accept             sha256 of ( codeHash, limits, true )            the bytes it was
+  ```
+
+  `codeHash`: the hash the claim's id is bound to. `limits`: the hash of the row of the
+  limits for proofs as it is stored, or of none. `depthLimit`: the chain's limit of open
+  calls, 4 bytes. `called`: every code the run entered besides the claim's own, each
+  once, as its id (8 bytes) and the hash it was loaded by (32 bytes), in the order of
+  the ids' bytes; none for a run that called only its own id (3.2). The first and third
+  are `BlockContext::claim_run_context`, the second `claim_memory::calling_context`
+  (packed as the serialization packs a record of those four members). The two forms
+  cannot be equal for any values: one is the hash of 65 bytes and the other of more.
+- WHAT THE RUN LEFT THE NODE REMEMBERS BESIDE THE TOKEN, in the process that made the run
+  and nowhere else, for a run that accepted (`claim_memory`: from the token to these):
+  - what it used: what it counted, how many codes it called, how many pages its
+    instances held;
+  - whether it made a call;
+  - the id of each code it called, with the hash the id named.
+
+  IT IS BOUNDED TWICE: 65,536 runs, as before, and 8 MiB, a run counted as 56 bytes and
+  40 more for each code it called (`MAX_RUNS`, `MAX_BYTES`, `bytes_of`). One run more
+  than either and the memory starts over with that run. STARTING OVER IS ALL OR
+  NOTHING: whoever can have this node pre-check claims that accept (65,536 of them, or
+  about 3,256 of the largest) has it drop every run it remembers, and each claim whose
+  run was dropped then costs the node the one run a node that made no pre-check makes
+  where the transaction is checked; no verdict changes. The second bound is there
+  because runs are no longer of one size: a check enters at most 64 codes ("The count",
+  3.2), so a run can name 63 others, and 65,536 such runs would be 169 MB. Under the
+  bound in bytes 3,256 of the largest are kept; runs that called nothing fill the count
+  first, as before.
+- A check that is handed a token makes V1 to V3 as before. Then
+  (`BlockContext::remembered_run`):
+  1. The process remembers no run under the token: the claim is RUN.
+  2. The remembered run made a call: each id it called is looked up on the state the
+     check is made on, by the lookup a run makes for a code it enters
+     (`claim_memory::held_copy`, which is `execution_context::code_of_id`). An id that
+     is not held there, or names another hash there: the claim is RUN.
+  3. What the token must equal is made from this state: the hash the claim's id is bound
+     to here, this state's limits for proofs, and for a run that made a call this
+     state's limit of open calls and the hashes step 2 read. Not equal to the token
+     handed: the claim is RUN.
+  4. Equal: the remembered run is TAKEN. The claim is held to what the runs before it
+     left of `R` by what the remembered run used under the pair the transaction is held
+     to (`counted + called * setup + pages * PAGE`; over: refused as a run made here
+     would be, 4.3), and what it used is taken from what is left for the claims after it
+     and goes into what G6 is asked with (4.2), exactly as if the run had been made
+     here. It costs the check no run: for each called code a lookup of two rows, of
+     which there are 63 at the most, one read of the chain's settings, and two hashes as
+     before.
+
+  THE LOOKUP OF STEP 2 IS WHAT THE VERDICT HANGS ON. It may not be left out, nor
+  answered by the binding of the id alone, nor by the hash the memory holds. A called
+  code whose last copy is gone keeps its binding (3.2, "HELD IS ASKED, NOT BOUND"), and
+  the hash the memory holds is the hash it had: made from either, the token of step 3
+  is the token handed, the run would be taken, and the node would accept a claim that a
+  node which runs it refuses, because the code it calls is not held. Only the
+  COMPARISON in step 2 (the hash found against the hash remembered) decides nothing,
+  since step 3 would find a differing hash: it makes a context that differs.
+- A token whose run the process does not remember (the node was started again, the
+  memory started over) stands for nothing, and the claim is run. So does the token of a
+  pre-check that did not accept: nothing is remembered of it.
 
 Why the node remembers the run and the token does not carry it (this section had the
 token as the hash followed by `used` as 8 bytes, the hash made over that too): what a run
-used is no longer one number that is the same under every pair. It is a count and a
-number of pages, and the pages are priced by the pair the transaction is held to, which
-a pre-check does not know. A token never leaves the node that made it, so a form for it
-buys nothing; the memory has nothing to parse and nothing a service that hands tokens on
-could change.
+used is no longer one number that is the same under every pair. It is a count, a number
+of called codes and a number of pages, and the last two are priced by the pair the
+transaction is held to, which a pre-check does not know. A token never leaves the node
+that made it, so a form for it buys nothing; the memory has nothing to parse and nothing
+a service that hands tokens on could change.
 
-What a run that called nothing counted, and the pages it held, hang on the code, the
-arguments and the limits for proofs, which the hash already names: they are the same on
-every node. So a node with a token and a node without reach the same verdict, with the
-same text and the same runs
-(`a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used`).
+Why a remembered run may be taken for a run made here. What a run that made no call
+counted, and the pages it held, hang on the code, the arguments and the limits for
+proofs, which its token names. A run that made a call reads, besides those, the code of
+each id it calls (by the lookup of step 2, on the state it runs on) and the limit of
+open calls, and nothing else; its token names each of them. So where the token made
+from this state is the token handed, a run made here would enter the same codes in the
+same order, count the same, hold the same pages and end the same. A node with a token
+and a node without reach the same verdict, with the same text and the same runs' use
+(`a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used`, and for runs
+that made a call the tests of `nested_check_reuse`: 3.2, "The shortcut for a run that
+made a call"). That a pre-check keeps for such a run what a run at a block leaves, to
+the unit, is a test of its own there
+(`what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves`).
 
 A token is the node's own matter (3.2): its form is no rule between nodes. `RTransact`
-hands tokens on as bytes, and they are the 32 bytes they were.
+hands tokens on as bytes, and they are the 32 bytes they were. It keeps a token for as
+long as it keeps the transaction, whatever becomes meanwhile of the rows the token was
+made over, and hands it back for whichever block the transaction goes into: its own
+flush of what it keeps is for a change of a listed verify service and for nothing a
+claim's code or the codes it calls hang on. That is harmless only because of step 3,
+and is the reason step 3 reads the state of the block every time.
+
+WHAT A NODE COUNTS (the node's own figures; they decide nothing): runs of a claim's code
+made as pre-checks, runs made where a transaction is checked for a block, and remembered
+runs taken there in place of a run (`count_on_worker` in `run_action`, `count_at_block`
+in `run_claim`, `count_taken` in `remembered_run`). Each thread counts its own, with no
+counter two threads write on the path of a run; a reader has the sum over every thread,
+with what threads that have ended had counted (`claim_memory::counts_summed`). No page
+of the node shows them yet.
+
+WHAT IT IS FOR. One packaged checker calls: the relay's
+(`packages/user/Relay/verify`), which has a key checker look at each signature of the
+other chain, one call for each, all to one other code. In that shape, with the stored
+checker of secp256k1 signatures behind a checker written for the test
+(`the_relays_shape_is_checked_once_on_a_worker_in_a_block_a_node_makes` and
+`..._is_given`, on one x86-64 Linux machine), a claim of 3 signatures counted
+39,240,174 units and one of 15 counted 196,047,153 under the weights of 4.1 (17,442,621
+and 87,170,565 as the test stood before those weights): a node
+that holds no token makes that run where the transaction is checked for a block (0.7 ms
+and 3.0 ms there, the modules loaded), and the node that made the pre-check makes none
+(0.04 ms for either). THE TWO COUNTS AND THE TIMES WERE MEASURED ONCE AND ARE ASSERTED
+NOWHERE: the test prints them. What it asserts is that the node with the token makes no
+run, that both nodes leave the same, and that each call is a whole check of a signature
+(what one direct check counts, within a twentieth). The relay's own module was not run:
+it is not among the stored modules a test of the node can load.
 
 ### 4.6 A sign-in, a block, a producer
 

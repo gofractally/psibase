@@ -1748,8 +1748,15 @@ fn call_impl(
         return standard_open(cx, tc, act, flags_raw, thread).map(|_size| false);
     }
     if db_mode_of(tc).verify_by_id() {
-        // Said before anything can refuse the call: a token of this run
-        // stands for no claim (`BlockContext::claim_run_context`).
+        // Said before the node looks at the call (what ends the run
+        // before this line leaves no run to remember). The token of a
+        // run that made a call is of another form than that of a run
+        // that made none: where the run accepted it commits to the codes
+        // the run called and to the limit of open calls
+        // (`claim_memory::calling_context`) and stands for the run on a
+        // state that makes the same token again
+        // (`BlockContext::remembered_run`); where it did not accept, the
+        // token stands for no claim (`BlockContext::claim_run_context`).
         tc.verify_made_call.set(true);
     }
     let remaining_stack = cx.stack_remaining();
