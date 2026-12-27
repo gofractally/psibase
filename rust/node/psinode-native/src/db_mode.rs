@@ -262,6 +262,11 @@ pub fn check_db_access(
 /// `events` database in its place. A verify run has neither: such code
 /// reads no database.
 ///
+/// The rule names index threads 1 to 3, and no other is made
+/// (`index_threads.rs`). For thread 0 this gives the two on the write-only
+/// database, which [`check_db_access`] refuses every use of there, and for
+/// a number above 3 it panics: no run mode names either.
+///
 /// Nothing is asked and nothing is read to make them: they follow from
 /// the account and the run mode. What may be done through them is decided
 /// where it is for every handle, at each use: the handle's mode, then

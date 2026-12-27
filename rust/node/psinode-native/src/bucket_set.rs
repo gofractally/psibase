@@ -207,7 +207,7 @@ impl BucketSet {
 mod tests {
     use super::*;
 
-    const LIMIT: u32 = 64;
+    const LIMIT: u32 = psibase::WasmConfigRow::MAX_HANDLES;
     const TOO_MANY: &str = "Too many database handles";
     const NO_SUCH: &str = "Invalid bucket";
 

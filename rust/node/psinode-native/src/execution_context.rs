@@ -8,7 +8,7 @@
 use crate::action_context::ActionContext;
 use crate::bucket_set::BucketSet;
 use crate::db::Database;
-use crate::db_mode::starting_handles;
+use crate::db_mode::{starting_handles, DbMode};
 use crate::error::{check_as, Cause, Error, Result};
 use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
@@ -396,13 +396,9 @@ impl ExecutionContext {
         }))
     }
 
-    fn host(&self) -> NativeFunctions {
-        // The run mode the instance is made in. (No context: nothing runs
-        // any more, and no handle is of use.)
-        let db_mode = self
-            .transaction_context
-            .upgrade()
-            .map(|tc| tc.db_mode.get());
+    /// The host object of a new instance. `db_mode` is the run mode the
+    /// instance is made in: `run` gives it, which holds the context.
+    fn host(&self, db_mode: DbMode) -> NativeFunctions {
         NativeFunctions {
             transaction_context: self.transaction_context.clone(),
             execution_context: self.this.clone(),
@@ -412,14 +408,10 @@ impl ExecutionContext {
             result_value: Vec::new(),
             // The two handles a service starts with, there before the
             // module's start function runs (`db_mode::starting_handles`)
-            buckets: BucketSet::starting_with(
-                db_mode
-                    .map(|mode| starting_handles(self.code.codeNum, &mode))
-                    .unwrap_or_default(),
-            ),
+            buckets: BucketSet::starting_with(starting_handles(self.code.codeNum, &db_mode)),
             in_alloc: false,
             claim_gas: self.cache.is_for_claims(),
-            index_service: db_mode.is_some_and(|mode| mode.index.is_some()),
+            index_service: db_mode.index.is_some(),
         }
     }
 
@@ -587,7 +579,7 @@ impl ExecutionContext {
                     let created = cache.instantiate(
                         &self.key,
                         &self.compiled,
-                        || self.host(),
+                        || self.host(tc.db_mode.get()),
                         InstanceLimits::of(&self.vm_options),
                     );
                     let instantiated = instantiate_began.elapsed();
