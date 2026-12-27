@@ -1107,7 +1107,7 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
         if (own < 0) return `${NOT_CHECKED}: checked evidence is missing from it`;
         if (own > 1) return cannotUse(`signs with ${own} claims of its own`);
         if (own === 1 && !keyClaim(claims[0]))
-            return cannotUse("signs with a claim that is not a key's (its checker is no hash of code that checks a key on this network now, and none that this account's record holds beside a key)");
+            return cannotUse("signs with a claim that is not a key's (the code it names checks no key on this network now, and is none that this account's record holds beside a key)");
         if (own === 0 && n > 0)
             return `${NOT_CHECKED}: evidence: this account signs with no key, and evidence follows the signer's key claim: an account whose auth service asks for no key sends no evidence through the host`;
         if (proofs.length !== claims.length) return `${NOT_CHECKED}: it has ${claims.length} claim(s) and ${proofs.length} proof(s)`;

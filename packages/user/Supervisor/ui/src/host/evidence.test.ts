@@ -595,7 +595,7 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
         // A hash neither reading holds: not a key's.
         for (const near of [butTheLast(HASH_LISTED), sameAtItsBeginning(HASH_LISTED), butTheLast(HASH_RECORDED), sameAtItsBeginning(HASH_RECORDED)])
             expect(whyNotSigned(signed(actions, [{ verifier: near, data: Uint8Array.of(1) }], [SIGNATURE]), checked, made), hashText(near)).toMatch(
-                /this account signs with a claim that is not a key's \(its checker is no hash of code that checks a key on this network now, and none that this account's record holds beside a key\)/,
+                /this account signs with a claim that is not a key's \(the code it names checks no key on this network now, and is none that this account's record holds beside a key\)/,
             );
     });
     it("ONE CONVENTION: a claim that carries a key checker ACCOUNT's number where the hash stands (the number's bytes, then zero bytes) is not a key's claim, whichever account", async () => {
