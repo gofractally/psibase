@@ -133,6 +133,25 @@ impl Apps {
             .collect())
     }
 
+    /// WHAT `account`'S OWN ADDRESS SHOWS NOW: the content id of the folder
+    /// its pages are served from, in the form `ids` gives a folder's. That
+    /// is the folder the account's code entry names, where the store holds
+    /// that folder as published (`ipfs::store::site_of`, the one rule of
+    /// what is served: two keyed reads, the node's row of the account's
+    /// code entries and the store's `Published` row). Null: the address
+    /// serves no folder: the account has no pages, or its entry and what
+    /// the store holds differ and nothing is published.
+    ///
+    /// NO PATH OF THE ACCOUNT'S FILES IS READ. What is KEPT at `/site` is
+    /// another question (`ids`), and the two answers differ whenever the
+    /// files changed since they were published.
+    fn site_shown(&self, account: AccountNumber) -> Option<String> {
+        match store::site_of(IPFS, account) {
+            store::Site::Folder(folder) => Some(ipfs::core::Cid::node(folder).to_string()),
+            store::Site::None | store::Site::Differs(_) => None,
+        }
+    }
+
     /// Every app that has a folder in `user`'s files, a grant of the
     /// user's, or the network's default: at most 100, in the order of
     /// their names.
@@ -262,6 +281,39 @@ mod tests {
         // An account that is no account's text is refused where the text is read.
         let reached = std::cell::Cell::new(false);
         let answer = ask(&question(&[("Not An Account", "/apps/mail")]), |_| {
+            reached.set(true);
+            Vec::new()
+        });
+        assert!(!reached.get(), "{answer:?}");
+    }
+
+    /// The Files client plugin asks what an account's website is kept as
+    /// and shown as in ONE question (`client-plugin/src/node.rs`, `site`):
+    /// both of its fields are this schema's, so it is compiled here and
+    /// goes through this door, and no part of it is GraphQL text sent on.
+    // FAULT: the field is left out of the schema, or has another name
+    // than the plugin writes: the question does not compile and the door
+    // is never reached.
+    #[test]
+    fn the_plugins_question_about_an_accounts_site_is_one_of_this_schema() {
+        // The text, as the plugin writes it.
+        let site = |account: &str| {
+            format!(
+                "query {{ ids(places: [{{account: {account:?}, path: \"/site\"}}]) \
+                 siteShown(account: {account:?}) }}"
+            )
+        };
+        for account in ["alice", "#lahl5g6q6hxia"] {
+            let reached = std::cell::Cell::new(false);
+            let _ = ask(&site(account), |_| {
+                reached.set(true);
+                Vec::new()
+            });
+            assert!(reached.get(), "{account}");
+        }
+        // An account that is no account's text is refused where the text is read.
+        let reached = std::cell::Cell::new(false);
+        let answer = ask(&site("Not An Account"), |_| {
             reached.set(true);
             Vec::new()
         });

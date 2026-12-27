@@ -2970,6 +2970,7 @@ dependencies = [
 name = "ipfs-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "accounts-client-api",
  "event-wire",
  "hosts-client-api",
  "ipfs",

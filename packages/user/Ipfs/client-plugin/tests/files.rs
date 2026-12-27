@@ -63,6 +63,29 @@ struct Host {
     subscriptions: Vec<u64>,
     /// How many times the plugin asked the node for a folder's entries.
     folder_reads: usize,
+    /// The folders `setPath` put at a path: the id at each.
+    placed: BTreeMap<String, String>,
+    /// The account's code entry of pages (the hash it names), and the
+    /// folder the store holds as its published pages.
+    entry: Option<Digest>,
+    published: Option<Digest>,
+    /// How many times the plugin asked what the site is kept and shown as.
+    site_reads: usize,
+    /// The transactions the plugin opened and has not sent: their actions.
+    open: BTreeMap<u64, Vec<psibase_client_plugin::host::Action>>,
+    /// How many it opened, and how many of them it dropped.
+    opened: usize,
+    dropped: usize,
+    /// What the Accounts app's plugin does when it is asked to add an
+    /// account's entry: none, it adds the action; or it fails with these words.
+    accounts_fails: Option<String>,
+    /// What it was asked.
+    entry_asks: Vec<accounts_client_api::api::args::set_entry>,
+    /// The person is being asked (the host put the Accounts app's question
+    /// over the page): a request to Accounts is held, not answered ...
+    accounts_holds: bool,
+    /// ... and this is the request that is held.
+    held: Option<u64>,
 }
 
 /// The files of the device as the host has them: what the user would
@@ -131,6 +154,17 @@ impl Host {
             device: Device::default(),
             subscriptions: Vec::new(),
             folder_reads: 0,
+            placed: BTreeMap::new(),
+            entry: None,
+            published: None,
+            site_reads: 0,
+            open: BTreeMap::new(),
+            opened: 0,
+            dropped: 0,
+            accounts_fails: None,
+            entry_asks: Vec::new(),
+            accounts_holds: false,
+            held: None,
         };
         broker::login(plugin, user, "ipfs", "c0ffee");
         host.serve(None);
@@ -211,7 +245,34 @@ impl Host {
     }
 
     fn query(&self, query: &str) -> String {
-        let data = if query.contains("tiers(") {
+        let data = if query.contains("siteShown(") {
+            // The pql door's two answers in one: what is at `/site` of the
+            // account's files, and what its address is served from by the
+            // one rule (the entry, and what the store holds as published).
+            let account = arg(query, "account");
+            assert_eq!(
+                query,
+                format!(
+                    "query {{ ids(places: [{{account: {a}, path: \"/site\"}}]) siteShown(account: {a}) }}",
+                    a = text(&account)
+                ),
+                "the question the door's schema is held to (query-service/src/apps.rs)"
+            );
+            let own =
+                psibase::AccountNumber::from_exact(&account).map_or(0, |a| a.value) == self.owner;
+            let kept = match self.placed.get("/site") {
+                Some(id) if own => text(id),
+                None if own && self.folders.iter().any(|f| f == "/site") => text(EMPTY_FOLDER),
+                _ => "null".to_string(),
+            };
+            let shown = match (self.entry, self.published) {
+                (Some(named), Some(held)) if own && named == held => {
+                    text(&Cid::node(named).to_string())
+                }
+                _ => "null".to_string(),
+            };
+            format!(r#"{{"ids":[{kept}],"siteShown":{shown}}}"#)
+        } else if query.contains("tiers(") {
             let list = query.split('[').nth(1).unwrap().split(']').next().unwrap();
             let tiers: Vec<i32> = list
                 .split(',')
@@ -412,6 +473,31 @@ impl Host {
                         return Err("chain: that is not stored".to_string());
                     }
                     self.place(&path, &cid);
+                    self.placed.remove(&path);
+                    if self.put_folders.contains_key(&cid.digest) {
+                        self.placed.insert(path, id);
+                    }
+                }
+                // (Added by the Accounts app's plugin, played in `serve`:
+                // setcode's action, here with the hash as its data.)
+                "setcode.setEntry" => {
+                    let hash: Digest = action.data.clone().try_into().unwrap();
+                    self.entry = (hash != [0; 32]).then_some(hash);
+                }
+                "followEntry" => {
+                    let (account,): (psibase::AccountNumber,) =
+                        psio::from_pssz(&action.data).unwrap();
+                    assert_eq!(account.value, self.owner);
+                    if self
+                        .entry
+                        .is_some_and(|named| !self.put_folders.contains_key(&named))
+                    {
+                        return Err(
+                            "chain: the file store does not hold the folder this account's entry names"
+                                .to_string(),
+                        );
+                    }
+                    self.published = self.entry;
                 }
                 "putFolder" => {
                     let (entries,): (Vec<ipfs::EntryIn>,) = psio::from_pssz(&action.data).unwrap();
@@ -494,10 +580,74 @@ impl Host {
                         .events
                         .push((envelope.method.clone(), envelope.body.clone()));
                 }
+                // The Accounts app's plugin, through the broker: asked to
+                // add an account's code entry to a transaction it is handed.
+                if envelope.to == "accounts"
+                    && envelope.in_reply_to.is_none()
+                    && envelope.request != 0
+                {
+                    assert_eq!(envelope.method, "set_entry");
+                    self.entry_asks
+                        .push(psio::from_pssz(&envelope.body).unwrap());
+                    if self.accounts_holds {
+                        assert!(
+                            self.held.replace(envelope.request).is_none(),
+                            "one question at a time"
+                        );
+                    } else {
+                        self.accounts_replies(envelope.request);
+                    }
+                    continue;
+                }
                 if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
                 }
                 let body = match envelope.method.as_str() {
+                    "tx_open" => {
+                        self.next += 1;
+                        self.opened += 1;
+                        self.open.insert(self.next, Vec::new());
+                        psio::to_pssz(&self.next)
+                    }
+                    "tx_add" => {
+                        let a: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
+                        self.open
+                            .get_mut(&a.handle)
+                            .expect("an open transaction")
+                            .extend(a.actions);
+                        Vec::new()
+                    }
+                    "tx_drop" => {
+                        let a: args::tx_drop = psio::from_pssz(&envelope.body).unwrap();
+                        self.open
+                            .remove(&a.handle)
+                            .expect("an open transaction is dropped");
+                        self.dropped += 1;
+                        Vec::new()
+                    }
+                    "tx_submit" => {
+                        let a: args::tx_submit = psio::from_pssz(&envelope.body).unwrap();
+                        let actions = self.open.remove(&a.handle).expect("an open transaction");
+                        match self.apply(&actions) {
+                            Ok(()) => psio::to_pssz(&Applied {
+                                id: format!("tx{}", self.submitted.len()),
+                                block: Some(Stamp {
+                                    number: self.block,
+                                    id: String::new(),
+                                }),
+                                answers: None,
+                            }),
+                            Err(refusal) => {
+                                broker::reply(
+                                    plugin,
+                                    envelope.request,
+                                    ERROR,
+                                    refusal.into_bytes(),
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         psio::to_pssz(&self.store.get(&a.table, &a.key))
@@ -523,6 +673,9 @@ impl Host {
                         let asked = String::from_utf8(request.body).unwrap();
                         if asked.contains("folder(") {
                             self.folder_reads += 1;
+                        }
+                        if asked.contains("siteShown(") {
+                            self.site_reads += 1;
                         }
                         let answer = self.query(&asked);
                         psio::to_pssz(&Stamped {
@@ -653,8 +806,30 @@ impl Host {
         panic!("the plugin never came to rest");
     }
 
-    /// A request of the app's own view: its answer, or the failure's text.
-    fn call(&mut self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    /// The Accounts app's plugin answers `request`, the newest it was asked:
+    /// it adds the entry's action to the transaction it was handed, which
+    /// must be open still, or fails in its words (`accounts_fails`).
+    fn accounts_replies(&mut self, request: u64) {
+        let asked = self.entry_asks.last().expect("Accounts was asked");
+        match &self.accounts_fails {
+            None => {
+                self.open
+                    .get_mut(&asked.tx.expect("a transaction is handed over"))
+                    .expect("the transaction is open")
+                    .push(psibase_client_plugin::host::Action {
+                        method: "setcode.setEntry".to_string(),
+                        data: asked.hash.clone(),
+                    });
+                broker::reply(plugin, request, OK, psio::to_pssz(&Option::<String>::None));
+            }
+            Some(words) => broker::reply(plugin, request, ERROR, psio::to_pssz(words)),
+        }
+    }
+
+    /// A request of the app's own view that the plugin does not answer
+    /// before it comes to rest (it waits for another app's answer): the
+    /// request, for [`Host::accounts_answers`].
+    fn begin(&mut self, method: &str, body: Vec<u8>) -> u64 {
         self.next += 1;
         let request = self.next;
         let envelope = Envelope {
@@ -662,6 +837,56 @@ impl Host {
             request,
             from: VIEW.to_string(),
             origin: Some("ipfs".to_string()),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        rt::deliver(envelope, plugin);
+        if let Some(reply) = self.serve(Some(request)) {
+            panic!(
+                "{method} was answered before the answer it waits for came: {} {}",
+                reply.method,
+                String::from_utf8_lossy(&reply.body)
+            );
+        }
+        request
+    }
+
+    /// The person answered the Accounts app's question: its plugin answers
+    /// the request that was held, and the plugin's own call `call` (begun
+    /// with [`Host::begin`]) ends: its answer, or the failure's text.
+    fn accounts_answers(&mut self, call: u64) -> Result<Vec<u8>, String> {
+        let held = self.held.take().expect("Accounts holds a request");
+        self.accounts_replies(held);
+        let reply = self.serve(Some(call)).expect("an answer");
+        if reply.method == OK {
+            Ok(reply.body)
+        } else {
+            Err(String::from_utf8_lossy(&reply.body).to_string())
+        }
+    }
+
+    /// A request of the app's own view: its answer, or the failure's text.
+    fn call(&mut self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.call_from(VIEW, "ipfs", method, body)
+    }
+
+    /// A request as the broker stamps it: `from` sent it, on a page of the
+    /// app `origin`.
+    fn call_from(
+        &mut self,
+        from: &str,
+        origin: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        self.next += 1;
+        let request = self.next;
+        let envelope = Envelope {
+            instance: rt::instance(),
+            request,
+            from: from.to_string(),
+            origin: Some(origin.to_string()),
             method: method.to_string(),
             body,
             ..Envelope::default()
@@ -2257,6 +2482,472 @@ fn the_open_folder_is_read_again_only_for_an_event_of_the_users_own_files() {
     let read = host.folder_reads;
     host.events(48, vec![store_event("ipfs", 0, "alice", None)]);
     assert_eq!(host.folder_reads, read);
+}
+
+/// Keeps a folder of one page at `/site` of the signed-in account's files
+/// as the page does (the file stored with no path, then the tree put at
+/// the path): the folder's id.
+fn keep_site(host: &mut Host, word: &str) -> String {
+    let page = format!("<p>{word}</p>").into_bytes();
+    let upload = host.hashed("", &page, "");
+    host.send(&upload.id, &page).unwrap();
+    let done: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
+    let done = done.unwrap();
+    let tree = vec![TreeFile {
+        path: "index.html".to_string(),
+        handle: done.handle,
+        encoding: done.encoding,
+    }];
+    let _: String = host.ok("publish", psio::to_pssz(&(tree, "/site".to_string())));
+    host.placed["/site"].clone()
+}
+
+fn open(host: &mut Host, path: &str) -> Opened {
+    host.ok(
+        "open_folder",
+        psio::to_pssz(&(String::new(), path.to_string())),
+    )
+}
+
+fn publish_site(host: &mut Host, folder: &str) -> Result<String, String> {
+    host.call("publish_site", psio::to_pssz(&(folder.to_string(),)))
+        .map(|bytes| psio::from_pssz(&bytes).unwrap())
+}
+
+/// What the host saw of a publish: (the site was asked about, transactions
+/// opened, dropped, questions to Accounts, transactions submitted).
+fn seen(host: &Host) -> (usize, usize, usize, usize, usize) {
+    (
+        host.site_reads,
+        host.opened,
+        host.dropped,
+        host.entry_asks.len(),
+        host.submitted.len(),
+    )
+}
+
+/// WHAT IS KEPT AND WHAT IS SHOWN ARE READ APART, WITH THE FOLDER. A
+/// folder of the account's website says the id of the folder kept at
+/// `/site` and the id of the folder the address shows; the second comes
+/// from the store's rule of what is served and from no path. It is read
+/// again whenever the folder is, and nothing of it is asked for a folder
+/// that is not the website's.
+// FAULT: what is shown is taken from what is kept (the path), so the page
+// says "published" of files that were never published; or the two are
+// read for every folder.
+#[test]
+fn an_open_folder_of_the_site_says_what_is_kept_and_what_the_address_shows() {
+    let mut host = Host::start("alice");
+    // Not the website's folder: nothing is asked, nothing is said.
+    let top = open(&mut host, "/");
+    assert_eq!(
+        (top.site, top.site_kept.as_str(), top.site_shown.as_str()),
+        (false, "", "")
+    );
+    assert_eq!(host.site_reads, 0);
+
+    // Kept, and never published.
+    let one = keep_site(&mut host, "one");
+    let site = open(&mut host, "/site");
+    assert!(site.site && site.found);
+    assert_eq!(
+        (site.site_kept.as_str(), site.site_shown.as_str()),
+        (one.as_str(), "")
+    );
+    let read = host.site_reads;
+
+    // Published elsewhere (a tool sent the entry and the follow, with the
+    // path's own change): the files' event has the folder read again, and
+    // what is shown is that folder.
+    let digest = Cid::parse(&one).unwrap().digest;
+    (host.entry, host.published) = (Some(digest), Some(digest));
+    host.events(60, vec![store_event("ipfs", 0, "alice", None)]);
+    assert_eq!(
+        host.site_reads,
+        read + 1,
+        "read again with the folder, once"
+    );
+    let site: Opened = host.ok("folder", psio::to_pssz(&()));
+    assert_eq!(
+        (site.site_kept.as_str(), site.site_shown.as_str()),
+        (one.as_str(), one.as_str())
+    );
+
+    // The files change: kept is another folder, shown is as it was.
+    let two = keep_site(&mut host, "two");
+    assert_ne!(one, two);
+    let site: Opened = host.ok("folder", psio::to_pssz(&()));
+    assert_eq!(
+        (site.site_kept.as_str(), site.site_shown.as_str()),
+        (two.as_str(), one.as_str())
+    );
+
+    // A folder inside it says the same two: they are the website's, not its own.
+    let _: String = host.ok("make_folder", psio::to_pssz(&("/site/img".to_string(),)));
+    let inside = open(&mut host, "/site/img");
+    assert!(inside.site);
+    assert_ne!(inside.id, two);
+    assert_eq!(inside.site_shown, one);
+    assert_eq!(inside.site_kept, two);
+
+    // The entry names another folder than the store holds: the address
+    // serves none, and none is said to be shown.
+    host.entry = Some([7; 32]);
+    host.events(61, vec![store_event("ipfs", 0, "alice", None)]);
+    let inside: Opened = host.ok("folder", psio::to_pssz(&()));
+    assert_eq!(inside.site_shown, "");
+}
+
+/// PUBLISHING THE WEBSITE IS ONE TRANSACTION: the account's code entry,
+/// added by the Accounts app's plugin to the transaction this plugin
+/// opened and handed over, then the file store's follow, LAST. What is
+/// named is the folder kept at `/site`, by the 32 bytes of its hash, for
+/// the signed-in account, as pages. No path is written: the folder is at
+/// `/site` already. Afterwards the open folder says that the address
+/// shows it.
+// FAULT: the follow goes before the entry (the store then follows the
+// older entry, and the address answers "nothing is published"); or the
+// two go in two transactions; or the id's 36 bytes are handed over.
+#[test]
+fn publishing_the_site_is_one_transaction_the_accounts_entry_then_the_stores_follow_last() {
+    let mut host = Host::start("alice");
+    let kept = keep_site(&mut host, "one");
+    let before = open(&mut host, "/site");
+    assert_eq!(
+        (before.site_kept.as_str(), before.site_shown.as_str()),
+        (kept.as_str(), "")
+    );
+    let sent = host.submitted.len();
+    host.device.events.clear();
+
+    let id = publish_site(&mut host, &kept).unwrap();
+    assert_eq!(
+        host.submitted[sent..],
+        [vec![
+            "setcode.setEntry".to_string(),
+            "followEntry".to_string()
+        ]],
+        "one transaction: the entry, then the follow"
+    );
+    assert_eq!(id, format!("tx{}", host.submitted.len()));
+    assert_eq!((host.opened, host.dropped, host.open.len()), (1, 0, 0));
+    // What Accounts was asked: this account, its pages, the folder's
+    // hash, in the transaction that was then sent.
+    assert_eq!(host.entry_asks.len(), 1);
+    let asked = &host.entry_asks[0];
+    assert_eq!(
+        (asked.account.as_str(), asked.kind, asked.hash.as_slice()),
+        (
+            "alice",
+            psibase::SITE_KIND,
+            &Cid::parse(&kept).unwrap().digest[..]
+        )
+    );
+    assert!(asked.tx.is_some());
+
+    // The page is told, and the folder says what the address shows now.
+    assert!(host
+        .device
+        .events
+        .iter()
+        .any(|(event, _)| event == "folder_changed"));
+    let after: Opened = host.ok("folder", psio::to_pssz(&()));
+    assert_eq!(
+        (after.site_kept.as_str(), after.site_shown.as_str()),
+        (kept.as_str(), kept.as_str())
+    );
+}
+
+/// WHAT IS PUBLISHED IS THE FOLDER THE PLUGIN READS AT `/site` WHEN IT IS
+/// ASKED, never an id it is handed. The id from the view is what the
+/// person was shown and is only compared: where `/site` is another folder
+/// by now, or none, the call is refused in words, before any transaction
+/// is opened and before Accounts is asked.
+// FAULT: the id is not compared, so a person who was shown one folder
+// publishes another; or the id handed in is what gets published.
+#[test]
+fn a_folder_that_is_not_the_one_kept_at_site_now_is_not_published() {
+    // Nothing is kept at /site.
+    let mut host = Host::start("alice");
+    open(&mut host, "/");
+    let start = seen(&host);
+    let refusal = publish_site(&mut host, EMPTY_FOLDER).unwrap_err();
+    // (The plugin's own refusal, in its own words: a sentence with no
+    // kind in front, which a view shows as it is.)
+    assert_eq!(
+        refusal,
+        "There is no folder at /site of your files to publish."
+    );
+    assert_eq!(
+        seen(&host),
+        (start.0 + 1, 0, 0, 0, start.4),
+        "read, and nothing else"
+    );
+
+    // The person was shown `one`; meanwhile `/site` became `two`.
+    let one = keep_site(&mut host, "one");
+    let two = keep_site(&mut host, "two");
+    let start = seen(&host);
+    let refusal = publish_site(&mut host, &one).unwrap_err();
+    assert_eq!(
+        refusal,
+        "The folder at /site of your files changed since it was shown here. Look at it again, then publish it."
+    );
+    assert_eq!(
+        seen(&host),
+        (start.0 + 1, 0, 0, 0, start.4),
+        "read, and nothing else"
+    );
+    assert_eq!((host.entry, host.published), (None, None));
+
+    // What she is shown now is published, and it is what is kept.
+    publish_site(&mut host, &two).unwrap();
+    let digest = Some(Cid::parse(&two).unwrap().digest);
+    assert_eq!((host.entry, host.published), (digest, digest));
+}
+
+/// NOTHING IS PUBLISHED BY HALVES. Where the Accounts app does not add the
+/// entry (the person has to be asked, said no, or the request is refused),
+/// its failure is this call's failure, word for word, the transaction is
+/// dropped, and nothing is sent: no follow without the entry.
+// FAULT: the follow is sent though the entry was not added; or the
+// failure is said in other words, so that the client no longer knows the
+// person is being asked.
+#[test]
+fn where_accounts_does_not_add_the_entry_nothing_is_sent_and_its_words_are_passed_on() {
+    let mut host = Host::start("alice");
+    let kept = keep_site(&mut host, "one");
+    open(&mut host, "/site");
+    for words in [
+        "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?",
+        "declined: You did not allow ipfs to publish the pages of alice.",
+        "refused: An account's pages are published by an app's own plugin while you are on that app's page.",
+    ] {
+        let start = seen(&host);
+        host.accounts_fails = Some(words.to_string());
+        assert_eq!(publish_site(&mut host, &kept), Err(words.to_string()));
+        assert_eq!(
+            seen(&host),
+            (start.0 + 1, start.1 + 1, start.2 + 1, start.3 + 1, start.4),
+            "{words}: opened, asked, dropped; nothing submitted"
+        );
+        assert!(host.open.is_empty());
+        assert_eq!((host.entry, host.published), (None, None));
+        let folder: Opened = host.ok("folder", psio::to_pssz(&()));
+        assert_eq!(folder.site_shown, "");
+    }
+    // The person allowed it: the same call publishes.
+    host.accounts_fails = None;
+    publish_site(&mut host, &kept).unwrap();
+    assert!(host.published.is_some());
+}
+
+/// `publish_site` ANSWERS THE FILES APP'S OWN VIEW AND NOBODY ELSE. Another
+/// app's view, another app's plugin (on its own page, or while the person
+/// is on the Files page), and the Files app's own plugin are refused
+/// before anything is read, opened or asked. (Who sent a request, and
+/// from which app's page, is the broker's word: a view is always on its
+/// own app's page.)
+// FAULT: the call does not look at who asks, so any app a person opens
+// publishes the person's website.
+#[test]
+fn publish_site_answers_only_the_files_apps_own_view() {
+    let mut host = Host::start("alice");
+    let kept = keep_site(&mut host, "one");
+    open(&mut host, "/site");
+    let start = seen(&host);
+    for (from, origin) in [
+        ("shop/view", "shop"),
+        ("shop", "shop"),
+        ("shop", "ipfs"),
+        ("ipfs", "ipfs"),
+    ] {
+        let refusal = host
+            .call_from(
+                from,
+                origin,
+                "publish_site",
+                psio::to_pssz(&(kept.clone(),)),
+            )
+            .unwrap_err();
+        assert!(
+            refusal.contains("this is for the Files app's own view"),
+            "{from} on a page of {origin}: {refusal}"
+        );
+        assert_eq!(seen(&host), start, "{from} on a page of {origin}");
+    }
+    assert_eq!((host.entry, host.published), (None, None));
+    // Its own view, on its own page: published.
+    publish_site(&mut host, &kept).unwrap();
+    assert!(host.published.is_some());
+}
+
+/// IN THE DOCK ONE PRESS PUBLISHES. Where the host puts the Accounts app's
+/// question over the page, the plugin's request to Accounts is held while
+/// the person decides, and is answered afterwards. This call waits for
+/// that answer however long the person takes, with its transaction open
+/// and empty: its view has no answer yet, nothing is sent and nothing is
+/// dropped. When Accounts answers that it added the entry, THE SAME CALL
+/// adds the store's follow and submits the one transaction. Accounts was
+/// asked once. An answer that comes late and is no (the question was
+/// closed) ends the call as an early one does: nothing is sent.
+// FAULT: the plugin puts a time limit of its own on the question, or
+// answers its view before Accounts answered, so that the person allows it
+// and nothing is published until Publish is pressed a second time; or the
+// follow is in the transaction before the entry is.
+#[test]
+fn a_question_the_person_takes_time_over_is_waited_for_and_the_same_call_publishes() {
+    let mut host = Host::start("alice");
+    let kept = keep_site(&mut host, "one");
+    open(&mut host, "/site");
+    // (The node answered the plugin's subscription to the store's events,
+    // as it does at once, here with a block that has none: that wait is
+    // not timed from here on, and the clock below wakes no other.)
+    host.events(41, Vec::new());
+    let start = seen(&host);
+    let waiting = (start.0 + 1, start.1 + 1, start.2, start.3 + 1, start.4);
+
+    // The person is being asked: Accounts has the request and no answer yet.
+    host.accounts_holds = true;
+    let call = host.begin("publish_site", psio::to_pssz(&(kept.clone(),)));
+    assert_eq!(
+        seen(&host),
+        waiting,
+        "read, opened, asked once; nothing dropped, nothing submitted"
+    );
+    assert_eq!(
+        host.open.values().map(Vec::len).collect::<Vec<_>>(),
+        [0],
+        "the one transaction is open, and nothing is in it before the entry"
+    );
+    // The person takes half an hour over it: the call still waits, as it was.
+    broker::advance(30 * 60 * 1000);
+    broker::tick();
+    if let Some(reply) = host.serve(Some(call)) {
+        panic!(
+            "the call gave up on the question: {} {}",
+            reply.method,
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
+    assert_eq!(seen(&host), waiting);
+    assert_eq!((host.entry, host.published), (None, None));
+
+    // Allowed: Accounts adds its action and answers the request it held.
+    // The call that waited publishes, and its answer is the transaction's.
+    let sent = host.submitted.len();
+    let id: String = psio::from_pssz(&host.accounts_answers(call).unwrap()).unwrap();
+    assert_eq!(
+        host.submitted[sent..],
+        [vec![
+            "setcode.setEntry".to_string(),
+            "followEntry".to_string()
+        ]],
+        "one transaction: the entry, then the follow"
+    );
+    assert_eq!(id, format!("tx{}", host.submitted.len()));
+    let now = seen(&host);
+    assert_eq!(
+        (now.1, now.2, now.3, now.4),
+        (waiting.1, waiting.2, waiting.3, waiting.4 + 1),
+        "the transaction that was open, not dropped; Accounts not asked again; one sent"
+    );
+    assert!(host.open.is_empty());
+    let digest = Some(Cid::parse(&kept).unwrap().digest);
+    assert_eq!((host.entry, host.published), (digest, digest));
+    let after: Opened = host.ok("folder", psio::to_pssz(&()));
+    assert_eq!(after.site_shown, kept);
+
+    // Another folder is kept, and this time the question is closed without
+    // an answer: what Accounts says then is this call's answer, late as it
+    // is, and nothing is sent.
+    let two = keep_site(&mut host, "two");
+    let start = seen(&host);
+    let call = host.begin("publish_site", psio::to_pssz(&(two.clone(),)));
+    let words = "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?";
+    host.accounts_fails = Some(words.to_string());
+    assert_eq!(host.accounts_answers(call), Err(words.to_string()));
+    assert_eq!(
+        seen(&host),
+        (start.0 + 1, start.1 + 1, start.2 + 1, start.3 + 1, start.4),
+        "opened, asked once, dropped; nothing submitted"
+    );
+    assert!(host.open.is_empty());
+    assert_eq!((host.entry, host.published), (digest, digest));
+}
+
+/// AN ACCOUNT WHOSE NAME IS HASHED PUBLISHES ITS WEBSITE AS ANY OTHER
+/// (gofractally/psibase#2718). The host signs the plugin in with the NAME;
+/// the account is its NUMBER, and the number's own text (`#` and 13
+/// characters) is never that name. The plugin holds the number: what it
+/// hands the Accounts app's plugin is the TEXT OF THE NUMBER, which
+/// Accounts reads back to the number of the account signed in (it compares
+/// numbers, and words its question by the name signed in with); and the
+/// store is told to follow the entry of that number.
+// FAULT: the account is handed over as another text than its number's (the
+// name signed in with, which is no number's text where it is hashed), or
+// as text that does not read back to the account signed in, so that the
+// entry is asked for nobody's account or refused as somebody else's.
+#[test]
+fn an_account_whose_name_is_hashed_is_handed_to_accounts_as_the_text_of_its_number() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let mut host = Host::start(user);
+        let kept = keep_site(&mut host, "one");
+        let before = open(&mut host, "/site");
+        assert!(before.mine && before.site, "{user}: {before:?}");
+        assert_eq!(
+            (before.site_kept.as_str(), before.site_shown.as_str()),
+            (kept.as_str(), ""),
+            "{user}"
+        );
+        let sent = host.submitted.len();
+
+        publish_site(&mut host, &kept)
+            .unwrap_or_else(|refusal| panic!("{user} publishes its own website: {refusal}"));
+
+        // Accounts was asked once, about this account by the text of its
+        // number: the name itself only where the number reads back as it.
+        assert_eq!(host.entry_asks.len(), 1, "{user}");
+        let asked = &host.entry_asks[0];
+        assert_eq!(asked.account, written(user), "{user}");
+        assert_eq!(
+            psibase::AccountNumber::from_exact(&asked.account)
+                .ok()
+                .map(|account| account.value),
+            Some(number(user)),
+            "{user}: what Accounts reads the text back to is the account signed in"
+        );
+        let digest = Cid::parse(&kept).unwrap().digest;
+        assert_eq!(
+            (asked.kind, asked.hash.as_slice()),
+            (psibase::SITE_KIND, &digest[..]),
+            "{user}"
+        );
+        // One transaction: the entry, then the store's follow of this
+        // account's entry (a follow of another account's is no transaction
+        // of this host's: `apply` holds its account to the one signed in).
+        assert_eq!(
+            host.submitted[sent..],
+            [vec![
+                "setcode.setEntry".to_string(),
+                "followEntry".to_string()
+            ]],
+            "{user}"
+        );
+        assert_eq!(
+            (host.entry, host.published),
+            (Some(digest), Some(digest)),
+            "{user}"
+        );
+        // The folder says that the address shows what is kept.
+        let after: Opened = host.ok("folder", psio::to_pssz(&()));
+        assert_eq!(
+            (after.site_kept.as_str(), after.site_shown.as_str()),
+            (kept.as_str(), kept.as_str()),
+            "{user}"
+        );
+    }
 }
 
 #[test]

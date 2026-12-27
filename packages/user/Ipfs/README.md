@@ -25,7 +25,8 @@ clpsi -a https://<network> ipfs        # your files, full screen (sign in first:
 |---|---|
 | ↑ ↓ PageUp PageDown Home End | move; `Enter` or `→` opens a folder; `←` (or `Esc`) goes up; `Esc` at the top leaves |
 | `u` | upload: you choose files and folders of this computer in clpsi's own chooser; then what it will cost is shown (what the network already has, new storage, cost) before anything is sent |
-| `p` | publish a folder of this computer AS a folder here (`site`, say): it takes that folder's place in one step |
+| `p` | publish a folder of this computer AS a folder here (`site`, say): it takes that folder's place in one step. At `site` that keeps the website's files; the address shows them once `w` published them |
+| `w` | in a folder of your website, where its address does not show what is kept there: publish it. The line under the path says which it is: nothing is published, published, or not published as it is now. Accounts asks you once |
 | `d` | download: keep the file on this computer (you say where) |
 | `n` `r` `m` `c` | new folder, rename, move to a folder, make a copy |
 | `x` | unpin; the storage released and the refund are shown first |
