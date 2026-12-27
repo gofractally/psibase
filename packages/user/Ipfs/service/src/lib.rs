@@ -51,7 +51,9 @@
 //! gave its consent for exactly that entry; this service only reads it.
 //! `followEntry` makes the store hold the folder the entry names
 //! (the row `Published`), so that it stays whole whatever the account's
-//! files become. THE RULE, the one place it is decided being
+//! files become; and it is there, where the store takes the entry up,
+//! that a change of an account's site is proven and told ([`SiteSet`],
+//! [`UI_SITE_CHANGED`]). THE RULE, the one place it is decided being
 //! [`store::site_of`]:
 //!
 //! - the store serves an account's pages ONLY WHILE WHAT IT HOLDS AS
@@ -121,17 +123,20 @@ pub mod op {
 pub const UI_FILES_CHANGED: u8 = 0;
 
 /// The index of the UI event "this account's site changed": its data is
-/// the account (u64, little-endian) and then the 32 bytes of the new site
-/// folder's hash (`SiteSet::folder`). It goes to everybody, whoever's site
-/// it is (gofractally/psibase#2705; why: `store::site_changed`).
+/// the account (u64, little-endian) and then the 32 bytes of the hash of
+/// the folder now published (`SiteSet::folder`; all zeros: none is). It is
+/// made where the store takes up the account's entry (`followEntry`), and
+/// goes to everybody, whoever's site it is (gofractally/psibase#2705;
+/// why: `store::site_changed`).
 pub const UI_SITE_CHANGED: u8 = 1;
 
 /// THE MERKLE EVENT OF A CHANGE OF AN ACCOUNT'S SITE
 /// (gofractally/psibase#2482): its value, packed. Emitted through the
-/// `merkle` service whenever the folder `/site` of an account's files
-/// becomes another folder, whichever action did it (`deploy`, `setPath`,
-/// `mkdir`, `mv`, `cp`, `unpin`: of `/site` itself, of anything under it,
-/// or of the account's whole files).
+/// `merkle` service whenever the folder the store holds as the account's
+/// published pages becomes another folder, or none: in `followEntry`,
+/// where a publish, a roll-back and a take-down end
+/// (gofractally/psibase#3435). No change of a path of the account's files
+/// emits it, of `/site` or of any other.
 ///
 /// The leaf is (emitter `ipfs`, key, value): the key is the account, 8
 /// bytes, little-endian, so an account's latest event is asked of
@@ -140,7 +145,7 @@ pub const UI_SITE_CHANGED: u8 = 1;
 /// A folder is content-addressed: `folder` is the sha-256 of the folder's
 /// one IPFS directory node (dag-pb), which is the digest of its content id
 /// (CIDv1, dag-pb, sha2-256) and names, through its links, every file and
-/// folder under it. All zeros: the account has no `/site` folder now.
+/// folder under it. All zeros: nothing is published for the account now.
 ///
 /// THE VALUE'S BYTES are 40 and fixed: the account (u64, little-endian),
 /// then the 32 bytes of `folder`. (`setcode`'s `CodeSet` begins the same
@@ -776,6 +781,12 @@ pub mod service {
     ///   until the two agree again;
     /// - the account has no entry: the store lets go of what it held for
     ///   it.
+    ///
+    /// WHERE WHAT THE STORE HOLDS BECOMES ANOTHER FOLDER, OR NONE, the
+    /// change of the account's site is proven (the merkle event
+    /// `SiteSet`) and told to everybody (the UI event `UI_SITE_CHANGED`),
+    /// once, with the folder now published, or the folder of zeros. Where
+    /// nothing is written, nothing is proven or told.
     ///
     /// ANYONE MAY SEND IT, for any account: it takes no word from its
     /// sender but the account's name, and can make the store hold nothing
