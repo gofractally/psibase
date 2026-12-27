@@ -133,6 +133,11 @@ Continue goes to the Accounts app, which brings the person back; they press Publ
 the dock, a question that was closed without an answer leaves: "Not published: the question
 “Allow ipfs to publish the pages of alice?” was not answered. Press Publish to be asked again."
 
+At its own address every app is signed in by itself. Where the Accounts app is not signed in as
+the person in this browser, the transaction is not signed and nothing is sent; the line says:
+"This browser is not signed in to accounts as alice, so nothing was sent. Sign in to accounts as
+alice, then try again."
+
 Somebody else's files (section 4) show the same lines with nothing to press: state 1 is
 "Nothing is published: bob.<network> shows no pages.", state 2 as above, and state 3 is
 "bob.<network> shows what was published before, not these files as they are now."

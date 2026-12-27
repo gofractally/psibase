@@ -311,12 +311,25 @@ export const askedOf = (error: unknown): Asked | null => {
  */
 export type SiteNote = { text: string; asked?: Asked };
 
+/**
+ * THE HOST DID NOT SIGN A TRANSACTION ANOTHER APP'S PLUGIN ADDED AN ACTION TO (a publish: the Accounts app adds the
+ * account's entry): that app is not signed in as the person in this browser, which at a page's own address every
+ * app is by itself. The host's words name the app and the account (the Supervisor's `host/consent.ts`):
+ * `not-signed-in: <app>, whose plugin allowed its action, is not entered as <account> in this browser`. They are
+ * said as a person's: what is so, that nothing was sent, and what to do.
+ */
+const OTHER_APP_NOT_SIGNED_IN =
+    /^not-signed-in: (\S+), whose plugin allowed its action, is not entered as (\S+) in this browser$/;
+
 /** A failure in plain words. */
 export const why = (error: unknown): string => {
     const e = error as { message?: string; source?: string; code?: string };
     if (e?.source === "host" && e.code && HOST[e.code]) return HOST[e.code];
     // (`declined: `: the person said no where an app asked. What follows is that app's own sentence.)
     let text = (e?.message ?? String(error)).trim().replace(/^declined: /, "");
+    const other = OTHER_APP_NOT_SIGNED_IN.exec(text);
+    if (other)
+        return `This browser is not signed in to ${other[1]} as ${other[2]}, so nothing was sent. Sign in to ${other[1]} as ${other[2]}, then try again.`;
     // (The resource service's words, inside Transact's run of the transaction: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
     if (/insufficient resource balance|not enough fuel/i.test(text))
         return "Your account does not have enough fuel to pay for this.";

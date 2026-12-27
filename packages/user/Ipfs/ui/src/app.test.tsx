@@ -496,6 +496,33 @@ describe("the account's website: what its address shows, and Publish", () => {
         expect(publishButton()!.textContent).toBe("Publish");
     });
 
+    // At the page's own address every app is signed in by itself: where the Accounts app, whose plugin added the
+    // entry, is not signed in as the person in this browser, the host signs nothing (the Supervisor's
+    // `host/consent.ts`; its sentence as the plugin passes it on).
+    it("says in plain words that another app is not signed in as the person in this browser, and publishes nothing", async () => {
+        const plugin = alice();
+        plugin.failing.set(
+            "publish_site",
+            "not-signed-in: accounts, whose plugin allowed its action, is not entered as alice in this browser",
+        );
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        // One plain line: what is so, that nothing was sent, what to do. Neither the kind of failure nor the host's own words.
+        expect(said("publish-refused")).toBe(
+            "This browser is not signed in to accounts as alice, so nothing was sent. Sign in to accounts as alice, then try again.",
+        );
+        // No question of another app's, and no button to its page.
+        expect(said("publish-asked")).toBeNull();
+        expect(document.querySelector('[data-testid="publish-continue"]')).toBeNull();
+        expect(plugin.proceeded).toEqual([]);
+        // Nothing is published, and the banner says so as before.
+        expect(plugin.published.size).toBe(0);
+        expect(state()).toBe("none");
+        // The button is there to be pressed again.
+        expect(publishButton()!.disabled).toBe(false);
+        expect(publishButton()!.textContent).toBe("Publish");
+    });
+
     it("shows another app's question with one button, which hands the library where to go and publishes nothing", async () => {
         const plugin = alice();
         plugin.failing.set("publish_site", "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?");
