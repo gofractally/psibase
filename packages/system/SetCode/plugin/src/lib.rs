@@ -34,8 +34,7 @@ struct SetcodePlugin;
 
 impl Api for SetcodePlugin {
     fn set_service_code(account: String, inflated_size: u32, code: Vec<u8>) {
-        assert_authorized_with_whitelist(FunctionName::set_service_code, vec!["workshop".into()])
-            .unwrap();
+        assert_authorized(FunctionName::set_service_code).unwrap();
 
         add_action_to_transaction(
             <setCode as psio::interface::Method>::NAME,
@@ -50,11 +49,8 @@ impl Api for SetcodePlugin {
         .unwrap();
     }
     fn stage_service_code(account: String, id: u64, inflated_size: u32, code: Vec<u8>) {
-        assert_authorized_with_whitelist(
-            FunctionName::stage_service_code,
-            vec!["workshop".into(), "packages".into()],
-        )
-        .unwrap();
+        assert_authorized_with_whitelist(FunctionName::stage_service_code, vec!["packages".into()])
+            .unwrap();
 
         add_action_to_transaction(
             <stageCode as psio::interface::Method>::NAME,
@@ -77,19 +73,21 @@ psibase::plugin_error! {
     // `authorized.graphql` was asked by an app that is not one of its
     // callers (gofractally/psibase#3385). The words are for whoever builds
     // that app; nothing was posted to the service for it.
-    NotAQueryCaller => "authorized.graphql is for the Workshop and Explorer apps (the code an \
-                        account holds): no other app is answered",
+    NotAQueryCaller => "authorized.graphql is for the Explorer app (the code an account \
+                        holds): no other app is answered",
 }
 
-/// THE APPS `authorized.graphql` ANSWERS, as the host names the app that
+/// THE APP `authorized.graphql` ANSWERS, as the host names the app that
 /// calls (`host:client/api`, `get-sender`: "the account name of the caller
 /// app"), and nothing else in the tree calls it:
 ///
-/// - `workshop`: Workshop's page asks directly, for the hash of the code an
-///   account holds;
 /// - `explorer`: Explorer's plugin asks for Explorer's own page, for an
 ///   account's code record.
-const QUERY_CALLERS: [&str; 2] = ["workshop", "explorer"];
+///
+/// A name here must be an account that a package of the chain makes: a
+/// name nothing makes is anybody's to register, and the answer would go
+/// with the name (tools/basesdk/check-tree.py, caller-unmade).
+const QUERY_CALLERS: [&str; 1] = ["explorer"];
 
 /// `authorized.graphql` for the app `sender`, the query posted through
 /// `post`: the host's call, or a played host in the tests below.
@@ -169,8 +167,9 @@ mod tests {
         " explorer",
     ];
 
-    /// What is asked: the query Workshop's page sends, no text at all, and
-    /// text that is no query. None of it is this plugin's to read.
+    /// What is asked: a query for the hash of the code an account holds, no
+    /// text at all, and text that is no query. None of it is this plugin's
+    /// to read.
     const QUERIES: [&str; 3] = [
         r#"{ code(account: "alice") { codeHash } }"#,
         "",
