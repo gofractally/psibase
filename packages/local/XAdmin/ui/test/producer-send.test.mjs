@@ -30,8 +30,10 @@ import { sendAsProducer, signingHead } from "../src/lib/producer-send.ts";
 const fromHex = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const toHex = (bytes) => Buffer.from(bytes).toString("hex");
 
-/** The heads of doc/consensus/vectors/signed-transaction.json, read from the file: their members, and the bytes a node answers. */
-const FILE_HEADS = JSON.parse(readFileSync(new URL("../../../../../doc/consensus/vectors/signed-transaction.json", import.meta.url), "utf8")).signingHead;
+/** doc/consensus/vectors/signed-transaction.json. */
+const FILE = JSON.parse(readFileSync(new URL("../../../../../doc/consensus/vectors/signed-transaction.json", import.meta.url), "utf8"));
+/** The heads of the file: their members, and the bytes a node answers. */
+const FILE_HEADS = FILE.signingHead;
 assert.ok(FILE_HEADS.length > 0, "the vector file has no case of a signing head");
 const headOf = (c) => ({
     headNum: c.headNum,
@@ -210,6 +212,43 @@ test("a transaction built for another block than the head's is not signed", asyn
     await assert.rejects(sendAsProducer(sending), { message: "the transaction's header does not name the block it would be signed for" });
     // (The fault: signed by the id and the head's block, whatever the header names.)
     assert.deepEqual(log, ["touch", "head", "checkers", "build"]);
+});
+
+test("a transaction built with a claim of a longer fixed part is not signed; the same transaction in its plain form is", async () => {
+    // The file's first transaction names the block of the file's first head, which is the head here.
+    const first = FILE.transactions[0];
+    assert.equal(first.tapos.refBlockIndex, HEAD.refBlockIndex);
+    assert.equal(first.blockId, toHex(HEAD.refBlockId));
+    // IN ITS PLAIN FORM it is signed by what the file says a key signs, and what is pushed is those bytes.
+    const plain = world();
+    plain.sending.build = () => {
+        plain.log.push("build");
+        return fromHex(first.transaction);
+    };
+    await sendAsProducer(plain.sending);
+    assert.deepEqual(plain.log, ["touch", "head", "checkers", "build", "sign", "push"]);
+    assert.deepEqual(plain.seen.signed, [{ signedHash: first.signedHash, touch: TOUCH }]);
+    assert.deepEqual(plain.seen.pushed, [{ transaction: first.transaction, proofs: [toHex(PROOF)] }]);
+    // WITH ITS CLAIM IN A LONGER FORM (`takenLonger`: the same claim is read, and a node takes the transaction) the
+    // bytes are other bytes and so another transaction, which this sender did not form: nothing is signed or pushed.
+    assert.equal(FILE.takenLonger.length, 4, "the cases of a claim with a longer fixed part");
+    for (const longer of FILE.takenLonger) {
+        assert.notEqual(longer.transaction, first.transaction, longer.name);
+        const { sending, log, seen } = world();
+        sending.build = () => {
+            log.push("build");
+            return fromHex(longer.transaction);
+        };
+        await assert.rejects(
+            sendAsProducer(sending),
+            { message: "not a packed transaction in its plain form: a signer signs only bytes it can show" },
+            longer.name,
+        );
+        // (The fault: the sender hashes the bytes by itself, and signs what the reader of the plain form refuses.)
+        assert.deepEqual(log, ["touch", "head", "checkers", "build"], longer.name);
+        assert.deepEqual(seen.signed, [], longer.name);
+        assert.deepEqual(seen.pushed, [], longer.name);
+    }
 });
 
 test("the chain's refusal is told with what was being done, and nothing signs again by itself", async () => {
