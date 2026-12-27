@@ -1888,6 +1888,18 @@ fn measure_what_a_counted_unit_buys() {
     assert_eq!(limit.max_pages as usize, MOST_PAGES);
     let elements = limit.max_table_elements as usize;
     assert_eq!(elements, 8192);
+    // What the direct calls below are made of, each within what the limits
+    // for proofs allow. A `br_table` has no more targets than blocks are
+    // open around it (`max_nested_structures`, the function and the loop
+    // among them); a module has no more functions than
+    // `max_function_section_elements`, `run` among them.
+    const ARMS: usize = 1000;
+    const LEAVES: usize = 16_384;
+    const CALLED: usize = 19_999;
+    assert!(ARMS + 3 <= limit.max_nested_structures as usize);
+    assert!(ARMS < limit.max_br_table_elements as usize);
+    assert!(LEAVES < limit.max_function_section_elements as usize);
+    assert_eq!(CALLED + 1, limit.max_function_section_elements as usize);
 
     /// One row: a module, the pages the limits it runs under allow, what
     /// is written into its memory before it runs, and how many rounds one
@@ -1974,6 +1986,41 @@ fn measure_what_a_counted_unit_buys() {
     }
     fn written(memory: &mut [u8]) {
         memory.fill(1);
+    }
+    // Numbers under `bound` in no order, two bytes each.
+    fn numbers_under(memory: &mut [u8], bound: u64) {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for pair in memory.chunks_exact_mut(2) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            pair.copy_from_slice(&(((state >> 32) % bound) as u16).to_le_bytes());
+        }
+    }
+    // Which arm of the `br_table` is next, and which leaf of the branches.
+    fn arms(memory: &mut [u8]) {
+        numbers_under(memory, ARMS as u64);
+    }
+    fn leaves(memory: &mut [u8]) {
+        numbers_under(memory, LEAVES as u64);
+    }
+    // Two-way branches on `$x` that end at the leaf of its number, of the
+    // numbers from `low` up to `high`: each `if` halves what is left, so
+    // a leaf of 16,384 is come to by 14 of them, 4 units each (the local,
+    // the constant, the comparison, the `if`).
+    fn branches(low: usize, high: usize, leaf: &dyn Fn(usize) -> String, text: &mut String) {
+        if high - low == 1 {
+            text.push_str(&leaf(low));
+        } else {
+            let middle = (low + high) / 2;
+            text.push_str(&format!(
+                "(if (i32.lt_u (local.get $x) (i32.const {middle})) (then "
+            ));
+            branches(low, middle, leaf, text);
+            text.push_str(") (else ");
+            branches(middle, high, leaf, text);
+            text.push_str("))\n");
+        }
     }
 
     let loads = |pages: usize, rounds: u64| {
@@ -2080,6 +2127,243 @@ fn measure_what_a_counted_unit_buys() {
                     .repeat(16)
                 ),
                 "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    // THE WALK OF THE LOADS WITH A STORE AT EVERY PLACE IT COMES TO: 4
+    // bytes are stored 8 bytes after the address that was read there, so
+    // the addresses stay as they were written. What is stored is another
+    // number every round.
+    let stores_by_the_walk = |pages: usize, rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") {pages})
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32)",
+                "",
+                &"(i32.store offset=8 (local.tee $p (i32.load (local.get $p))) (local.get $n))"
+                    .repeat(64),
+                "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    // STORES ALONE, at one place in every 4 KiB: no load gives the
+    // address. Each is 37 places on from the last, an odd number of
+    // them, so every place is come to before the first comes again; the
+    // address is reckoned from the last and is no constant to the
+    // compiler.
+    let stores_reckoned = |pages: usize, rounds: u64| {
+        let (step, mask) = (37 * 4096, pages * 65536 - 4096);
+        format!(
+            r#"(module (memory (export "memory") {pages})
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32)",
+                "",
+                &format!(
+                    "(i32.store
+                       (local.tee $p
+                         (i32.and (i32.add (local.get $p) (i32.const {step})) (i32.const {mask})))
+                       (local.get $n))"
+                )
+                .repeat(64),
+                "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    // The same stores with the addresses as constants of the code, every
+    // place once a round in a drawn order: 3 units a store, the fewest
+    // there are.
+    let stores_at_constants = |pages: usize, rounds: u64| {
+        let places = pages * 65536 / 4096;
+        assert!(places.is_power_of_two());
+        let stores: String = (0..places)
+            .map(|place| {
+                let at = ((place * 0x4_e6d5 + 0x3_39b1) & (places - 1)) * 4096;
+                format!("(i32.store (i32.const {at}) (local.get $n))\n")
+            })
+            .collect();
+        format!(
+            r#"(module (memory (export "memory") {pages}) {})"#,
+            run("", "", &stores, "", rounds)
+        )
+    };
+    // DIRECT CALLS OF MANY FUNCTIONS IN NO ORDER: the twin of the call
+    // through a whole table, without the table.
+    //
+    // `ARMS` functions, each called from an arm of its own of one
+    // `br_table`; which arm hangs on the two bytes at the address, which
+    // are in no order. Every block around the `br_table` is entered again
+    // each time, and a `block` counts a unit: a `br_table` of so many
+    // arms is not come to for less than as many units.
+    let direct_through_a_br_table = |rounds: u64| {
+        let functions: String = (0..ARMS)
+            .map(|i| {
+                format!(
+                    "(func $f{i} (param i32) (result i32) (i32.add (local.get 0) (i32.const 2)))\n"
+                )
+            })
+            .collect();
+        let opened: String = (0..ARMS).rev().map(|i| format!("block $a{i}\n")).collect();
+        let labels: String = (0..ARMS).map(|i| format!("$a{i} ")).collect();
+        let ends: String = (0..ARMS)
+            .map(|i| format!("end\n(local.set $p (call $f{i} (local.get $p)))\nbr $out\n"))
+            .collect();
+        format!(
+            r#"(module (memory (export "memory") 2)
+                 {functions}
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32)",
+                "",
+                &format!(
+                    "block $out
+                     {opened}
+                     (br_table {labels} $out (i32.load16_u (local.get $p)))
+                     {ends}
+                     end
+                     (local.set $p (i32.and (local.get $p) (i32.const 65534)))"
+                ),
+                "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    // `LEAVES` functions, each called from a place of its own that is
+    // come to by two-way branches on the two bytes at the address, which
+    // are in no order: no branch can be foreseen and no function is
+    // called by an order.
+    let direct_by_branches = |rounds: u64| {
+        let functions: String = (0..LEAVES)
+            .map(|i| {
+                format!(
+                    "(func $f{i} (param i32) (result i32) (i32.add (local.get 0) (i32.const 2)))\n"
+                )
+            })
+            .collect();
+        let mut found = String::new();
+        branches(
+            0,
+            LEAVES,
+            &|i| format!("(local.set $p (call $f{i} (local.get $p)))"),
+            &mut found,
+        );
+        format!(
+            r#"(module (memory (export "memory") 2)
+                 {functions}
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32) (local $x i32)",
+                "",
+                &format!(
+                    "(local.set $x (i32.load16_u (local.get $p)))
+                     {found}
+                     (local.set $p (i32.and (local.get $p) (i32.const 65534)))"
+                ),
+                "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    // The same branches with no call: each of the `LEAVES` places sets a
+    // number of its own. What the branches take by themselves.
+    let branches_alone = |rounds: u64| {
+        let mut found = String::new();
+        branches(
+            0,
+            LEAVES,
+            &|i| format!("(local.set $v (i32.const {i}))"),
+            &mut found,
+        );
+        format!(
+            r#"(module (memory (export "memory") 2)
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32) (local $x i32) (local $v i32)",
+                "",
+                &format!(
+                    "(local.set $x (i32.load16_u (local.get $p)))
+                     {found}
+                     (local.set $p
+                       (i32.and (i32.add (local.get $p) (i32.const 2)) (i32.const 65534)))"
+                ),
+                "(global.set $out (i32.add (local.get $p) (local.get $v)))",
+                rounds
+            )
+        )
+    };
+    // A LINE OF `CALLED` CALLS, as many as a module may have functions
+    // beside `run`, of `count` functions that do nothing: 2 units a call
+    // (the call, and the function that begins) and no branch between
+    // them. The functions are called in turn, in the order they lie in,
+    // or each call is of one that is drawn: the code called next is then
+    // not the code that lies next. The line itself is the same code
+    // whatever the count; what differs is how much code it calls into.
+    let direct_in_a_line = |count: usize, drawn: bool, rounds: u64| {
+        let functions: String = (0..count).map(|i| format!("(func $f{i})\n")).collect();
+        let mut order: Vec<usize> = (0..CALLED).map(|call| call % count).collect();
+        if drawn {
+            let mut state = 0x9e37_79b9_7f4a_7c15u64;
+            for place in (1..CALLED).rev() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                order.swap(place, (state >> 16) as usize % (place + 1));
+            }
+        }
+        let calls: String = order.iter().map(|i| format!("(call $f{i})\n")).collect();
+        format!("(module {functions} {})", run("", "", &calls, "", rounds))
+    };
+    // One function that does nothing, called 64 times a round: what a
+    // call takes where all the code is at hand.
+    let direct_at_hand = |rounds: u64| {
+        format!(
+            "(module (func $f) {})",
+            run("", "", &"(call $f)".repeat(64), "", rounds)
+        )
+    };
+    // JUMPS OVER CODE THAT IS NEVER RUN. A `br_if` that is always taken,
+    // on a number that is no constant to the compiler, leaves its block
+    // over `filler` stores that never run: the code that runs next lies
+    // that much code further on. 3 units a jump (the block, the local,
+    // the `br_if`), `jumps` of them a round, in as many functions as
+    // their bytes need (`max_code_bytes` a function; a store is 8 bytes
+    // of a body and a jump 7).
+    let jumps_over_code = |jumps: usize, filler: usize, rounds: u64| {
+        let skipped: String = (0..filler)
+            .map(|i| format!("i32.const {} local.get 0 i32.store\n", 8 * i))
+            .collect();
+        let jump = format!("block local.get 0 br_if 0\n{skipped}end\n");
+        let in_a_function = (limit.max_code_bytes as usize - 64) / (7 + 8 * filler);
+        let functions = jumps.div_ceil(in_a_function);
+        assert!(functions * (7 + 8 * filler) * in_a_function < limit.max_module_bytes as usize);
+        let bodies: String = (0..functions)
+            .map(|i| {
+                let here = in_a_function.min(jumps - i * in_a_function);
+                format!("(func $j{i} (param i32)\n{})\n", jump.repeat(here))
+            })
+            .collect();
+        let called: String = (0..functions)
+            .map(|i| format!("(call $j{i} (local.get $one))\n"))
+            .collect();
+        format!(
+            r#"(module (memory (export "memory") 1)
+                 (global $one (mut i32) (i32.const 1))
+                 {bodies}
+                 {})"#,
+            run(
+                "(local $one i32)",
+                "(local.set $one (global.get $one))",
+                &called,
+                "",
                 rounds
             )
         )
@@ -2446,6 +2730,27 @@ fn measure_what_a_counted_unit_buys() {
             20_000,
         ),
         row(
+            "that walk with an i32.store at every place it comes to, 64 a round",
+            stores_by_the_walk(DEFAULT_PAGES, 20_000),
+            DEFAULT_PAGES,
+            a_line_a_host_page,
+            20_000,
+        ),
+        row(
+            "i32.store alone at one place in every 4 KiB, the address reckoned, 64 a round",
+            stores_reckoned(DEFAULT_PAGES, 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+        row(
+            "i32.store at every such place once, the addresses constants in a drawn order",
+            stores_at_constants(DEFAULT_PAGES, 20_000),
+            DEFAULT_PAGES,
+            nothing,
+            20_000,
+        ),
+        row(
             "i64.div_u and i64.rem_u in turn, quotients of 58 bits and more",
             divisions(50_000),
             DEFAULT_PAGES,
@@ -2467,6 +2772,66 @@ fn measure_what_a_counted_unit_buys() {
             DEFAULT_PAGES,
             scattered,
             50_000,
+        ),
+        row(
+            &format!("call from one of {ARMS} arms of a br_table, each another function"),
+            direct_through_a_br_table(50_000),
+            DEFAULT_PAGES,
+            arms,
+            50_000,
+        ),
+        row(
+            &format!("call of one of {LEAVES} functions, found by 14 branches in no order"),
+            direct_by_branches(50_000),
+            DEFAULT_PAGES,
+            leaves,
+            50_000,
+        ),
+        row(
+            &format!("the 14 branches in no order to one of {LEAVES} places, no call"),
+            branches_alone(50_000),
+            DEFAULT_PAGES,
+            leaves,
+            50_000,
+        ),
+        row(
+            "call of one function that does nothing, 64 a round",
+            direct_at_hand(200_000),
+            DEFAULT_PAGES,
+            nothing,
+            200_000,
+        ),
+        row(
+            &format!("a line of {CALLED} calls of {CALLED} functions that do nothing, in turn"),
+            direct_in_a_line(CALLED, false, 200),
+            DEFAULT_PAGES,
+            nothing,
+            200,
+        ),
+    ]);
+    for count in [1usize, 64, 1024, 4096, CALLED] {
+        rows.push(row(
+            &format!("the same line, each call of one of {count} functions that is drawn"),
+            direct_in_a_line(count, true, 200),
+            DEFAULT_PAGES,
+            nothing,
+            200,
+        ));
+    }
+    rows.extend([
+        row(
+            "br_if over 24 stores that never run, 30000 a round",
+            jumps_over_code(30_000, 24, 100),
+            DEFAULT_PAGES,
+            nothing,
+            100,
+        ),
+        row(
+            "br_if over 400 stores that never run, 2000 a round",
+            jumps_over_code(2_000, 400, 1_000),
+            DEFAULT_PAGES,
+            nothing,
+            1_000,
         ),
         row(
             "calls and returns: a function that calls itself, a round a descent",
