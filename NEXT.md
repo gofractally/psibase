@@ -41,6 +41,14 @@ came, and the tree has not been configured with it on. Two losses to know: the n
 in which the C++ service library reads the shared vectors run nowhere with the option off
 (issue #3477), and nothing compares a new build's own modules with the C++ engine any more.
 
+**Which `psinode-rs` is installed** (27 December, issue #3469). The `psinode-rs` in the build
+directory is the test build, with three switches that the environment of the process arms
+(`PSINODE_RS_CRASH_AFTER`, `PSINODE_RS_RUN_FAULT`, `PSINODE_RS_STORE_FAULT`). Installing
+component `ServerBin` builds the node again without them (target `rust-node-for-install`, not
+part of the default build) and installs that program with its six tools. The price: `make
+install` and `cpack` build the node a second time. The target has not been built anywhere
+yet; the first Linux build of this line does it and compares the two programs' bytes.
+
 ## What a builder assumes
 
 `doc/consensus/claims.md`: what a transaction and a claim look like, how verify code is named
