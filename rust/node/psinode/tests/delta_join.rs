@@ -1112,6 +1112,10 @@ fn vector_state_hash(state: &State) -> (usize, String) {
 /// words after the same number of messages, and end at the same head
 /// with the same state. A refused set leaves nothing behind.
 #[test]
+// Waits for the test of the node program written in C++ to write join-fallback.json again:
+// its code rows are of the form before a row stated its code's size
+// (gofractally/psibase#3275). Remove this mark when the test passes: a pass is red.
+#[should_panic(expected = "state delta: native table 3: CodeByHashRow has invalid format")]
 fn the_fallback_case_both_nodes_run() {
     let Some(vector) = fallback_vector() else {
         eprintln!("the_fallback_case_both_nodes_run: no vector (doc/consensus/vectors/join-fallback.json, or PSIBASE_JOIN_FALLBACK_VECTOR): not run");

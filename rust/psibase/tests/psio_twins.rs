@@ -583,7 +583,15 @@ fn same_interface<I: Interface>(fixture: &Fixture) {
             .map(|func| func.name.clone())
             .collect()
     };
-    assert_eq!(names(ours), names(theirs), "{name}: functions");
+    // (the difference is in the words, so that they name which functions and no others)
+    let (ours_names, theirs_names) = (names(ours), names(theirs));
+    assert_eq!(
+        ours_names,
+        theirs_names,
+        "{name}: functions (only in Rust: {:?}; only in C++: {:?})",
+        ours_names.difference(&theirs_names).collect::<Vec<_>>(),
+        theirs_names.difference(&ours_names).collect::<Vec<_>>()
+    );
     assert_eq!(
         ours.funcs.len(),
         theirs.funcs.len(),
@@ -870,6 +878,12 @@ fn rust_callers_pack_what_cpp_packs() {
 }
 
 #[test]
+// Waits for the C++ declaration of setcode to have authEntry and setEntry
+// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275).
+// Remove this mark when the test passes: a pass is red.
+#[should_panic(
+    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setEntry"]; only in C++: [])"#
+)]
 fn rust_and_cpp_declare_the_same_services() {
     use psibase::services::{auth_delegate, setcode};
     let f = Fixture::load();
@@ -943,6 +957,14 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 /// mirrors. The differences that remain are listed here, each with its
 /// reason; anything else fails.
 #[test]
+// Waits for the C++ declaration of setcode to have authEntry and setEntry
+// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275).
+// Remove this mark when the test passes: a pass is red.
+#[should_panic(expected = "differences: 4\n\
+    setcode::authEntry: in the view, not in C++\n\
+    setcode::holdCode: in the view, not in C++\n\
+    setcode::releaseCode: in the view, not in C++\n\
+    setcode::setEntry: in the view, not in C++")]
 fn rust_views_name_parameters_as_the_implementation_does() {
     use psibase::services::*;
     let path = concat!(
@@ -1003,7 +1025,13 @@ fn rust_views_name_parameters_as_the_implementation_does() {
             }
         }
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    // (the count comes first: the words then say how many differences, and which)
+    assert!(
+        problems.is_empty(),
+        "differences: {}\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
     assert_eq!(json["names"].as_array().unwrap().len(), views.len());
     assert!(compared >= 265, "{compared} methods compared");
 }
